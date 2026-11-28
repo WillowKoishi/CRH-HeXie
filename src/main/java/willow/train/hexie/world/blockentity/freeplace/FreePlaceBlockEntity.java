@@ -6,6 +6,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 import willow.train.hexie.world.blockentity.base.HexieBlockEntity;
 import willow.train.hexie.world.registry.core.BlockEntitiesInit;
 
@@ -17,6 +18,7 @@ public class FreePlaceBlockEntity extends HexieBlockEntity implements FreePlaceB
 
     public FreePlaceBlockEntity(BlockPos pos, BlockState state) {
         super(BlockEntitiesInit.FREE_PLACE.get(), pos, state);
+        this.config = normalize(null);
     }
 
     @Override
@@ -26,8 +28,13 @@ public class FreePlaceBlockEntity extends HexieBlockEntity implements FreePlaceB
 
     @Override
     public void setConfig(FreePlaceConfig next) {
-        this.config = next == null ? FreePlaceConfig.DEFAULT : next;
+        this.config = normalize(next);
         notifyUpdate();
+    }
+
+    private FreePlaceConfig normalize(FreePlaceConfig next) {
+        return getBlockState().getBlock() instanceof FreePlaceBlockType type ? type.normalizeConfig(next)
+                : next == null ? FreePlaceConfig.DEFAULT : next;
     }
 
     @Override
@@ -39,7 +46,7 @@ public class FreePlaceBlockEntity extends HexieBlockEntity implements FreePlaceB
     @Override
     protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.read(tag, registries, clientPacket);
-        this.config = FreePlaceConfig.readNbt(tag);
+        this.config = normalize(FreePlaceConfig.readNbt(tag));
     }
 
     @Override

@@ -1,6 +1,5 @@
 package willow.train.hexie.sync.freeplace;
 
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -11,6 +10,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
 import willow.train.hexie.core.freeplace.FreePlaceModel;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 
 /** Client-to-server selection of which model (硬座 / 软座) a held Free Place (随心放) item will place. */
 public record FreePlaceItemSelectPacket(InteractionHand hand, String modelId) implements CustomPacketPayload {
@@ -34,10 +34,7 @@ public record FreePlaceItemSelectPacket(InteractionHand hand, String modelId) im
             if (!(context.player() instanceof ServerPlayer player)) return;
             ItemStack stack = player.getItemInHand(hand);
             if (stack.isEmpty()) return;
-            var key = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (key == null || !HexieConstants.MOD_ID.equals(key.getNamespace()) || !"free_place".equals(key.getPath())) {
-                return;
-            }
+            if (FreePlaceBlockType.fromItem(stack) == null) return;
             FreePlaceConfig.writeItemModelId(stack, FreePlaceModel.fromId(modelId).id());
         });
     }

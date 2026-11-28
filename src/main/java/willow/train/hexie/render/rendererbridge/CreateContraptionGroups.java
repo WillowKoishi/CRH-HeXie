@@ -36,6 +36,7 @@ import willow.train.hexie.bridge.sticker.ContraptionStickerHost;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 import willow.train.hexie.core.sticker.StickerEntry;
 import willow.train.hexie.core.sticker.StickerMode;
 import willow.train.hexie.core.sticker.StickerPlaneMath;
@@ -355,7 +356,7 @@ final class CreateContraptionGroups {
         for (var info : blocks.values()) {
             BlockState st = info.state();
             if (st == null || st.isAir()) continue;
-            if (FreePlaceGroups.FREE_PLACE_BLOCK_ID.equals(BuiltInRegistries.BLOCK.getKey(st.getBlock()))) {
+            if (st.getBlock() instanceof FreePlaceBlockType) {
                 if (out == null) out = new ArrayList<>(4);
                 out.add(info.pos().immutable());
             }

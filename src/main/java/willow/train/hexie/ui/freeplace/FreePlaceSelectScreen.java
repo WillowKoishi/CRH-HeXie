@@ -10,6 +10,7 @@ import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
 import willow.train.hexie.core.freeplace.FreePlaceModel;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 
 /**
  * Model selector opened by right-clicking air with the Free Place (随心放) item.
@@ -34,7 +35,9 @@ public final class FreePlaceSelectScreen extends Screen {
         left = (width - PANEL_W) / 2;
         top = (height - PANEL_H) / 2;
 
-        FreePlaceModel[] models = FreePlaceModel.values();
+        var player = Minecraft.getInstance().player;
+        var type = player == null ? null : FreePlaceBlockType.fromItem(player.getItemInHand(hand));
+        FreePlaceModel[] models = type == null ? new FreePlaceModel[0] : type.placementModels();
         int btnW = (PANEL_W - 32 - (models.length - 1) * 8) / Math.max(1, models.length);
         int x = left + 16;
         for (FreePlaceModel model : models) {

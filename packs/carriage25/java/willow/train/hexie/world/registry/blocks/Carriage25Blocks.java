@@ -16,6 +16,8 @@ import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.world.blocks.carriage.Carriage25GFloorBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GPanelBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GCarportBlock;
+import willow.train.hexie.world.blocks.carriage.Carriage25AirConditionerBlock;
+import willow.train.hexie.core.freeplace.FreePlaceModel;
 import willow.train.hexie.world.blocks.parts.PartDefinitions;
 
 /** The carriage25 pack owns registration as well as its block and item resources. */
@@ -31,12 +33,19 @@ public final class Carriage25Blocks {
             Registries.BLOCK, HexieConstants.asResource("carriage25g_carport_mid"));
     public static final DeferredHolder<Block, Carriage25GCarportBlock> CARPORT_SIDE = DeferredHolder.create(
             Registries.BLOCK, HexieConstants.asResource("carriage25g_carport_side"));
+    public static final DeferredHolder<Block, Carriage25AirConditionerBlock> AC_KLD29 = DeferredHolder.create(
+            Registries.BLOCK, HexieConstants.asResource("carriage25g_ac_kld29"));
+    public static final DeferredHolder<Block, Carriage25AirConditionerBlock> AC_KLD40 = DeferredHolder.create(
+            Registries.BLOCK, HexieConstants.asResource("carriage25g_ac_kld40"));
 
     private Carriage25Blocks() {}
 
     @SubscribeEvent
     public static void setup(FMLCommonSetupEvent event) {
         event.enqueueWork(() -> {
+            for (var ac : java.util.List.of(AC_KLD29, AC_KLD40))
+                FreePlaceModel.register(ac.getId().toString(), ac == AC_KLD29 ? "KLD29空调" : "KLD40空调",
+                        ac.getId(), false, ac.get().modelBounds());
             PartDefinitions.register(FLOOR_DC600.getId(),
                     new PartDefinitions.Definition(PartDefinitions.Extension.FLOOR, false, false));
             PartDefinitions.register(PANEL_BOTTOM.getId(),
@@ -69,6 +78,13 @@ public final class Carriage25Blocks {
                             .strength(2).sound(SoundType.METAL).noOcclusion(), roof.getId().getPath())));
             event.register(Registries.ITEM, helper -> helper.register(roof.getId(),
                     HexieBridges.itemFactory().createPartBlockItem(roof.get(), new Item.Properties())));
+        }
+        for (var ac : java.util.List.of(AC_KLD29, AC_KLD40)) {
+            event.register(Registries.BLOCK, helper -> helper.register(ac.getId(),
+                    new Carriage25AirConditionerBlock(BlockBehaviour.Properties.of().mapColor(MapColor.METAL)
+                            .strength(2).sound(SoundType.METAL), ac.getId().getPath())));
+            event.register(Registries.ITEM, helper -> helper.register(ac.getId(),
+                    HexieBridges.itemFactory().createFreePlaceItem(ac.get(), new Item.Properties())));
         }
     }
 }

@@ -30,6 +30,28 @@
       "order": 50,
       "legacy_order": 21,
       "creative_order": 171
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld29",
+      "order": 60,
+      "legacy_order": 22,
+      "creative_order": 172
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld29",
+      "order": 96,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld40",
+      "order": 70,
+      "legacy_order": 23,
+      "creative_order": 173
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld40",
+      "order": 97,
+      "category": "hexie:utility"
     }
   ]
 }

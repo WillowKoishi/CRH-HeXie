@@ -12,6 +12,7 @@ import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
 import willow.train.hexie.core.freeplace.FreePlaceModel;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 
 /**
  * Left-docked, draggable live editor for a placed Free Place (随心放) block.
@@ -50,7 +51,9 @@ public final class FreePlaceEditScreen extends Screen {
         int y = panelY + TITLE_H + 8;
 
         // Model selector row
-        FreePlaceModel[] models = FreePlaceModel.values();
+        var level = Minecraft.getInstance().level;
+        FreePlaceModel[] models = level != null && level.getBlockState(pos).getBlock() instanceof FreePlaceBlockType type
+                ? type.placementModels() : new FreePlaceModel[] {current.model()};
         int modelW = (PANEL_W - 24 - (models.length - 1) * 6) / Math.max(1, models.length);
         int mx = panelX + 12;
         for (FreePlaceModel m : models) {

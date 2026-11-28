@@ -196,6 +196,7 @@ public class BlockEntitiesInit {
             "free_place",
             () -> BlockEntityType.Builder.of(
                     willow.train.hexie.world.blockentity.freeplace.FreePlaceBlockEntity::new,
-                    BlockInit.FREE_PLACE.get()).build(null));
+                    BuiltInRegistries.BLOCK.stream().filter(block -> block instanceof willow.train.hexie.world.blocks.freeplace.FreePlaceBlock)
+                            .toArray(Block[]::new)).build(null));
 
 }

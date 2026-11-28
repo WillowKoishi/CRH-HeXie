@@ -1,7 +1,6 @@
 package willow.train.hexie.sync.freeplace;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -9,6 +8,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SoundType;
@@ -18,6 +18,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 
 /** Client-to-server placement of a Free Place (随心放) block with exact facing & Ctrl 16x16 offset. */
 public record FreePlacePlacePacket(BlockPos placePos, InteractionHand hand, FreePlaceConfig config)
@@ -44,22 +45,21 @@ public record FreePlacePlacePacket(BlockPos placePos, InteractionHand hand, Free
             if (player.isSpectator() || !player.mayBuild()) return;
             ItemStack stack = player.getItemInHand(hand);
             if (stack.isEmpty()) return;
-            var itemKey = BuiltInRegistries.ITEM.getKey(stack.getItem());
-            if (itemKey == null || !HexieConstants.MOD_ID.equals(itemKey.getNamespace()) || !"free_place".equals(itemKey.getPath())) {
-                return;
-            }
+            var type = FreePlaceBlockType.fromItem(stack);
+            if (type == null || !(stack.getItem() instanceof BlockItem item)) return;
             var level = player.serverLevel();
             if (!level.isLoaded(placePos)) return;
             if (player.distanceToSqr(Vec3.atCenterOf(placePos)) > 100.0) return;
             if (!level.getBlockState(placePos).canBeReplaced()) return;
+            FreePlaceConfig placedConfig = type.normalizeConfig(config);
 
-            Block block = BuiltInRegistries.BLOCK.get(HexieConstants.asResource("free_place"));
+            Block block = item.getBlock();
             if (block == Blocks.AIR) return;
             BlockState placedState = block.defaultBlockState();
             if (!level.setBlock(placePos, placedState, Block.UPDATE_ALL)) return;
 
             if (level.getBlockEntity(placePos) instanceof FreePlaceBlockEntityView view) {
-                view.setConfig(config);
+                view.setConfig(placedConfig);
             }
             SoundType sound = placedState.getSoundType(level, placePos, player);
             level.playSound(null, placePos, sound.getPlaceSound(), SoundSource.BLOCKS,

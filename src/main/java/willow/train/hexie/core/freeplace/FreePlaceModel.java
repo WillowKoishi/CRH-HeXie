@@ -1,44 +1,37 @@
 package willow.train.hexie.core.freeplace;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.AABB;
 import willow.train.hexie.core.HexieConstants;
 
-/**
- * Extensible catalog of models placeable by the Free Place (随心放) block.
- * Each entry reuses an existing registered block model so no custom textures/models are needed yet.
- */
-public enum FreePlaceModel {
-    HARD_SEAT("hard_seat", "硬座", HexieConstants.asResource("seat_yz")),
-    SOFT_SEAT("soft_seat", "软座", HexieConstants.asResource("seat_rz"));
+/** Models contributed by core and vehicle packs, with stable saved IDs. */
+public record FreePlaceModel(String id, String displayName, ResourceLocation blockId, boolean seat, AABB bounds) {
+    private static final Map<String, FreePlaceModel> MODELS = new LinkedHashMap<>();
+    public static final FreePlaceModel HARD_SEAT = register("hard_seat", "硬座", HexieConstants.asResource("seat_yz"),
+            true, new AABB(.125, 0, .125, .875, .75, .875));
+    public static final FreePlaceModel SOFT_SEAT = register("soft_seat", "软座", HexieConstants.asResource("seat_rz"),
+            true, new AABB(.125, 0, .125, .875, .75, .875));
 
-    private final String id;
-    private final String displayName;
-    private final ResourceLocation blockId;
-
-    FreePlaceModel(String id, String displayName, ResourceLocation blockId) {
-        this.id = id;
-        this.displayName = displayName;
-        this.blockId = blockId;
+    public FreePlaceModel {
+        Objects.requireNonNull(id);
+        Objects.requireNonNull(displayName);
+        Objects.requireNonNull(blockId);
+        Objects.requireNonNull(bounds);
+        if (id.isBlank() || id.length() > 64) throw new IllegalArgumentException("Invalid free-place model ID: " + id);
     }
 
-    public String id() {
-        return id;
+    /** Register during common setup, before worlds or model selectors are opened. */
+    public static synchronized FreePlaceModel register(String id, String displayName, ResourceLocation blockId,
+                                                        boolean seat, AABB bounds) {
+        var model = new FreePlaceModel(id, displayName, blockId, seat, bounds);
+        if (MODELS.putIfAbsent(id, model) != null) throw new IllegalArgumentException("Duplicate free-place model: " + id);
+        return model;
     }
 
-    public String displayName() {
-        return displayName;
-    }
+    public static synchronized FreePlaceModel[] values() { return MODELS.values().toArray(FreePlaceModel[]::new); }
 
-    public ResourceLocation blockId() {
-        return blockId;
-    }
-
-    public static FreePlaceModel fromId(String id) {
-        if (id != null) {
-            for (FreePlaceModel m : values()) {
-                if (m.id.equals(id)) return m;
-            }
-        }
-        return HARD_SEAT;
-    }
+    public static synchronized FreePlaceModel fromId(String id) { return MODELS.getOrDefault(id, HARD_SEAT); }
 }

@@ -62,6 +62,8 @@ public final class FreePlaceBlockEntityRenderer implements BlockEntityRenderer<B
 
     @Override
     public AABB getRenderBoundingBox(BlockEntity entity) {
+        if (entity instanceof FreePlaceBlockEntityView view && !view.config().model().seat())
+            return view.config().transformedBounds(view.config().model().bounds()).move(entity.getBlockPos()).inflate(.1);
         return new AABB(entity.getBlockPos()).inflate(2.5);
     }
 }

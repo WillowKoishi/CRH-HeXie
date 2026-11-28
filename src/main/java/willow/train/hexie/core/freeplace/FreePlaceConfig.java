@@ -10,6 +10,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
 
@@ -112,17 +113,19 @@ public record FreePlaceConfig(
 
     public static String readItemModelId(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return FreePlaceModel.HARD_SEAT.id();
+        var type = FreePlaceBlockType.fromItem(stack);
+        String fallback = type == null ? FreePlaceModel.HARD_SEAT.id() : type.defaultModelId();
         CustomData data = stack.get(DataComponents.CUSTOM_DATA);
-        if (data == null) return FreePlaceModel.HARD_SEAT.id();
+        if (data == null) return fallback;
         CompoundTag tag = data.copyTag();
-        return tag.contains(ITEM_MODEL_TAG)
-                ? FreePlaceModel.fromId(tag.getString(ITEM_MODEL_TAG)).id()
-                : FreePlaceModel.HARD_SEAT.id();
+        String requested = tag.contains(ITEM_MODEL_TAG) ? tag.getString(ITEM_MODEL_TAG) : fallback;
+        return type == null ? FreePlaceModel.fromId(requested).id() : type.resolveModelId(requested);
     }
 
     public static void writeItemModelId(ItemStack stack, String modelId) {
         if (stack == null || stack.isEmpty()) return;
-        String valid = FreePlaceModel.fromId(modelId).id();
+        var type = FreePlaceBlockType.fromItem(stack);
+        String valid = type == null ? FreePlaceModel.fromId(modelId).id() : type.resolveModelId(modelId);
         CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> tag.putString(ITEM_MODEL_TAG, valid));
     }
 
@@ -153,6 +156,7 @@ public record FreePlaceConfig(
      * 1 seat for SOFT_SEAT), transformed by the block's rotation and sub-block offset.
      */
     public List<Vec3> seatWorldPositions(BlockPos pos) {
+        if (!model().seat()) return List.of();
         Quaterniond q = new Quaterniond().rotationYXZ(
                 Math.toRadians(-yaw),
                 Math.toRadians(pitch),
@@ -173,6 +177,23 @@ public record FreePlaceConfig(
         }
         Vector3d v = q.transform(new Vector3d(0.0, -0.5, 0.0));
         return List.of(new Vec3(cx + v.x, cy + v.y, cz + v.z));
+    }
+
+    /** Bounds follow the center, YXZ rotation and offset used by all rendering paths. */
+    public AABB transformedBounds(AABB local) {
+        var rotation = new Quaterniond().rotationYXZ(Math.toRadians(-yaw), Math.toRadians(pitch), Math.toRadians(roll));
+        double minX = Double.POSITIVE_INFINITY, minY = minX, minZ = minX;
+        double maxX = Double.NEGATIVE_INFINITY, maxY = maxX, maxZ = maxX;
+        for (int corner = 0; corner < 8; corner++) {
+            var point = rotation.transform(new Vector3d(
+                    ((corner & 1) == 0 ? local.minX : local.maxX) - .5,
+                    ((corner & 2) == 0 ? local.minY : local.maxY) - .5,
+                    ((corner & 4) == 0 ? local.minZ : local.maxZ) - .5));
+            point.add(.5 + offsetX, .5 + offsetY, .5 + offsetZ);
+            minX = Math.min(minX, point.x); minY = Math.min(minY, point.y); minZ = Math.min(minZ, point.z);
+            maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y); maxZ = Math.max(maxZ, point.z);
+        }
+        return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
     public static void tagSeatAnchor(Entity seat, BlockPos anchorPos) {

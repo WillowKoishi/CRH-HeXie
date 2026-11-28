@@ -28,6 +28,9 @@ import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
+import willow.train.hexie.core.freeplace.FreePlaceModel;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
+import net.minecraft.world.phys.shapes.Shapes;
 import willow.train.hexie.world.blockentity.freeplace.FreePlaceBlockEntity;
 
 /**
@@ -36,13 +39,26 @@ import willow.train.hexie.world.blockentity.freeplace.FreePlaceBlockEntity;
  * - Right-clicking with the Free Place item or a wrench/brush tool opens the live transform & model editor.
  * - Right-clicking with an empty hand lets the player sit on the placed seat at its offset position.
  */
-public class FreePlaceBlock extends BaseEntityBlock {
+public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockType {
     public static final MapCodec<FreePlaceBlock> CODEC = simpleCodec(FreePlaceBlock::new);
     private static final VoxelShape DEFAULT_OUTLINE = box(2, 0, 2, 14, 12, 14);
     private static final VoxelShape LOW_COLLISION = box(2, 0, 2, 14, 4, 14);
+    private final String fixedModelId;
 
     public FreePlaceBlock(Properties properties) {
+        this(properties, null);
+    }
+
+    protected FreePlaceBlock(Properties properties, String fixedModelId) {
         super(properties.noOcclusion().dynamicShape());
+        this.fixedModelId = fixedModelId;
+    }
+
+    @Override public String defaultModelId() { return fixedModelId == null ? FreePlaceModel.HARD_SEAT.id() : fixedModelId; }
+
+    @Override public FreePlaceModel[] placementModels() {
+        return fixedModelId == null ? new FreePlaceModel[] {FreePlaceModel.HARD_SEAT, FreePlaceModel.SOFT_SEAT}
+                : FreePlaceBlockType.super.placementModels();
     }
 
     @Override
@@ -76,6 +92,7 @@ public class FreePlaceBlock extends BaseEntityBlock {
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
             FreePlaceConfig cfg = be.config();
+            if (!cfg.model().seat()) return Shapes.create(cfg.transformedBounds(cfg.model().bounds()));
             return DEFAULT_OUTLINE.move(cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
         }
         return DEFAULT_OUTLINE;
@@ -131,12 +148,11 @@ public class FreePlaceBlock extends BaseEntityBlock {
     }
 
     private InteractionResult trySit(Level level, BlockPos pos, Player player, BlockHitResult hit) {
-        if (level.isClientSide) return InteractionResult.SUCCESS;
-
         FreePlaceConfig cfg = level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be
                 ? be.config() : FreePlaceConfig.DEFAULT;
         List<net.minecraft.world.phys.Vec3> seatPoints = cfg.seatWorldPositions(pos);
         if (seatPoints.isEmpty()) return InteractionResult.PASS;
+        if (level.isClientSide) return InteractionResult.SUCCESS;
 
         // Sort candidate seats by distance to click location so hard seats pick the exact clicked spot
         net.minecraft.world.phys.Vec3 click = hit.getLocation();
@@ -196,6 +212,7 @@ public class FreePlaceBlock extends BaseEntityBlock {
 
     public static boolean isEditTool(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return false;
+        if (FreePlaceBlockType.fromItem(stack) != null) return true;
         ResourceLocation id = BuiltInRegistries.ITEM.getKey(stack.getItem());
         if (id == null) return false;
         String path = id.getPath();

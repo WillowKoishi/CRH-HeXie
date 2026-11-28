@@ -4,7 +4,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -15,7 +14,7 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.freeplace.FreePlaceClientBridge;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView;
-import willow.train.hexie.core.HexieConstants;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
 import willow.train.hexie.core.freeplace.FreePlaceSurface;
 
@@ -121,7 +120,6 @@ public final class FreePlaceClientController implements FreePlaceClientBridge {
 
     private static boolean isFreePlaceItem(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return false;
-        var key = BuiltInRegistries.ITEM.getKey(stack.getItem());
-        return key != null && HexieConstants.MOD_ID.equals(key.getNamespace()) && "free_place".equals(key.getPath());
+        return FreePlaceBlockType.fromItem(stack) != null;
     }
 }

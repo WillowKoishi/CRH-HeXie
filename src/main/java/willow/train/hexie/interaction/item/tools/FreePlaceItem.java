@@ -16,6 +16,7 @@ import net.minecraft.world.level.block.Block;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
 import willow.train.hexie.core.freeplace.FreePlaceModel;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 
 /**
  * Item for the Free Place (随心放) block:
@@ -31,6 +32,8 @@ public class FreePlaceItem extends BlockItem {
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
+        if (getBlock() instanceof FreePlaceBlockType type && type.placementModels().length == 1)
+            return InteractionResultHolder.pass(stack);
         if (level.isClientSide) {
             HexieBridges.Client.freePlaceClient().openSelectScreen(hand);
         }
@@ -49,6 +52,8 @@ public class FreePlaceItem extends BlockItem {
 
     @Override
     public Component getName(ItemStack stack) {
+        if (getBlock() instanceof FreePlaceBlockType type && type.placementModels().length == 1)
+            return super.getName(stack);
         FreePlaceModel model = FreePlaceModel.fromId(FreePlaceConfig.readItemModelId(stack));
         return Component.literal("随心放 · " + model.displayName());
     }
@@ -57,8 +62,10 @@ public class FreePlaceItem extends BlockItem {
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         FreePlaceModel model = FreePlaceModel.fromId(FreePlaceConfig.readItemModelId(stack));
         tooltip.add(Component.literal("当前模型：" + model.displayName()).withStyle(ChatFormatting.AQUA));
-        tooltip.add(Component.literal("对空气右键：选择硬座 / 软座").withStyle(ChatFormatting.GRAY));
+        boolean selectable = getBlock() instanceof FreePlaceBlockType type && type.placementModels().length > 1;
+        if (selectable) tooltip.add(Component.literal("对空气右键：选择模型").withStyle(ChatFormatting.GRAY));
         tooltip.add(Component.literal("右键放下（按住 Ctrl 启用 16×16 细分网格）").withStyle(ChatFormatting.GRAY));
-        tooltip.add(Component.literal("持工具再次右键：调整角度、偏移、模型").withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.literal(selectable ? "持工具再次右键：调整角度、偏移、模型"
+                : "持工具再次右键：调整角度、偏移").withStyle(ChatFormatting.GRAY));
     }
 }
