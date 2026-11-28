@@ -9,6 +9,7 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.sticker.StickerEntry;
+import willow.train.hexie.core.sticker.StickerMode;
 
 /** C2S: place or update a custom window/decal on an unassembled world or physical-structure block. */
 public record StickerUpsertPacket(StickerEntry entry) implements CustomPacketPayload {
@@ -23,6 +24,8 @@ public record StickerUpsertPacket(StickerEntry entry) implements CustomPacketPay
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) return;
             if (!player.mayBuild() || player.isSpectator()) return;
+            if (StickerMode.fromItem(player.getMainHandItem()) != entry.mode()
+                    && StickerMode.fromItem(player.getOffhandItem()) != entry.mode()) return;
             if (player.level() instanceof ServerLevel serverLevel) {
                 HexieBridges.sticker().upsertServer(serverLevel, entry);
             }

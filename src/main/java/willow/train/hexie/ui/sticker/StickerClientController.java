@@ -5,7 +5,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -15,7 +14,6 @@ import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.sticker.StickerClientBridge;
-import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.sticker.*;
 
 /**
@@ -39,22 +37,26 @@ public final class StickerClientController implements StickerClientBridge {
     }
 
     public static boolean isCustomSticker(ItemStack stack) {
-        if (stack == null || stack.isEmpty()) return false;
-        var key = BuiltInRegistries.ITEM.getKey(stack.getItem());
-        return HexieConstants.MOD_ID.equals(key.getNamespace()) && "custom_sticker".equals(key.getPath());
+        return StickerMode.fromItem(stack) != null;
+    }
+
+    private static StickerMode heldMode(Player player) {
+        if (player == null) return null;
+        StickerMode main = StickerMode.fromItem(player.getMainHandItem());
+        return main != null ? main : StickerMode.fromItem(player.getOffhandItem());
     }
 
     @Override
-    public void openModeScreen() {
-        Minecraft.getInstance().setScreen(new StickerModeScreen());
+    public void openSettingsScreen(StickerMode mode) {
+        Minecraft.getInstance().setScreen(new StickerModeScreen(mode));
     }
 
     @Override
-    public boolean handleRightClickBlock(BlockPos pos, Direction facing, Vec3 hitLocation) {
+    public boolean handleRightClickBlock(BlockPos pos, Direction facing, Vec3 hitLocation, StickerMode mode) {
         var mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) return false;
 
-        if (StickerToolState.mode() == StickerMode.WINDOW) {
+        if (mode == StickerMode.WINDOW) {
             // If this block face already has saved window data -> enter Free-Camera Edit Mode!
             var existing = HexieBridges.sticker().findExact(mc.level, pos, facing);
             if (existing.isPresent() && existing.get().mode() == StickerMode.WINDOW) {
@@ -123,9 +125,10 @@ public final class StickerClientController implements StickerClientBridge {
         if (mc.player == null || mc.level == null || !isHoldingCustomSticker(mc.player)) return null;
         if (!(mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult bhr)
                 || bhr.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK) return null;
+        StickerMode mode = heldMode(mc.player);
         BlockPos pos = bhr.getBlockPos();
         Direction face = bhr.getDirection();
-        if (StickerToolState.mode() == StickerMode.WINDOW) {
+        if (mode == StickerMode.WINDOW) {
             WindowStickerParams base = StickerToolState.windowParams();
             WindowStickerParams p = Screen.hasControlDown()
                     ? base.withOffset(
@@ -150,7 +153,7 @@ public final class StickerClientController implements StickerClientBridge {
         if (StickerToolState.isFreeCamActive() || !Screen.hasControlDown()) return null;
         var mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || !isHoldingCustomSticker(mc.player)) return null;
-        if (StickerToolState.mode() != StickerMode.WINDOW) return null;
+        if (heldMode(mc.player) != StickerMode.WINDOW) return null;
         if (!(mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult bhr)
                 || bhr.getType() != net.minecraft.world.phys.HitResult.Type.BLOCK) return null;
         var w = StickerToolState.windowParams();
@@ -168,7 +171,7 @@ public final class StickerClientController implements StickerClientBridge {
     private static void onMouseScroll(InputEvent.MouseScrollingEvent event) {
         var mc = Minecraft.getInstance();
         if (mc.screen != null || mc.player == null) return;
-        if (!isHoldingCustomSticker(mc.player) || StickerToolState.mode() != StickerMode.DECAL) return;
+        if (!isHoldingCustomSticker(mc.player) || heldMode(mc.player) != StickerMode.DECAL) return;
         double dy = event.getScrollDeltaY();
         if (dy == 0) return;
         if (Screen.hasControlDown()) {

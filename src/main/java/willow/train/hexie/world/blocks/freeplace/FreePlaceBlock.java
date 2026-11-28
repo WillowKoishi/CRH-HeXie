@@ -31,6 +31,8 @@ import willow.train.hexie.core.freeplace.FreePlaceConfig;
 import willow.train.hexie.core.freeplace.FreePlaceModel;
 import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.level.storage.loot.LootParams;
+import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import willow.train.hexie.world.blockentity.freeplace.FreePlaceBlockEntity;
 
 /**
@@ -110,11 +112,16 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
     @Override
     public ItemStack getCloneItemStack(BlockState state, net.minecraft.world.phys.HitResult target,
                                        net.minecraft.world.level.LevelReader level, BlockPos pos, Player player) {
-        ItemStack stack = new ItemStack(this);
-        if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
-            FreePlaceConfig.writeItemModelId(stack, be.config().modelId());
-        }
-        return stack;
+        FreePlaceModel model = level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be
+                ? be.config().model() : FreePlaceModel.fromId(defaultModelId());
+        return new ItemStack(BuiltInRegistries.ITEM.get(model.itemId()));
+    }
+
+    @Override
+    protected List<ItemStack> getDrops(BlockState state, LootParams.Builder params) {
+        FreePlaceModel model = params.getOptionalParameter(LootContextParams.BLOCK_ENTITY) instanceof FreePlaceBlockEntity be
+                ? be.config().model() : FreePlaceModel.fromId(defaultModelId());
+        return List.of(new ItemStack(BuiltInRegistries.ITEM.get(model.itemId())));
     }
 
     @Override

@@ -20,7 +20,7 @@ import willow.train.hexie.core.freeplace.FreePlaceSurface;
 
 /**
  * Client-side controller implementing {@link FreePlaceClientBridge}:
- * handles model selection, live editor opening, facing-based initial yaw,
+ * handles fixed-model placement, live editor opening, facing-based initial yaw,
  * and Ctrl 16x16 fine-grid placement & preview.
  */
 public final class FreePlaceClientController implements FreePlaceClientBridge {
@@ -30,15 +30,6 @@ public final class FreePlaceClientController implements FreePlaceClientBridge {
 
     public static void install() {
         HexieBridges.Client.registerFreePlaceClient(INSTANCE);
-    }
-
-    @Override
-    public void openSelectScreen(InteractionHand hand) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.player == null) return;
-        ItemStack stack = mc.player.getItemInHand(hand);
-        String modelId = FreePlaceConfig.readItemModelId(stack);
-        mc.setScreen(new FreePlaceSelectScreen(hand, modelId));
     }
 
     @Override

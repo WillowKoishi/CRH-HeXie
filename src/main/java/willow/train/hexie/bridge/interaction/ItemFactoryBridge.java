@@ -5,6 +5,8 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import willow.train.hexie.bridge.world.CarriageBlockBridge;
+import willow.train.hexie.core.sticker.StickerMode;
+import willow.train.hexie.core.freeplace.FreePlaceModel;
 
 /** Constructs the original item for each registry supplier, with its supplied properties. */
 public interface ItemFactoryBridge {
@@ -55,11 +57,15 @@ public interface ItemFactoryBridge {
 
     Item createStickerItem(Item.Properties pProperties);
 
-    Item createCustomStickerItem(Item.Properties pProperties);
+    Item createCustomStickerItem(Item.Properties pProperties, StickerMode mode);
 
     Item createCRHLogoItem(Item.Properties properties);
 
-    BlockItem createFreePlaceItem(Block block, Item.Properties properties);
+    default BlockItem createFreePlaceItem(Block block, Item.Properties properties) {
+        return createFreePlaceItem(block, properties, null);
+    }
+
+    BlockItem createFreePlaceItem(Block block, Item.Properties properties, FreePlaceModel model);
 
     Item createCarriageBoardItem(Item.Properties properties);
 

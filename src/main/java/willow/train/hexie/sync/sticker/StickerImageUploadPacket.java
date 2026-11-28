@@ -9,6 +9,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.HexieConstants;
+import willow.train.hexie.core.sticker.StickerMode;
 
 /** C2S: uploads locally selected PNG bytes ONLY when the player right-click confirms decal placement. */
 public record StickerImageUploadPacket(byte[] pngBytes) implements CustomPacketPayload {
@@ -24,6 +25,8 @@ public record StickerImageUploadPacket(byte[] pngBytes) implements CustomPacketP
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) return;
             if (!player.mayBuild() || player.isSpectator()) return;
+            if (StickerMode.fromItem(player.getMainHandItem()) != StickerMode.DECAL
+                    && StickerMode.fromItem(player.getOffhandItem()) != StickerMode.DECAL) return;
             if (pngBytes == null || pngBytes.length == 0 || pngBytes.length > MAX_BYTES) return;
             if (player.level() instanceof ServerLevel serverLevel) {
                 String hash = HexieBridges.sticker().saveImageServer(serverLevel, pngBytes);

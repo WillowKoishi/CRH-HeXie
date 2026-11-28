@@ -11,17 +11,15 @@ import net.minecraft.network.chat.Component;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
-import willow.train.hexie.core.freeplace.FreePlaceModel;
-import willow.train.hexie.core.freeplace.FreePlaceBlockType;
 
 /**
  * Left-docked, draggable live editor for a placed Free Place (随心放) block.
- * Adjusts model (硬座 / 软座), 3D rotation (Yaw/Pitch/Roll), and position offset (X/Y/Z) in real time
+ * Adjusts 3D rotation (Yaw/Pitch/Roll), and position offset (X/Y/Z) in real time
  * without obscuring the placed block in the center of the viewport.
  */
 public final class FreePlaceEditScreen extends Screen {
     private static final int PANEL_W = 264;
-    private static final int PANEL_H = 228;
+    private static final int PANEL_H = 204;
     private static final int TITLE_H = 20;
 
     private final BlockPos pos;
@@ -36,7 +34,7 @@ public final class FreePlaceEditScreen extends Screen {
     private EditBox offXBox, offYBox, offZBox;
 
     public FreePlaceEditScreen(BlockPos pos, FreePlaceConfig initial) {
-        super(Component.literal("随心放 · 姿态与模型调整"));
+        super(Component.literal("随心放 · 姿态与位置调整"));
         this.pos = pos.immutable();
         this.current = initial == null ? FreePlaceConfig.DEFAULT : initial;
     }
@@ -49,23 +47,6 @@ public final class FreePlaceEditScreen extends Screen {
     private void rebuildPanelWidgets() {
         clearWidgets();
         int y = panelY + TITLE_H + 8;
-
-        // Model selector row
-        var level = Minecraft.getInstance().level;
-        FreePlaceModel[] models = level != null && level.getBlockState(pos).getBlock() instanceof FreePlaceBlockType type
-                ? type.placementModels() : new FreePlaceModel[] {current.model()};
-        int modelW = (PANEL_W - 24 - (models.length - 1) * 6) / Math.max(1, models.length);
-        int mx = panelX + 12;
-        for (FreePlaceModel m : models) {
-            boolean active = m.id().equals(current.modelId());
-            String label = active ? "● " + m.displayName() : m.displayName();
-            addRenderableWidget(Button.builder(Component.literal(label), b -> {
-                applyTextBoxesQuietly();
-                updateAndSync(current.withModel(m.id()), true);
-            }).bounds(mx, y, modelW, 18).build());
-            mx += modelW + 6;
-        }
-        y += 24;
 
         // Rotation rows (Yaw, Pitch, Roll)
         yawBox = addAngleRow(fmtDeg(current.yaw()), y, 0); y += 22;
@@ -228,7 +209,7 @@ public final class FreePlaceEditScreen extends Screen {
         super.render(gui, mouseX, mouseY, partialTick);
         gui.drawCenteredString(font, title, panelX + PANEL_W / 2, panelY + 6, 0xFFFFFF);
 
-        int y = panelY + TITLE_H + 8 + 24 + 5;
+        int y = panelY + TITLE_H + 8 + 5;
         gui.drawString(font, "偏航 Yaw", panelX + 12, y, 0xDCE3EC); y += 22;
         gui.drawString(font, "俯仰 Pitch", panelX + 12, y, 0xDCE3EC); y += 22;
         gui.drawString(font, "滚转 Roll", panelX + 12, y, 0xDCE3EC); y += 24;

@@ -31,6 +31,13 @@ public record FreePlaceModel(String id, String displayName, ResourceLocation blo
         return model;
     }
 
+    /** Dedicated seat tools share one block; pack models use their own registered block item. */
+    public ResourceLocation itemId() {
+        if (this == HARD_SEAT) return HexieConstants.asResource("free_place");
+        if (this == SOFT_SEAT) return HexieConstants.asResource("free_place_soft_seat");
+        return blockId;
+    }
+
     public static synchronized FreePlaceModel[] values() { return MODELS.values().toArray(FreePlaceModel[]::new); }
 
     public static synchronized FreePlaceModel fromId(String id) { return MODELS.getOrDefault(id, HARD_SEAT); }

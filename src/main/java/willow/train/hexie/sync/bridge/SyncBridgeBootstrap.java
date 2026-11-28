@@ -46,7 +46,5 @@ public final class SyncBridgeBootstrap {
                 willow.train.hexie.sync.freeplace.FreePlaceUpdatePacket.CODEC, (p, c) -> p.handle(c));
         channel.playToServer(willow.train.hexie.sync.freeplace.FreePlacePlacePacket.TYPE,
                 willow.train.hexie.sync.freeplace.FreePlacePlacePacket.CODEC, (p, c) -> p.handle(c));
-        channel.playToServer(willow.train.hexie.sync.freeplace.FreePlaceItemSelectPacket.TYPE,
-                willow.train.hexie.sync.freeplace.FreePlaceItemSelectPacket.CODEC, (p, c) -> p.handle(c));
     }
 }

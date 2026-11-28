@@ -3,6 +3,7 @@ package willow.train.hexie.world.registry.items;
 import net.minecraft.world.item.Item;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.core.sticker.StickerMode;
 
 public class EditablePanelItemInit {
     public static final DeferredHolder<Item, Item> Brush =
@@ -31,7 +32,12 @@ public class EditablePanelItemInit {
     public static final DeferredHolder<Item, Item> CUSTOM_STICKER =
             AllItemsInit.register(
                     "custom_sticker",
-                    () -> HexieBridges.itemFactory().createCustomStickerItem(new Item.Properties().stacksTo(1)));
+                    () -> HexieBridges.itemFactory().createCustomStickerItem(new Item.Properties().stacksTo(1), StickerMode.DECAL));
+
+    public static final DeferredHolder<Item, Item> WINDOW_STICKER =
+            AllItemsInit.register(
+                    "window_sticker",
+                    () -> HexieBridges.itemFactory().createCustomStickerItem(new Item.Properties().stacksTo(1), StickerMode.WINDOW));
 
     public static final DeferredHolder<Item, Item> CARRIAGE_BOARD =
             AllItemsInit.register(

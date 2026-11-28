@@ -26,7 +26,9 @@ public interface FreePlaceBlockType {
     default AABB placementBounds(FreePlaceConfig config) { return null; }
 
     static FreePlaceBlockType fromItem(ItemStack stack) {
-        return stack != null && stack.getItem() instanceof BlockItem item
+        if (stack == null || stack.isEmpty()) return null;
+        if (stack.getItem() instanceof FreePlaceBlockType type) return type;
+        return stack.getItem() instanceof BlockItem item
                 && item.getBlock() instanceof FreePlaceBlockType type ? type : null;
     }
 }

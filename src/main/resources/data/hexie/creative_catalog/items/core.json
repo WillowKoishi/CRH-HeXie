@@ -46,13 +46,23 @@
       "category": "hexie:utility"
     },
     {
-      "item": "hexie:custom_sticker",
+      "item": "hexie:window_sticker",
       "order": 90,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:custom_sticker",
+      "order": 91,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:free_place",
       "order": 95,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:free_place_soft_seat",
+      "order": 96,
       "category": "hexie:utility"
     },
     {

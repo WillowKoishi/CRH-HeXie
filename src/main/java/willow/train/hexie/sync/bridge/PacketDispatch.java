@@ -370,8 +370,4 @@ final class PacketDispatch implements SyncBridge {
         PacketDistributor.sendToServer(new willow.train.hexie.sync.freeplace.FreePlacePlacePacket(placePos, hand, config));
     }
 
-    @Override
-    public void sendFreePlaceItemSelect(InteractionHand hand, String modelId) {
-        PacketDistributor.sendToServer(new willow.train.hexie.sync.freeplace.FreePlaceItemSelectPacket(hand, modelId));
-    }
 }

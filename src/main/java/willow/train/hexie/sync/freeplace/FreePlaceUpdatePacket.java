@@ -36,7 +36,7 @@ public record FreePlaceUpdatePacket(BlockPos pos, FreePlaceConfig config) implem
             if (!level.isLoaded(pos)) return;
             if (player.distanceToSqr(Vec3.atCenterOf(pos)) > 144.0) return;
             if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntityView view) {
-                view.setConfig(config);
+                view.setConfig(config.withModel(view.config().modelId()));
             }
         });
     }

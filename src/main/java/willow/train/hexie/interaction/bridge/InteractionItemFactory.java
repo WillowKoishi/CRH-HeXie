@@ -145,8 +145,8 @@ final class InteractionItemFactory implements ItemFactoryBridge {
     }
 
     @Override
-    public Item createCustomStickerItem(Item.Properties pProperties) {
-        return new willow.train.hexie.interaction.item.editable_panels.CustomStickerItem(pProperties);
+    public Item createCustomStickerItem(Item.Properties pProperties, willow.train.hexie.core.sticker.StickerMode mode) {
+        return new willow.train.hexie.interaction.item.editable_panels.CustomStickerItem(pProperties, mode);
     }
 
     @Override
@@ -155,8 +155,8 @@ final class InteractionItemFactory implements ItemFactoryBridge {
     }
 
     @Override
-    public BlockItem createFreePlaceItem(Block block, Item.Properties properties) {
-        return new willow.train.hexie.interaction.item.tools.FreePlaceItem(block, properties);
+    public BlockItem createFreePlaceItem(Block block, Item.Properties properties, willow.train.hexie.core.freeplace.FreePlaceModel model) {
+        return new willow.train.hexie.interaction.item.tools.FreePlaceItem(block, properties, model);
     }
 
     @Override

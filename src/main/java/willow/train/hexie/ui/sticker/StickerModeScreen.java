@@ -18,21 +18,22 @@ import willow.train.hexie.core.sticker.StickerMode;
 import willow.train.hexie.core.sticker.WindowStickerParams;
 
 /**
- * Mode & parameter selector opened by right-clicking air with the unified custom-sticker tool.
- * Lets the player switch between WINDOW (parametric geometry) and DECAL (local image upload).
+ * Parameters for the dedicated window or image-decal item; the function cannot be switched here.
  */
 public final class StickerModeScreen extends Screen {
     private static final int PANEL_W = 290;
     private static final int PANEL_H = 236;
 
+    private final StickerMode mode;
     private int left, top;
     private EditBox frameColorBox, glassColorBox, glassAlphaBox, thicknessBox, radiusBox, widthBox, heightBox;
     private EditBox imagePathBox;
     private String statusMessage = "";
     private String lastLoadedPath = "";
 
-    public StickerModeScreen() {
-        super(Component.literal("隨心貼模式與參數"));
+    public StickerModeScreen(StickerMode mode) {
+        super(Component.literal(mode == StickerMode.WINDOW ? "随心贴 · 万象车窗参数" : "随心贴 · 图片贴花设置"));
+        this.mode = mode;
     }
 
     @Override
@@ -41,20 +42,7 @@ public final class StickerModeScreen extends Screen {
         left = (width - PANEL_W) / 2;
         top = (height - PANEL_H) / 2;
 
-        // Top mode toggle buttons
-        addRenderableWidget(Button.builder(Component.literal(
-                StickerToolState.mode() == StickerMode.WINDOW ? "● 幾何車窗" : "幾何車窗"), b -> {
-            StickerToolState.setMode(StickerMode.WINDOW);
-            init();
-        }).bounds(left + 12, top + 24, 128, 20).build());
-
-        addRenderableWidget(Button.builder(Component.literal(
-                StickerToolState.mode() == StickerMode.DECAL ? "● 圖片貼花" : "圖片貼花"), b -> {
-            StickerToolState.setMode(StickerMode.DECAL);
-            init();
-        }).bounds(left + 150, top + 24, 128, 20).build());
-
-        if (StickerToolState.mode() == StickerMode.WINDOW) {
+        if (mode == StickerMode.WINDOW) {
             initWindowControls();
         } else {
             initDecalControls();
@@ -195,7 +183,7 @@ public final class StickerModeScreen extends Screen {
     }
 
     private void applyWindowInputs() {
-        if (StickerToolState.mode() != StickerMode.WINDOW || frameColorBox == null) return;
+        if (mode != StickerMode.WINDOW || frameColorBox == null) return;
         var cur = StickerToolState.windowParams();
         StickerToolState.setWindowParams(new WindowStickerParams(
                 parseColor(frameColorBox.getValue(), cur.frameColorRgb()),
@@ -221,7 +209,7 @@ public final class StickerModeScreen extends Screen {
         super.render(gui, mouseX, mouseY, partialTick);
         gui.drawCenteredString(font, title, left + PANEL_W / 2, top + 8, 0xFFFFFF);
 
-        if (StickerToolState.mode() == StickerMode.WINDOW) {
+        if (mode == StickerMode.WINDOW) {
             int y = top + 59;
             gui.drawString(font, "邊框顏色", left + 16, y, 0xDCE3EC); y += 22;
             gui.drawString(font, "玻璃顏色", left + 16, y, 0xDCE3EC); y += 22;
@@ -247,7 +235,7 @@ public final class StickerModeScreen extends Screen {
     @Override public boolean isPauseScreen() { return false; }
 
     private void applyCurrentInputs() {
-        if (StickerToolState.mode() == StickerMode.WINDOW) {
+        if (mode == StickerMode.WINDOW) {
             applyWindowInputs();
         } else if (imagePathBox != null) {
             String raw = imagePathBox.getValue().trim().replace("\"", "");

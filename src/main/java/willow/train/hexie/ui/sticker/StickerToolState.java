@@ -21,7 +21,6 @@ public final class StickerToolState {
 
     public enum GizmoAxis { NONE, UP, DOWN, LEFT, RIGHT }
 
-    private static StickerMode mode = StickerMode.WINDOW;
     private static WindowStickerParams windowParams = WindowStickerParams.DEFAULT;
     private static DecalStickerParams decalParams = DecalStickerParams.DEFAULT;
 
@@ -42,9 +41,6 @@ public final class StickerToolState {
     private static GizmoAxis draggingAxis = GizmoAxis.NONE;
 
     private StickerToolState() {}
-
-    public static StickerMode mode() { return mode; }
-    public static void setMode(StickerMode next) { mode = next == null ? StickerMode.WINDOW : next; }
 
     public static WindowStickerParams windowParams() { return windowParams; }
     public static void setWindowParams(WindowStickerParams next) {

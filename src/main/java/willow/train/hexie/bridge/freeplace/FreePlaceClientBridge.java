@@ -20,8 +20,6 @@ public interface FreePlaceClientBridge {
             FreePlaceSurface surface
     ) {}
 
-    void openSelectScreen(InteractionHand hand);
-
     void openEditScreen(BlockPos pos);
 
     boolean handlePlaceBlock(BlockPos clickedPos, Direction clickedFace, Vec3 hitLocation, InteractionHand hand);

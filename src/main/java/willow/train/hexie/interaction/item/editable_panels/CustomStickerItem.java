@@ -9,22 +9,29 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.core.sticker.StickerMode;
+import java.util.List;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.TooltipFlag;
 
 /**
- * Unified custom-sticker tool supporting both parameterized windows (geometry cutting + frame/glass)
- * and locally uploaded image decals on arbitrary unassembled world or physical-structure blocks.
+ * A dedicated parameterized-window or image-decal tool, with function fixed by item registration.
  */
 public class CustomStickerItem extends Item {
-    public CustomStickerItem(Properties properties) {
+    private final StickerMode mode;
+
+    public CustomStickerItem(Properties properties, StickerMode mode) {
         super(properties);
+        this.mode = mode;
     }
 
-    /** Right-clicking air (normal or sneaking) opens the mode & parameter selector screen. */
+    /** Right-clicking air opens this item's own parameters. */
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
         if (level.isClientSide) {
-            HexieBridges.Client.stickerClient().openModeScreen();
+            HexieBridges.Client.stickerClient().openSettingsScreen(mode);
         }
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }
@@ -34,15 +41,25 @@ public class CustomStickerItem extends Item {
     public InteractionResult useOn(UseOnContext context) {
         if (context.getPlayer() != null && context.getPlayer().isShiftKeyDown()) {
             if (context.getLevel().isClientSide) {
-                HexieBridges.Client.stickerClient().openModeScreen();
+                HexieBridges.Client.stickerClient().openSettingsScreen(mode);
             }
             return InteractionResult.sidedSuccess(context.getLevel().isClientSide);
         }
         if (context.getLevel().isClientSide) {
             boolean handled = HexieBridges.Client.stickerClient().handleRightClickBlock(
-                    context.getClickedPos(), context.getClickedFace(), context.getClickLocation());
+                    context.getClickedPos(), context.getClickedFace(), context.getClickLocation(), mode);
             return handled ? InteractionResult.SUCCESS : InteractionResult.PASS;
         }
         return InteractionResult.CONSUME;
+    }
+
+    @Override
+    public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+        tooltip.add(Component.literal(mode == StickerMode.WINDOW ? "对空气右键：设置车窗参数" : "对空气右键：选择本地图片")
+                .withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.literal("右键放置，潜行右键打开设置；Ctrl 启用 16×16 对齐")
+                .withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.literal(mode == StickerMode.WINDOW ? "右键已放置车窗：编辑尺寸与位置" : "滚轮缩放，Ctrl + 滚轮旋转")
+                .withStyle(ChatFormatting.GRAY));
     }
 }

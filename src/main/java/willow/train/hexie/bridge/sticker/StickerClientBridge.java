@@ -5,12 +5,13 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.core.sticker.StickerEntry;
 import willow.train.hexie.core.sticker.StickerPlaneMath;
+import willow.train.hexie.core.sticker.StickerMode;
 
 /** Client-side tool interactions, mode selector UI, and free-camera window editor hooks. */
 public interface StickerClientBridge {
-    void openModeScreen();
+    void openSettingsScreen(StickerMode mode);
 
-    boolean handleRightClickBlock(BlockPos pos, Direction facing, Vec3 hitLocation);
+    boolean handleRightClickBlock(BlockPos pos, Direction facing, Vec3 hitLocation, StickerMode mode);
 
     boolean handleBrushRemove(BlockPos pos, Direction facing);
 

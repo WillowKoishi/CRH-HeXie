@@ -146,7 +146,6 @@ public interface SyncBridge {
 
     void sendFreePlacePlace(BlockPos placePos, InteractionHand hand, willow.train.hexie.core.freeplace.FreePlaceConfig config);
 
-    void sendFreePlaceItemSelect(InteractionHand hand, String modelId);
 
 
     void sendExtendedBlockInteract(BlockPos pos, Direction face, Vec3 location, InteractionHand hand, boolean inside);
