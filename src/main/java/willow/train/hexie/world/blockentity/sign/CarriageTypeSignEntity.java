@@ -58,15 +58,11 @@ public class CarriageTypeSignEntity extends HexieBlockEntity
         super(BlockEntitiesInit.CARRIAGE_TYPE_SIGN.get(), pPos, pBlockState);
         PanelTypes types = pBlockState.getValue(TrainPanelBlock.TYPE);
         switch (types) {
-            case P25B -> color = YELLOW2;
-            case P25G -> color = RED;
-            case P25ZA -> color = BLUE2;
-            case P25ZB -> color = BLUE2;
-            case P25ZC -> color = BLUE2;
-            case P25TA -> color = BLUE3;
-            case P25TB -> color = BLUE3;
-            case P25KA -> color = BLUE;
-            case P25KB -> color = BLUE;
+            case P25B, P25BM -> color = YELLOW2;
+            case P25G, P25GM -> color = RED;
+            case P25ZA, P25ZB, P25ZC -> color = BLUE2;
+            case P25TA, P25TB, P25TM -> color = BLUE3;
+            case P25KA, P25KB, P25KC, P25KM -> color = BLUE;
             default -> color = YELLOW;
         }
         renderMessages = new FormattedCharSequence[0];
@@ -125,13 +121,21 @@ public class CarriageTypeSignEntity extends HexieBlockEntity
      */
     @Override
     protected void write(CompoundTag pTag, HolderLookup.Provider registries, boolean clientPacket) {
+        writeSignData(pTag);
+        super.write(pTag, registries, clientPacket);
+    }
 
+    @Override
+    public void writeSafe(CompoundTag pTag, HolderLookup.Provider registries) {
+        super.writeSafe(pTag, registries);
+        writeSignData(pTag);
+    }
+
+    private void writeSignData(CompoundTag pTag) {
         for (int i = 0; i < 5; i++) {
             pTag.putString(name[i], this.messages[i].getString());
         }
         pTag.putInt("Color", this.color);
-
-        super.write(pTag, registries, clientPacket);
     }
 
     /**

@@ -1,5 +1,6 @@
 {
   "id": "hexie:dining",
   "banner": "hexie:dining",
-  "icon": "hexie:train_diet_1"
+  "icon": "hexie:train_diet_1",
+  "icon_texture": "hexie:textures/gui/creative_sidebar/main_dining.png"
 }

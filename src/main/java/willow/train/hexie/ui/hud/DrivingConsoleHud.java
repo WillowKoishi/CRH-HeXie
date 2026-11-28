@@ -51,10 +51,23 @@ public final class DrivingConsoleHud {
     private record CabSession(int playerId, UUID vehicleId, BlockPos consolePos) {}
 
     private static boolean visible = true;
+    private static boolean hotbarRendered = false;
     private static CabSession activeSession;
     private static long hintStartMs = -1L;
 
     private DrivingConsoleHud() {}
+
+    @SubscribeEvent
+    public static void beforeGui(RenderGuiEvent.Pre event) {
+        hotbarRendered = false;
+    }
+
+    @SubscribeEvent
+    public static void afterLayer(RenderGuiLayerEvent.Post event) {
+        if (event.getName().equals(VanillaGuiLayers.HOTBAR)) {
+            hotbarRendered = true;
+        }
+    }
 
     @SubscribeEvent
     public static void toggle(InputEvent.Key event) {
@@ -93,7 +106,7 @@ public final class DrivingConsoleHud {
 
         var graphics = event.getGuiGraphics();
         if (visible) renderRibbon(graphics, DrivingConsoleTelemetry.readings(cab), mc.level.getDayTime());
-        renderHint(graphics);
+        renderHint(graphics, mc, cab);
     }
 
     private static DrivingConsoleContext occupiedCab(Minecraft mc) {
@@ -201,7 +214,7 @@ public final class DrivingConsoleHud {
         text.draw(graphics, centerX - text.exactWidth() / 2, y, color);
     }
 
-    private static void renderHint(GuiGraphics graphics) {
+    private static void renderHint(GuiGraphics graphics, Minecraft mc, DrivingConsoleContext cab) {
         if (hintStartMs < 0L) return;
         double elapsed = (Util.getMillis() - hintStartMs) / 1000.0;
         if (elapsed < 0.0 || elapsed >= HINT_TOTAL_SECONDS) return;
@@ -257,7 +270,18 @@ public final class DrivingConsoleHud {
         var text = HudFonts.layout(font, localized("tab_hint"));
         int width = text.width() + 20;
         float baseX = (graphics.guiWidth() - width) * 0.5F;
-        float baseY = graphics.guiHeight() - 22.0F + fadeSinkY;
+        boolean survivalBars = mc.gameMode != null && mc.gameMode.canHurtPlayer();
+        float bottomOffset;
+        if (cab.simple() || (hotbarRendered && survivalBars)) {
+            // Clear survival status bars and shunting instruments (up to ~49px from bottom).
+            bottomOffset = 66.0F;
+        } else if (hotbarRendered) {
+            // Clear creative hotbar (22px from bottom) with comfortable breathing room.
+            bottomOffset = 44.0F;
+        } else {
+            bottomOffset = 22.0F;
+        }
+        float baseY = graphics.guiHeight() - bottomOffset + fadeSinkY;
 
         // Grounded Dock shadow shrinks and softens as the pill bounces upward.
         float heightFactor = Mth.clamp(bounceHeight / 11.5F, 0.0F, 1.0F);

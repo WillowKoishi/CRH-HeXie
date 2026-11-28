@@ -34,6 +34,8 @@ import willow.train.hexie.compat.create.assembly.IndexedContraptionActors;
 import willow.train.hexie.compat.create.motion.SnapshotCarriageEntity;
 import willow.train.hexie.compat.create.player.CarriagePlayerSupport;
 import willow.train.hexie.compat.mixins.create.ContraptionUpdateTagsAccessor;
+import willow.train.hexie.core.api.panel.PanelMarkingColors;
+import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 
 /** A detached menu copy may change content; its placement and unrelated captured data never leave the server copy. */
 public final class CreatePanelEditTarget implements CreatePanelEditTargetView {
@@ -194,6 +196,11 @@ public final class CreatePanelEditTarget implements CreatePanelEditTargetView {
         };
     }
 
+    /** Public projection helper for batch/contraption editors (e.g. Carriage Board). */
+    public static CompoundTag projectContents(ContentType type, int slot, CompoundTag data) {
+        return contents(type, slot, data);
+    }
+
     /** Projection is also used to reject malformed or placement-bearing S2C data. */
     private static CompoundTag contents(ContentType type, int slot, CompoundTag data) {
         var result = new CompoundTag();
@@ -208,7 +215,32 @@ public final class CreatePanelEditTarget implements CreatePanelEditTargetView {
                 for (var key : List.of("beltColor", "textColor", "pinyinColor")) integer(data, result, key);
             }
             case SPEED -> { if (!text(data, result, "content", 384)) return null; integer(data, result, "color"); }
-            case MARKINGS -> { for (int i = 0; i < 3; i++) if (!text(data, result, "CarriageMarking" + i, 128)) return null; }
+            case MARKINGS -> {
+                for (int i = 0; i < 3; i++) if (!text(data, result, "CarriageMarking" + i, 128)) return null;
+                boolean extended = data.contains("CarriageMarkingStyle", Tag.TAG_STRING)
+                        || data.contains("CarriageMarkingColor", Tag.TAG_ANY_NUMERIC)
+                        || data.contains("CarriageMarking25_0", Tag.TAG_STRING)
+                        || data.contains("DescriptionLeft", Tag.TAG_BYTE);
+                if (extended) {
+                    for (int i = 0; i < 5; i++) {
+                        if (data.contains("CarriageMarking25_" + i, Tag.TAG_STRING)) {
+                            if (!text(data, result, "CarriageMarking25_" + i, 128)) return null;
+                        } else {
+                            result.putString("CarriageMarking25_" + i, "");
+                        }
+                    }
+                    String styleName = data.contains("CarriageMarkingStyle", Tag.TAG_STRING)
+                            ? data.getString("CarriageMarkingStyle")
+                            : PanelMarkingStyle.EMU_3.serializedName();
+                    result.putString("CarriageMarkingStyle",
+                            PanelMarkingStyle.fromName(styleName, PanelMarkingStyle.EMU_3).serializedName());
+                    int color = data.contains("CarriageMarkingColor", Tag.TAG_ANY_NUMERIC)
+                            ? data.getInt("CarriageMarkingColor")
+                            : PanelMarkingColors.EMU_DARK;
+                    result.putInt("CarriageMarkingColor", color & 0xFFFFFF);
+                    result.putBoolean("DescriptionLeft", data.getBoolean("DescriptionLeft"));
+                }
+            }
             case HEAD_NUMBER -> { if (!text(data, result, "HeadNumber", CRH2HeadEntityOperations.MAX_LENGTH)) return null; }
             case SS7D_NUMBER -> {
                 String key = SS7DHeadEntityOperations.NUMBER_TAG;
@@ -257,7 +289,7 @@ public final class CreatePanelEditTarget implements CreatePanelEditTargetView {
             case CARRIAGE_NUMBER -> List.of("left");
             case LACQUERED -> List.of("type", "x_offset");
             case SPEED -> List.of("x_offset", "y_offset", "x_revert", "y_revert");
-            case MARKINGS -> List.of("DescriptionLeft", "CarriageMarkingSlot");
+            case MARKINGS -> List.of("CarriageMarkingSlot");
             default -> List.of();
         };
         for (var key : keys) if (data.contains(key)) result.put(key, data.get(key).copy());

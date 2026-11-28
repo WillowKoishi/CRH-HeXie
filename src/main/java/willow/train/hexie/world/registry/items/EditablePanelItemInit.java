@@ -32,4 +32,9 @@ public class EditablePanelItemInit {
             AllItemsInit.register(
                     "custom_sticker",
                     () -> HexieBridges.itemFactory().createCustomStickerItem(new Item.Properties().stacksTo(1)));
+
+    public static final DeferredHolder<Item, Item> CARRIAGE_BOARD =
+            AllItemsInit.register(
+                    "carriage_board",
+                    () -> HexieBridges.itemFactory().createCarriageBoardItem(new Item.Properties().stacksTo(1)));
 }

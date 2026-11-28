@@ -18,7 +18,12 @@ public enum PanelTypes implements StringRepresentable {
     M25Z,
     M25T,
     M25KA,
-    M25KB; // 标识线
+    M25KB, // 标识线
+    P25BM,
+    P25GM,
+    P25KM,
+    P25TM,
+    M25M;
 
     public String toString() {
         return this.getSerializedName();
@@ -74,6 +79,21 @@ public enum PanelTypes implements StringRepresentable {
             case M25KB -> {
                 return "m25kb";
             } // 粗线
+            case P25BM -> {
+                return "p25bm";
+            }
+            case P25GM -> {
+                return "p25gm";
+            }
+            case P25KM -> {
+                return "p25km";
+            }
+            case P25TM -> {
+                return "p25tm";
+            }
+            case M25M -> {
+                return "m25m";
+            }
             default -> {
                 return "p25b";
             }
@@ -129,6 +149,21 @@ public enum PanelTypes implements StringRepresentable {
             }
             case "m25kb" -> {
                 return M25KB;
+            }
+            case "p25bm" -> {
+                return P25BM;
+            }
+            case "p25gm" -> {
+                return P25GM;
+            }
+            case "p25km" -> {
+                return P25KM;
+            }
+            case "p25tm" -> {
+                return P25TM;
+            }
+            case "m25m" -> {
+                return M25M;
             }
             default -> {
                 return P25B;

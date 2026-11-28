@@ -409,8 +409,13 @@ public final class EmuBlockInteract {
             if(entity==null)return ItemInteractionResult.FAIL;
             entity.selectMarkingSlot(HarmonyMarking.slot(block,state,entity.getBlockPos(),hit.getLocation()));
             if(player instanceof ServerPlayer server)server.openMenu(entity,buf->{
-                buf.writeBlockPos(entity.getBlockPos());for(String field:entity.fields())buf.writeUtf(field,128);
+                buf.writeBlockPos(entity.getBlockPos());
+                for(String field:entity.fields())buf.writeUtf(field,128);
                 buf.writeBoolean(entity.descriptionLeft());
+                buf.writeBoolean(false);
+                buf.writeUtf(entity.markingStyle().serializedName(),32);
+                buf.writeInt(entity.markingColor());
+                for(String field:entity.series25Fields())buf.writeUtf(field,128);
             });
             return ItemInteractionResult.CONSUME;
         }
@@ -438,7 +443,7 @@ public final class EmuBlockInteract {
             }
             int logoSlot=PanelAttachmentHit.lowerMarkingSlot(level,root,hit);
             if(logoSlot<0)return InteractionResult.PASS;
-            if(Arrays.stream(entity.fields()).allMatch(String::isBlank))return InteractionResult.PASS;
+            if(!entity.hasAnyMarkingText())return InteractionResult.PASS;
             if(!level.isClientSide) {
                 entity.selectMarkingSlot(logoSlot);
                 entity.toggleDescription();

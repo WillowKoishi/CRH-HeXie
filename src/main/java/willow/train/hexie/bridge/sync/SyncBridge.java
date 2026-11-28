@@ -1,5 +1,6 @@
 package willow.train.hexie.bridge.sync;
 
+import java.util.List;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -9,12 +10,15 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.bridge.compat.CreatePanelBridge;
 import willow.train.hexie.bridge.world.PartBlockBridge;
 import willow.train.hexie.core.api.display.PassengerDisplayState;
 import willow.train.hexie.core.api.interaction.ControlInput;
+import willow.train.hexie.core.board.CarriageBoardAction;
+import willow.train.hexie.core.board.CarriageBoardData;
 
 /** Dispatches the existing payloads. Each S2C method names its audience. */
 public interface SyncBridge {
@@ -76,6 +80,9 @@ public interface SyncBridge {
     void sendCarriageMarkingUpdate(BlockPos pos, String number, String chinese, String english, boolean left,
             int menuId);
 
+    void sendCarriageMarkingUpdate(BlockPos pos, willow.train.hexie.core.api.panel.PanelMarkingStyle style,
+            String[] fields, int color, boolean left, int menuId);
+
     void sendCarriageNumberUpdate(int menuId, String number);
 
     void sendGroundStationSignUpdate(BlockPos pos, String[] fields);
@@ -91,6 +98,13 @@ public interface SyncBridge {
 
     void sendPanelEditToTracking(Entity trackedEntity, int entityId, UUID entityUuid, BlockPos rootPos,
             CreatePanelBridge.CreatePanelEditTargetContentType contentType, int slot, CompoundTag content);
+
+    void sendCarriageBoardUpdate(int menuId, CarriageBoardAction action, CarriageBoardData data, int categoryMask);
+
+    void sendBatchPanelEditToTracking(Entity trackedEntity, int entityId, UUID entityUuid,
+            List<BatchPanelContentEdit> contentEdits,
+            List<BatchElectronicNumberEdit> numberEdits,
+            List<BatchBlockStateEdit> stateEdits);
 
     void sendReleaseNativeControls(int carriageId, BlockPos controls);
 
@@ -209,5 +223,34 @@ public interface SyncBridge {
         CreatePanelBridge.CreatePanelEditTargetContentType contentType();
         int slot();
         CompoundTag content();
+    }
+
+    record BatchPanelContentEdit(BlockPos rootPos,
+            CreatePanelBridge.CreatePanelEditTargetContentType contentType,
+            int slot, CompoundTag content) {
+        public BatchPanelContentEdit {
+            rootPos = rootPos.immutable();
+            content = content == null ? new CompoundTag() : content.copy();
+        }
+    }
+
+    record BatchElectronicNumberEdit(BlockPos rootPos, String number) {
+        public BatchElectronicNumberEdit {
+            rootPos = rootPos.immutable();
+        }
+    }
+
+    record BatchBlockStateEdit(BlockPos pos, BlockState state) {
+        public BatchBlockStateEdit {
+            pos = pos.immutable();
+        }
+    }
+
+    interface BatchPanelEditPacketView {
+        int entityId();
+        UUID entityUuid();
+        List<BatchPanelContentEdit> contentEdits();
+        List<BatchElectronicNumberEdit> numberEdits();
+        List<BatchBlockStateEdit> stateEdits();
     }
 }

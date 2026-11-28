@@ -43,6 +43,16 @@ public class TrainSpeedSignEntity extends HexieBlockEntity
     @Override
     protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(tag, registries, clientPacket);
+        writeSignData(tag);
+    }
+
+    @Override
+    public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
+        super.writeSafe(tag, registries);
+        writeSignData(tag);
+    }
+
+    private void writeSignData(CompoundTag tag) {
         tag.putString("content", content.getString());
         tag.putInt("color", color);
         tag.putFloat("x_offset", x_offset);

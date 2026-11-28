@@ -1,10 +1,14 @@
 package willow.train.hexie.bridge.world;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.bridge.ui.MenuBridge;
 
 /** Returns the registered objects. A lookup belongs in the same registry phase as the original supplier. */
@@ -63,6 +67,8 @@ public interface WorldRegistryBridge {
         Block panel25bMarshalledSymbol();
         Block pantograph();
         Block panelCr200jMarshalledBottom();
+        Block panel25zOriginalMid();
+        Block window25zLevel();
     }
 
     EditablePanelItemInitOperations editablePanelItemInit();
@@ -70,6 +76,7 @@ public interface WorldRegistryBridge {
     interface EditablePanelItemInitOperations {
         Item brush();
         Item coloredBrush();
+        Item carriageBoard();
     }
 
     EntityInitOperations entityInit();
@@ -87,4 +94,17 @@ public interface WorldRegistryBridge {
     }
 
     MenuBridge.SS7DNumberMenuOperations ss7dNumberEditor();
+
+    CarriageBoardStaticOperations carriageBoardStatic();
+
+    interface CarriageBoardStaticOperations {
+        boolean open(ServerPlayer player, InteractionHand hand, BlockPos clickedPos);
+        int mid25zType(BlockState state);
+        BlockState withMid25zType(BlockState state, int type);
+        int window25zType(BlockState state);
+        BlockState withWindow25zType(BlockState state, int type);
+        boolean isTrainPanelBlock(BlockState state);
+        boolean trainPanelMirror(BlockState state);
+        BlockState withTrainPanelMirror(BlockState state, boolean mirror);
+    }
 }

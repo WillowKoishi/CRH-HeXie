@@ -52,6 +52,11 @@ public class PanelTypesUtil implements WorldBlockBridge.PanelTypesUtilView {
         panelMap.put(BlockInit.PANEL_25_MARSHALLED_BOTTOM, PanelTypes.M25Z);
         panelMap.put(BlockInit.PANEL_25_MARSHALLED_BOTTOM_LINE, PanelTypes.M25T);
         panelMap.put(BlockInit.PANEL_CR200J_MARSHALLED_BOTTOM, PanelTypes.M25KB);
+        panelMap.put(BlockInit.PANEL_25B_ORIGINAL_MID, PanelTypes.P25BM);
+        panelMap.put(BlockInit.PANEL_25G_ORIGINAL_MID, PanelTypes.P25GM);
+        panelMap.put(BlockInit.PANEL_25K_ORIGINAL_MID, PanelTypes.P25KM);
+        panelMap.put(BlockInit.PANEL_25T_ORIGINAL_MID, PanelTypes.P25TM);
+        panelMap.put(BlockInit.PANEL_25_MARSHALLED_MID, PanelTypes.M25M);
     }
 
     private void registerUpperPanel() {
@@ -66,6 +71,7 @@ public class PanelTypesUtil implements WorldBlockBridge.PanelTypesUtilView {
         upperPanelMap.put(BlockInit.PANEL_25_MARSHALLED_TOP, UpperPanelTypes.M25A);
         upperPanelMap.put(BlockInit.PANEL_25_MARSHALLED_TOP_B, UpperPanelTypes.M25B);
         upperPanelMap.put(BlockInit.PANEL_CR200J_MARSHALLED_TOP, UpperPanelTypes.CR200J);
+        upperPanelMap.put(BlockInit.PANEL_CR200J_MARSHALLED_TOP_3, UpperPanelTypes.CR200J_3);
     }
 
     private void registerSlabPanel() {
@@ -81,6 +87,7 @@ public class PanelTypesUtil implements WorldBlockBridge.PanelTypesUtilView {
         slabMap.put(BlockInit.DIRECT_DRAINAGE_TOILET_ORIGINAL_25K, SlabTypes.D25K);
         slabMap.put(BlockInit.DIRECT_DRAINAGE_TOILET_ORIGINAL_25T, SlabTypes.D25T);
         slabMap.put(BlockInit.DIRECT_DRAINAGE_TOILET_ORIGINAL_25Z, SlabTypes.D25Z);
+        slabMap.put(BlockInit.DIRECT_DRAINAGE_TOILET_MARSHALLED_CR200J, SlabTypes.DCR200J);
     }
 
     private Map<Block, PanelTypes> panelsByBlock() {

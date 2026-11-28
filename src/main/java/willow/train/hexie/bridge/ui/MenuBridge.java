@@ -14,6 +14,9 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import willow.train.hexie.bridge.world.BlockEntityViews;
 import willow.train.hexie.bridge.world.PartBlockBridge;
+import willow.train.hexie.core.board.CarriageBoardAction;
+import willow.train.hexie.core.board.CarriageBoardData;
+import willow.train.hexie.core.board.CarriageBoardSummary;
 
 /** Menu providers and registered types shared by world, interaction and network code. */
 public interface MenuBridge {
@@ -93,6 +96,13 @@ public interface MenuBridge {
         MenuType<?> trainSpeedSignEditMenu();
         MenuType<?> ticketVendorMenu();
         MenuType<?> standardTrackPavingMenu();
+        MenuType<?> carriageBoardMenu();
+    }
+
+    CarriageBoardMenuOperations carriageBoardMenu();
+
+    interface CarriageBoardMenuOperations {
+        boolean open(ServerPlayer player, InteractionHand hand, CarriageBoardSessionView session);
     }
 
     PanelTextMenuOperations panelTextMenu();
@@ -190,5 +200,18 @@ public interface MenuBridge {
     interface TrainSpeedSignEditMenuView extends BlockEntityEditMenuView {
         void setTsse(BlockEntityViews.TrainSpeedSignEntityView entity);
         default AbstractContainerMenu asMenu() { return (AbstractContainerMenu) this; }
+    }
+
+    interface CarriageBoardMenuView {
+        boolean handleAction(ServerPlayer player, CarriageBoardAction action, CarriageBoardData data, int categoryMask);
+        default AbstractContainerMenu asMenu() { return (AbstractContainerMenu) this; }
+    }
+
+    interface CarriageBoardSessionView {
+        CarriageBoardData initialData();
+        CarriageBoardSummary summary();
+        boolean stillValid(Player player);
+        /** Applies enabled categories to the single carriage; returns updated target count, or -1 if invalid. */
+        int apply(ServerPlayer player, CarriageBoardData data, int categoryMask);
     }
 }

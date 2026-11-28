@@ -16,7 +16,14 @@ final class DisplayRenderServices implements DisplayRenderBridge {
 
     private final CarriageNumberUpdatesOperations carriageNumberUpdates = CarriageNumberUpdates::apply;
 
-    private final PanelEditUpdatesOperations panelEditUpdates = PanelEditUpdates::apply;
+    private final PanelEditUpdatesOperations panelEditUpdates = new PanelEditUpdatesOperations() {
+        @Override public void apply(Level level, willow.train.hexie.bridge.sync.SyncBridge.PanelEditPacketView packet) {
+            PanelEditUpdates.apply(level, packet);
+        }
+        @Override public void applyBatch(Level level, willow.train.hexie.bridge.sync.SyncBridge.BatchPanelEditPacketView packet) {
+            PanelEditUpdates.applyBatch(level, packet);
+        }
+    };
 
     private final PassengerDisplayCacheOperations passengerDisplayCache = new PassengerDisplayCacheOperations() {
         @Override public void accept(Level level, UUID carriage, PassengerDisplayState state) {

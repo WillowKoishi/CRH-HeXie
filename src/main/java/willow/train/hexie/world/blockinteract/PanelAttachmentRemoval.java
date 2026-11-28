@@ -119,7 +119,7 @@ public final class PanelAttachmentRemoval {
                         }
                         case PANEL_TEXT -> markings.setPanelText(target.slot(), PanelText.EMPTY);
                         case HARMONY -> markings.setHarmony(target.slot(), 0);
-                        case MARKING_FIELDS -> markings.update(new String[]{"", "", ""}, false);
+                        case MARKING_FIELDS -> markings.clearMarkingText();
                         default -> {}
                     }
                 });

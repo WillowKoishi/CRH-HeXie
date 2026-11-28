@@ -42,6 +42,9 @@ public class MenuInit {
     public static final DeferredHolder<MenuType<?>, MenuType<StandardTrackPavingMenu>>
             STANDARD_TRACK_PAVING_MENU =
                     registerMenuType(StandardTrackPavingMenu::new, "standard_track_paving");
+    public static final DeferredHolder<MenuType<?>, MenuType<CarriageBoardMenu>>
+            CARRIAGE_BOARD_MENU =
+                    registerMenuType(CarriageBoardMenu::new, "carriage_board");
 
     private static <T extends AbstractContainerMenu> DeferredHolder<MenuType<?>, MenuType<T>> registerMenuType(
             IContainerFactory<T> factory, String name) {

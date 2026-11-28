@@ -1,5 +1,6 @@
 package willow.train.hexie.sync.bridge;
 
+import java.util.List;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -17,6 +18,9 @@ import willow.train.hexie.bridge.sync.SyncBridge;
 import willow.train.hexie.bridge.world.PartBlockBridge;
 import willow.train.hexie.core.api.display.PassengerDisplayState;
 import willow.train.hexie.core.api.interaction.ControlInput;
+import willow.train.hexie.core.api.panel.PanelMarkingStyle;
+import willow.train.hexie.core.board.CarriageBoardAction;
+import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.sync.c2s.BlockControlPacket;
 import willow.train.hexie.sync.c2s.CabControlPacket;
 import willow.train.hexie.sync.c2s.CabKeyboardPacket;
@@ -27,6 +31,7 @@ import willow.train.hexie.sync.c2s.DrivingConsoleExitPacket;
 import willow.train.hexie.sync.c2s.ExtendedBlockInteractPacket;
 import willow.train.hexie.sync.c2s.FloorHeightPacket;
 import willow.train.hexie.sync.c2s.ReleaseNativeControlsPacket;
+import willow.train.hexie.sync.c2s.signs.CarriageBoardUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageMarkingUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageNoSignUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageNumberUpdatePacket;
@@ -40,6 +45,7 @@ import willow.train.hexie.sync.c2s.signs.TrainSpeedSignUpdatePacket;
 import willow.train.hexie.sync.cache.ServerVehicleSync;
 import willow.train.hexie.sync.channel.HexieNetworkHandler;
 import willow.train.hexie.sync.channel.ServerHeldItemSync;
+import willow.train.hexie.sync.s2c.BatchPanelEditPacket;
 import willow.train.hexie.sync.s2c.CRH1HeadAnimationPacket;
 import willow.train.hexie.sync.s2c.CarriageNumberPacket;
 import willow.train.hexie.sync.s2c.CarriagePlayerStatePacket;
@@ -150,6 +156,13 @@ final class PacketDispatch implements SyncBridge {
     }
 
     @Override
+    public void sendCarriageMarkingUpdate(BlockPos pos, PanelMarkingStyle style, String[] fields, int color,
+            boolean left, int menuId) {
+        HexieNetworkHandler.sendToServer(
+                new CarriageMarkingUpdatePacket(pos, style, fields, color, left, menuId));
+    }
+
+    @Override
     public void sendCarriageNumberUpdate(int menuId, String number) {
         HexieNetworkHandler.sendToServer(new CarriageNumberUpdatePacket(menuId, number));
     }
@@ -186,6 +199,20 @@ final class PacketDispatch implements SyncBridge {
             CreatePanelBridge.CreatePanelEditTargetContentType contentType, int slot, CompoundTag content) {
         PacketDistributor.sendToPlayersTrackingEntity(trackedEntity,
                 new PanelEditPacket(entityId, entityUuid, rootPos, contentType, slot, content));
+    }
+
+    @Override
+    public void sendCarriageBoardUpdate(int menuId, CarriageBoardAction action, CarriageBoardData data, int categoryMask) {
+        HexieNetworkHandler.sendToServer(new CarriageBoardUpdatePacket(menuId, action, data, categoryMask));
+    }
+
+    @Override
+    public void sendBatchPanelEditToTracking(Entity trackedEntity, int entityId, UUID entityUuid,
+            List<BatchPanelContentEdit> contentEdits,
+            List<BatchElectronicNumberEdit> numberEdits,
+            List<BatchBlockStateEdit> stateEdits) {
+        PacketDistributor.sendToPlayersTrackingEntity(trackedEntity,
+                new BatchPanelEditPacket(entityId, entityUuid, contentEdits, numberEdits, stateEdits));
     }
 
     @Override

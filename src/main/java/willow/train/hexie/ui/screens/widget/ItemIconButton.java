@@ -4,6 +4,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import java.time.Duration;
 import javax.annotation.Nullable;
 import net.minecraft.Util;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
@@ -30,6 +31,10 @@ public class ItemIconButton extends Button {
 
     private boolean toggled = false;
     private boolean switchStyle = false;
+    private boolean tooltipSuppressed = false;
+    private float animOffsetX = 0.0F;
+    private float animScale = 1.0F;
+    private int clipRightX = -1;
     private Component label = Component.empty();
     @Nullable
     private ResourceLocation iconTexture;
@@ -70,10 +75,42 @@ public class ItemIconButton extends Button {
         if (!safeMsg.equals(this.label)) {
             this.label = safeMsg;
             setMessage(safeMsg);
-            setTooltip(safeMsg.getString().isEmpty() ? null : Tooltip.create(safeMsg));
+            updateTooltipState();
         }
         this.iconTexture = iconTexture;
         this.icon = fallbackIcon == null ? ItemStack.EMPTY : fallbackIcon;
+    }
+
+    public void setTooltipSuppressed(boolean suppressed) {
+        if (this.tooltipSuppressed != suppressed) {
+            this.tooltipSuppressed = suppressed;
+            updateTooltipState();
+        }
+    }
+
+    private void updateTooltipState() {
+        setTooltip(this.tooltipSuppressed || this.label.getString().isEmpty()
+                ? null
+                : Tooltip.create(this.label));
+    }
+
+    /**
+     * Configures optional pop-out/collapse animation transform and horizontal scissor clip.
+     * Pass {@code clipRightX < 0} (or call {@link #clearAnimationState()}) in steady state so
+     * no scissor is applied and the 1px left selection accent bar renders unclipped.
+     */
+    public void setAnimationState(float offsetX, float scale, float alpha, int clipRightX) {
+        this.animOffsetX = offsetX;
+        this.animScale = scale;
+        this.alpha = Mth.clamp(alpha, 0.0F, 1.0F);
+        this.clipRightX = clipRightX;
+    }
+
+    public void clearAnimationState() {
+        this.animOffsetX = 0.0F;
+        this.animScale = 1.0F;
+        this.alpha = 1.0F;
+        this.clipRightX = -1;
     }
 
     public void setToggled(boolean toggled) {
@@ -90,12 +127,30 @@ public class ItemIconButton extends Button {
 
     @Override
     public void renderWidget(GuiGraphics gui, int mouseX, int mouseY, float partialTicks) {
-        if (!visible) {
+        if (!visible || this.alpha <= 0.01F) {
             return;
         }
         int x = getX();
         int y = getY();
-        boolean hovered = isHovered();
+        boolean hovered = this.active && isHovered();
+        boolean clipped = this.clipRightX >= 0;
+        if (clipped) {
+            if (this.clipRightX <= 0) {
+                return;
+            }
+            int screenH = Minecraft.getInstance().getWindow().getGuiScaledHeight();
+            gui.enableScissor(0, 0, this.clipRightX, screenH);
+        }
+
+        boolean transformed = Math.abs(this.animOffsetX) > 1.0E-3F || Math.abs(this.animScale - 1.0F) > 1.0E-4F;
+        if (transformed) {
+            gui.pose().pushPose();
+            float centerX = x + SLOT_SIZE * 0.5F;
+            float centerY = y + SLOT_SIZE * 0.5F;
+            gui.pose().translate(centerX + this.animOffsetX, centerY, 0.0F);
+            gui.pose().scale(this.animScale, this.animScale, this.animScale);
+            gui.pose().translate(-centerX, -centerY, 0.0F);
+        }
 
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
@@ -108,6 +163,13 @@ public class ItemIconButton extends Button {
         }
 
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
+        if (transformed) {
+            gui.flush();
+            gui.pose().popPose();
+        }
+        if (clipped) {
+            gui.disableScissor();
+        }
     }
 
     private void renderSlotButton(GuiGraphics gui, int x, int y, boolean hovered) {
@@ -124,11 +186,11 @@ public class ItemIconButton extends Button {
 
         if (toggled) {
             // Crisp selection highlight: translucent blue glow + bright frame + left accent bar
-            gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, 0x484699FF);
-            drawOutline(gui, x, y, SLOT_SIZE, SLOT_SIZE, 0xFF5EB8FF);
-            gui.fill(x - 1, y + 1, x + 1, y + SLOT_SIZE - 1, 0xFFAEE2FF);
+            gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, withAlpha(0x484699FF));
+            drawOutline(gui, x, y, SLOT_SIZE, SLOT_SIZE, withAlpha(0xFF5EB8FF));
+            gui.fill(x - 1, y + 1, x + 1, y + SLOT_SIZE - 1, withAlpha(0xFFAEE2FF));
         } else {
-            drawOutline(gui, x, y, SLOT_SIZE, SLOT_SIZE, hovered ? 0xFFAAD6FF : 0x88323842);
+            drawOutline(gui, x, y, SLOT_SIZE, SLOT_SIZE, withAlpha(hovered ? 0xFFAAD6FF : 0x88323842));
         }
 
         // Flush buffered gui.fill layers before immediate gui.blit icon so the icon stays on top.
@@ -138,9 +200,17 @@ public class ItemIconButton extends Button {
         if (hovered) {
             gui.pose().pushPose();
             gui.pose().translate(0.0F, 0.0F, 200.0F);
-            gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, toggled ? 0x2EFFFFFF : 0x4CFFFFFF);
+            gui.fill(x + 1, y + 1, x + SLOT_SIZE - 1, y + SLOT_SIZE - 1, withAlpha(toggled ? 0x2EFFFFFF : 0x4CFFFFFF));
             gui.pose().popPose();
         }
+    }
+
+    private int withAlpha(int argb) {
+        if (this.alpha >= 0.999F) {
+            return argb;
+        }
+        int a = Mth.clamp(Math.round(((argb >>> 24) & 0xFF) * this.alpha), 0, 255);
+        return (a << 24) | (argb & 0x00FFFFFF);
     }
 
     private void renderSwitchButton(GuiGraphics gui, int x, int y, boolean hovered) {
@@ -159,8 +229,8 @@ public class ItemIconButton extends Button {
             gui.flush();
             renderIcon(gui, x + 1, y + 1, 0.94F);
 
-            // Steady active cyan indicator bar along bottom edge of recessed switch
-            gui.fill(x + 3, y + SLOT_SIZE - 1, x + SLOT_SIZE - 3, y + SLOT_SIZE, 0xFF5AD2FF);
+            // Steady active cyan indicator bar on the main-panel side (right edge) of recessed switch
+            gui.fill(x + SLOT_SIZE - 1, y + 3, x + SLOT_SIZE + 1, y + SLOT_SIZE - 3, 0xFF5AD2FF);
 
             if (hovered) {
                 gui.pose().pushPose();

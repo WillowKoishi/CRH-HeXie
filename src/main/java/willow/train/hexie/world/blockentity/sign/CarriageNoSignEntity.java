@@ -82,6 +82,16 @@ public class CarriageNoSignEntity extends HexieBlockEntity
     @Override
     protected void write(CompoundTag pTag, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(pTag, registries, clientPacket);
+        writeSignData(pTag);
+    }
+
+    @Override
+    public void writeSafe(CompoundTag pTag, HolderLookup.Provider registries) {
+        super.writeSafe(pTag, registries);
+        writeSignData(pTag);
+    }
+
+    private void writeSignData(CompoundTag pTag) {
         pTag.putString("message", message.getString());
         pTag.putBoolean("left", isLeftSide);
         pTag.putInt("color", color);

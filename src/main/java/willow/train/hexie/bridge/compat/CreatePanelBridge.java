@@ -1,10 +1,12 @@
 package willow.train.hexie.bridge.compat;
 
 import com.simibubi.create.content.contraptions.Contraption;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -27,6 +29,11 @@ public interface CreatePanelBridge {
     @Nullable CompoundTag blockEntityNbt(Entity carrier, BlockPos pos);
 
     void registerPanelPayloads(PayloadRegistrar registrar);
+
+    /** Returns the SuperGlue-connected single-carriage block set around seedPos, or null if unglued/unavailable. */
+    default @Nullable Set<BlockPos> discoverStaticSuperGlueCarriage(ServerLevel level, BlockPos seedPos, int maxBlocks) {
+        return null;
+    }
 
     CreatePanelClipboardOperations createPanelClipboard();
 
