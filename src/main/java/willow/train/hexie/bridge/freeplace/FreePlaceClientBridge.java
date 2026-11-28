@@ -5,6 +5,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
+import willow.train.hexie.core.freeplace.FreePlaceSurface;
 
 /** Client-side UI, placement preview, and Ctrl 16x16 precision grid hooks for Free Place (随心放). */
 public interface FreePlaceClientBridge {
@@ -15,7 +16,8 @@ public interface FreePlaceClientBridge {
             FreePlaceConfig config,
             boolean gridSnap,
             int gridU,
-            int gridV
+            int gridV,
+            FreePlaceSurface surface
     ) {}
 
     void openSelectScreen(InteractionHand hand);

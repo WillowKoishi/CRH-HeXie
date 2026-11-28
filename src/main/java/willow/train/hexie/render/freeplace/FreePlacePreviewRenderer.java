@@ -11,8 +11,6 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.BakedModel;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -25,7 +23,6 @@ import org.joml.Quaternionf;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.freeplace.FreePlaceClientBridge.PlacementPreview;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
-import willow.train.hexie.core.sticker.StickerPlaneMath;
 
 /**
  * Renders the live Free Place (随心放) ghost model preview, the Ctrl 16x16 fine-grid overlay on
@@ -60,7 +57,7 @@ public final class FreePlacePreviewRenderer {
             var buffers = MultiBufferSource.immediate(mem);
             drawGhostModel(mc, preview, pose, buffers);
             if (preview.gridSnap()) {
-                drawGrid16Overlay(preview.clickedPos(), preview.clickedFace(), preview.gridU(), preview.gridV(), pose, buffers);
+                drawGrid16Overlay(preview, pose, buffers);
             }
             buffers.endBatch();
         } finally {
@@ -96,30 +93,48 @@ public final class FreePlacePreviewRenderer {
         pose.popPose();
     }
 
-    private static void drawGrid16Overlay(BlockPos pos, Direction facing, int gridU, int gridV,
-                                          PoseStack pose, MultiBufferSource.BufferSource buffers) {
+    private static void drawGrid16Overlay(PlacementPreview preview, PoseStack pose, MultiBufferSource.BufferSource buffers) {
         var buf = buffers.getBuffer(RenderType.lines());
         var mat = pose.last();
+        var surface = preview.surface();
+        var pos = preview.clickedPos();
+        var bounds = surface.bounds();
+        var corner0 = surface.project(pos, new Vec3(bounds.minX, bounds.minY, bounds.minZ));
+        var corner1 = surface.project(pos, new Vec3(bounds.maxX, bounds.maxY, bounds.maxZ));
+        double minU = Math.min(corner0.u(), corner1.u()), maxU = Math.max(corner0.u(), corner1.u());
+        double minV = Math.min(corner0.v(), corner1.v()), maxV = Math.max(corner0.v(), corner1.v());
         double bias = 0.008;
-        for (int i = 0; i <= 16; i++) {
+        for (int i = (int) Math.ceil((minU + .5) * 16); i <= Math.floor((maxU + .5) * 16); i++) {
             double c = i / 16.0 - 0.5;
             int col = (i == 0 || i == 8 || i == 16) ? 0xCC66D9FF : 0x55FFFFFF;
-            Vec3 a = StickerPlaneMath.unproject(pos, facing, c, -0.5, bias);
-            Vec3 b = StickerPlaneMath.unproject(pos, facing, c, 0.5, bias);
+            Vec3 a = surface.unproject(pos, c, minV, bias);
+            Vec3 b = surface.unproject(pos, c, maxV, bias);
             emitLine(buf, mat, a, b, col);
-            Vec3 c0 = StickerPlaneMath.unproject(pos, facing, -0.5, c, bias);
-            Vec3 c1 = StickerPlaneMath.unproject(pos, facing, 0.5, c, bias);
+        }
+        for (int i = (int) Math.ceil((minV + .5) * 16); i <= Math.floor((maxV + .5) * 16); i++) {
+            double c = i / 16.0 - 0.5;
+            int col = (i == 0 || i == 8 || i == 16) ? 0xCC66D9FF : 0x55FFFFFF;
+            Vec3 c0 = surface.unproject(pos, minU, c, bias);
+            Vec3 c1 = surface.unproject(pos, maxU, c, bias);
             emitLine(buf, mat, c0, c1, col);
         }
 
+        // Outline fractional collision edges as well as the one-pixel grid.
+        Vec3 a = surface.unproject(pos, minU, minV, bias), b = surface.unproject(pos, maxU, minV, bias);
+        Vec3 c = surface.unproject(pos, maxU, maxV, bias), d = surface.unproject(pos, minU, maxV, bias);
+        emitLine(buf, mat, a, b, 0xCC66D9FF);
+        emitLine(buf, mat, b, c, 0xCC66D9FF);
+        emitLine(buf, mat, c, d, 0xCC66D9FF);
+        emitLine(buf, mat, d, a, 0xCC66D9FF);
+
         // Highlight the snapped 1/16 crosshair point in bright yellow
-        double su = gridU / 16.0 - 0.5;
-        double sv = gridV / 16.0 - 0.5;
+        var snapped = surface.project(pos, surface.placementPoint(true));
+        double su = snapped.u(), sv = snapped.v();
         double arm = 0.05;
-        Vec3 h0 = StickerPlaneMath.unproject(pos, facing, su - arm, sv, bias + 0.003);
-        Vec3 h1 = StickerPlaneMath.unproject(pos, facing, su + arm, sv, bias + 0.003);
-        Vec3 v0 = StickerPlaneMath.unproject(pos, facing, su, sv - arm, bias + 0.003);
-        Vec3 v1 = StickerPlaneMath.unproject(pos, facing, su, sv + arm, bias + 0.003);
+        Vec3 h0 = surface.unproject(pos, Math.max(minU, su - arm), sv, bias + 0.003);
+        Vec3 h1 = surface.unproject(pos, Math.min(maxU, su + arm), sv, bias + 0.003);
+        Vec3 v0 = surface.unproject(pos, su, Math.max(minV, sv - arm), bias + 0.003);
+        Vec3 v1 = surface.unproject(pos, su, Math.min(maxV, sv + arm), bias + 0.003);
         emitLine(buf, mat, h0, h1, 0xFFFFEE44);
         emitLine(buf, mat, v0, v1, 0xFFFFEE44);
     }
