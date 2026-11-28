@@ -1,0 +1,26 @@
+{
+  "id": "hexie:building_blocks",
+  "title": "itemGroup.hexie.section.building_blocks",
+  "mode": "parallax",
+  "texture": "hexie:textures/gui/creative_banners/building_blocks.png",
+  "border_color": "#FFDCE6F0",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF",
+  "layers": [
+    {
+      "texture": "hexie:textures/gui/creative_banners/building_blocks_far.png",
+      "speed": 5.0,
+      "scroll_parallax": 6.0
+    },
+    {
+      "texture": "hexie:textures/gui/creative_banners/building_blocks_mid.png",
+      "speed": 14.0,
+      "scroll_parallax": 16.0
+    },
+    {
+      "texture": "hexie:textures/gui/creative_banners/building_blocks_fore.png",
+      "speed": 28.0,
+      "scroll_parallax": 30.0
+    }
+  ]
+}

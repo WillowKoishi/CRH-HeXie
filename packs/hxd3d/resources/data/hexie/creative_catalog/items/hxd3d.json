@@ -1,0 +1,29 @@
+{
+  "default_category": "hexie:locos_hxd3d",
+  "entries": [
+    {
+      "item": "hexie:hxd3d_front",
+      "order": 10
+    },
+    {
+      "item": "hexie:hxd3d_panel_red",
+      "order": 20
+    },
+    {
+      "item": "hexie:hxd3d_panel_hexie",
+      "order": 30
+    },
+    {
+      "item": "hexie:hxd3d_carport_general",
+      "order": 40
+    },
+    {
+      "item": "hexie:hxd3d_slab",
+      "order": 50
+    },
+    {
+      "item": "hexie:hxd3d_cab_door",
+      "order": 60
+    }
+  ]
+}

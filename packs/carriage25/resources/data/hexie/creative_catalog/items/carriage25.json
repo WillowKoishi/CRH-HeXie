@@ -1,0 +1,35 @@
+{
+  "default_category": "hexie:carriage_25g_scale",
+  "entries": [
+    {
+      "item": "hexie:carriage25g_floor_dc600",
+      "order": 10,
+      "legacy_order": 17,
+      "creative_order": 167
+    },
+    {
+      "item": "hexie:carriage25g_panel_bottom",
+      "order": 20,
+      "legacy_order": 18,
+      "creative_order": 168
+    },
+    {
+      "item": "hexie:carriage25g_panel_upper",
+      "order": 30,
+      "legacy_order": 19,
+      "creative_order": 169
+    },
+    {
+      "item": "hexie:carriage25g_carport_mid",
+      "order": 40,
+      "legacy_order": 20,
+      "creative_order": 170
+    },
+    {
+      "item": "hexie:carriage25g_carport_side",
+      "order": 50,
+      "legacy_order": 21,
+      "creative_order": 171
+    }
+  ]
+}

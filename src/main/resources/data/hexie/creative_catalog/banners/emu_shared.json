@@ -1,0 +1,8 @@
+{
+  "id": "hexie:emu_shared",
+  "title": "itemGroup.hexie.section.emu_shared",
+  "mode": "static",
+  "texture": "hexie:textures/gui/creative_banners/emu_shared.png",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF"
+}

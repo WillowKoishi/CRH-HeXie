@@ -1,0 +1,8 @@
+{
+  "id": "hexie:carriage_25_shared",
+  "title": "itemGroup.hexie.section.carriage_25_shared",
+  "mode": "static",
+  "texture": "hexie:textures/gui/creative_banners/carriage_25_shared.png",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF"
+}

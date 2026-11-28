@@ -1,0 +1,8 @@
+{
+  "id": "hexie:carriage_25g_legacy",
+  "title": "itemGroup.hexie.section.carriage_25g_legacy",
+  "mode": "static",
+  "texture": "hexie:textures/gui/creative_banners/carriage_25g_legacy.png",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF"
+}

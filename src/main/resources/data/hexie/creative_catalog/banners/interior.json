@@ -1,0 +1,26 @@
+{
+  "id": "hexie:interior",
+  "title": "itemGroup.hexie.section.interior",
+  "mode": "parallax",
+  "texture": "hexie:textures/gui/creative_banners/interior.png",
+  "border_color": "#FFEFE8D8",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF",
+  "layers": [
+    {
+      "texture": "hexie:textures/gui/creative_banners/interior_far.png",
+      "speed": 4.5,
+      "scroll_parallax": 6.0
+    },
+    {
+      "texture": "hexie:textures/gui/creative_banners/interior_mid.png",
+      "speed": 13.0,
+      "scroll_parallax": 16.0
+    },
+    {
+      "texture": "hexie:textures/gui/creative_banners/interior_fore.png",
+      "speed": 24.0,
+      "scroll_parallax": 30.0
+    }
+  ]
+}

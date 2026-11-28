@@ -1,0 +1,8 @@
+{
+  "id": "hexie:carriage_25k",
+  "banner": "hexie:carriage_25k",
+  "icon": "hexie:panel_25k_original_bottom",
+  "legacy_palettes": [
+    "Carriage25K"
+  ]
+}

@@ -1,10 +1,7 @@
 package willow.train.hexie.core.creative;
 
-import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -24,11 +21,11 @@ import net.minecraft.world.level.ItemLike;
 
 /**
  * A {@link CreativeModeTab} supporting scrollable full-row {@link BannerSection} headers via a
- * virtual 9-column grid layout. Real items remain cleanly in vanilla {@code displayItems} and
- * {@code displayItemsSearchTab} without registering any placeholder items.
+ * shared {@link SectionedGridLayout}. Real items remain cleanly in vanilla {@code displayItems}
+ * and {@code displayItemsSearchTab} without registering any placeholder items.
  */
 public class SectionedCreativeTab extends CreativeModeTab {
-    public static final int COLUMNS = 9;
+    public static final int COLUMNS = SectionedGridLayout.COLUMNS;
 
     private final List<BiConsumer<ItemDisplayParameters, SectionOutput>> topPopulators;
     private final List<SectionDefinition> sectionDefinitions;
@@ -38,9 +35,7 @@ public class SectionedCreativeTab extends CreativeModeTab {
     private List<ItemStack> rawTopItems = List.of();
     private List<RecordedSection> rawSections = List.of();
 
-    private List<ItemStack> layoutItems = List.of();
-    private Int2ObjectMap<BannerSection> bannerRows = new Int2ObjectOpenHashMap<>();
-    private Int2ObjectMap<List<ItemStack>> bannerSectionItems = new Int2ObjectOpenHashMap<>();
+    private SectionedGridLayout layout = SectionedGridLayout.EMPTY;
     @Nullable
     private Collection<ItemStack> layoutDisplaySnapshot;
     private int layoutDisplaySize = -1;
@@ -84,7 +79,8 @@ public class SectionedCreativeTab extends CreativeModeTab {
             SectionOutput sectionOutput = new RecordingOutput(
                     vanillaOutput, capturedSectionItems, emittedParent, emittedSearch, enabledFeatures);
             definition.populator().accept(parameters, sectionOutput);
-            capturedSections.add(new RecordedSection(definition.banner(), List.copyOf(capturedSectionItems)));
+            capturedSections.add(new RecordedSection(
+                    definition.banner(), definition.iconItemId(), definition.iconTexture(), List.copyOf(capturedSectionItems)));
         }
 
         this.rawTopItems = List.copyOf(capturedTop);
@@ -122,61 +118,14 @@ public class SectionedCreativeTab extends CreativeModeTab {
             }
         }
 
-        Set<ItemStack> placed = ItemStackLinkedSet.createTypeAndComponentsSet();
-        List<ItemStack> items = new ArrayList<>();
-        Int2ObjectMap<BannerSection> banners = new Int2ObjectOpenHashMap<>();
-        Int2ObjectMap<List<ItemStack>> sectionItemsByRow = new Int2ObjectOpenHashMap<>();
-
-        for (ItemStack stack : this.rawTopItems) {
-            if (!stack.isEmpty() && allowed.contains(stack) && placed.add(stack)) {
-                items.add(stack);
-            }
-        }
-
-        boolean extrasMergedIntoSection = false;
+        List<SectionedGridLayout.SectionInput> inputs = new ArrayList<>(this.rawSections.size());
         for (RecordedSection section : this.rawSections) {
-            padToRowBoundary(items);
-            int bannerRow = items.size() / COLUMNS;
-            banners.put(bannerRow, section.banner());
-            for (int i = 0; i < COLUMNS; i++) {
-                items.add(ItemStack.EMPTY);
-            }
-            List<ItemStack> resolvedSectionItems = new ArrayList<>();
-            for (ItemStack stack : section.items()) {
-                if (!stack.isEmpty() && allowed.contains(stack) && placed.add(stack)) {
-                    items.add(stack);
-                    resolvedSectionItems.add(stack);
-                }
-            }
-            if (!extrasMergedIntoSection && this.extraItemsTargetBanner != null
-                    && this.extraItemsTargetBanner.equals(section.banner())) {
-                for (ItemStack stack : extraItems) {
-                    if (placed.add(stack)) {
-                        items.add(stack);
-                        resolvedSectionItems.add(stack);
-                    }
-                }
-                extrasMergedIntoSection = true;
-            }
-            sectionItemsByRow.put(bannerRow, List.copyOf(resolvedSectionItems));
+            inputs.add(new SectionedGridLayout.SectionInput(
+                    section.banner(), section.iconItemId(), section.iconTexture(), section.items()));
         }
 
-        if (!extrasMergedIntoSection && !extraItems.isEmpty()) {
-            List<ItemStack> remainingExtras = new ArrayList<>();
-            for (ItemStack stack : extraItems) {
-                if (placed.add(stack)) {
-                    remainingExtras.add(stack);
-                }
-            }
-            if (!remainingExtras.isEmpty()) {
-                padToRowBoundary(items);
-                items.addAll(remainingExtras);
-            }
-        }
-
-        this.layoutItems = Collections.unmodifiableList(items);
-        this.bannerRows = banners;
-        this.bannerSectionItems = sectionItemsByRow;
+        this.layout = SectionedGridLayout.build(
+                this.rawTopItems, inputs, allowed, this.extraItemsTargetBanner, extraItems);
         this.layoutDisplaySnapshot = currentDisplayItems;
         this.layoutDisplaySize = currentDisplayItems.size();
     }
@@ -188,44 +137,39 @@ public class SectionedCreativeTab extends CreativeModeTab {
         }
     }
 
-    public List<ItemStack> getLayoutItems() {
+    public SectionedGridLayout getLayout() {
         ensureLayoutCurrent();
-        return this.layoutItems;
+        return this.layout;
+    }
+
+    public List<ItemStack> getLayoutItems() {
+        return getLayout().layoutItems();
     }
 
     @Nullable
     public BannerSection getBannerAtRow(int row) {
-        ensureLayoutCurrent();
-        return this.bannerRows.get(row);
+        return getLayout().bannerAtRow(row);
     }
 
     public List<ItemStack> getSectionItemsAtRow(int row) {
-        ensureLayoutCurrent();
-        return this.bannerSectionItems.getOrDefault(row, List.of());
+        return getLayout().sectionItemsAtRow(row);
     }
 
     public boolean isBannerRow(int row) {
-        ensureLayoutCurrent();
-        return this.bannerRows.containsKey(row);
-    }
-
-    private static void padToRowBoundary(List<ItemStack> items) {
-        int remainder = items.size() % COLUMNS;
-        if (remainder != 0) {
-            int pad = COLUMNS - remainder;
-            for (int i = 0; i < pad; i++) {
-                items.add(ItemStack.EMPTY);
-            }
-        }
+        return getLayout().isBannerRow(row);
     }
 
     private record SectionDefinition(
-            BannerSection banner,
+            @Nullable BannerSection banner,
+            @Nullable ResourceLocation iconItemId,
+            @Nullable ResourceLocation iconTexture,
             BiConsumer<ItemDisplayParameters, SectionOutput> populator
     ) {}
 
     private record RecordedSection(
-            BannerSection banner,
+            @Nullable BannerSection banner,
+            @Nullable ResourceLocation iconItemId,
+            @Nullable ResourceLocation iconTexture,
             List<ItemStack> items
     ) {}
 
@@ -377,9 +321,27 @@ public class SectionedCreativeTab extends CreativeModeTab {
 
         /** Adds a bannered category section. */
         public Builder section(BannerSection banner, Consumer<SectionOutput> populator) {
-            Objects.requireNonNull(banner, "banner");
+            return section(banner, null, null, populator);
+        }
+
+        /** Adds a bannered (or unbannered when {@code banner == null}) category section with an optional sidebar icon ID. */
+        public Builder section(
+                @Nullable BannerSection banner,
+                @Nullable ResourceLocation iconItemId,
+                Consumer<SectionOutput> populator
+        ) {
+            return section(banner, iconItemId, null, populator);
+        }
+
+        /** Adds a bannered (or unbannered when {@code banner == null}) category section with optional sidebar icon texture and fallback item ID. */
+        public Builder section(
+                @Nullable BannerSection banner,
+                @Nullable ResourceLocation iconItemId,
+                @Nullable ResourceLocation iconTexture,
+                Consumer<SectionOutput> populator
+        ) {
             Objects.requireNonNull(populator, "populator");
-            this.sections.add(new SectionDefinition(banner, (params, out) -> populator.accept(out)));
+            this.sections.add(new SectionDefinition(banner, iconItemId, iconTexture, (params, out) -> populator.accept(out)));
             return this;
         }
 
@@ -387,7 +349,7 @@ public class SectionedCreativeTab extends CreativeModeTab {
         public Builder section(BannerSection banner, BiConsumer<ItemDisplayParameters, SectionOutput> populator) {
             Objects.requireNonNull(banner, "banner");
             Objects.requireNonNull(populator, "populator");
-            this.sections.add(new SectionDefinition(banner, populator));
+            this.sections.add(new SectionDefinition(banner, null, null, populator));
             return this;
         }
 

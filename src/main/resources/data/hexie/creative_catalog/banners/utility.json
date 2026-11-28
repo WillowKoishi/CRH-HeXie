@@ -1,0 +1,34 @@
+{
+  "id": "hexie:utility",
+  "title": "itemGroup.hexie.section.utility",
+  "mode": "parallax",
+  "texture": "hexie:textures/gui/creative_banners/utility.png",
+  "border_color": "#FFDCE6DE",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF",
+  "layers": [
+    {
+      "texture": "hexie:textures/gui/creative_banners/utility_far.png",
+      "speed": 4.0,
+      "scroll_parallax": 6.0
+    },
+    {
+      "texture": "hexie:textures/gui/creative_banners/utility_mid.png",
+      "speed": 11.0,
+      "scroll_parallax": 16.0
+    },
+    {
+      "texture": "hexie:textures/gui/creative_banners/utility_fore.png",
+      "speed": 18.0,
+      "scroll_parallax": 22.0
+    }
+  ],
+  "item_showcase": {
+    "enabled": true,
+    "randomize": true,
+    "speed": 24.0,
+    "scroll_parallax": 30.0,
+    "pitch": 24,
+    "scale": 0.875
+  }
+}

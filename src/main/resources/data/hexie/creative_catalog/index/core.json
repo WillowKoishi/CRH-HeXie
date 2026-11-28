@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "tabs": [
+    {
+      "id": "hexie:hexie_main",
+      "order": 10,
+      "extra_items_category": "hexie:utility",
+      "create_registrate_category": "hexie:building_blocks",
+      "sections": [
+        {
+          "category": "hexie:utility",
+          "order": 10
+        },
+        {
+          "category": "hexie:building_blocks",
+          "order": 20
+        },
+        {
+          "category": "hexie:interior",
+          "order": 30
+        },
+        {
+          "category": "hexie:dining",
+          "order": 40
+        }
+      ]
+    },
+    {
+      "id": "hexie:hexie_emu",
+      "order": 20,
+      "extra_items_category": "hexie:emu_shared",
+      "create_registrate_category": "hexie:emu_shared",
+      "sections": [
+        {
+          "category": "hexie:emu_shared",
+          "order": 900
+        }
+      ]
+    },
+    {
+      "id": "hexie:hexie_normalspeedpassagecarriagetab",
+      "order": 30
+    },
+    {
+      "id": "hexie:hexie_locos",
+      "order": 40,
+      "extra_items_category": "hexie:locos_shared",
+      "create_registrate_category": "hexie:locos_shared",
+      "sections": [
+        {
+          "category": "hexie:locos_shared",
+          "order": 10
+        }
+      ]
+    }
+  ]
+}

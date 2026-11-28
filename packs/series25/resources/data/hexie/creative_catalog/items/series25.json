@@ -1,0 +1,997 @@
+{
+  "entries": [
+    {
+      "item": "hexie:original_color_window_25",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 0,
+      "legacy_order": 0,
+      "creative_order": 0
+    },
+    {
+      "item": "hexie:original_color_window_25_sealed",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 1,
+      "legacy_order": 1,
+      "creative_order": 1
+    },
+    {
+      "item": "hexie:ventiduct_25b",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 2,
+      "legacy_order": 2,
+      "creative_order": 72
+    },
+    {
+      "item": "hexie:carport_25bgzk",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 3,
+      "legacy_order": 3,
+      "creative_order": 71
+    },
+    {
+      "item": "hexie:carport_25bgzkt_centre",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 4,
+      "legacy_order": 4,
+      "creative_order": 73
+    },
+    {
+      "item": "hexie:carport_25bgzk_air_condition_all",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 5,
+      "legacy_order": 5,
+      "creative_order": 76
+    },
+    {
+      "item": "hexie:carport_25bgzk_air_condition_side",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 6,
+      "legacy_order": 6,
+      "creative_order": 79
+    },
+    {
+      "item": "hexie:carport_25bgzkt_water_tank",
+      "category": "hexie:carriage_25_bgzk_shared",
+      "order": 7,
+      "legacy_order": 7,
+      "creative_order": 75
+    },
+    {
+      "item": "hexie:isolation_door_25bg",
+      "category": "hexie:carriage_25_extra",
+      "order": 10,
+      "creative_order": 33
+    },
+    {
+      "item": "hexie:slab_25b_original_top",
+      "category": "hexie:carriage_25b",
+      "order": 0,
+      "legacy_order": 0,
+      "creative_order": 14
+    },
+    {
+      "item": "hexie:panel_25b_original_bottom",
+      "category": "hexie:carriage_25b",
+      "order": 1,
+      "legacy_order": 1,
+      "creative_order": 4
+    },
+    {
+      "item": "hexie:panel_25b_original_mid",
+      "category": "hexie:carriage_25b",
+      "order": 2,
+      "legacy_order": 2,
+      "creative_order": 5
+    },
+    {
+      "item": "hexie:panel_25b_original_top",
+      "category": "hexie:carriage_25b",
+      "order": 3,
+      "legacy_order": 3,
+      "creative_order": 12
+    },
+    {
+      "item": "hexie:panel_25b_original_top_b",
+      "category": "hexie:carriage_25b",
+      "order": 4,
+      "legacy_order": 4,
+      "creative_order": 13
+    },
+    {
+      "item": "hexie:original_25b_door",
+      "category": "hexie:carriage_25b",
+      "order": 5,
+      "legacy_order": 5,
+      "creative_order": 2
+    },
+    {
+      "item": "hexie:ladder_25b_original",
+      "category": "hexie:carriage_25b",
+      "order": 6,
+      "legacy_order": 6,
+      "creative_order": 15
+    },
+    {
+      "item": "hexie:panel_25b_original_window",
+      "category": "hexie:carriage_25b",
+      "order": 7,
+      "legacy_order": 7,
+      "creative_order": 6
+    },
+    {
+      "item": "hexie:original_color_window_25b",
+      "category": "hexie:carriage_25b",
+      "order": 8,
+      "legacy_order": 8,
+      "creative_order": 11
+    },
+    {
+      "item": "hexie:original_color_window_25b_small",
+      "category": "hexie:carriage_25b",
+      "order": 9,
+      "legacy_order": 9,
+      "creative_order": 8
+    },
+    {
+      "item": "hexie:original_color_window_25b_toilet",
+      "category": "hexie:carriage_25b",
+      "order": 10,
+      "legacy_order": 10,
+      "creative_order": 9
+    },
+    {
+      "item": "hexie:original_color_window_25b_wide",
+      "category": "hexie:carriage_25b",
+      "order": 11,
+      "legacy_order": 11,
+      "creative_order": 7
+    },
+    {
+      "item": "hexie:original_color_window_25b_wide_sealed",
+      "category": "hexie:carriage_25b",
+      "order": 12,
+      "legacy_order": 12,
+      "creative_order": 10
+    },
+    {
+      "item": "hexie:end_face_25b_original",
+      "category": "hexie:carriage_25b",
+      "order": 13,
+      "legacy_order": 13,
+      "creative_order": 3
+    },
+    {
+      "item": "hexie:end_face_25b_original_upper",
+      "category": "hexie:carriage_25b",
+      "order": 14,
+      "legacy_order": 14,
+      "creative_order": 16
+    },
+    {
+      "item": "hexie:end_face_25b_original_upper_2",
+      "category": "hexie:carriage_25b",
+      "order": 15,
+      "legacy_order": 15,
+      "creative_order": 17
+    },
+    {
+      "item": "hexie:direct_drainage_toilet_original_25b",
+      "category": "hexie:carriage_25b",
+      "order": 16,
+      "legacy_order": 16,
+      "creative_order": 19
+    },
+    {
+      "item": "hexie:slab_25g_original_top",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 0,
+      "legacy_order": 0,
+      "creative_order": 31
+    },
+    {
+      "item": "hexie:panel_25g_original_bottom",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 1,
+      "legacy_order": 1,
+      "creative_order": 21
+    },
+    {
+      "item": "hexie:panel_25g_original_mid",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 2,
+      "legacy_order": 2,
+      "creative_order": 22
+    },
+    {
+      "item": "hexie:panel_25g_original_top",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 3,
+      "legacy_order": 3,
+      "creative_order": 30
+    },
+    {
+      "item": "hexie:original_25g_door",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 4,
+      "legacy_order": 4,
+      "creative_order": 20
+    },
+    {
+      "item": "hexie:ladder_25g_original",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 5,
+      "legacy_order": 5,
+      "creative_order": 32
+    },
+    {
+      "item": "hexie:panel_25g_original_window",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 6,
+      "legacy_order": 6,
+      "creative_order": 23
+    },
+    {
+      "item": "hexie:original_color_window_25g_small",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 7,
+      "legacy_order": 7,
+      "creative_order": 24
+    },
+    {
+      "item": "hexie:original_color_window_25g_small_2",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 8,
+      "legacy_order": 8,
+      "creative_order": 25
+    },
+    {
+      "item": "hexie:original_color_window_25g_sealed_small",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 9,
+      "legacy_order": 9,
+      "creative_order": 26
+    },
+    {
+      "item": "hexie:original_color_window_25g_toilet",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 10,
+      "legacy_order": 10,
+      "creative_order": 27
+    },
+    {
+      "item": "hexie:original_color_window_25g_wide",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 11,
+      "legacy_order": 11,
+      "creative_order": 28
+    },
+    {
+      "item": "hexie:original_color_window_25g_wide_sealed",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 12,
+      "legacy_order": 12,
+      "creative_order": 29
+    },
+    {
+      "item": "hexie:end_face_25g_original",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 13,
+      "legacy_order": 13,
+      "creative_order": 18
+    },
+    {
+      "item": "hexie:end_face_25g_original_upper",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 14,
+      "legacy_order": 14,
+      "creative_order": 34
+    },
+    {
+      "item": "hexie:end_face_25g_original_upper_2",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 15,
+      "legacy_order": 15,
+      "creative_order": 35
+    },
+    {
+      "item": "hexie:direct_drainage_toilet_original_25g",
+      "category": "hexie:carriage_25g_legacy",
+      "order": 16,
+      "legacy_order": 16,
+      "creative_order": 36
+    },
+    {
+      "item": "hexie:slab_25k_original_top",
+      "category": "hexie:carriage_25k",
+      "order": 0,
+      "legacy_order": 0,
+      "creative_order": 80
+    },
+    {
+      "item": "hexie:panel_25k_original_symbol",
+      "category": "hexie:carriage_25k",
+      "order": 1,
+      "legacy_order": 1,
+      "creative_order": 70
+    },
+    {
+      "item": "hexie:panel_25k_original_bottom",
+      "category": "hexie:carriage_25k",
+      "order": 2,
+      "legacy_order": 2,
+      "creative_order": 60
+    },
+    {
+      "item": "hexie:panel_25k_original_mid",
+      "category": "hexie:carriage_25k",
+      "order": 3,
+      "legacy_order": 3,
+      "creative_order": 62
+    },
+    {
+      "item": "hexie:panel_25k_original_top",
+      "category": "hexie:carriage_25k",
+      "order": 4,
+      "legacy_order": 4,
+      "creative_order": 69
+    },
+    {
+      "item": "hexie:ladder_25k_original_sliding",
+      "category": "hexie:carriage_25k",
+      "order": 5,
+      "legacy_order": 5,
+      "creative_order": 77
+    },
+    {
+      "item": "hexie:original_25k_door",
+      "category": "hexie:carriage_25k",
+      "order": 6,
+      "legacy_order": 6,
+      "creative_order": 59
+    },
+    {
+      "item": "hexie:original_25k_sliding_door",
+      "category": "hexie:carriage_25k",
+      "order": 7,
+      "legacy_order": 7,
+      "creative_order": 163
+    },
+    {
+      "item": "hexie:panel_25k_original_bottom_line",
+      "category": "hexie:carriage_25k",
+      "order": 8,
+      "legacy_order": 8,
+      "creative_order": 61
+    },
+    {
+      "item": "hexie:panel_25k_original_window",
+      "category": "hexie:carriage_25k",
+      "order": 9,
+      "legacy_order": 9,
+      "creative_order": 63
+    },
+    {
+      "item": "hexie:original_color_window_25k_small",
+      "category": "hexie:carriage_25k",
+      "order": 10,
+      "legacy_order": 10,
+      "creative_order": 65
+    },
+    {
+      "item": "hexie:original_color_window_25k_sealed_small",
+      "category": "hexie:carriage_25k",
+      "order": 11,
+      "legacy_order": 11,
+      "creative_order": 66
+    },
+    {
+      "item": "hexie:original_color_window_25k_toilet",
+      "category": "hexie:carriage_25k",
+      "order": 12,
+      "legacy_order": 12,
+      "creative_order": 67
+    },
+    {
+      "item": "hexie:original_color_window_25k_wide",
+      "category": "hexie:carriage_25k",
+      "order": 13,
+      "legacy_order": 13,
+      "creative_order": 64
+    },
+    {
+      "item": "hexie:original_color_window_25k_wide_sealed",
+      "category": "hexie:carriage_25k",
+      "order": 14,
+      "legacy_order": 14,
+      "creative_order": 68
+    },
+    {
+      "item": "hexie:end_face_25k_original",
+      "category": "hexie:carriage_25k",
+      "order": 15,
+      "legacy_order": 15,
+      "creative_order": 81
+    },
+    {
+      "item": "hexie:end_face_25k_original_upper",
+      "category": "hexie:carriage_25k",
+      "order": 16,
+      "legacy_order": 16,
+      "creative_order": 82
+    },
+    {
+      "item": "hexie:end_face_25k_original_upper_2",
+      "category": "hexie:carriage_25k",
+      "order": 17,
+      "legacy_order": 17,
+      "creative_order": 83
+    },
+    {
+      "item": "hexie:end_face_25k_original_rubber",
+      "category": "hexie:carriage_25k",
+      "order": 18,
+      "legacy_order": 18,
+      "creative_order": 84
+    },
+    {
+      "item": "hexie:end_face_25k_original_rubber_upper",
+      "category": "hexie:carriage_25k",
+      "order": 19,
+      "legacy_order": 19,
+      "creative_order": 85
+    },
+    {
+      "item": "hexie:end_face_25k_original_rubber_upper_2",
+      "category": "hexie:carriage_25k",
+      "order": 20,
+      "legacy_order": 20,
+      "creative_order": 86
+    },
+    {
+      "item": "hexie:direct_drainage_toilet_original_25k",
+      "category": "hexie:carriage_25k",
+      "order": 21,
+      "legacy_order": 21,
+      "creative_order": 78
+    },
+    {
+      "item": "hexie:slab_25t_original_top",
+      "category": "hexie:carriage_25t",
+      "order": 0,
+      "legacy_order": 0,
+      "creative_order": 119
+    },
+    {
+      "item": "hexie:panel_25t_original_bottom",
+      "category": "hexie:carriage_25t",
+      "order": 1,
+      "legacy_order": 1,
+      "creative_order": 88
+    },
+    {
+      "item": "hexie:panel_25t_original_bottom_b",
+      "category": "hexie:carriage_25t",
+      "order": 2,
+      "legacy_order": 2,
+      "creative_order": 92
+    },
+    {
+      "item": "hexie:panel_25t_original_skirt",
+      "category": "hexie:carriage_25t",
+      "order": 3,
+      "legacy_order": 3,
+      "creative_order": 114
+    },
+    {
+      "item": "hexie:panel_25t_original_skirt_side",
+      "category": "hexie:carriage_25t",
+      "order": 4,
+      "legacy_order": 4,
+      "creative_order": 115
+    },
+    {
+      "item": "hexie:panel_25t_original_mid",
+      "category": "hexie:carriage_25t",
+      "order": 5,
+      "legacy_order": 5,
+      "creative_order": 89
+    },
+    {
+      "item": "hexie:panel_25t_original_mid_b",
+      "category": "hexie:carriage_25t",
+      "order": 6,
+      "legacy_order": 6,
+      "creative_order": 90
+    },
+    {
+      "item": "hexie:panel_25t_original_top",
+      "category": "hexie:carriage_25t",
+      "order": 7,
+      "legacy_order": 7,
+      "creative_order": 112
+    },
+    {
+      "item": "hexie:panel_25t_original_top_b",
+      "category": "hexie:carriage_25t",
+      "order": 8,
+      "legacy_order": 8,
+      "creative_order": 91
+    },
+    {
+      "item": "hexie:panel_xl25t_original_top",
+      "category": "hexie:carriage_25t",
+      "order": 9,
+      "legacy_order": 9,
+      "creative_order": 113
+    },
+    {
+      "item": "hexie:original_25t_door",
+      "category": "hexie:carriage_25t",
+      "order": 10,
+      "legacy_order": 10,
+      "creative_order": 87
+    },
+    {
+      "item": "hexie:original_25t_sliding_door",
+      "category": "hexie:carriage_25t",
+      "order": 11,
+      "legacy_order": 11,
+      "creative_order": 164
+    },
+    {
+      "item": "hexie:carport_25t",
+      "category": "hexie:carriage_25t",
+      "order": 12,
+      "legacy_order": 12,
+      "creative_order": 116
+    },
+    {
+      "item": "hexie:carport_25t_toilet",
+      "category": "hexie:carriage_25t",
+      "order": 13,
+      "legacy_order": 13,
+      "creative_order": 117
+    },
+    {
+      "item": "hexie:carport_bsp25t_centre",
+      "category": "hexie:carriage_25t",
+      "order": 14,
+      "legacy_order": 14,
+      "creative_order": 74
+    },
+    {
+      "item": "hexie:ladder_25t_original_sliding",
+      "category": "hexie:carriage_25t",
+      "order": 15,
+      "legacy_order": 15,
+      "creative_order": 93
+    },
+    {
+      "item": "hexie:panel_25t_original_window",
+      "category": "hexie:carriage_25t",
+      "order": 16,
+      "legacy_order": 16,
+      "creative_order": 94
+    },
+    {
+      "item": "hexie:original_color_window_25t_blue",
+      "category": "hexie:carriage_25t",
+      "order": 17,
+      "legacy_order": 17,
+      "creative_order": 95
+    },
+    {
+      "item": "hexie:original_color_window_25t_sealed_blue",
+      "category": "hexie:carriage_25t",
+      "order": 18,
+      "legacy_order": 18,
+      "creative_order": 96
+    },
+    {
+      "item": "hexie:original_color_window_25t_small",
+      "category": "hexie:carriage_25t",
+      "order": 19,
+      "legacy_order": 19,
+      "creative_order": 97
+    },
+    {
+      "item": "hexie:original_color_window_25t_small_blue",
+      "category": "hexie:carriage_25t",
+      "order": 20,
+      "legacy_order": 20,
+      "creative_order": 98
+    },
+    {
+      "item": "hexie:original_color_window_25t_sealed_small",
+      "category": "hexie:carriage_25t",
+      "order": 21,
+      "legacy_order": 21,
+      "creative_order": 100
+    },
+    {
+      "item": "hexie:original_color_window_25t_sealed_small_blue",
+      "category": "hexie:carriage_25t",
+      "order": 22,
+      "legacy_order": 22,
+      "creative_order": 101
+    },
+    {
+      "item": "hexie:original_color_window_25t_wide",
+      "category": "hexie:carriage_25t",
+      "order": 23,
+      "legacy_order": 23,
+      "creative_order": 106
+    },
+    {
+      "item": "hexie:original_color_window_25t_wide_blue",
+      "category": "hexie:carriage_25t",
+      "order": 24,
+      "legacy_order": 24,
+      "creative_order": 107
+    },
+    {
+      "item": "hexie:original_color_window_25t_wide_sealed",
+      "category": "hexie:carriage_25t",
+      "order": 25,
+      "legacy_order": 25,
+      "creative_order": 109
+    },
+    {
+      "item": "hexie:original_color_window_25t_wide_sealed_blue",
+      "category": "hexie:carriage_25t",
+      "order": 26,
+      "legacy_order": 26,
+      "creative_order": 110
+    },
+    {
+      "item": "hexie:original_color_window_25t_toilet",
+      "category": "hexie:carriage_25t",
+      "order": 27,
+      "legacy_order": 27,
+      "creative_order": 103
+    },
+    {
+      "item": "hexie:original_color_window_25t_toilet_blue",
+      "category": "hexie:carriage_25t",
+      "order": 28,
+      "legacy_order": 28,
+      "creative_order": 104
+    },
+    {
+      "item": "hexie:widepanel_bsp25t_original_mid",
+      "category": "hexie:carriage_25t",
+      "order": 29,
+      "legacy_order": 29,
+      "creative_order": 120
+    },
+    {
+      "item": "hexie:original_color_window_bsp25t_small_blue",
+      "category": "hexie:carriage_25t",
+      "order": 30,
+      "legacy_order": 30,
+      "creative_order": 99
+    },
+    {
+      "item": "hexie:original_color_window_bsp25t_sealed_small_blue",
+      "category": "hexie:carriage_25t",
+      "order": 31,
+      "legacy_order": 31,
+      "creative_order": 102
+    },
+    {
+      "item": "hexie:original_color_window_bsp25t_toilet_blue",
+      "category": "hexie:carriage_25t",
+      "order": 32,
+      "legacy_order": 32,
+      "creative_order": 105
+    },
+    {
+      "item": "hexie:original_color_window_bsp25t_wide_blue",
+      "category": "hexie:carriage_25t",
+      "order": 33,
+      "legacy_order": 33,
+      "creative_order": 108
+    },
+    {
+      "item": "hexie:original_color_window_bsp25t_wide_sealed_blue",
+      "category": "hexie:carriage_25t",
+      "order": 34,
+      "legacy_order": 34,
+      "creative_order": 111
+    },
+    {
+      "item": "hexie:end_face_25t_original",
+      "category": "hexie:carriage_25t",
+      "order": 35,
+      "legacy_order": 35,
+      "creative_order": 139
+    },
+    {
+      "item": "hexie:end_face_25t_original_upper",
+      "category": "hexie:carriage_25t",
+      "order": 36,
+      "legacy_order": 36,
+      "creative_order": 121
+    },
+    {
+      "item": "hexie:end_face_25t_original_upper_2",
+      "category": "hexie:carriage_25t",
+      "order": 37,
+      "legacy_order": 37,
+      "creative_order": 122
+    },
+    {
+      "item": "hexie:end_face_25t_original_rubber",
+      "category": "hexie:carriage_25t",
+      "order": 38,
+      "legacy_order": 38,
+      "creative_order": 123
+    },
+    {
+      "item": "hexie:end_face_25t_original_rubber_upper",
+      "category": "hexie:carriage_25t",
+      "order": 39,
+      "legacy_order": 39,
+      "creative_order": 124
+    },
+    {
+      "item": "hexie:end_face_25t_original_rubber_upper_2",
+      "category": "hexie:carriage_25t",
+      "order": 40,
+      "legacy_order": 40,
+      "creative_order": 125
+    },
+    {
+      "item": "hexie:air_condition_bsp25t",
+      "category": "hexie:carriage_25t",
+      "order": 41,
+      "legacy_order": 41,
+      "creative_order": 118
+    },
+    {
+      "item": "hexie:direct_drainage_toilet_original_25t",
+      "category": "hexie:carriage_25t",
+      "order": 42,
+      "legacy_order": 42,
+      "creative_order": 126
+    },
+    {
+      "item": "hexie:slab_25z_original_top",
+      "category": "hexie:carriage_25z",
+      "order": 0,
+      "legacy_order": 0,
+      "creative_order": 37
+    },
+    {
+      "item": "hexie:direct_drainage_toilet_original_25z",
+      "category": "hexie:carriage_25z",
+      "order": 1,
+      "legacy_order": 1,
+      "creative_order": 43
+    },
+    {
+      "item": "hexie:panel_25z_original_bottom_symbol",
+      "category": "hexie:carriage_25z",
+      "order": 2,
+      "legacy_order": 2,
+      "creative_order": 52
+    },
+    {
+      "item": "hexie:panel_25z_original_bottom_line",
+      "category": "hexie:carriage_25z",
+      "order": 3,
+      "legacy_order": 3,
+      "creative_order": 51
+    },
+    {
+      "item": "hexie:panel_25z_original_bottom_side",
+      "category": "hexie:carriage_25z",
+      "order": 4,
+      "legacy_order": 4,
+      "creative_order": 50
+    },
+    {
+      "item": "hexie:panel_25z_original_mid",
+      "category": "hexie:carriage_25z",
+      "order": 5,
+      "legacy_order": 5,
+      "creative_order": 53
+    },
+    {
+      "item": "hexie:panel_25z_original_mid_side",
+      "category": "hexie:carriage_25z",
+      "order": 6,
+      "legacy_order": 6,
+      "creative_order": 54
+    },
+    {
+      "item": "hexie:original_color_window_25z",
+      "category": "hexie:carriage_25z",
+      "order": 7,
+      "legacy_order": 7,
+      "creative_order": 57
+    },
+    {
+      "item": "hexie:original_color_window_25z_small2",
+      "category": "hexie:carriage_25z",
+      "order": 8,
+      "legacy_order": 8,
+      "creative_order": 41
+    },
+    {
+      "item": "hexie:original_color_window_25z_toilet",
+      "category": "hexie:carriage_25z",
+      "order": 9,
+      "legacy_order": 9,
+      "creative_order": 42
+    },
+    {
+      "item": "hexie:original_color_window_25z_wide",
+      "category": "hexie:carriage_25z",
+      "order": 10,
+      "legacy_order": 10,
+      "creative_order": 56
+    },
+    {
+      "item": "hexie:original_color_window_25z_level",
+      "category": "hexie:carriage_25z",
+      "order": 11,
+      "legacy_order": 11,
+      "creative_order": 58
+    },
+    {
+      "item": "hexie:panel_25z_original_top",
+      "category": "hexie:carriage_25z",
+      "order": 12,
+      "legacy_order": 12,
+      "creative_order": 55
+    },
+    {
+      "item": "hexie:ladder_25z_original",
+      "category": "hexie:carriage_25z",
+      "order": 13,
+      "legacy_order": 13,
+      "creative_order": 44
+    },
+    {
+      "item": "hexie:end_face_25z_original",
+      "category": "hexie:carriage_25z",
+      "order": 14,
+      "legacy_order": 14,
+      "creative_order": 47
+    },
+    {
+      "item": "hexie:end_face_25z_original_upper",
+      "category": "hexie:carriage_25z",
+      "order": 15,
+      "legacy_order": 15,
+      "creative_order": 48
+    },
+    {
+      "item": "hexie:end_face_25z_original_upper_ac",
+      "category": "hexie:carriage_25z",
+      "order": 16,
+      "legacy_order": 16,
+      "creative_order": 49
+    },
+    {
+      "item": "hexie:carport_centre_25z",
+      "category": "hexie:carriage_25z",
+      "order": 17,
+      "legacy_order": 17,
+      "creative_order": 46
+    },
+    {
+      "item": "hexie:carport_25z",
+      "category": "hexie:carriage_25z",
+      "order": 18,
+      "legacy_order": 18,
+      "creative_order": 45
+    },
+    {
+      "item": "hexie:carport_25z_ac_side",
+      "category": "hexie:carriage_25z",
+      "order": 19,
+      "legacy_order": 19,
+      "creative_order": 39
+    },
+    {
+      "item": "hexie:carport_25z_ac",
+      "category": "hexie:carriage_25z",
+      "order": 20,
+      "legacy_order": 20,
+      "creative_order": 40
+    },
+    {
+      "item": "hexie:original_25z_door",
+      "category": "hexie:carriage_25z",
+      "order": 21,
+      "legacy_order": 21,
+      "creative_order": 38
+    },
+    {
+      "item": "hexie:panel_25b_marshalled_symbol",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 0,
+      "legacy_order": 0,
+      "creative_order": 133
+    },
+    {
+      "item": "hexie:panel_25k_marshalled_symbol",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 1,
+      "legacy_order": 1,
+      "creative_order": 135
+    },
+    {
+      "item": "hexie:panel_25g_marshalled_symbol",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 2,
+      "legacy_order": 2,
+      "creative_order": 134
+    },
+    {
+      "item": "hexie:panel_25_marshalled_bottom_line",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 3,
+      "legacy_order": 3,
+      "creative_order": 129
+    },
+    {
+      "item": "hexie:panel_25t_marshalled_skirt",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 4,
+      "legacy_order": 4,
+      "creative_order": 137
+    },
+    {
+      "item": "hexie:panel_25_marshalled_bottom",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 5,
+      "legacy_order": 5,
+      "creative_order": 128
+    },
+    {
+      "item": "hexie:panel_25_marshalled_mid",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 6,
+      "legacy_order": 6,
+      "creative_order": 130
+    },
+    {
+      "item": "hexie:panel_25_marshalled_top",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 7,
+      "legacy_order": 7,
+      "creative_order": 131
+    },
+    {
+      "item": "hexie:panel_25_marshalled_top_b",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 8,
+      "legacy_order": 8,
+      "creative_order": 132
+    },
+    {
+      "item": "hexie:marshalled_25_door",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 9,
+      "legacy_order": 9,
+      "creative_order": 127
+    },
+    {
+      "item": "hexie:slab_25_marshalled_top",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 10,
+      "legacy_order": 10,
+      "creative_order": 136
+    },
+    {
+      "item": "hexie:panel_25t_marshalled_skirt_side",
+      "category": "hexie:carriage_marshalled_25",
+      "order": 11,
+      "legacy_order": 11,
+      "creative_order": 138
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "default_category": "hexie:emu_crh1a",
+  "entries": [
+    {
+      "item": "hexie:crh1a_head",
+      "order": 10
+    },
+    {
+      "item": "hexie:crh1a_carport_mid",
+      "order": 20
+    },
+    {
+      "item": "hexie:crh1a_carport_side",
+      "order": 30
+    },
+    {
+      "item": "hexie:crh1a_panel_nowindow",
+      "order": 40
+    },
+    {
+      "item": "hexie:crh1a_panel_small_window",
+      "order": 50
+    },
+    {
+      "item": "hexie:crh1a_panel_wide_window",
+      "order": 60
+    },
+    {
+      "item": "hexie:crh1a_skirt",
+      "order": 70
+    },
+    {
+      "item": "hexie:crh1a_floor",
+      "order": 80
+    },
+    {
+      "item": "hexie:crh1a_endface",
+      "order": 90
+    },
+    {
+      "item": "hexie:crh1a_psg_door",
+      "order": 100
+    },
+    {
+      "item": "hexie:crh1a_driving_console",
+      "order": 110
+    }
+  ]
+}

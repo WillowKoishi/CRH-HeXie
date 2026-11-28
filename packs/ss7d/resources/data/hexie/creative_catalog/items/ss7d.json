@@ -1,0 +1,33 @@
+{
+  "default_category": "hexie:locos_ss7d",
+  "entries": [
+    {
+      "item": "hexie:ss7d_head",
+      "order": 10
+    },
+    {
+      "item": "hexie:ss7d_floor",
+      "order": 20
+    },
+    {
+      "item": "hexie:ss7d_panel_bottom",
+      "order": 30
+    },
+    {
+      "item": "hexie:ss7d_panel_top",
+      "order": 40
+    },
+    {
+      "item": "hexie:ss7d_carport_side",
+      "order": 50
+    },
+    {
+      "item": "hexie:ss7d_carport_mid",
+      "order": 60
+    },
+    {
+      "item": "hexie:ss7d_door",
+      "order": 70
+    }
+  ]
+}

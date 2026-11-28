@@ -1,0 +1,8 @@
+{
+  "id": "hexie:locos_hxd3d",
+  "title": "itemGroup.hexie.section.locos_hxd3d",
+  "mode": "static",
+  "texture": "hexie:textures/gui/creative_banners/locos_hxd3d.png",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF"
+}

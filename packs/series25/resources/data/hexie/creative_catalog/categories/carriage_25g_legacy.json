@@ -1,0 +1,11 @@
+{
+  "id": "hexie:carriage_25g_legacy",
+  "banner": "hexie:carriage_25g_legacy",
+  "icon": "hexie:panel_25g_original_bottom",
+  "include_categories": [
+    "hexie:carriage_25_bgzk_shared"
+  ],
+  "legacy_palettes": [
+    "Carriage25G"
+  ]
+}

@@ -1,0 +1,93 @@
+{
+  "default_category": "hexie:locos_df11g",
+  "entries": [
+    {
+      "item": "hexie:df11g_front",
+      "order": 10
+    },
+    {
+      "item": "hexie:df11g_front2",
+      "order": 20
+    },
+    {
+      "item": "hexie:df11g_cowcatcher",
+      "order": 30
+    },
+    {
+      "item": "hexie:df11g_carport_1",
+      "order": 40
+    },
+    {
+      "item": "hexie:df11g_carport_2",
+      "order": 50
+    },
+    {
+      "item": "hexie:df11g_carport_general",
+      "order": 60
+    },
+    {
+      "item": "hexie:df11g_carport_louver",
+      "order": 70
+    },
+    {
+      "item": "hexie:df11g_carport_louver_2",
+      "order": 80
+    },
+    {
+      "item": "hexie:df11g_carport_louver_3",
+      "order": 90
+    },
+    {
+      "item": "hexie:df11g_carport_hexie",
+      "order": 100
+    },
+    {
+      "item": "hexie:df11g_panel_hexie",
+      "order": 110
+    },
+    {
+      "item": "hexie:df11g_panel_general",
+      "order": 120
+    },
+    {
+      "item": "hexie:df11g_panel_mid_general",
+      "order": 130
+    },
+    {
+      "item": "hexie:df11g_panel_shades",
+      "order": 140
+    },
+    {
+      "item": "hexie:df11g_panel_mid_window",
+      "order": 150
+    },
+    {
+      "item": "hexie:df11g_panel_mid_shades",
+      "order": 160
+    },
+    {
+      "item": "hexie:df11g_panel_cr",
+      "order": 170
+    },
+    {
+      "item": "hexie:df11g_panel_mid_front_2",
+      "order": 180
+    },
+    {
+      "item": "hexie:df11g_panel_mid_front",
+      "order": 190
+    },
+    {
+      "item": "hexie:df11g_end_face",
+      "order": 200
+    },
+    {
+      "item": "hexie:df11g_cab_door",
+      "order": 210
+    },
+    {
+      "item": "hexie:df11g_equip_room_door",
+      "order": 220
+    }
+  ]
+}

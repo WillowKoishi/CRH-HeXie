@@ -1,0 +1,102 @@
+{
+  "tabs": [
+    {
+      "id": "hexie:hexie_normalspeedpassagecarriagetab",
+      "extra_creative_categories": [
+        "hexie:carriage_25_extra"
+      ],
+      "sub_tabs": [
+        {
+          "id": "25b",
+          "order": 100,
+          "label": "container.hexie.inventory.button.25b",
+          "icon": "hexie:panel_25b_original_bottom",
+          "icon_texture": "hexie:textures/gui/creative_sidebar/sub_25b.png",
+          "sections": [
+            {
+              "category": "hexie:carriage_25b",
+              "order": 100
+            },
+            {
+              "category": "hexie:carriage_25_bgzk_shared",
+              "order": 200
+            }
+          ]
+        },
+        {
+          "id": "25g",
+          "order": 200,
+          "label": "container.hexie.inventory.button.25g",
+          "icon": "hexie:panel_25g_original_bottom",
+          "icon_texture": "hexie:textures/gui/creative_sidebar/sub_25g.png",
+          "sections": [
+            {
+              "category": "hexie:carriage_25g_legacy",
+              "order": 200
+            }
+          ]
+        },
+        {
+          "id": "25k",
+          "order": 300,
+          "label": "container.hexie.inventory.button.25k",
+          "icon": "hexie:panel_25k_original_bottom",
+          "icon_texture": "hexie:textures/gui/creative_sidebar/sub_25k.png",
+          "sections": [
+            {
+              "category": "hexie:carriage_25k",
+              "order": 100
+            },
+            {
+              "category": "hexie:carriage_25_bgzk_shared",
+              "order": 200
+            }
+          ]
+        },
+        {
+          "id": "25z",
+          "order": 400,
+          "label": "container.hexie.inventory.button.25z",
+          "icon": "hexie:panel_25z_original_bottom_side",
+          "icon_texture": "hexie:textures/gui/creative_sidebar/sub_25z.png",
+          "sections": [
+            {
+              "category": "hexie:carriage_25z",
+              "order": 100
+            },
+            {
+              "category": "hexie:carriage_25_bgzk_shared",
+              "order": 200
+            }
+          ]
+        },
+        {
+          "id": "25t",
+          "order": 500,
+          "label": "container.hexie.inventory.button.25t",
+          "icon": "hexie:logo_a_25t",
+          "icon_texture": "hexie:textures/gui/creative_sidebar/sub_25t.png",
+          "sections": [
+            {
+              "category": "hexie:carriage_25t",
+              "order": 100
+            }
+          ]
+        },
+        {
+          "id": "marshalled_25",
+          "order": 600,
+          "label": "container.hexie.inventory.button.marshalled_25_series",
+          "icon": "hexie:panel_25b_marshalled_symbol",
+          "icon_texture": "hexie:textures/gui/creative_sidebar/sub_marshalled_25.png",
+          "sections": [
+            {
+              "category": "hexie:carriage_marshalled_25",
+              "order": 100
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

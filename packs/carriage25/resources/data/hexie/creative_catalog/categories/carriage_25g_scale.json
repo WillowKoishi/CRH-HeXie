@@ -1,0 +1,9 @@
+{
+  "id": "hexie:carriage_25g_scale",
+  "banner": "hexie:carriage_25g_scale",
+  "icon": "hexie:carriage25g_panel_bottom",
+  "legacy_palettes": [
+    "Carriage25GScale",
+    "Carriage25G"
+  ]
+}

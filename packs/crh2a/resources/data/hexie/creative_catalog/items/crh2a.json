@@ -1,0 +1,97 @@
+{
+  "default_category": "hexie:emu_crh2a",
+  "entries": [
+    {
+      "item": "hexie:crh2a_head",
+      "order": 10
+    },
+    {
+      "item": "hexie:crh2a_physical_head",
+      "order": 20
+    },
+    {
+      "item": "hexie:crh2a_carport_mid_antenna",
+      "order": 30
+    },
+    {
+      "item": "hexie:crh2a_carport_side",
+      "order": 40
+    },
+    {
+      "item": "hexie:crh2a_panel_nowindow",
+      "order": 50
+    },
+    {
+      "item": "hexie:crh2a_panel_nowindow_thick",
+      "order": 60
+    },
+    {
+      "item": "hexie:crh2a_panel_small_window",
+      "order": 70
+    },
+    {
+      "item": "hexie:crh2a_panel_wide_window",
+      "order": 80
+    },
+    {
+      "item": "hexie:crh2a_skirt_forbogey",
+      "order": 90
+    },
+    {
+      "item": "hexie:crh2a_skirt_normal",
+      "order": 100
+    },
+    {
+      "item": "hexie:crh2a_floor",
+      "order": 110
+    },
+    {
+      "item": "hexie:crh2a_endface",
+      "order": 120
+    },
+    {
+      "item": "hexie:crh2a_auto_coupler",
+      "order": 130
+    },
+    {
+      "item": "hexie:crh2a_rescue_coupler",
+      "order": 140
+    },
+    {
+      "item": "hexie:crh2a_passenger_door",
+      "order": 150
+    },
+    {
+      "item": "hexie:crh2a_passenger_door_wide",
+      "order": 160
+    },
+    {
+      "item": "hexie:crh2a_cab_door",
+      "order": 170
+    },
+    {
+      "item": "hexie:crh2a_driving_console",
+      "order": 180
+    },
+    {
+      "item": "hexie:crh2a_nonstandard_driving_console",
+      "order": 190
+    },
+    {
+      "item": "hexie:crh2a_driver_seat",
+      "order": 200
+    },
+    {
+      "item": "hexie:crh2a_cab_seat",
+      "order": 210
+    },
+    {
+      "item": "hexie:crh2a_electronic_signage",
+      "order": 220
+    },
+    {
+      "item": "hexie:crh2a_carriage_number_display",
+      "order": 230
+    }
+  ]
+}

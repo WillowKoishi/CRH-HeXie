@@ -4,6 +4,7 @@ package willow.train.hexie.ui.events.inventory;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import javax.annotation.Nullable;
@@ -13,7 +14,10 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.util.Mth;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.CreativeModeTabs;
@@ -26,31 +30,49 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.creative.BannerSection;
+import willow.train.hexie.core.creative.CreativeCatalog;
 import willow.train.hexie.core.creative.SectionedCreativeTab;
+import willow.train.hexie.core.creative.SectionedGridLayout;
 import willow.train.hexie.ui.flow.CarriageFlowClient;
 import willow.train.hexie.ui.flow.CarriageFlowPaletteScreen;
-import willow.train.hexie.ui.screens.widget.GuiImageCache;
-import willow.train.hexie.ui.screens.widget.ImageButton;
 import willow.train.hexie.ui.screens.widget.ItemIconButton;
-import willow.train.hexie.ui.screens.widget.RenderablePicture;
 
 @OnlyIn(Dist.CLIENT)
 public class HXInventoryEvents {
+    private static final int SIDEBAR_VISIBLE_ROWS = 5;
+    private static final int SIDEBAR_SLOT_OFFSET_X = -20;
+    private static final int SIDEBAR_GRID_OFFSET_Y = 17;
+    private static final int FLOW_SWITCH_OFFSET_Y = -5;
+    private static final ResourceLocation CARRIAGE_FLOW_ICON =
+            ResourceLocation.fromNamespaceAndPath(HexieConstants.MOD_ID, "textures/gui/creative_sidebar/carriage_flow.png");
+
+    private record SidebarEntry(
+            Component label,
+            @Nullable ResourceLocation iconTexture,
+            ItemStack icon,
+            int targetRow
+    ) {}
+
     private final CarriageInventoryFilter filter = new CarriageInventoryFilter();
     private final InventorySchematics schematics = new InventorySchematics();
-    public static final GuiImageCache.ImageData UP_IMAGE = GuiImageCache.register("textures/gui/up_button.png", 0);
-    public static final GuiImageCache.ImageData DOWN_IMAGE = GuiImageCache.register("textures/gui/down_button.png", 0);
-    private static final float[] groupScroll = new float[8];
     private static CreativeModeTab currentCreativeTab = CreativeModeTabs.getDefaultTab();
     private static HXInventoryEvents instance;
     private static long showcaseSeed = ThreadLocalRandom.current().nextLong();
     private static WeakReference<CreativeModeInventoryScreen> lastShowcaseScreen = new WeakReference<>(null);
     @Nullable
     private static CreativeModeTab lastShowcaseTab;
-    ItemIconButton[] imgBtn = new ItemIconButton[8];
-    ImageButton[] upAndDownBtn = new ImageButton[2];
-    int btn_location = 0;
-    int showBtnNumber = 5;
+
+    @Nullable
+    private ItemIconButton flowSwitchBtn;
+    private final ItemIconButton[] sidebarSlots = new ItemIconButton[SIDEBAR_VISIBLE_ROWS];
+    private List<SidebarEntry> sidebarEntries = List.of();
+    private int sidebarScrollOffset = 0;
+    private int sidebarActiveIndex = -1;
+    private int pinnedSectionIndex = -1;
+    private float pinnedScrollOffs = Float.NaN;
+    @Nullable
+    private CreativeModeTab lastSidebarTab;
+
     int guiLeft = 0, guiTop = 0;
     boolean onChanged = true;
     String playerName = "";
@@ -59,12 +81,15 @@ public class HXInventoryEvents {
         instance = this;
     }
 
-
     public static void captureLegacyScroll(CreativeModeInventoryScreen screen) {
         if (instance == null || screen instanceof CarriageFlowPaletteScreen
-                || CarriageFlowClient.previewMode()) return;
-        if (isCarriageTab(CreativeModeInventoryScreen.selectedTab) && instance.filter.hasAppliedFilter(screen.getMenu()))
-            groupScroll[CarriageInventoryFilter.carriageType] = screen.scrollOffs;
+                || CarriageFlowClient.previewMode()) {
+            return;
+        }
+        if (isCarriageTab(CreativeModeInventoryScreen.selectedTab)
+                && instance.filter.hasAppliedFilter(screen.getMenu())) {
+            instance.filter.saveScroll(screen.scrollOffs);
+        }
     }
 
     @Nullable
@@ -81,37 +106,20 @@ public class HXInventoryEvents {
         return sectionedTab;
     }
 
-    private static boolean hasActiveCarriageFilterBanners(@Nullable CreativeModeInventoryScreen screen) {
-        if (instance == null || screen == null || screen instanceof CarriageFlowPaletteScreen
-                || CarriageFlowClient.active(screen) || CarriageFlowClient.previewMode()) {
-            return false;
-        }
-        return isCarriageTab(CreativeModeInventoryScreen.selectedTab)
-                && instance.filter.hasActiveBanners()
-                && instance.filter.hasAppliedFilter(screen.getMenu());
-    }
-
     @Nullable
-    private static BannerSection activeBannerAtRow(CreativeModeInventoryScreen screen, int absoluteRow) {
+    private static SectionedGridLayout activeLayout(@Nullable CreativeModeInventoryScreen screen) {
         SectionedCreativeTab tab = activeSectionedTab(screen);
         if (tab != null) {
-            return tab.getBannerAtRow(absoluteRow);
+            return tab.getLayout();
         }
-        if (hasActiveCarriageFilterBanners(screen)) {
-            return instance.filter.bannerAtRow(absoluteRow);
+        if (instance != null && screen != null && !(screen instanceof CarriageFlowPaletteScreen)
+                && !CarriageFlowClient.active(screen) && !CarriageFlowClient.previewMode()
+                && isCarriageTab(CreativeModeInventoryScreen.selectedTab)
+                && instance.filter.hasAppliedFilter(screen.getMenu())) {
+            SectionedGridLayout layout = instance.filter.activeLayout();
+            return layout.hasBanners() ? layout : null;
         }
         return null;
-    }
-
-    private static List<ItemStack> activeSectionItemsAtRow(CreativeModeInventoryScreen screen, int absoluteRow) {
-        SectionedCreativeTab tab = activeSectionedTab(screen);
-        if (tab != null) {
-            return tab.getSectionItemsAtRow(absoluteRow);
-        }
-        if (hasActiveCarriageFilterBanners(screen)) {
-            return instance.filter.sectionItemsAtRow(absoluteRow);
-        }
-        return List.of();
     }
 
     public static void applySectionedTabLayout(CreativeModeInventoryScreen screen, CreativeModeTab tab) {
@@ -125,6 +133,10 @@ public class HXInventoryEvents {
             lastShowcaseScreen = new WeakReference<>(screen);
             lastShowcaseTab = tab;
         }
+        if (instance != null) {
+            instance.pinnedSectionIndex = -1;
+            instance.pinnedScrollOffs = Float.NaN;
+        }
         CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
         menu.items.clear();
         menu.items.addAll(sectionedTab.getLayoutItems());
@@ -134,21 +146,26 @@ public class HXInventoryEvents {
         if (slot == null || !(screen instanceof CreativeModeInventoryScreen creative)) {
             return false;
         }
-        if ((activeSectionedTab(creative) == null && !hasActiveCarriageFilterBanners(creative))
-                || !creative.isCreativeSlot(slot)) {
+        SectionedGridLayout layout = activeLayout(creative);
+        if (layout == null || !layout.hasBanners() || !creative.isCreativeSlot(slot)) {
             return false;
         }
         int slotIdx = slot.getSlotIndex();
         if (slotIdx < 0 || slotIdx >= 45) {
             return false;
         }
-        int visibleRow = slotIdx / SectionedCreativeTab.COLUMNS;
+        int visibleRow = slotIdx / SectionedGridLayout.COLUMNS;
         int startRow = creative.getMenu().getRowIndexForScroll(creative.scrollOffs);
-        return activeBannerAtRow(creative, startRow + visibleRow) != null;
+        return layout.isBannerRow(startRow + visibleRow);
     }
 
     public static void renderSectionBanners(CreativeModeInventoryScreen screen, GuiGraphics guiGraphics) {
-        if (activeSectionedTab(screen) == null && !hasActiveCarriageFilterBanners(screen)) {
+        if (instance != null) {
+            instance.renderSidebarDock(screen, guiGraphics);
+        }
+
+        SectionedGridLayout layout = activeLayout(screen);
+        if (layout == null || !layout.hasBanners()) {
             return;
         }
         CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
@@ -168,18 +185,18 @@ public class HXInventoryEvents {
 
         for (int row = 0; row < 5; row++) {
             int absoluteRow = startRow + row;
-            BannerSection banner = activeBannerAtRow(screen, absoluteRow);
+            BannerSection banner = layout.bannerAtRow(absoluteRow);
             if (banner == null) {
                 continue;
             }
-            Slot firstSlot = menu.slots.get(row * SectionedCreativeTab.COLUMNS);
+            Slot firstSlot = menu.slots.get(row * SectionedGridLayout.COLUMNS);
             if (!screen.isCreativeSlot(firstSlot)) {
                 continue;
             }
 
             int x = leftPos + firstSlot.x - 1;
             int y = topPos + firstSlot.y - 1;
-            List<ItemStack> sectionItems = banner.hasItemShowcase() ? activeSectionItemsAtRow(screen, absoluteRow) : List.of();
+            List<ItemStack> sectionItems = banner.hasItemShowcase() ? layout.sectionItemsAtRow(absoluteRow) : List.of();
             boolean hasItems = banner.hasItemShowcase() && !sectionItems.isEmpty();
 
             if (banner.hasParallaxLayers() || hasItems) {
@@ -234,6 +251,24 @@ public class HXInventoryEvents {
 
         RenderSystem.setShaderColor(1.0F, 1.0F, 1.0F, 1.0F);
         RenderSystem.disableBlend();
+    }
+
+    private void renderSidebarDock(CreativeModeInventoryScreen screen, GuiGraphics gui) {
+        if (screen instanceof CarriageFlowPaletteScreen || CarriageFlowClient.active(screen)
+                || sidebarEntries.size() <= SIDEBAR_VISIBLE_ROWS) {
+            return;
+        }
+        // Slim scrollbar indicator on the outer-left edge when the sidebar has > 5 entries.
+        int slotX = screen.getGuiLeft() + SIDEBAR_SLOT_OFFSET_X;
+        int slotTop = screen.getGuiTop() + SIDEBAR_GRID_OFFSET_Y;
+        int trackX = slotX - 4;
+        int trackHeight = SIDEBAR_VISIBLE_ROWS * ItemIconButton.SLOT_SIZE;
+        int total = sidebarEntries.size();
+        gui.fill(trackX, slotTop, trackX + 2, slotTop + trackHeight, 0x991E242E);
+        int maxScroll = total - SIDEBAR_VISIBLE_ROWS;
+        int thumbHeight = Math.max(14, (trackHeight * SIDEBAR_VISIBLE_ROWS) / total);
+        int thumbOffset = maxScroll == 0 ? 0 : (trackHeight - thumbHeight) * sidebarScrollOffset / maxScroll;
+        gui.fill(trackX, slotTop + thumbOffset, trackX + 2, slotTop + thumbOffset + thumbHeight, 0xFF7CC8FF);
     }
 
     private static void renderParallaxBanner(
@@ -435,29 +470,137 @@ public class HXInventoryEvents {
     }
 
     public static void restoreMode(CreativeModeInventoryScreen screen) {
-        if (instance == null) return;
+        if (instance == null) {
+            return;
+        }
         instance.onChanged = true;
         instance.syncMenu(screen);
     }
 
     private void syncMenu(CreativeModeInventoryScreen screen) {
         currentCreativeTab = CreativeModeInventoryScreen.selectedTab;
-        boolean visible = isCarriageTab(currentCreativeTab);
+        boolean carriageTab = isCarriageTab(currentCreativeTab);
         boolean preview = CarriageFlowClient.previewMode();
-        if (visible && !preview) {
+        if (carriageTab && !preview) {
             if (onChanged || !filter.hasAppliedFilter(screen.getMenu())) {
                 updateMenuItem(screen.getMenu());
-                screen.scrollOffs = groupScroll[CarriageInventoryFilter.carriageType];
-                screen.getMenu().scrollTo(groupScroll[CarriageInventoryFilter.carriageType]);
+                float saved = filter.savedScroll();
+                screen.scrollOffs = saved;
+                screen.getMenu().scrollTo(saved);
                 onChanged = false;
-            } else captureLegacyScroll(screen);
+            } else {
+                captureLegacyScroll(screen);
+            }
         }
-        refreshBtn(currentCreativeTab);
-        for (int i = 0; i < imgBtn.length; i++) if (imgBtn[i] != null) {
-            if ((i == 0 && preview) || (i == CarriageInventoryFilter.carriageType && !preview)) imgBtn[i].toggle();
-            else imgBtn[i].reset();
+        refreshSidebar(screen);
+    }
+
+    private static boolean tabShowsSidebar(CreativeModeTab tab) {
+        ResourceLocation id = BuiltInRegistries.CREATIVE_MODE_TAB.getKey(tab);
+        CreativeCatalog.TabSpec spec = CreativeCatalog.get().tab(id);
+        return spec == null || spec.showSidebar();
+    }
+
+    private void refreshSidebar(CreativeModeInventoryScreen screen) {
+        CreativeModeTab tab = CreativeModeInventoryScreen.selectedTab;
+        boolean carriageTab = isCarriageTab(tab);
+        boolean preview = CarriageFlowClient.previewMode();
+        boolean tabChanged = tab != lastSidebarTab;
+        if (tabChanged) {
+            lastSidebarTab = tab;
+            sidebarScrollOffset = 0;
+            pinnedSectionIndex = -1;
+            pinnedScrollOffs = Float.NaN;
         }
-        for (ImageButton button : upAndDownBtn) if (button != null) button.visible = visible && !preview;
+
+        if (flowSwitchBtn != null) {
+            flowSwitchBtn.visible = carriageTab && CarriageFlowClient.canSwitchMode(screen);
+            flowSwitchBtn.setPosition(screen.getGuiLeft() + SIDEBAR_SLOT_OFFSET_X, screen.getGuiTop() + FLOW_SWITCH_OFFSET_Y);
+            // Collapsed (preview == true, parts list & sidebar not expanded) -> raised & breathing;
+            // Expanded (preview == false, parts list & sidebar expanded) -> sunken & steady.
+            flowSwitchBtn.setToggled(!preview);
+        }
+
+        List<SidebarEntry> entries = new ArrayList<>();
+        int nextActive = -1;
+
+        SectionedGridLayout layout = tabShowsSidebar(tab) ? activeLayout(screen) : null;
+        if (layout != null) {
+            List<SectionedGridLayout.SectionAnchor> anchors = layout.sectionAnchors();
+            if (anchors.size() >= 2) {
+                for (SectionedGridLayout.SectionAnchor anchor : anchors) {
+                    ItemStack icon = CreativeCatalog.stackFor(anchor.iconItemId());
+                    if (icon.isEmpty()) {
+                        List<ItemStack> rowItems = layout.sectionItemsAtRow(anchor.bannerRow());
+                        if (!rowItems.isEmpty()) {
+                            icon = rowItems.getFirst();
+                        }
+                    }
+                    entries.add(new SidebarEntry(anchor.label(), anchor.iconTexture(), icon, anchor.bannerRow()));
+                }
+                if (pinnedSectionIndex >= 0 && pinnedSectionIndex < anchors.size()
+                        && Math.abs(screen.scrollOffs - pinnedScrollOffs) < 1.0E-4F) {
+                    nextActive = pinnedSectionIndex;
+                } else {
+                    pinnedSectionIndex = -1;
+                    pinnedScrollOffs = Float.NaN;
+                    int startRow = screen.getMenu().getRowIndexForScroll(screen.scrollOffs);
+                    nextActive = layout.activeSectionIndexForStartRow(startRow);
+                }
+            }
+        }
+
+        int prevActive = sidebarActiveIndex;
+        sidebarEntries = entries;
+        sidebarActiveIndex = nextActive;
+
+        int maxScroll = Math.max(0, sidebarEntries.size() - SIDEBAR_VISIBLE_ROWS);
+        if (nextActive >= 0 && (nextActive != prevActive || tabChanged)) {
+            if (nextActive < sidebarScrollOffset) {
+                sidebarScrollOffset = nextActive;
+            } else if (nextActive >= sidebarScrollOffset + SIDEBAR_VISIBLE_ROWS) {
+                sidebarScrollOffset = nextActive - SIDEBAR_VISIBLE_ROWS + 1;
+            }
+        }
+        sidebarScrollOffset = Mth.clamp(sidebarScrollOffset, 0, maxScroll);
+
+        int slotX = screen.getGuiLeft() + SIDEBAR_SLOT_OFFSET_X;
+        int slotTop = screen.getGuiTop() + SIDEBAR_GRID_OFFSET_Y;
+        for (int r = 0; r < SIDEBAR_VISIBLE_ROWS; r++) {
+            ItemIconButton btn = sidebarSlots[r];
+            if (btn == null) {
+                continue;
+            }
+            int entryIdx = sidebarScrollOffset + r;
+            if (entryIdx < sidebarEntries.size()) {
+                SidebarEntry entry = sidebarEntries.get(entryIdx);
+                btn.visible = true;
+                btn.setPosition(slotX, slotTop + r * ItemIconButton.SLOT_SIZE);
+                btn.setEntry(entry.label(), entry.iconTexture(), entry.icon());
+                btn.setToggled(entryIdx == sidebarActiveIndex);
+            } else {
+                btn.visible = false;
+                btn.setToggled(false);
+            }
+        }
+    }
+
+    private void onSidebarSlotClicked(CreativeModeInventoryScreen screen, int visibleSlotRow) {
+        int entryIdx = sidebarScrollOffset + visibleSlotRow;
+        if (entryIdx < 0 || entryIdx >= sidebarEntries.size()) {
+            return;
+        }
+        SidebarEntry entry = sidebarEntries.get(entryIdx);
+        CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
+        float targetScroll = menu.getScrollForRowIndex(entry.targetRow());
+        screen.scrollOffs = targetScroll;
+        menu.scrollTo(targetScroll);
+        if (isCarriageTab(CreativeModeInventoryScreen.selectedTab)) {
+            filter.saveScroll(targetScroll);
+        }
+        pinnedSectionIndex = entryIdx;
+        pinnedScrollOffs = targetScroll;
+        refreshSidebar(screen);
     }
 
     private static boolean isCarriageTab(CreativeModeTab tab) {
@@ -466,8 +609,12 @@ public class HXInventoryEvents {
 
     @SubscribeEvent
     public void onPlayerLogout(ClientPlayerNetworkEvent.LoggingOut event) {
-        CarriageInventoryFilter.carriageType = 1;
-        java.util.Arrays.fill(groupScroll, 0);
+        filter.resetSession();
+        sidebarScrollOffset = 0;
+        sidebarActiveIndex = -1;
+        pinnedSectionIndex = -1;
+        pinnedScrollOffs = Float.NaN;
+        lastSidebarTab = null;
         HexieBridges.Client.clientSync().clear();
     }
 
@@ -480,12 +627,15 @@ public class HXInventoryEvents {
     @SubscribeEvent
     @SuppressWarnings({"resource"})
     public void onScreenInit(ScreenEvent.Init.Post event) {
-        if (event.getScreen() instanceof willow.train.hexie.ui.flow.CarriageFlowPaletteScreen) return;
-        if (!(event.getScreen() instanceof CreativeModeInventoryScreen)) return;
-        this.guiLeft = ((CreativeModeInventoryScreen) event.getScreen()).getGuiLeft();
-        this.guiTop = ((CreativeModeInventoryScreen) event.getScreen()).getGuiTop();
-        CreativeModeInventoryScreen.ItemPickerMenu menu =
-                ((CreativeModeInventoryScreen) event.getScreen()).getMenu();
+        if (event.getScreen() instanceof CarriageFlowPaletteScreen) {
+            return;
+        }
+        if (!(event.getScreen() instanceof CreativeModeInventoryScreen screen)) {
+            return;
+        }
+        this.guiLeft = screen.getGuiLeft();
+        this.guiTop = screen.getGuiTop();
+        CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
         CreativeModeTab tab = CreativeModeInventoryScreen.selectedTab;
         currentCreativeTab = tab;
         filter.ensureMapping();
@@ -494,124 +644,99 @@ public class HXInventoryEvents {
             addSchematicToTab(menu);
         }
 
-        ItemStack[] icons = new ItemStack[8];
-        icons[0] = new ItemStack(HexieBridges.worldRegistry().blockInit().crLogo());
-        icons[1] = new ItemStack(HexieBridges.worldRegistry().blockInit().panel25bOriginalBottom());
-        icons[2] = new ItemStack(HexieBridges.worldRegistry().blockInit().panel25gOriginalBottom());
-        icons[3] = new ItemStack(HexieBridges.worldRegistry().blockInit().panel25kOriginalBottom());
-        icons[4] = new ItemStack(HexieBridges.worldRegistry().blockInit().panel25zOriginalBottomSide());
-        icons[5] = new ItemStack(HexieBridges.worldRegistry().logoItemInit().logoA25t());
-        icons[6] = new ItemStack(HexieBridges.worldRegistry().blockInit().panel25bMarshalledSymbol());
-        icons[7] = new ItemStack(HexieBridges.worldRegistry().blockInit().panelCr200jMarshalledBottom());
-
-        upAndDownBtn[0] = new ImageButton(new RenderablePicture(UP_IMAGE), this.guiLeft - 22, this.guiTop - 8, 20, 20,
+        Component switchLabel = Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.switch_mode");
+        ItemStack switchFallbackIcon = new ItemStack(HexieBridges.worldRegistry().blockInit().crLogo());
+        flowSwitchBtn = new ItemIconButton(
+                this.guiLeft + SIDEBAR_SLOT_OFFSET_X,
+                this.guiTop + FLOW_SWITCH_OFFSET_Y,
+                switchLabel,
+                switchFallbackIcon,
                 b -> {
-                    if(btn_location > 0){
-                        btn_location --;
-                        btn_location = Math.max(btn_location, 0);
-                        refreshBtn(currentCreativeTab);
-
+                    b.setFocused(false);
+                    Screen activeScreen = Minecraft.getInstance().screen;
+                    if (activeScreen instanceof CreativeModeInventoryScreen creativeScreen) {
+                        creativeScreen.setFocused(null);
+                        CarriageFlowClient.toggleMode(creativeScreen);
                     }
-                });
-        upAndDownBtn[1] = new ImageButton(new RenderablePicture(DOWN_IMAGE), this.guiLeft - 22, this.guiTop - 8 + (showBtnNumber + 1) * 22, 20, 20,
-                b -> {
-                    if(btn_location < imgBtn.length - showBtnNumber){
-                        btn_location++;
-                        btn_location = Math.min(btn_location, imgBtn.length - showBtnNumber);
-                        refreshBtn(currentCreativeTab);
+                }
+        );
+        flowSwitchBtn.setEntry(switchLabel, CARRIAGE_FLOW_ICON, switchFallbackIcon);
+        flowSwitchBtn.setSwitchStyle(true);
+        event.addListener(flowSwitchBtn);
 
+        for (int r = 0; r < SIDEBAR_VISIBLE_ROWS; r++) {
+            final int row = r;
+            sidebarSlots[r] = new ItemIconButton(
+                    this.guiLeft + SIDEBAR_SLOT_OFFSET_X,
+                    this.guiTop + SIDEBAR_GRID_OFFSET_Y + r * ItemIconButton.SLOT_SIZE,
+                    Component.empty(),
+                    ItemStack.EMPTY,
+                    b -> {
+                        b.setFocused(false);
+                        Screen activeScreen = Minecraft.getInstance().screen;
+                        if (activeScreen instanceof CreativeModeInventoryScreen creativeScreen) {
+                            creativeScreen.setFocused(null);
+                            onSidebarSlotClicked(creativeScreen, row);
+                        }
                     }
-                });
-
-        initMapping();
-
-        Component[] components = new Component[8];
-        components[0] =
-                Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.switch_mode");
-        components[1] =
-                Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.25b");
-        components[2] =
-                Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.25g");
-        components[3] =
-                Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.25k");
-        components[4] =
-                Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.25z");
-        components[5] =
-                Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.25t");
-        components[6] =
-                Component.translatable(
-                        "container." + HexieConstants.MOD_ID + ".inventory.button.marshalled_25_series");
-        components[7] =
-                Component.translatable("container." + HexieConstants.MOD_ID + ".inventory.button.cr200j");
-
-        for (int i = 0; i < imgBtn.length; i++) {
-            imgBtn[i] =
-                    new ItemIconButton(
-                            this.guiLeft - 22,
-                            this.guiTop  + 14 + (i - btn_location) * 22,
-                            components[i],
-                            icons[i],
-                            b -> {
-                                Screen activeScreen = Minecraft.getInstance().screen;
-                                if (!(activeScreen instanceof CreativeModeInventoryScreen creativeScreen)) return;
-                                if (b == imgBtn[0]) {
-                                    CarriageFlowClient.toggleMode(creativeScreen);
-                                    return;
-                                }
-                                captureLegacyScroll(creativeScreen);
-                                for (int bx = 1; bx < imgBtn.length; bx++) if (b == imgBtn[bx]) CarriageInventoryFilter.carriageType = bx;
-                                onChanged = true;
-                                syncMenu(creativeScreen);
-                            },
-                            i == 0 ? -2 : 1,
-                            i == 0 ? 0 : 2);
-        }
-        imgBtn[0].setExpandWhenSelected(false);
-        imgBtn[0].setTooltip(net.minecraft.client.gui.components.Tooltip.create(components[0]));
-        imgBtn[0].setMessage(components[0]);
-        for (ItemIconButton b : imgBtn) {
-            event.addListener(b);
-        }
-        refreshBtn(tab);
-        for(ImageButton b : upAndDownBtn) {
-            event.addListener(b);
-            b.visible = isCarriageTab(tab);
+            );
+            sidebarSlots[r].visible = false;
+            event.addListener(sidebarSlots[r]);
         }
 
         onChanged = true;
-        syncMenu((CreativeModeInventoryScreen) event.getScreen());
+        syncMenu(screen);
     }
 
-    private void refreshBtn(net.minecraft.world.item.CreativeModeTab tab) {
-        boolean visible = isCarriageTab(tab);
-        if (imgBtn[0] != null) {
-            imgBtn[0].visible = visible && Minecraft.getInstance().screen instanceof CreativeModeInventoryScreen screen
-                    && CarriageFlowClient.canSwitchMode(screen);
-            imgBtn[0].setY(guiTop + 14);
+    @SubscribeEvent
+    public void onMouseScrolled(ScreenEvent.MouseScrolled.Pre event) {
+        if (event.getScreen() instanceof CarriageFlowPaletteScreen) {
+            return;
         }
-        for (int i = 1; i < imgBtn.length; i++) if (imgBtn[i] != null) {
-            imgBtn[i].setY(guiTop + 36 + (i - 1 - btn_location) * 22);
-            imgBtn[i].visible = visible && !CarriageFlowClient.previewMode()
-                    && i > btn_location && i < btn_location + showBtnNumber;
+        if (!(event.getScreen() instanceof CreativeModeInventoryScreen screen)
+                || CarriageFlowClient.active(screen)
+                || sidebarEntries.size() <= SIDEBAR_VISIBLE_ROWS) {
+            return;
         }
+        double mx = event.getMouseX();
+        double my = event.getMouseY();
+        int dockLeft = screen.getGuiLeft() + SIDEBAR_SLOT_OFFSET_X - 6;
+        int dockRight = screen.getGuiLeft();
+        int dockTop = screen.getGuiTop() + SIDEBAR_GRID_OFFSET_Y - 2;
+        int dockBottom = dockTop + SIDEBAR_VISIBLE_ROWS * ItemIconButton.SLOT_SIZE + 4;
+        if (mx < dockLeft || mx >= dockRight || my < dockTop || my >= dockBottom) {
+            return;
+        }
+        double delta = event.getScrollDeltaY();
+        if (delta == 0.0) {
+            return;
+        }
+        int maxScroll = sidebarEntries.size() - SIDEBAR_VISIBLE_ROWS;
+        int step = delta > 0.0 ? -1 : 1;
+        sidebarScrollOffset = Mth.clamp(sidebarScrollOffset + step, 0, maxScroll);
+        refreshSidebar(screen);
+        event.setCanceled(true);
     }
 
     @SubscribeEvent
     public void onRender(ScreenEvent.Render.Pre event) {
-        if (event.getScreen() instanceof willow.train.hexie.ui.flow.CarriageFlowPaletteScreen) return;
+        if (event.getScreen() instanceof CarriageFlowPaletteScreen) {
+            return;
+        }
         if (event.getScreen() instanceof CreativeModeInventoryScreen screen) {
             syncMenu(screen);
-            if (currentCreativeTab == HexieBridges.modBootstrap().hexieMain().getId()) addSchematicToTab(screen.getMenu());
+            if (currentCreativeTab == HexieBridges.modBootstrap().hexieMain().getId()) {
+                addSchematicToTab(screen.getMenu());
+            }
         }
     }
-
 
     public void updateMenuItem(CreativeModeInventoryScreen.ItemPickerMenu menu) {
         filter.updateMenuItem(menu);
     }
 
     public void initMapping() {
-        filter.initMapping();
+        filter.ensureMapping();
     }
 
     public void addSchematicToTab(CreativeModeInventoryScreen.ItemPickerMenu menu) {

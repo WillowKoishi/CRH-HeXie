@@ -1,0 +1,8 @@
+{
+  "id": "hexie:carriage_cr200j",
+  "banner": "hexie:carriage_cr200j",
+  "icon": "hexie:panel_cr200j_marshalled_bottom",
+  "legacy_palettes": [
+    "CarriageCR200j"
+  ]
+}

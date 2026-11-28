@@ -1,0 +1,8 @@
+{
+  "id": "hexie:locos_df11g",
+  "title": "itemGroup.hexie.section.locos_df11g",
+  "mode": "static",
+  "texture": "hexie:textures/gui/creative_banners/locos_df11g.png",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF"
+}

@@ -1,0 +1,8 @@
+{
+  "id": "hexie:carriage_marshalled_25",
+  "title": "itemGroup.hexie.section.carriage_marshalled_25",
+  "mode": "static",
+  "texture": "hexie:textures/gui/creative_banners/carriage_marshalled_25.png",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF"
+}

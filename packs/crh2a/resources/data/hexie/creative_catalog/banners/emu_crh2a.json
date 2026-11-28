@@ -1,0 +1,8 @@
+{
+  "id": "hexie:emu_crh2a",
+  "title": "itemGroup.hexie.section.emu_crh2a",
+  "mode": "static",
+  "texture": "hexie:textures/gui/creative_banners/emu_crh2a.png",
+  "overlay_color": "#80000000",
+  "text_color": "#FFFFFFFF"
+}
