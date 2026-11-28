@@ -6,12 +6,30 @@ import org.objectweb.asm.tree.ClassNode;
 import org.spongepowered.asm.mixin.extensibility.*;
 
 public final class CompatMixins implements IMixinConfigPlugin {
-    public boolean shouldApplyMixin(String target,String mixin) {
-        var mods=LoadingModList.get();
-        if (mixin.contains(".sodium.mixin.")) return mods.getModFileById("sodium")!=null;
-        if (mixin.contains(".flywheel.mixin.")) return mods.getModFileById("flywheel")!=null && mods.getModFileById("sodium")!=null;
-        if (mixin.contains(".sable.mixin.")) return mods.getModFileById("sable")!=null && mods.getModFileById("sodium")!=null;
-        return mods.getModFileById("iris")!=null && (!mixin.endsWith(".VeilWrapperMixin") || mods.getModFileById("veil")!=null);
+    private static final boolean MAC_OS = System.getProperty("os.name", "")
+            .toLowerCase(Locale.ROOT).contains("mac");
+
+    public boolean shouldApplyMixin(String target, String mixin) {
+        var mods = LoadingModList.get();
+        boolean hasSodium = mods.getModFileById("sodium") != null;
+        if (mixin.contains(".sodium.mixin.")) {
+            if (!hasSodium) return false;
+            // macOS (GL 4.1 BASIC tier) never runs ForwardLight shaders; keep only pure-CPU Sodium window-cut mixins!
+            if (MAC_OS) {
+                return mixin.endsWith(".SodiumBlockRendererCutMixin")
+                        || mixin.endsWith(".SodiumMeshingTaskCutMixin")
+                        || mixin.endsWith(".SodiumBlockOcclusionCutMixin");
+            }
+            return true;
+        }
+        if (mixin.contains(".flywheel.mixin.")) {
+            return !MAC_OS && hasSodium && mods.getModFileById("flywheel") != null;
+        }
+        if (mixin.contains(".sable.mixin.")) {
+            return !MAC_OS && hasSodium && mods.getModFileById("sable") != null;
+        }
+        return mods.getModFileById("iris") != null
+                && (!mixin.endsWith(".VeilWrapperMixin") || mods.getModFileById("veil") != null);
     }
     public void onLoad(String pkg) {}
     public String getRefMapperConfig() { return null; }

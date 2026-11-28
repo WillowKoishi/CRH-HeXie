@@ -55,17 +55,21 @@ final class BakedModelMeshCompiler {
                 return Double.NaN;
             }
             var tris = compileOpaqueShadowTris(st);
-            double areaY = 0.0, maxY = 0.0, minY = 1.0;
+            double areaY = 0.0, maxY = 0.0, minUpperY = 1.0;
             for (var t : tris) {
                 Vec e1 = t.b().pos().minus(t.a().pos());
                 Vec e2 = t.c().pos().minus(t.a().pos());
                 Vec cr = e1.cross(e2);
                 areaY += Math.abs(cr.y()) * 0.5;
-                maxY = Math.max(maxY, Math.max(t.a().pos().y(), Math.max(t.b().pos().y(), t.c().pos().y())));
-                minY = Math.min(minY, Math.min(t.a().pos().y(), Math.min(t.b().pos().y(), t.c().pos().y())));
+                double tMinY = Math.min(t.a().pos().y(), Math.min(t.b().pos().y(), t.c().pos().y()));
+                double tMaxY = Math.max(t.a().pos().y(), Math.max(t.b().pos().y(), t.c().pos().y()));
+                maxY = Math.max(maxY, tMaxY);
+                if ((tMinY + tMaxY) * 0.5 >= 0.45) {
+                    minUpperY = Math.min(minUpperY, tMinY);
+                }
             }
             if (maxY >= 0.72 && (areaY * 0.5) >= 0.42) {
-                return Math.clamp(minY - 0.14, 0.05, 0.75);
+                return Math.clamp(minUpperY - 0.28, 0.20, 0.72);
             }
             return Double.NaN;
         });
@@ -152,7 +156,9 @@ final class BakedModelMeshCompiler {
         for (RenderType layer : model.getRenderTypes(state, rand, ModelData.EMPTY)) {
             String mat = materialForRenderType(layer);
             boolean translucent = mat.endsWith(":translucent");
-            int alphaThreshold = mat.endsWith(":cutout") ? 128 : 0;
+            // Prune 100%-transparent wall quads in composite *_glass sub-models (e.g. CRH2A wide/small window glass)
+            // so invisible glass-layer quads never duplicate solid wall triangles or double-emit custom window glass!
+            int alphaThreshold = mat.endsWith(":cutout") ? 128 : (translucent ? 8 : 0);
             for (int side = -1; side < 6; side++) {
                 rand.setSeed(42L);
                 Direction dir = side < 0 ? null : Direction.values()[side];
@@ -467,7 +473,7 @@ final class BakedModelMeshCompiler {
         // For cutout carriage shells and framed translucent window models, prune transparent glass quads and
         // greedy-merge mixed quads into opaque sub-quads so raytraced light streams cleanly through every window!
         if (alphaThreshold > 0 && q.getSprite() != null) {
-            int pruned = tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, alphaThreshold, nextFaceId, out);
+            int pruned = tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, translucent, argb, alphaThreshold, nextFaceId, out);
             if (pruned >= 0) return pruned;
         }
 
@@ -483,8 +489,8 @@ final class BakedModelMeshCompiler {
      * quads, greedy-merged opaque sub-quads for mixed window-hole quads), or -1 to emit the original quad unchanged.
      */
     private static int tryEmitAlphaPrunedCutout(TextureAtlasSprite sprite, CompiledMesh.Vertex[] vs,
-                                                String materialId, int alphaThreshold, int nextFaceId,
-                                                List<CompiledMesh.Tri> out) {
+                                                String materialId, boolean translucent, int argb, int alphaThreshold,
+                                                int nextFaceId, List<CompiledMesh.Tri> out) {
         SpriteContents contents = sprite.contents();
         if (contents == null) return -1;
         int sw = contents.width(), sh = contents.height();
@@ -558,9 +564,9 @@ final class BakedModelMeshCompiler {
                 var c1 = bilerpVertex(vs, s0, t1);
                 var c2 = bilerpVertex(vs, s1, t1);
                 var c3 = bilerpVertex(vs, s1, t0);
-                var tri0 = new CompiledMesh.Tri(fid, c0, c1, c2, materialId, 0xFFFFFFFF, false);
+                var tri0 = new CompiledMesh.Tri(fid, c0, c1, c2, materialId, argb, translucent);
                 if (tri0.area2() > 1e-10) out.add(tri0);
-                var tri1 = new CompiledMesh.Tri(fid, c0, c2, c3, materialId, 0xFFFFFFFF, false);
+                var tri1 = new CompiledMesh.Tri(fid, c0, c2, c3, materialId, argb, translucent);
                 if (tri1.area2() > 1e-10) out.add(tri1);
                 fid++;
             }

@@ -1,12 +1,14 @@
 package dev.hexie.renderer.neoforge;
 
 import com.mojang.blaze3d.platform.GlStateManager;
+import com.mojang.blaze3d.platform.Lighting;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
 import dev.hexie.renderer.*;
 import dev.hexie.renderer.mc.*;
 import dev.hexie.renderer.mc.ViewPassOwnership.*;
 import dev.hexie.renderer.parse.CompiledMesh;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -92,7 +94,7 @@ final class StandardGeometry {
                 float weight = smoothstep(0.0, 1.0, min(edge.x, min(edge.y, edge.z)));
                 light = mix(light, texture(u_Volume, cell / u_VolumeSize).rg, weight);
             }
-            float hexieLocal = smoothstep(48.0, 36.0, length(v_Pos));
+            float hexieLocal = smoothstep(124.0, 108.0, length(v_Pos));
             float blockScale = hexieEnabled != 0 ? mix(1.0, 0.0, hexieLocal) : 1.0;
             vec2 uv = (light * vec2(blockScale, 1.0) * 15.0 + 0.5) / 16.0;
             vec3 vanillaLight = texture(u_Lightmap, uv).rgb;
@@ -806,10 +808,13 @@ final class StandardGeometry {
         Vec eye = new Vec(pos.x, pos.y, pos.z);
         var world = Minecraft.getInstance().level;
         boolean basicTier = engine().route().tier() == RenderSettings.Tier.BASIC;
-        var lightCache = new HashMap<BlockPos, Integer>();
+        var lightCache = new Long2IntOpenHashMap(256);
+        lightCache.defaultReturnValue(Integer.MIN_VALUE);
+        var probe = new BlockPos.MutableBlockPos();
         var matrix = RenderSystem.getModelViewStack();
         matrix.pushMatrix().set(modelView);
         RenderSystem.applyModelViewMatrix();
+        boolean[] entityLightReady = {pass == Pass.TRANSLUCENT || pass == Pass.SHADOW_TRANSLUCENT};
         try (var memory = new ByteBufferBuilder(32768)) {
             var buffers = MultiBufferSource.immediate(memory);
             for (var entry : scene.sections().entrySet()) {
@@ -825,9 +830,14 @@ final class StandardGeometry {
                     engine().ownership().assignDefault(key, Owner.HEXIE);
                     engine().ownership().submit(key, Owner.HEXIE, () -> {
                         ResourceLocation texLoc = resolveTexture(mesh.material(), layer);
-                        // Without Sodium (BASIC tier), match legacy StaticShellSectionGeometry block lighting exactly:
+                        // Without Sodium or on macOS (BASIC tier), match legacy StaticShellSectionGeometry block lighting:
                         // RenderType.solid/cutoutMipped/translucent + continuous trilinear lightAt (no entity diffuse darkening).
                         boolean useBlockFormat = basicTier && !shadow && InventoryMenu.BLOCK_ATLAS.equals(texLoc);
+                        if (!useBlockFormat && !shadow && !entityLightReady[0] && world != null) {
+                            if (world.effects().constantAmbientLight()) Lighting.setupNetherLevel();
+                            else Lighting.setupLevel();
+                            entityLightReady[0] = true;
+                        }
                         RenderType type;
                         if (useBlockFormat) {
                             type = switch (layer) {
@@ -851,14 +861,18 @@ final class StandardGeometry {
                             if (useCompiled) {
                                 var ct = compiled.triangles().get(i).transform(pose);
                                 Vec pa = ct.a().pos(), pb = ct.b().pos(), pc = ct.c().pos();
-                                int lightA = trilinearLightAt(world, lightCache, pa.x(), pa.y(), pa.z(), energy);
-                                int lightB = trilinearLightAt(world, lightCache, pb.x(), pb.y(), pb.z(), energy);
-                                int lightC = trilinearLightAt(world, lightCache, pc.x(), pc.y(), pc.z(), energy);
+                                Vec na = ct.a().normal(), nb = ct.b().normal(), nc = ct.c().normal();
+                                int lightA = trilinearLightAt(world, lightCache, probe,
+                                        pa.x() + na.x() * 0.12, pa.y() + na.y() * 0.12, pa.z() + na.z() * 0.12, energy);
+                                int lightB = trilinearLightAt(world, lightCache, probe,
+                                        pb.x() + nb.x() * 0.12, pb.y() + nb.y() * 0.12, pb.z() + nb.z() * 0.12, energy);
+                                int lightC = trilinearLightAt(world, lightCache, probe,
+                                        pc.x() + nc.x() * 0.12, pc.y() + nc.y() * 0.12, pc.z() + nc.z() * 0.12, energy);
                                 int color = shade(mesh.argb() & 0x00FFFFFF, energy, (mesh.argb() >>> 24) & 255);
-                                vertex(consumer, pa.minus(eye), ct.a().normal(), color, (float) ct.a().u(), (float) ct.a().v(), lightA, useBlockFormat);
-                                vertex(consumer, pb.minus(eye), ct.b().normal(), color, (float) ct.b().u(), (float) ct.b().v(), lightB, useBlockFormat);
-                                vertex(consumer, pc.minus(eye), ct.c().normal(), color, (float) ct.c().u(), (float) ct.c().v(), lightC, useBlockFormat);
-                                vertex(consumer, pc.minus(eye), ct.c().normal(), color, (float) ct.c().u(), (float) ct.c().v(), lightC, useBlockFormat);
+                                vertex(consumer, pa.minus(eye), na, color, (float) ct.a().u(), (float) ct.a().v(), lightA, useBlockFormat);
+                                vertex(consumer, pb.minus(eye), nb, color, (float) ct.b().u(), (float) ct.b().v(), lightB, useBlockFormat);
+                                vertex(consumer, pc.minus(eye), nc, color, (float) ct.c().u(), (float) ct.c().v(), lightC, useBlockFormat);
+                                vertex(consumer, pc.minus(eye), nc, color, (float) ct.c().u(), (float) ct.c().v(), lightC, useBlockFormat);
                             } else {
                                 var local = scene.triangles(group).get(i);
                                 var t = local.transform(pose);
@@ -866,7 +880,8 @@ final class StandardGeometry {
                                 double length = Math.sqrt(n.dot(n));
                                 if (length == 0) continue;
                                 n = n.times(1 / length);
-                                int light = trilinearLightAt(world, lightCache, t.a().x(), t.a().y(), t.a().z(), energy);
+                                int light = trilinearLightAt(world, lightCache, probe,
+                                        t.a().x() + n.x() * 0.12, t.a().y() + n.y() * 0.12, t.a().z() + n.z() * 0.12, energy);
                                 int base = group == 1 ? 0x337d96 : 0xa4a09a;
                                 int color = shade(base, energy, mesh.material().equals("translucent") ? 100 : 255);
                                 vertex(consumer, t.a().minus(eye), n, color, 0, 0, light, useBlockFormat);
@@ -875,12 +890,12 @@ final class StandardGeometry {
                                 vertex(consumer, t.c().minus(eye), n, color, 1, 1, light, useBlockFormat);
                             }
                         }
-                        buffers.endBatch(type);
                     });
                 }
             }
             if ((pass == Pass.SOLID || pass == Pass.SHADOW_SOLID) && hasDemoLamps(scene))
                 lamps(view, pass, scene, eye, buffers);
+            buffers.endBatch();
         } finally {
             matrix.popMatrix();
             RenderSystem.applyModelViewMatrix();
@@ -910,19 +925,28 @@ final class StandardGeometry {
         });
     }
 
-    /** Identical continuous trilinear light field to legacy StaticShellLighting.lightAt for non-Sodium fallback. */
-    private static int trilinearLightAt(ClientLevel world, Map<BlockPos, Integer> cache,
+    /** Continuous trilinear light field for macOS & non-Sodium BASIC-tier fallback (zero per-vertex BlockPos allocations). */
+    private static int trilinearLightAt(ClientLevel world, Long2IntOpenHashMap cache, BlockPos.MutableBlockPos probe,
                                         double x, double y, double z, double energy) {
         if (world == null) return LightTexture.FULL_BRIGHT;
         x -= 0.5; y -= 0.5; z -= 0.5;
         int bx = (int) Math.floor(x), by = (int) Math.floor(y), bz = (int) Math.floor(z);
         double fx = x - bx, fy = y - by, fz = z - bz, block = 0, sky = 0;
         for (int dx = 0; dx < 2; dx++) {
+            double wx = dx == 0 ? 1 - fx : fx;
+            int gx = bx + dx;
             for (int dy = 0; dy < 2; dy++) {
+                double wxy = wx * (dy == 0 ? 1 - fy : fy);
+                int gy = by + dy;
                 for (int dz = 0; dz < 2; dz++) {
-                    var at = new BlockPos(bx + dx, by + dy, bz + dz);
-                    int l = cache.computeIfAbsent(at, p -> LevelRenderer.getLightColor(world, p));
-                    double weight = (dx == 0 ? 1 - fx : fx) * (dy == 0 ? 1 - fy : fy) * (dz == 0 ? 1 - fz : fz);
+                    int gz = bz + dz;
+                    long key = BlockPos.asLong(gx, gy, gz);
+                    int l = cache.get(key);
+                    if (l == Integer.MIN_VALUE) {
+                        l = LevelRenderer.getLightColor(world, probe.set(gx, gy, gz));
+                        cache.put(key, l);
+                    }
+                    double weight = wxy * (dz == 0 ? 1 - fz : fz);
                     block += (l & 65535) * weight;
                     sky += (l >>> 16) * weight;
                 }

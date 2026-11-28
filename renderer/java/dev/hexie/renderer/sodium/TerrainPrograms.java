@@ -33,7 +33,7 @@ public final class TerrainPrograms {
                         +attribute+".xyz))/127.0;\ngl_Position="));
                 if (source.contains("_vert_tex_light_coord")) {
                     source=source.replace("texture(u_LightTex, _vert_tex_light_coord)",
-                            "texture(u_LightTex, hexieEnabled!=0 ? vec2((clamp((_vert_tex_light_coord.x*16.0-0.5)/15.0,0.0,1.0)*mix(1.0,0.0,smoothstep(48.0,36.0,length(position)))*15.0+0.5)/16.0, _vert_tex_light_coord.y) : _vert_tex_light_coord)");
+                            "texture(u_LightTex, hexieEnabled!=0 ? vec2((clamp((_vert_tex_light_coord.x*16.0-0.5)/15.0,0.0,1.0)*mix(1.0,0.0,smoothstep(124.0,108.0,length(position)))*15.0+0.5)/16.0, _vert_tex_light_coord.y) : _vert_tex_light_coord)");
                     source=source.replace("hexieTint=_vert_color.rgb;",
                             "hexieTint=_vert_color.rgb; hexieSky=clamp((_vert_tex_light_coord.y*16.0-0.5)/15.0,0.0,1.0);");
                 }

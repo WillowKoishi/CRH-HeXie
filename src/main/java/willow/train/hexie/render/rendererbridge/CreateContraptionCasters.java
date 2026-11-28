@@ -52,7 +52,50 @@ final class CreateContraptionCasters {
         static final LocalAssembly EMPTY = new LocalAssembly(List.of(), new float[0], List.of(), 0L, 0L, 0);
     }
 
-    private record LampCluster(Block block, int cx, int cy, int cz) {}
+    private static final int STRIP_CLUSTER_SPAN = 2;
+
+    private record StripEmitter(BlockState state, BlockPos pos, int emission, boolean ceilingDown, double ceilingY) {}
+
+    private static final class LampAccum {
+        final BlockState state;
+        final Block block;
+        final int y;
+        final boolean ceilingDown;
+        BlockPos minPos;
+        int minX, maxX, minZ, maxZ;
+        int repX, repZ;
+        int maxEmission;
+        double sumX, sumY, sumZ;
+        int count;
+        final List<StripEmitter> members = new ArrayList<>(4);
+
+        LampAccum(StripEmitter first) {
+            this.state = first.state;
+            this.block = first.state.getBlock();
+            this.y = first.pos.getY();
+            this.ceilingDown = first.ceilingDown;
+            this.minPos = first.pos;
+            this.minX = this.maxX = this.repX = first.pos.getX();
+            this.minZ = this.maxZ = this.repZ = first.pos.getZ();
+            this.maxEmission = first.emission;
+            add(first);
+        }
+
+        void add(StripEmitter e) {
+            BlockPos p = e.pos;
+            if (p.compareTo(minPos) < 0) minPos = p;
+            if (p.getX() < minX) minX = p.getX();
+            if (p.getX() > maxX) maxX = p.getX();
+            if (p.getZ() < minZ) minZ = p.getZ();
+            if (p.getZ() > maxZ) maxZ = p.getZ();
+            if (e.emission > maxEmission) maxEmission = e.emission;
+            sumX += p.getX() + 0.5;
+            sumY += p.getY() + (e.ceilingDown ? e.ceilingY : 0.5);
+            sumZ += p.getZ() + 0.5;
+            count++;
+            members.add(e);
+        }
+    }
 
     private static final Map<Contraption, LocalAssembly> LOCAL_CACHE = new WeakHashMap<>();
     private static long assemblyRevSeq = 1L;
@@ -190,7 +233,9 @@ final class CreateContraptionCasters {
         var fullCells = new ArrayList<BlockPos>();
         var partialBoxes = new ArrayList<double[]>();
         var tris = new ArrayList<LocalTri>(256);
-        var lampClusters = new LinkedHashMap<LampCluster, LocalLamp>();
+        var stripEmitters = new ArrayList<StripEmitter>();
+        var pointLamps = new ArrayList<LocalLamp>();
+        long contraptionSalt = ((long) (System.identityHashCode(contraption) & 0xFFFF)) << 44;
 
         for (var info : blocks.values()) {
             BlockState state = info.state();
@@ -205,7 +250,7 @@ final class CreateContraptionCasters {
                 double ceilingY = HexieRendererAdapter.isHeXieBlock(block)
                         ? BakedModelMeshCompiler.ceilingEmitterOffsetY(state) : Double.NaN;
                 boolean isCeilingRoof = !Double.isNaN(ceilingY);
-                collectLocalLamp(state, pos, emission, isCeilingRoof, ceilingY, lampClusters);
+                collectLocalLamp(state, pos, emission, isCeilingRoof, ceilingY, contraptionSalt, stripEmitters, pointLamps);
                 if (!isCeilingRoof) continue;
             }
 
@@ -343,10 +388,55 @@ final class CreateContraptionCasters {
             packed[k++] = (float) lt.bx; packed[k++] = (float) lt.by; packed[k++] = (float) lt.bz;
             packed[k++] = (float) lt.cx; packed[k++] = (float) lt.cy; packed[k++] = (float) lt.cz;
         }
+        if (!stripEmitters.isEmpty()) {
+            // Deterministic (Y, Z, X) order + wall-safe 4x1x4 same-BlockState strip clustering:
+            // keeps left/right opposing ceiling shelves right above their own side windows so light streams
+            // cleanly onto both interior ceilings and exterior platforms (~12 lamps/carriage -> ~20 carriages in 256-lamp grid!).
+            stripEmitters.sort(Comparator.comparingInt((StripEmitter e) -> e.pos.getY())
+                    .thenComparingInt(e -> e.pos.getZ())
+                    .thenComparingInt(e -> e.pos.getX()));
+            var probe = new BlockPos.MutableBlockPos();
+            var clusters = new ArrayList<LampAccum>();
+            for (var e : stripEmitters) {
+                LampAccum target = null;
+                Block eb = e.state.getBlock();
+                int ex = e.pos.getX(), ey = e.pos.getY(), ez = e.pos.getZ();
+                for (var cl : clusters) {
+                    if (cl.y != ey || !cl.state.equals(e.state) || cl.ceilingDown != e.ceilingDown) continue;
+                    if (Math.max(cl.maxX, ex) - Math.min(cl.minX, ex) >= STRIP_CLUSTER_SPAN) continue;
+                    if (Math.max(cl.maxZ, ez) - Math.min(cl.minZ, ez) >= STRIP_CLUSTER_SPAN) continue;
+                    if (isContraptionLineBlocked(blocks, probe, eb, ey, cl.repX, cl.repZ, ex, ez)) continue;
+                    target = cl;
+                    break;
+                }
+                if (target != null) target.add(e);
+                else clusters.add(new LampAccum(e));
+            }
+            for (var acc : clusters) {
+                double inv = 1.0 / acc.count;
+                double cx = acc.sumX * inv, cy = acc.sumY * inv, cz = acc.sumZ * inv;
+                int bx = (int) Math.floor(cx), bz = (int) Math.floor(cz);
+                if (isContraptionCellSolidBlocker(blocks, probe.set(bx, acc.y, bz), acc.block)) {
+                    StripEmitter best = acc.members.getFirst();
+                    double bestD2 = Double.POSITIVE_INFINITY;
+                    for (var m : acc.members) {
+                        double dx = (m.pos.getX() + 0.5) - cx, dz = (m.pos.getZ() + 0.5) - cz;
+                        double d2 = dx * dx + dz * dz;
+                        if (d2 < bestD2) { bestD2 = d2; best = m; }
+                    }
+                    cx = best.pos.getX() + 0.5;
+                    cy = best.pos.getY() + (best.ceilingDown ? best.ceilingY : 0.5);
+                    cz = best.pos.getZ() + 0.5;
+                }
+                double boost = Math.min(1.28, 1.0 + 0.09 * (acc.count - 1));
+                pointLamps.add(buildLocalLamp(acc.state, acc.minPos, contraptionSalt,
+                        cx, cy, cz, acc.maxEmission, acc.ceilingDown, boost));
+            }
+        }
         return new LocalAssembly(
                 tris.isEmpty() ? List.of() : List.copyOf(tris),
                 packed,
-                lampClusters.isEmpty() ? List.of() : List.copyOf(lampClusters.values()),
+                pointLamps.isEmpty() ? List.of() : List.copyOf(pointLamps),
                 assemblyRevSeq++,
                 stickerRev,
                 blockCount);
@@ -390,24 +480,54 @@ final class CreateContraptionCasters {
         return out;
     }
 
-    private static void collectLocalLamp(BlockState state, BlockPos pos, int emission, boolean isCeilingRoof,
-                                         double ceilingY, Map<LampCluster, LocalLamp> clusters) {
-        // Cluster only directly adjacent 2x2x2 identical blocks (not 4x4x4) so every distinct carriage ceiling lamp shines!
-        var key = new LampCluster(state.getBlock(), pos.getX() >> 1, pos.getY() >> 1, pos.getZ() >> 1);
-        if (clusters.containsKey(key)) return;
-        double x = pos.getX() + 0.5, y = pos.getY() + 0.5, z = pos.getZ() + 0.5;
-        if (state.getBlock() instanceof TorchBlock) {
-            if (state.hasProperty(WallTorchBlock.FACING)) {
-                var face = state.getValue(WallTorchBlock.FACING);
-                x -= 0.27 * face.getStepX();
-                z -= 0.27 * face.getStepZ();
-                y = pos.getY() + 0.92;
-            } else y = pos.getY() + 0.7;
-        } else if (state.getBlock() instanceof LanternBlock) {
-            y = pos.getY() + (state.getValue(LanternBlock.HANGING) ? 0.4375 : 0.3125);
-        } else if (isCeilingRoof) {
-            y = pos.getY() + ceilingY;
+    private static boolean isContraptionCellSolidBlocker(
+            Map<BlockPos, net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo> blocks,
+            BlockPos pos, Block emitterBlock) {
+        var info = blocks.get(pos);
+        if (info == null || info.state() == null || info.state().isAir() || info.state().getBlock() == emitterBlock) {
+            return false;
         }
+        return info.state().canOcclude() || info.state().blocksMotion();
+    }
+
+    private static boolean isContraptionLineBlocked(
+            Map<BlockPos, net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo> blocks,
+            BlockPos.MutableBlockPos probe, Block emitterBlock, int y, int x0, int z0, int x1, int z1) {
+        int steps = Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0));
+        if (steps <= 1) return false;
+        for (int i = 1; i < steps; i++) {
+            int ix = (int) Math.round(x0 + (x1 - x0) * (i / (double) steps));
+            int iz = (int) Math.round(z0 + (z1 - z0) * (i / (double) steps));
+            if (isContraptionCellSolidBlocker(blocks, probe.set(ix, y, iz), emitterBlock)) return true;
+        }
+        return false;
+    }
+
+    private static void collectLocalLamp(BlockState state, BlockPos pos, int emission, boolean isCeilingRoof,
+                                         double ceilingY, long contraptionSalt,
+                                         List<StripEmitter> stripOut, List<LocalLamp> pointOut) {
+        Block block = state.getBlock();
+        if (block instanceof TorchBlock || block instanceof LanternBlock) {
+            double x = pos.getX() + 0.5, y = pos.getY() + 0.5, z = pos.getZ() + 0.5;
+            if (block instanceof TorchBlock) {
+                if (state.hasProperty(WallTorchBlock.FACING)) {
+                    var face = state.getValue(WallTorchBlock.FACING);
+                    x -= 0.27 * face.getStepX();
+                    z -= 0.27 * face.getStepZ();
+                    y = pos.getY() + 0.92;
+                } else y = pos.getY() + 0.7;
+            } else {
+                y = pos.getY() + (state.getValue(LanternBlock.HANGING) ? 0.4375 : 0.3125);
+            }
+            pointOut.add(buildLocalLamp(state, pos, contraptionSalt, x, y, z, emission, isCeilingRoof, 1.0));
+            return;
+        }
+        stripOut.add(new StripEmitter(state, pos.immutable(), emission, isCeilingRoof, ceilingY));
+    }
+
+    private static LocalLamp buildLocalLamp(BlockState state, BlockPos idPos, long contraptionSalt,
+                                            double x, double y, double z, int emission,
+                                            boolean isCeilingRoof, double intensityBoost) {
         Vec color;
         if (state.is(Blocks.SOUL_TORCH) || state.is(Blocks.SOUL_WALL_TORCH) || state.is(Blocks.SOUL_LANTERN)
                 || state.is(Blocks.SOUL_CAMPFIRE) || state.is(Blocks.SOUL_FIRE)) color = new Vec(0.22, 0.72, 1.0);
@@ -415,9 +535,10 @@ final class CreateContraptionCasters {
         else if (state.is(Blocks.REDSTONE_TORCH) || state.is(Blocks.REDSTONE_WALL_TORCH)) color = new Vec(1.0, 0.16, 0.07);
         else if (isCeilingRoof) color = new Vec(1.0, 0.94, 0.84);
         else color = new Vec(1.0, 0.64, 0.30);
-        var source = new LightState(0x434C0000_00000000L | (pos.asLong() & 0x0000_FFFF_FFFFFFFFL),
-                0, 0, Vec.ZERO, color, 2.8 * emission / 15.0, emission, true, LightState.LightKind.POINT, 0, 0);
-        clusters.put(key, new LocalLamp(x, y, z, source, isCeilingRoof));
+        long lightId = 0x4000_0000_0000_0000L ^ contraptionSalt ^ (idPos.asLong() & 0x0000_0FFF_FFFF_FFFFL);
+        var source = new LightState(lightId, 0, 0, Vec.ZERO, color, 2.8 * intensityBoost * emission / 15.0,
+                emission, true, LightState.LightKind.POINT, 0, 0);
+        return new LocalLamp(x, y, z, source, isCeilingRoof);
     }
 
     private static void emitBoxTris(double x0, double y0, double z0, double x1, double y1, double z1,

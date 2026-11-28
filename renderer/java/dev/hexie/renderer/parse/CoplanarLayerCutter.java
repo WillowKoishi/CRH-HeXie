@@ -57,7 +57,8 @@ public final class CoplanarLayerCutter {
         return cut(hostMesh, frame, ensureCcw(dedupUv(convexOuterLoop)), null, 0);
     }
 
-    private record ProjectedCap(UV a, UV b, UV c, double da, double db, double dc, double det) {
+    private record ProjectedCap(UV a, UV b, UV c, double da, double db, double dc, double det,
+                                UV clipMid, double clipDepth, boolean translucent) {
         boolean covers(UV p) {
             double s = Math.signum(det);
             return cross2D(a, b, p) * s >= -1e-6 && cross2D(b, c, p) * s >= -1e-6 && cross2D(c, a, p) * s >= -1e-6;
@@ -66,7 +67,7 @@ public final class CoplanarLayerCutter {
             return da + cross2D(a, p, c) / det * (db - da) + cross2D(a, b, p) / det * (dc - da);
         }
         UV centroid() {
-            return new UV((a.u() + b.u() + c.u()) / 3.0, (a.v() + b.v() + c.v()) / 3.0);
+            return clipMid;
         }
         double nearestVertexDepth(UV p) {
             double d0 = distSq(p, a), d1 = distSq(p, b), d2 = distSq(p, c);
@@ -134,6 +135,15 @@ public final class CoplanarLayerCutter {
             return bestD;
         }
 
+        boolean hasOpaqueEntryAt(UV p, double depth) {
+            for (var c : entryCaps) {
+                if (!c.translucent && c.covers(p) && Math.abs(c.depthAt(p) - depth) <= LAYER_GAP_EPS) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         boolean isFirstLayerEntry(UV mid, double triDepth) {
             if (triDepth < minEntry - LAYER_GAP_EPS || triDepth > maxEntry + LAYER_GAP_EPS) return false;
             for (var ex : exitCaps) {
@@ -174,18 +184,22 @@ public final class CoplanarLayerCutter {
             double nw = n.dot(frame.w());
             if (Math.abs(nw) < NORMAL_DOT_MIN) continue;
             double da = frame.depth(t.a().pos()), db = frame.depth(t.b().pos()), dc = frame.depth(t.c().pos());
-            double dMid = (da + db + dc) / 3.0;
-            // Ignore distant walls in the same 16x16x16 section that do not sit on this window's surface plane!
-            if (dMid < PLANE_ENTRY_MIN_W || dMid > PLANE_ENTRY_MAX_W + MAX_LAYER_THICKNESS) continue;
+            double dMin = Math.min(da, Math.min(db, dc));
+            double dMax = Math.max(da, Math.max(db, dc));
+            // Ignore distant walls in the same section/contraption that do not sit on this window's surface plane!
+            if (dMax < PLANE_ENTRY_MIN_W || dMin > PLANE_ENTRY_MAX_W + MAX_LAYER_THICKNESS) continue;
             UV a = frame.project(t.a().pos()), b = frame.project(t.b().pos()), c = frame.project(t.c().pos());
             double det = cross2D(a, b, c);
             if (Math.abs(det) <= 1e-11) continue;
-            if (!triIntersectsConvex(a, b, c, outerLoop)) continue;
-            var cap = new ProjectedCap(a, b, c, da, db, dc, det);
+            UV clipMid = triOverlapCentroid(a, b, c, outerLoop);
+            if (clipMid == null) continue;
+            double clipDepth = da + cross2D(a, clipMid, c) / det * (db - da) + cross2D(a, b, clipMid) / det * (dc - da);
+            if (clipDepth < PLANE_ENTRY_MIN_W || clipDepth > PLANE_ENTRY_MAX_W + MAX_LAYER_THICKNESS) continue;
+            var cap = new ProjectedCap(a, b, c, da, db, dc, det, clipMid, clipDepth, t.translucent());
             if (nw < -NORMAL_DOT_MIN) {
-                if (dMid <= PLANE_ENTRY_MAX_W) {
+                if (clipDepth <= PLANE_ENTRY_MAX_W) {
                     rawEntries.add(cap);
-                    minEntry = Math.min(minEntry, Math.min(da, Math.min(db, dc)));
+                    minEntry = Math.min(minEntry, Math.min(clipDepth, Math.min(da, Math.min(db, dc))));
                 }
             } else {
                 rawExits.add(cap);
@@ -196,12 +210,12 @@ public final class CoplanarLayerCutter {
             return new CutResult(hostMesh, CompiledMesh.EMPTY, CompiledMesh.EMPTY, 0, 0, true, false, 0, 0);
         }
 
-        // 1. Isolate frontmost-layer entry caps (never behind an exit cap)
+        // 1. Isolate frontmost-layer entry caps (evaluating at in-window clipMid so large panels never misclassify!)
         var firstEntries = new ArrayList<ProjectedCap>(rawEntries.size());
         double maxEntry = minEntry;
         for (var en : rawEntries) {
-            UV mid = en.centroid();
-            double enD = (en.da + en.db + en.dc) / 3.0;
+            UV mid = en.clipMid();
+            double enD = en.clipDepth();
             boolean behindExit = false;
             for (var ex : rawExits) {
                 if (ex.covers(mid) && ex.depthAt(mid) < enD - THICKNESS_EPS) {
@@ -211,18 +225,18 @@ public final class CoplanarLayerCutter {
             }
             if (!behindExit) {
                 firstEntries.add(en);
-                maxEntry = Math.max(maxEntry, Math.max(en.da, Math.max(en.db, en.dc)));
+                maxEntry = Math.max(maxEntry, Math.max(enD, Math.max(en.da, Math.max(en.db, en.dc))));
             }
         }
         if (firstEntries.isEmpty()) firstEntries.addAll(rawEntries);
 
-        // 2. Isolate first-layer exit caps directly behind first-layer entry caps
+        // 2. Isolate first-layer exit caps directly behind first-layer entry caps (always tested at in-window clipMid!)
         var firstExits = new ArrayList<ProjectedCap>(rawExits.size());
         double minExit = Double.POSITIVE_INFINITY;
         double maxExit = Double.NEGATIVE_INFINITY;
         for (var ex : rawExits) {
-            UV mid = ex.centroid();
-            double exD = (ex.da + ex.db + ex.dc) / 3.0;
+            UV mid = ex.clipMid();
+            double exD = ex.clipDepth();
             double frontEnD = Double.POSITIVE_INFINITY;
             for (var en : firstEntries) {
                 if (en.covers(mid)) {
@@ -245,17 +259,17 @@ public final class CoplanarLayerCutter {
             if (!behindEarlierExit) {
                 firstExits.add(ex);
                 minExit = Math.min(minExit, exD);
-                maxExit = Math.max(maxExit, Math.max(ex.da, Math.max(ex.db, ex.dc)));
+                maxExit = Math.max(maxExit, Math.max(exD, Math.max(ex.da, Math.max(ex.db, ex.dc))));
             }
         }
         if (firstExits.isEmpty()) {
             for (var ex : rawExits) {
-                double exD = (ex.da + ex.db + ex.dc) / 3.0;
+                double exD = ex.clipDepth();
                 if (exD > minEntry + THICKNESS_EPS && exD <= maxEntry + MAX_LAYER_THICKNESS
                         && (!Double.isFinite(minExit) || exD < minExit + LAYER_GAP_EPS)) {
                     firstExits.add(ex);
                     minExit = Math.min(minExit, exD);
-                    maxExit = Math.max(maxExit, Math.max(ex.da, Math.max(ex.db, ex.dc)));
+                    maxExit = Math.max(maxExit, Math.max(exD, Math.max(ex.da, Math.max(ex.db, ex.dc))));
                 }
             }
         }
@@ -266,7 +280,7 @@ public final class CoplanarLayerCutter {
         if (zeroThickness) {
             firstExits.clear();
             for (var ex : rawExits) {
-                double exD = (ex.da + ex.db + ex.dc) / 3.0;
+                double exD = ex.clipDepth();
                 if (Math.abs(exD - minEntry) <= THICKNESS_EPS) firstExits.add(ex);
             }
         }
@@ -289,6 +303,7 @@ public final class CoplanarLayerCutter {
             }
         }
 
+        boolean emitHostCavityWalls = !zeroThickness && (windowSpec == null || thick <= 1e-5);
         var outHostTris = new ArrayList<Tri>(tris.size() + 32);
         var frameTris = new ArrayList<Tri>();
         var glassTris = new ArrayList<Tri>();
@@ -303,38 +318,50 @@ public final class CoplanarLayerCutter {
             if (Math.abs(nw) < NORMAL_DOT_MIN) {
                 double minW = Math.min(da, Math.min(db, dc));
                 double maxW = Math.max(da, Math.max(db, dc));
-                double pad = zeroThickness ? 0.01 : 0.005;
+                double pad = zeroThickness ? 0.01 : 0.012;
                 if (maxW <= minEntry - pad || minW >= maxExit + pad) {
                     outHostTris.add(t);
                     continue;
                 }
-                if (zeroThickness) {
+                // Sloped/curved shell side caps & internal panel flanges live completely inside [minEntry, maxExit]:
+                // clip the ENTIRE triangle outside the opening prism (never split at a lower centroid sample!).
+                if (zeroThickness || maxW <= maxExit + 0.015) {
                     outHostTris.addAll(clipPerpendicularTriOutsidePrism(t, frame, outerLoop));
                     continue;
                 }
-                UV midUv = frame.project(t.a().pos().plus(t.b().pos()).plus(t.c().pos()).times(1.0 / 3.0));
-                double wExitLocal = field.exitDepthAt(midUv, field.entryDepthAt(midUv));
-                var splitW = splitTriByMaxDepth(t, frame, wExitLocal + 0.002);
+                // Genuine deeper perpendicular wall extending past the shell's exit face: keep portion behind maxExit.
+                var splitW = splitTriByMaxDepth(t, frame, maxExit + 0.008);
                 outHostTris.addAll(splitW.deeper);
                 for (Tri shallowTri : splitW.shallower) {
                     outHostTris.addAll(clipPerpendicularTriOutsidePrism(shallowTri, frame, outerLoop));
                 }
                 continue;
             }
-            UV midUv = frame.project(t.a().pos().plus(t.b().pos()).plus(t.c().pos()).times(1.0 / 3.0));
-            double d = (da + db + dc) / 3.0;
-            boolean isEntry = nw < -NORMAL_DOT_MIN && field.isFirstLayerEntry(midUv, d);
-            boolean isExit = nw > NORMAL_DOT_MIN && field.isFirstLayerExit(midUv, d);
+            UV a = frame.project(t.a().pos()), b = frame.project(t.b().pos()), c = frame.project(t.c().pos());
+            double det = cross2D(a, b, c);
+            if (Math.abs(det) <= 1e-11) {
+                outHostTris.add(t);
+                continue;
+            }
+            UV overlapMid = triOverlapCentroid(a, b, c, outerLoop);
+            if (overlapMid == null) {
+                outHostTris.add(t);
+                continue;
+            }
+            double d = da + cross2D(a, overlapMid, c) / det * (db - da) + cross2D(a, b, overlapMid) / det * (dc - da);
+            boolean isEntry = nw < -NORMAL_DOT_MIN && field.isFirstLayerEntry(overlapMid, d);
+            boolean isExit = nw > NORMAL_DOT_MIN && field.isFirstLayerExit(overlapMid, d);
             if (!isEntry && !isExit) {
                 outHostTris.add(t);
                 continue;
             }
-            var clipped = subtractConvexFromTri(t, frame, outerLoop, isEntry && !zeroThickness, boundaryWallSegments);
+            var clipped = subtractConvexFromTri(t, frame, outerLoop, isEntry && emitHostCavityWalls, boundaryWallSegments);
             outHostTris.addAll(clipped.outside);
             if (clipped.cut) {
                 if (isEntry) {
                     cutEntryCount++;
-                    if (windowSpec != null && clipped.inside.size() >= 3) {
+                    boolean redundantTranslucent = t.translucent() && field.hasOpaqueEntryAt(overlapMid, d);
+                    if (windowSpec != null && !redundantTranslucent && clipped.inside.size() >= 3) {
                         emitSurfaceClippedWindow(clipped.inside, n, frame, field, windowSpec, thick, innerLoop, frameTris, glassTris);
                     }
                 }
@@ -347,9 +374,9 @@ public final class CoplanarLayerCutter {
             return new CutResult(hostMesh, CompiledMesh.EMPTY, CompiledMesh.EMPTY, minEntry, wExit, zeroThickness, false, 0, 0);
         }
 
-        // Bridge hole cavity walls strictly along actually-cut outerLoop edges (facing INTO the opening!)
+        // Bridge hole cavity walls strictly along actually-cut outerLoop edges (only when no solid frame covers them)
         int nextFaceId = tris.size() + 1;
-        if (!zeroThickness && !boundaryWallSegments.isEmpty()) {
+        if (emitHostCavityWalls && !boundaryWallSegments.isEmpty()) {
             for (var seg : boundaryWallSegments) {
                 Vec p0Front = seg.p0.v().pos();
                 Vec p1Front = seg.p1.v().pos();
@@ -426,11 +453,13 @@ public final class CoplanarLayerCutter {
                 if (distSq(p0.uv(), p1.uv()) <= 1e-12) continue;
                 PolyVert[] aligned = matchLoopEdge(p0, p1, innerLoop);
                 if (aligned == null) continue;
-                Vec p0f = aligned[0].v().pos(), p1f = aligned[1].v().pos();
-                double w0f = frame.depth(p0f), w1f = frame.depth(p1f);
+                Vec p0fRaw = aligned[0].v().pos(), p1fRaw = aligned[1].v().pos();
+                double w0f = frame.depth(p0fRaw), w1f = frame.depth(p1fRaw);
                 double w0b = field.exitDepthAt(aligned[0].uv(), w0f), w1b = field.exitDepthAt(aligned[1].uv(), w1f);
-                Vec p0b = p0f.plus(frame.w().times(w0b - w0f));
-                Vec p1b = p1f.plus(frame.w().times(w1b - w1f));
+                Vec p0f = p0fRaw.plus(frame.w().times(-0.002));
+                Vec p1f = p1fRaw.plus(frame.w().times(-0.002));
+                Vec p0b = p0fRaw.plus(frame.w().times(w0b - w0f + 0.002));
+                Vec p1b = p1fRaw.plus(frame.w().times(w1b - w1f + 0.002));
                 Vec edge = p1f.minus(p0f);
                 Vec inN = edge.cross(frame.w());
                 double len = Math.sqrt(inN.dot(inN));
@@ -770,7 +799,7 @@ public final class CoplanarLayerCutter {
         }
     }
 
-    private static boolean triIntersectsConvex(UV a, UV b, UV c, List<UV> convexCcw) {
+    private static UV triOverlapCentroid(UV a, UV b, UV c, List<UV> convexCcw) {
         List<PolyVert> cur = List.of(
                 new PolyVert(new Vertex(Vec.ZERO, Vec.ZERO, 0, 0), a),
                 new PolyVert(new Vertex(Vec.ZERO, Vec.ZERO, 0, 0), b),
@@ -778,7 +807,13 @@ public final class CoplanarLayerCutter {
         for (int k = 0; k < convexCcw.size() && cur.size() >= 3; k++) {
             cur = splitPolygonByDirectedLine(cur, convexCcw.get(k), convexCcw.get((k + 1) % convexCcw.size())).in;
         }
-        return cur.size() >= 3 && polygonArea2D(cur) > 1e-10;
+        if (cur.size() < 3 || polygonArea2D(cur) <= 1e-10) return null;
+        double su = 0.0, sv = 0.0;
+        for (var pv : cur) {
+            su += pv.uv().u();
+            sv += pv.uv().v();
+        }
+        return new UV(su / cur.size(), sv / cur.size());
     }
 
     private static PolyVert[] matchLoopEdge(PolyVert p0, PolyVert p1, List<UV> mask) {

@@ -3,8 +3,10 @@ package dev.hexie.renderer.neoforge;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.mc.ClientRenderState;
 import dev.hexie.renderer.mc.ForwardLight;
+import dev.hexie.renderer.mc.RenderSettings;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -15,27 +17,26 @@ import static org.lwjgl.opengl.GL45C.*;
 /**
  * Pure-Geometry GPU Shadow Engine (ZERO voxel grids!):
  * 1. 2048x2048 Non-Linear Distorted GPU Sun/Moon Shadow Map (160-block radius = 320-block diameter) for PCSS soft shadows.
- * 2. 3072x2048 Exact-Geometry 6-Face Perspective Cubemap Point-Light Shadow Atlas (16 shadowed lamps x 6 faces @ 256x256)
+ * 2. 4096x3072 Exact-Geometry 6-Face Perspective Cubemap Point-Light Shadow Atlas (32 shadowed lamps x 6 faces @ 256x256, 24-bit depth)
  *    reusing the exact same VRAM VBOs (instanced terrain AABBs + static CRH1/CRH2 shells, rounded cut windows, cached
  *    HeXie models + persistent local GPU VBOs for moving Create trains).
  *    Static lamps cache their 6 shadow faces in VRAM (0.00 ms/frame on steady frames!) and only re-render when geometry
  *    or a lamp moves — giving millimeter-accurate shadows through thin curved walls & window cutouts with ZERO light bleed!
  */
 final class GpuShadowMap {
-    static final int RES = 2048;
-    static final float SHADOW_RADIUS = 160.0f;
+    record GeometryRange(int first, int count, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {}
+
     static final float SHADOW_DEPTH_HALF = 192.0f;
 
-    static final int MAX_POINT_LAMPS = 16;
-    static final int POINT_TILE = 256;
-    static final int POINT_COLS = 12;
-    static final int POINT_ROWS = 8;
-    static final int POINT_ATLAS_W = POINT_TILE * POINT_COLS; // 3072
-    static final int POINT_ATLAS_H = POINT_TILE * POINT_ROWS; // 2048
+    static final int MAX_POINT_LAMPS = ForwardLight.MAX_POINT_LAMPS; // 512
+    static final int POINT_COLS = ForwardLight.POINT_ATLAS_COLS;   // 64
+    static final int POINT_ROWS = ForwardLight.POINT_ATLAS_ROWS;   // 48 (64*48 = 3072 tiles = 512 lamps x 6 faces)
     static final float POINT_NEAR = 0.14f;
-    // Slight 2-texel overscan (1 + 4/256) eliminates cubemap seams and prevents hardware PCF from crossing tile borders!
-    static final float POINT_TAN_HALF = 1.015625f;
-    private static final int MAX_DIRTY_SLOTS_PER_FRAME = 6;
+    private static final double SLOT_HYSTERESIS_BLOCKS = 4.0;
+    private static final double MAX_POINT_LAMP_RANGE = 136.0;
+    private static final int GRID_W = ForwardLight.GRID_X * ForwardLight.GRID_TEXELS_PER_CELL; // 32 * 6 = 192
+    private static final int GRID_H = ForwardLight.GRID_Y * ForwardLight.GRID_Z;               // 12 * 32 = 384
+    private static final int CELL_MAX_LAMPS = ForwardLight.GRID_TEXELS_PER_CELL * 4;           // 24 lamps per 8x8x8 cell
 
     private static final String BOX_VS = """
         #version 450 core
@@ -47,9 +48,8 @@ final class GpuShadowMap {
         void main() {
             vec3 relPos = mix(a_Lo, a_Hi, a_Corner) - u_CamOrigin;
             vec4 clip = u_SunMat * vec4(relPos, 1.0);
-            float len = length(clip.xy);
-            float factor = mix(1.0, len, 0.72);
-            clip.xy /= max(factor, 1e-4);
+            float r2 = dot(clip.xy, clip.xy);
+            clip.xy /= (0.70 + 0.30 * r2);
             clip.z *= 0.5;
             gl_Position = clip;
         }
@@ -65,9 +65,8 @@ final class GpuShadowMap {
             vec3 worldPos = (u_ModelMat * vec4(a_Pos, 1.0)).xyz;
             vec3 relPos = worldPos - u_CamOrigin;
             vec4 clip = u_SunMat * vec4(relPos, 1.0);
-            float len = length(clip.xy);
-            float factor = mix(1.0, len, 0.72);
-            clip.xy /= max(factor, 1e-4);
+            float r2 = dot(clip.xy, clip.xy);
+            clip.xy /= (0.70 + 0.30 * r2);
             clip.z *= 0.5;
             gl_Position = clip;
         }
@@ -135,11 +134,14 @@ final class GpuShadowMap {
         long contentRev;
         int vertexCount;
         long lastUsedFrame;
+        float minX, minY, minZ, maxX, maxY, maxZ;
     }
 
     private static final class PointSlot {
         boolean occupied;
         boolean rendered;
+        int renderedFaceMask; // 6-bit mask (0x3F when all 6 faces are complete!)
+        int dirtyFaceMask;    // faces queued for refresh while keeping previous completed cubemap valid
         long lampId;
         double px, py, pz, radius;
         long lastBoxSig = Long.MIN_VALUE;
@@ -150,14 +152,20 @@ final class GpuShadowMap {
 
     private int fbo, depthTex, compareSampler, rawSampler;
     private int pointFbo, pointAtlasTex, pointCompareSampler;
+    private int lampDataTex, lightGridTex;
+    private int sunRes = 2048;
+    private float sunRadius = 128.0f;
+    private int pointTileSize = 128;
 
     private int boxProg, boxVao, unitCubeVbo, boxInstanceVbo, boxInstanceCap, boxCount;
     private int boxLocSunMat, boxLocCamOrigin;
     private long lastBoxSig = Long.MIN_VALUE;
+    private List<GeometryRange> boxRanges = List.of();
 
     private int triProg, triVao, staticTriVbo, staticTriCap, staticTriVerts;
     private int triLocSunMat, triLocModelMat, triLocCamOrigin;
     private long lastStaticTriSig = Long.MIN_VALUE;
+    private List<GeometryRange> triRanges = List.of();
 
     private int pointBoxProg, pBoxLocFaceMat, pBoxLocOrigin;
     private int pointTriProg, pTriLocFaceMat, pTriLocModelMat, pTriLocOrigin;
@@ -170,9 +178,15 @@ final class GpuShadowMap {
     private final float[] sunMatrixArr = new float[16];
     private final float[] faceVpArr = new float[16];
     private final float[] identityArr = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    private final float[] lampDataBuf = new float[MAX_POINT_LAMPS * 2 * 4];
+    private final short[] lightGridBuf = new short[GRID_W * GRID_H * 4];
+    private final int[] cellCountBuf = new int[ForwardLight.GRID_X * ForwardLight.GRID_Y * ForwardLight.GRID_Z];
     private float[] scratch = new float[0];
     private long renderFrame;
     private Vec renderedOrigin = Vec.ZERO;
+    private Vec gridOrigin = Vec.ZERO;
+    private long lastUploadSig = Long.MIN_VALUE;
+    private List<double[]> prevDynBounds = List.of();
     private boolean sunValid;
     private boolean pointValid;
     private List<ForwardLight.ShadowedLamp> publishedPointLamps = List.of();
@@ -186,78 +200,134 @@ final class GpuShadowMap {
     int rawSampler() { return rawSampler; }
     int pointAtlasTexture() { return pointAtlasTex; }
     int pointCompareSampler() { return pointCompareSampler; }
+    int lampDataTexture() { return lampDataTex; }
+    int lightGridTexture() { return lightGridTex; }
     float[] sunMatrixArray() { return sunMatrixArr; }
+    float sunRange() { return sunRadius; }
     Vec renderedOrigin() { return renderedOrigin; }
+    Vec gridOrigin() { return gridOrigin; }
     boolean isSunValid() { return sunValid && depthTex != 0; }
-    boolean isPointValid() { return pointValid && pointAtlasTex != 0 && !publishedPointLamps.isEmpty(); }
-    List<ForwardLight.ShadowedLamp> publishedPointLamps() { return publishedPointLamps; }
+    boolean isPointValid() { return pointValid && pointAtlasTex != 0 && lampDataTex != 0 && lightGridTex != 0 && !publishedPointLamps.isEmpty(); }
+    int publishedPointLampCount() { return publishedPointLamps.size(); }
     int boxCount() { return boxCount; }
     int staticTriCount() { return staticTriVerts / 3; }
 
-    void render(Vec focus, ForwardLight.Sun sun,
-                List<ForwardLight.Box> terrainBoxes, long boxSig,
-                List<ForwardLight.CasterTri> staticTris, long staticTriSig,
+    void render(Vec focus, RenderSettings settings, ForwardLight.Sun sun,
+                List<ForwardLight.Box> terrainBoxes, List<GeometryRange> terrainBoxRanges, long boxSig,
+                List<ForwardLight.CasterTri> staticTris, List<GeometryRange> staticTriRanges, long staticTriSig,
                 List<ClientRenderState.DynamicShadowMesh> dynamicMeshes,
                 List<ForwardLight.Lamp> sortedLamps) {
-        if (focus == null || !ensureResources()) {
+        if (focus == null || settings == null || settings.isDisabled()) {
+            sunValid = false;
+            pointValid = false;
+            publishedPointLamps = List.of();
+            return;
+        }
+        int desiredCsmRes = Math.clamp(settings.get(RenderSettings.Field.CSM_RES), 0, Math.min(2048, ClientRenderState.maxTextureSize));
+        int allocSunRes = desiredCsmRes > 0 ? Math.max(512, desiredCsmRes) : Math.max(512, sunRes);
+        int desiredTileSize = ClientRenderState.maxTextureSize >= POINT_COLS * 128 ? 128 : 64;
+        if (!ensureResources(allocSunRes, desiredTileSize)) {
             sunValid = false;
             pointValid = false;
             publishedPointLamps = List.of();
             return;
         }
         renderFrame++;
+        double ox = Math.floor(focus.x());
+        double oy = Math.floor(focus.y());
+        double oz = Math.floor(focus.z());
+        renderedOrigin = new Vec(ox, oy, oz);
 
         // Upload static terrain boxes & exact static triangles ONLY when sections change (zero CPU work on steady frames!)
         if (boxSig != lastBoxSig) {
             uploadBoxes(terrainBoxes);
+            boxRanges = terrainBoxRanges == null ? List.of() : terrainBoxRanges;
             lastBoxSig = boxSig;
         }
         if (staticTriSig != lastStaticTriSig) {
             uploadStaticTris(staticTris);
+            triRanges = staticTriRanges == null ? List.of() : staticTriRanges;
             lastStaticTriSig = staticTriSig;
         }
 
-        // Upload/resolve persistent local VBOs for moving Create trains once per frame
+        // Upload/resolve persistent local VBOs for moving Create trains once per frame and compute world AABBs
         var activeDynVbos = new ArrayList<CachedDynVbo>(dynamicMeshes == null ? 0 : dynamicMeshes.size());
         var activeDynMats = new ArrayList<float[]>(dynamicMeshes == null ? 0 : dynamicMeshes.size());
+        var curDynBounds = new ArrayList<double[]>(dynamicMeshes == null ? 0 : dynamicMeshes.size());
         long dynSig = 17L;
         if (dynamicMeshes != null && !dynamicMeshes.isEmpty()) {
             for (var dm : dynamicMeshes) {
                 CachedDynVbo cv = getOrUploadDynVbo(dm);
                 if (cv == null || cv.vertexCount <= 0) continue;
+                float[] m = dm.modelMatrix();
                 activeDynVbos.add(cv);
-                activeDynMats.add(dm.modelMatrix());
+                activeDynMats.add(m);
+                curDynBounds.add(transformBounds(cv, m));
                 dynSig = dynSig * 31L + dm.meshKey();
                 dynSig = dynSig * 31L + dm.contentRev();
-                float[] m = dm.modelMatrix();
                 for (int k = 0; k < 16; k++) dynSig = dynSig * 31L + Math.round(m[k] * 100.0f);
             }
         }
 
-        boolean wantSun = sun != null && !sun.color().equals(Vec.ZERO) && sun.direction().y() > 0.02;
+        int mapFacesBudget = Math.max(0, settings.get(RenderSettings.Field.MAP_FACES));
+        int desiredCsmDist = Math.clamp(settings.get(RenderSettings.Field.CSM_DISTANCE), 0, 160);
+        boolean wantSun = sun != null && !sun.color().equals(Vec.ZERO) && sun.direction().y() > 0.02
+                && desiredCsmRes > 0 && desiredCsmDist > 0 && mapFacesBudget > 0;
+        if (wantSun) sunRadius = desiredCsmDist;
 
-        // Assign cubemap shadow slots to the closest active lamps (within 48 blocks of camera)
-        var selectedLamps = new ArrayList<ForwardLight.ShadowedLamp>(MAX_POINT_LAMPS);
-        var dirtySlotIndices = new ArrayList<Integer>(MAX_DIRTY_SLOTS_PER_FRAME);
-        if (sortedLamps != null && !sortedLamps.isEmpty()) {
-            int count = Math.min(sortedLamps.size(), MAX_POINT_LAMPS);
-            var assigned = new boolean[MAX_POINT_LAMPS];
-            var pending = new ArrayList<ForwardLight.Lamp>(count);
-            var matchedSlot = new int[count];
-            Arrays.fill(matchedSlot, -1);
+        int pointFacesBudget = Math.max(0, mapFacesBudget - (wantSun ? 1 : 0));
+        boolean allowPoints = settings.get(RenderSettings.Field.POINT_LIGHTS) != 0 && mapFacesBudget > 0;
+        int maxLampsAllowed = Math.min(MAX_POINT_LAMPS, Math.max(0, settings.get(RenderSettings.Field.ACTIVE_LIGHTS)));
 
-            for (int i = 0; i < count; i++) {
+        // Assign cubemap shadow slots to up to 512 active lamps (within 136 blocks of camera) with slot hysteresis
+        // and strict MAP_FACES per-frame budgeting (12 LOW / 30 MEDIUM / 60 HIGH)!
+        var selectedLamps = new ArrayList<ForwardLight.ShadowedLamp>(Math.min(maxLampsAllowed, 128));
+        record FaceJob(int slotIdx, int faceMask, boolean initialBuild) {}
+        var faceJobs = new ArrayList<FaceJob>(16);
+
+        if (allowPoints && maxLampsAllowed > 0 && sortedLamps != null && !sortedLamps.isEmpty()) {
+            var occupiedByLampId = new HashMap<Long, Integer>(MAX_POINT_LAMPS * 2);
+            for (int s = 0; s < MAX_POINT_LAMPS; s++) {
+                if (pointSlots[s].occupied && pointSlots[s].rendered) {
+                    occupiedByLampId.put(pointSlots[s].lampId, s);
+                }
+            }
+
+            record LampCand(ForwardLight.Lamp lamp, double effDist) {}
+            var cands = new ArrayList<LampCand>(Math.min(sortedLamps.size(), maxLampsAllowed));
+            double maxRangeSq = MAX_POINT_LAMP_RANGE * MAX_POINT_LAMP_RANGE;
+            for (int i = 0; i < sortedLamps.size(); i++) {
                 var lamp = sortedLamps.get(i);
                 var src = lamp.source();
                 if (!src.enabled() || src.intensity() <= 0.0 || src.radius() <= 0.25) continue;
                 Vec d = lamp.position().minus(focus);
-                if (d.dot(d) > 56.0 * 56.0) continue;
-                pending.add(lamp);
+                double d2 = d.dot(d);
+                if (d2 > maxRangeSq) continue;
+                double dist = Math.sqrt(d2);
+                double effDist = occupiedByLampId.containsKey(src.lightId())
+                        ? Math.max(0.0, dist - SLOT_HYSTERESIS_BLOCKS) : dist;
+                cands.add(new LampCand(lamp, effDist));
             }
+            if (cands.size() > maxLampsAllowed) {
+                cands.sort(Comparator.comparingDouble(LampCand::effDist));
+            }
+
+            int count = Math.min(cands.size(), maxLampsAllowed);
+            var assigned = new boolean[MAX_POINT_LAMPS];
+            var pending = new ArrayList<ForwardLight.Lamp>(count);
+            var matchedSlot = new int[count];
+            Arrays.fill(matchedSlot, -1);
+            for (int i = 0; i < count; i++) pending.add(cands.get(i).lamp);
 
             // Pass 1: preserve existing cubemap slots so static lamps stay cached at 0 ms/frame!
             for (int i = 0; i < pending.size(); i++) {
                 long id = pending.get(i).source().lightId();
+                Integer existing = occupiedByLampId.get(id);
+                if (existing != null && !assigned[existing]) {
+                    assigned[existing] = true;
+                    matchedSlot[i] = existing;
+                    continue;
+                }
                 for (int s = 0; s < MAX_POINT_LAMPS; s++) {
                     if (!assigned[s] && pointSlots[s].occupied && pointSlots[s].lampId == id) {
                         assigned[s] = true;
@@ -288,6 +358,9 @@ final class GpuShadowMap {
                 matchedSlot[i] = best;
             }
 
+            // Pass 3: update slot state, invalidate moved/reassigned slots, and queue face jobs strictly within MAP_FACES!
+            var urgentSlots = new ArrayList<Integer>();
+            var refreshSlots = new ArrayList<Integer>();
             for (int i = 0; i < pending.size(); i++) {
                 int s = matchedSlot[i];
                 if (s < 0) continue;
@@ -296,27 +369,87 @@ final class GpuShadowMap {
                 long id = lamp.source().lightId();
                 double lx = lamp.position().x(), ly = lamp.position().y(), lz = lamp.position().z();
                 double lr = Math.max(2.0, lamp.source().radius());
-                boolean moved = !slot.occupied || slot.lampId != id
-                        || Math.abs(slot.px - lx) + Math.abs(slot.py - ly) + Math.abs(slot.pz - lz) > 0.015
+                boolean reassigned = !slot.occupied || slot.lampId != id;
+                boolean moved = reassigned
+                        || Math.abs(slot.px - lx) + Math.abs(slot.py - ly) + Math.abs(slot.pz - lz) > 0.04
                         || Math.abs(slot.radius - lr) > 0.05;
-                boolean worldDirty = slot.lastBoxSig != boxSig || slot.lastTriSig != staticTriSig || slot.lastDynSig != dynSig;
-                boolean needsRender = !slot.rendered || moved || worldDirty;
+                if (moved) {
+                    // CRITICAL: never let a reassigned or moved lamp sample an evicted lamp's stale cubemap!
+                    slot.rendered = false;
+                    slot.renderedFaceMask = 0;
+                    slot.dirtyFaceMask = 0x3F;
+                }
+                boolean staticWorldDirty = slot.lastBoxSig != boxSig || slot.lastTriSig != staticTriSig;
+                boolean dynWorldDirty = false;
+                if (slot.lastDynSig != dynSig) {
+                    if (slot.lastDynSig == Long.MIN_VALUE
+                            || intersectsAny(lx, ly, lz, lr + 1.0, curDynBounds)
+                            || intersectsAny(lx, ly, lz, lr + 1.0, prevDynBounds)) {
+                        dynWorldDirty = true;
+                    } else {
+                        // Moving train is outside this static lamp's radius -> keep cached cubemap at 0.00 ms/frame!
+                        slot.lastDynSig = dynSig;
+                    }
+                }
+                if (staticWorldDirty || dynWorldDirty) {
+                    slot.dirtyFaceMask = 0x3F;
+                }
                 slot.occupied = true;
                 slot.lampId = id;
                 slot.px = lx; slot.py = ly; slot.pz = lz; slot.radius = lr;
                 slot.lastUsedFrame = renderFrame;
-                if (needsRender && dirtySlotIndices.size() < MAX_DIRTY_SLOTS_PER_FRAME) {
-                    dirtySlotIndices.add(s);
+                if (!slot.rendered) {
+                    urgentSlots.add(s);
+                } else if (slot.dirtyFaceMask != 0) {
+                    refreshSlots.add(s);
                 }
-                if (slot.rendered || dirtySlotIndices.contains(s)) {
-                    selectedLamps.add(new ForwardLight.ShadowedLamp(lamp, s));
+            }
+
+            int remainingFaces = pointFacesBudget;
+            var willComplete = new boolean[MAX_POINT_LAMPS];
+            for (int s : urgentSlots) {
+                if (remainingFaces <= 0) break;
+                PointSlot slot = pointSlots[s];
+                int missing = (~slot.renderedFaceMask) & 0x3F;
+                int maskToRender = takeFaceBits(missing, remainingFaces);
+                int countBits = Integer.bitCount(maskToRender);
+                if (countBits > 0) {
+                    faceJobs.add(new FaceJob(s, maskToRender, true));
+                    remainingFaces -= countBits;
+                    if ((slot.renderedFaceMask | maskToRender) == 0x3F) {
+                        willComplete[s] = true;
+                    }
+                }
+            }
+            for (int s : refreshSlots) {
+                if (remainingFaces <= 0) break;
+                PointSlot slot = pointSlots[s];
+                int maskToRender = takeFaceBits(slot.dirtyFaceMask & 0x3F, remainingFaces);
+                int countBits = Integer.bitCount(maskToRender);
+                if (countBits > 0) {
+                    faceJobs.add(new FaceJob(s, maskToRender, false));
+                    remainingFaces -= countBits;
+                }
+            }
+
+            for (int i = 0; i < pending.size(); i++) {
+                int s = matchedSlot[i];
+                if (s < 0) continue;
+                if (pointSlots[s].rendered || willComplete[s]) {
+                    selectedLamps.add(new ForwardLight.ShadowedLamp(pending.get(i), s));
                 }
             }
         }
+        prevDynBounds = curDynBounds.isEmpty() ? List.of() : curDynBounds;
         publishedPointLamps = selectedLamps.isEmpty() ? List.of() : List.copyOf(selectedLamps);
         pointValid = !publishedPointLamps.isEmpty();
 
-        if (!wantSun && dirtySlotIndices.isEmpty()) {
+        // Update 512-lamp RGBA32F data texture + 32x12x32 RGBA16UI 3D spatial light grid (0.00 ms when unchanged!)
+        if (pointValid) {
+            uploadLampGridAndData(focus, renderedOrigin, publishedPointLamps);
+        }
+
+        if (!wantSun && faceJobs.isEmpty()) {
             sunValid = false;
             evictStaleDynVbos();
             return;
@@ -356,13 +489,8 @@ final class GpuShadowMap {
             glColorMask(false, false, false, false);
             glEnable(GL_POLYGON_OFFSET_FILL);
 
-            // 1. Sun/Moon 2048x2048 Distorted Shadow Map (160m range)
+            // 1. Sun/Moon Distorted Shadow Map (res & distance driven by RenderSettings!)
             if (wantSun) {
-                double ox = Math.floor(focus.x());
-                double oy = Math.floor(focus.y());
-                double oz = Math.floor(focus.z());
-                renderedOrigin = new Vec(ox, oy, oz);
-
                 Vector3f sunDir = new Vector3f((float) sun.direction().x(), (float) sun.direction().y(), (float) sun.direction().z()).normalize();
                 Vector3f up = Math.abs(sunDir.y) > 0.96f ? new Vector3f(0f, 0f, 1f) : new Vector3f(0f, 1f, 0f);
                 Matrix4f view = new Matrix4f().lookAt(
@@ -370,14 +498,14 @@ final class GpuShadowMap {
                         0f, 0f, 0f,
                         up.x, up.y, up.z);
                 Matrix4f proj = new Matrix4f().ortho(
-                        -SHADOW_RADIUS, SHADOW_RADIUS,
-                        -SHADOW_RADIUS, SHADOW_RADIUS,
+                        -sunRadius, sunRadius,
+                        -sunRadius, sunRadius,
                         1.0f, SHADOW_DEPTH_HALF * 2.0f + 64.0f);
                 sunMatrix.set(proj).mul(view);
                 sunMatrix.get(sunMatrixArr);
 
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-                glViewport(0, 0, RES, RES);
+                glViewport(0, 0, sunRes, sunRes);
                 glDisable(GL_SCISSOR_TEST);
                 glEnable(GL_DEPTH_CLAMP);
                 glPolygonOffset(1.4f, 2.5f);
@@ -419,40 +547,109 @@ final class GpuShadowMap {
                 sunValid = false;
             }
 
-            // 2. Dirty Point-Light Exact-Geometry Cubemap Shadow Atlas Tiles (0 draw calls on steady static scenes!)
-            if (!dirtySlotIndices.isEmpty()) {
+            // 2. Dirty Point-Light Exact-Geometry Cubemap Faces (spatially + half-space culled to [L-R, L+R], strictly <= MAP_FACES!)
+            if (!faceJobs.isEmpty()) {
                 glBindFramebuffer(GL_FRAMEBUFFER, pointFbo);
                 glEnable(GL_SCISSOR_TEST);
                 glDisable(GL_DEPTH_CLAMP); // clip geometry closer than POINT_NEAR=0.14 (avoids lamp self-occlusion!)
-                glPolygonOffset(1.5f, 2.0f);
+                glPolygonOffset(0.8f, 1.0f);
 
-                float fovRad = (float) (2.0 * Math.atan(POINT_TAN_HALF));
-                for (int slotIdx : dirtySlotIndices) {
+                float tanHalf = (pointTileSize + 4.0f) / pointTileSize;
+                float fovRad = (float) (2.0 * Math.atan(tanHalf));
+                var localBoxes = new ArrayList<GeometryRange>(16);
+                var localTris = new ArrayList<GeometryRange>(16);
+                var localDyns = new ArrayList<Integer>(4);
+                for (var job : faceJobs) {
+                    int slotIdx = job.slotIdx;
                     PointSlot slot = pointSlots[slotIdx];
                     float lx = (float) slot.px, ly = (float) slot.py, lz = (float) slot.pz;
                     float far = (float) Math.max(2.0, slot.radius);
+                    float rMinX = lx - far, rMaxX = lx + far;
+                    float rMinY = ly - far, rMaxY = ly + far;
+                    float rMinZ = lz - far, rMaxZ = lz + far;
+
+                    // Pre-cull all world sections/groups/trains against lamp's 30x30x30 local cube ONCE per lamp!
+                    localBoxes.clear();
+                    for (int i = 0; i < boxRanges.size(); i++) {
+                        var gr = boxRanges.get(i);
+                        if (gr.maxX >= rMinX && gr.minX <= rMaxX
+                                && gr.maxY >= rMinY && gr.minY <= rMaxY
+                                && gr.maxZ >= rMinZ && gr.minZ <= rMaxZ) {
+                            localBoxes.add(gr);
+                        }
+                    }
+                    localTris.clear();
+                    for (int i = 0; i < triRanges.size(); i++) {
+                        var gr = triRanges.get(i);
+                        if (gr.maxX >= rMinX && gr.minX <= rMaxX
+                                && gr.maxY >= rMinY && gr.minY <= rMaxY
+                                && gr.maxZ >= rMinZ && gr.minZ <= rMaxZ) {
+                            localTris.add(gr);
+                        }
+                    }
+                    localDyns.clear();
+                    for (int i = 0; i < curDynBounds.size(); i++) {
+                        double[] b = curDynBounds.get(i);
+                        if (b[3] >= rMinX && b[0] <= rMaxX
+                                && b[4] >= rMinY && b[1] <= rMaxY
+                                && b[5] >= rMinZ && b[2] <= rMaxZ) {
+                            localDyns.add(i);
+                        }
+                    }
+
                     faceProj.setPerspective(fovRad, 1.0f, POINT_NEAR, far);
 
                     for (int face = 0; face < 6; face++) {
+                        if ((job.faceMask & (1 << face)) == 0) continue;
                         int tile = slotIdx * 6 + face;
-                        int tx = (tile % POINT_COLS) * POINT_TILE;
-                        int ty = (tile / POINT_COLS) * POINT_TILE;
-                        glViewport(tx, ty, POINT_TILE, POINT_TILE);
-                        glScissor(tx, ty, POINT_TILE, POINT_TILE);
+                        int tx = (tile % POINT_COLS) * pointTileSize;
+                        int ty = (tile / POINT_COLS) * pointTileSize;
+                        glViewport(tx, ty, pointTileSize, pointTileSize);
+                        glScissor(tx, ty, pointTileSize, pointTileSize);
                         glClear(GL_DEPTH_BUFFER_BIT);
 
                         faceVp.set(faceProj).mul(FACE_VIEWS[face]);
                         faceVp.get(faceVpArr);
 
-                        if (boxCount > 0) {
+                        if (!localBoxes.isEmpty()) {
+                            boolean boundBox = false;
+                            for (int i = 0; i < localBoxes.size(); i++) {
+                                var gr = localBoxes.get(i);
+                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX, gr.minY, gr.minZ, gr.maxX, gr.maxY, gr.maxZ)) continue;
+                                if (!boundBox) {
+                                    glUseProgram(pointBoxProg);
+                                    glBindVertexArray(boxVao);
+                                    glUniformMatrix4fv(pBoxLocFaceMat, false, faceVpArr);
+                                    glUniform3f(pBoxLocOrigin, lx, ly, lz);
+                                    boundBox = true;
+                                }
+                                glDrawArraysInstancedBaseInstance(GL_TRIANGLES, 0, 36, gr.count, gr.first);
+                            }
+                        } else if (boxRanges.isEmpty() && boxCount > 0) {
                             glUseProgram(pointBoxProg);
                             glBindVertexArray(boxVao);
                             glUniformMatrix4fv(pBoxLocFaceMat, false, faceVpArr);
                             glUniform3f(pBoxLocOrigin, lx, ly, lz);
                             glDrawArraysInstanced(GL_TRIANGLES, 0, 36, boxCount);
                         }
+
                         boolean boundTri = false;
-                        if (staticTriVerts > 0 && staticTriVbo != 0) {
+                        if (!localTris.isEmpty() && staticTriVbo != 0) {
+                            for (int i = 0; i < localTris.size(); i++) {
+                                var gr = localTris.get(i);
+                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX, gr.minY, gr.minZ, gr.maxX, gr.maxY, gr.maxZ)) continue;
+                                if (!boundTri) {
+                                    glUseProgram(pointTriProg);
+                                    glBindVertexArray(triVao);
+                                    glUniformMatrix4fv(pTriLocFaceMat, false, faceVpArr);
+                                    glUniform3f(pTriLocOrigin, lx, ly, lz);
+                                    glUniformMatrix4fv(pTriLocModelMat, false, identityArr);
+                                    glVertexArrayVertexBuffer(triVao, 0, staticTriVbo, 0L, 3 * Float.BYTES);
+                                    boundTri = true;
+                                }
+                                glDrawArrays(GL_TRIANGLES, gr.first, gr.count);
+                            }
+                        } else if (triRanges.isEmpty() && staticTriVerts > 0 && staticTriVbo != 0) {
                             glUseProgram(pointTriProg);
                             glBindVertexArray(triVao);
                             glUniformMatrix4fv(pTriLocFaceMat, false, faceVpArr);
@@ -462,25 +659,38 @@ final class GpuShadowMap {
                             glDrawArrays(GL_TRIANGLES, 0, staticTriVerts);
                             boundTri = true;
                         }
-                        if (!activeDynVbos.isEmpty()) {
-                            if (!boundTri) {
-                                glUseProgram(pointTriProg);
-                                glBindVertexArray(triVao);
-                                glUniformMatrix4fv(pTriLocFaceMat, false, faceVpArr);
-                                glUniform3f(pTriLocOrigin, lx, ly, lz);
-                            }
-                            for (int i = 0; i < activeDynVbos.size(); i++) {
-                                glUniformMatrix4fv(pTriLocModelMat, false, activeDynMats.get(i));
-                                glVertexArrayVertexBuffer(triVao, 0, activeDynVbos.get(i).vbo, 0L, 3 * Float.BYTES);
-                                glDrawArrays(GL_TRIANGLES, 0, activeDynVbos.get(i).vertexCount);
+
+                        if (!localDyns.isEmpty()) {
+                            for (int k = 0; k < localDyns.size(); k++) {
+                                int di = localDyns.get(k);
+                                double[] b = curDynBounds.get(di);
+                                if (!inFaceHalfSpace(face, lx, ly, lz,
+                                        (float) b[0], (float) b[1], (float) b[2],
+                                        (float) b[3], (float) b[4], (float) b[5])) continue;
+                                if (!boundTri) {
+                                    glUseProgram(pointTriProg);
+                                    glBindVertexArray(triVao);
+                                    glUniformMatrix4fv(pTriLocFaceMat, false, faceVpArr);
+                                    glUniform3f(pTriLocOrigin, lx, ly, lz);
+                                    boundTri = true;
+                                }
+                                glUniformMatrix4fv(pTriLocModelMat, false, activeDynMats.get(di));
+                                glVertexArrayVertexBuffer(triVao, 0, activeDynVbos.get(di).vbo, 0L, 3 * Float.BYTES);
+                                glDrawArrays(GL_TRIANGLES, 0, activeDynVbos.get(di).vertexCount);
                             }
                         }
                     }
 
-                    slot.rendered = true;
-                    slot.lastBoxSig = boxSig;
-                    slot.lastTriSig = staticTriSig;
-                    slot.lastDynSig = dynSig;
+                    slot.renderedFaceMask |= job.faceMask;
+                    slot.dirtyFaceMask &= ~job.faceMask;
+                    if (slot.renderedFaceMask == 0x3F) {
+                        slot.rendered = true;
+                    }
+                    if (slot.dirtyFaceMask == 0) {
+                        slot.lastBoxSig = boxSig;
+                        slot.lastTriSig = staticTriSig;
+                        slot.lastDynSig = dynSig;
+                    }
                 }
             }
         } finally {
@@ -517,6 +727,188 @@ final class GpuShadowMap {
         }
     }
 
+    private static int takeFaceBits(int mask, int limit) {
+        int out = 0, taken = 0;
+        for (int face = 0; face < 6 && taken < limit; face++) {
+            int bit = 1 << face;
+            if ((mask & bit) != 0) {
+                out |= bit;
+                taken++;
+            }
+        }
+        return out;
+    }
+
+    private static boolean inFaceHalfSpace(int face, float lx, float ly, float lz,
+                                           float minX, float minY, float minZ,
+                                           float maxX, float maxY, float maxZ) {
+        return switch (face) {
+            case 0 -> maxX >= lx;
+            case 1 -> minX <= lx;
+            case 2 -> maxY >= ly;
+            case 3 -> minY <= ly;
+            case 4 -> maxZ >= lz;
+            default -> minZ <= lz;
+        };
+    }
+
+    private static double[] transformBounds(CachedDynVbo cv, float[] m) {
+        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < 8; i++) {
+            float x = (i & 1) == 0 ? cv.minX : cv.maxX;
+            float y = (i & 2) == 0 ? cv.minY : cv.maxY;
+            float z = (i & 4) == 0 ? cv.minZ : cv.maxZ;
+            double wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+            double wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+            double wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+            if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
+            if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
+            if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
+        }
+        return new double[]{minX, minY, minZ, maxX, maxY, maxZ};
+    }
+
+    private static boolean intersectsAny(double px, double py, double pz, double r, List<double[]> bounds) {
+        if (bounds.isEmpty()) return false;
+        double r2 = r * r;
+        for (double[] b : bounds) {
+            double dx = clampDist(px, b[0], b[3]);
+            double dy = clampDist(py, b[1], b[4]);
+            double dz = clampDist(pz, b[2], b[5]);
+            if (dx * dx + dy * dy + dz * dz <= r2) return true;
+        }
+        return false;
+    }
+
+    private static double clampDist(double v, double lo, double hi) {
+        if (v < lo) return lo - v;
+        if (v > hi) return v - hi;
+        return 0.0;
+    }
+
+    private void uploadLampGridAndData(Vec focus, Vec origin, List<ForwardLight.ShadowedLamp> lamps) {
+        double gx = Math.floor(focus.x() / ForwardLight.GRID_CELL_SIZE) * ForwardLight.GRID_CELL_SIZE
+                - (ForwardLight.GRID_X * ForwardLight.GRID_CELL_SIZE * 0.5);
+        double gy = Math.floor(focus.y() / ForwardLight.GRID_CELL_SIZE) * ForwardLight.GRID_CELL_SIZE
+                - (ForwardLight.GRID_Y * ForwardLight.GRID_CELL_SIZE * 0.5);
+        double gz = Math.floor(focus.z() / ForwardLight.GRID_CELL_SIZE) * ForwardLight.GRID_CELL_SIZE
+                - (ForwardLight.GRID_Z * ForwardLight.GRID_CELL_SIZE * 0.5);
+        gridOrigin = new Vec(gx, gy, gz);
+
+        int count = Math.min(lamps.size(), MAX_POINT_LAMPS);
+        long sig = 17L;
+        sig = sig * 31L + Double.doubleToLongBits(origin.x());
+        sig = sig * 31L + Double.doubleToLongBits(origin.y());
+        sig = sig * 31L + Double.doubleToLongBits(origin.z());
+        sig = sig * 31L + Double.doubleToLongBits(gx);
+        sig = sig * 31L + Double.doubleToLongBits(gy);
+        sig = sig * 31L + Double.doubleToLongBits(gz);
+        sig = sig * 31L + count;
+        for (int i = 0; i < count; i++) {
+            var sl = lamps.get(i);
+            var l = sl.lamp();
+            sig = sig * 31L + sl.atlasSlot();
+            sig = sig * 31L + Math.round(l.position().x() * 64.0);
+            sig = sig * 31L + Math.round(l.position().y() * 64.0);
+            sig = sig * 31L + Math.round(l.position().z() * 64.0);
+            sig = sig * 31L + Math.round(l.source().radius() * 16.0);
+            sig = sig * 31L + Math.round(l.source().intensity() * 64.0);
+        }
+        if (sig == lastUploadSig) return;
+        lastUploadSig = sig;
+
+        // Fill 256x2 RGBA32F Lamp Data buffer (Row 0 = pos relative to renderedOrigin + signedR, Row 1 = linearRGB + atlasSlot)
+        int row1Base = MAX_POINT_LAMPS * 4;
+        for (int i = 0; i < count; i++) {
+            var sl = lamps.get(i);
+            var lamp = sl.lamp();
+            var src = lamp.source();
+            float r = (float) Math.max(2.0, src.radius());
+            boolean ceilingDown = (lamp.targetMask() & ForwardLight.TARGET_CEILING_DOWN) != 0;
+            int o0 = i * 4;
+            lampDataBuf[o0]     = (float) (lamp.position().x() - origin.x());
+            lampDataBuf[o0 + 1] = (float) (lamp.position().y() - origin.y());
+            lampDataBuf[o0 + 2] = (float) (lamp.position().z() - origin.z());
+            lampDataBuf[o0 + 3] = ceilingDown ? -r : r;
+            float scale = (float) (src.intensity() * 0.55);
+            int o1 = row1Base + o0;
+            lampDataBuf[o1]     = (float) (src.linearRgb().x() * scale);
+            lampDataBuf[o1 + 1] = (float) (src.linearRgb().y() * scale);
+            lampDataBuf[o1 + 2] = (float) (src.linearRgb().z() * scale);
+            lampDataBuf[o1 + 3] = (float) sl.atlasSlot();
+        }
+
+        // Fill 24x8x24 spatial cell grid (exact AABB-sphere culling, up to 24 lamps per 8x8x8 cell, 0xFFFF sentinel)
+        Arrays.fill(lightGridBuf, (short) 0xFFFF);
+        Arrays.fill(cellCountBuf, 0);
+        final int gxMax = ForwardLight.GRID_X - 1;
+        final int gyMax = ForwardLight.GRID_Y - 1;
+        final int gzMax = ForwardLight.GRID_Z - 1;
+        final double cs = ForwardLight.GRID_CELL_SIZE;
+        final double invCs = 1.0 / cs;
+        for (int i = 0; i < count; i++) {
+            var lamp = lamps.get(i).lamp();
+            double lx = lamp.position().x(), ly = lamp.position().y(), lz = lamp.position().z();
+            double r = Math.max(2.0, lamp.source().radius());
+            double r2 = r * r;
+            int x0 = Math.max(0, (int) Math.floor((lx - r - gx) * invCs));
+            int x1 = Math.min(gxMax, (int) Math.floor((lx + r - gx) * invCs));
+            int y0 = Math.max(0, (int) Math.floor((ly - r - gy) * invCs));
+            int y1 = Math.min(gyMax, (int) Math.floor((ly + r - gy) * invCs));
+            int z0 = Math.max(0, (int) Math.floor((lz - r - gz) * invCs));
+            int z1 = Math.min(gzMax, (int) Math.floor((lz + r - gz) * invCs));
+            short idxShort = (short) i;
+            for (int cy = y0; cy <= y1; cy++) {
+                double cellY0 = gy + cy * cs;
+                double dy = clampDist(ly, cellY0, cellY0 + cs);
+                double dy2 = dy * dy;
+                if (dy2 >= r2) continue;
+                int yRowBase = cy * ForwardLight.GRID_Z;
+                for (int cz = z0; cz <= z1; cz++) {
+                    double cellZ0 = gz + cz * cs;
+                    double dz = clampDist(lz, cellZ0, cellZ0 + cs);
+                    double dyz2 = dy2 + dz * dz;
+                    if (dyz2 >= r2) continue;
+                    int cellRow = yRowBase + cz;
+                    int texRowOff = cellRow * GRID_W * 4;
+                    int countRowOff = cellRow * ForwardLight.GRID_X;
+                    for (int cx = x0; cx <= x1; cx++) {
+                        int cIdx = countRowOff + cx;
+                        int slotInCell = cellCountBuf[cIdx];
+                        if (slotInCell >= CELL_MAX_LAMPS) continue;
+                        double cellX0 = gx + cx * cs;
+                        double dx = clampDist(lx, cellX0, cellX0 + cs);
+                        if (dyz2 + dx * dx >= r2) continue;
+                        cellCountBuf[cIdx] = slotInCell + 1;
+                        lightGridBuf[texRowOff + cx * CELL_MAX_LAMPS + slotInCell] = idxShort;
+                    }
+                }
+            }
+        }
+
+        int prevPbo = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
+        int prevAlign = glGetInteger(GL_UNPACK_ALIGNMENT);
+        int prevRowLen = glGetInteger(GL_UNPACK_ROW_LENGTH);
+        int prevSkipPx = glGetInteger(GL_UNPACK_SKIP_PIXELS);
+        int prevSkipRows = glGetInteger(GL_UNPACK_SKIP_ROWS);
+        try {
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+            glTextureSubImage2D(lampDataTex, 0, 0, 0, MAX_POINT_LAMPS, 2, GL_RGBA, GL_FLOAT, lampDataBuf);
+            glTextureSubImage2D(lightGridTex, 0, 0, 0, GRID_W, GRID_H, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, lightGridBuf);
+        } finally {
+            glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
+            glPixelStorei(GL_UNPACK_ROW_LENGTH, prevRowLen);
+            glPixelStorei(GL_UNPACK_SKIP_PIXELS, prevSkipPx);
+            glPixelStorei(GL_UNPACK_SKIP_ROWS, prevSkipRows);
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevPbo);
+        }
+    }
+
     private CachedDynVbo getOrUploadDynVbo(ClientRenderState.DynamicShadowMesh dm) {
         CachedDynVbo cv = dynVbos.get(dm.meshKey());
         if (cv == null) {
@@ -529,8 +921,19 @@ final class GpuShadowMap {
         if (verts == null || verts.length < 9) {
             cv.vertexCount = 0;
             cv.contentRev = dm.contentRev();
+            cv.minX = cv.minY = cv.minZ = cv.maxX = cv.maxY = cv.maxZ = 0f;
             return cv;
         }
+        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < verts.length; i += 3) {
+            float x = verts[i], y = verts[i + 1], z = verts[i + 2];
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        cv.minX = minX; cv.minY = minY; cv.minZ = minZ;
+        cv.maxX = maxX; cv.maxY = maxY; cv.maxZ = maxZ;
         if (cv.vbo == 0) cv.vbo = glCreateBuffers();
         glNamedBufferData(cv.vbo, verts, GL_STATIC_DRAW);
         cv.vertexCount = verts.length / 3;
@@ -585,10 +988,44 @@ final class GpuShadowMap {
         }
     }
 
-    private boolean ensureResources() {
-        if (fbo != 0 && pointFbo != 0 && boxProg != 0 && triProg != 0 && pointBoxProg != 0 && pointTriProg != 0) {
+    private boolean ensureResources(int targetSunRes, int targetTileSize) {
+        if (fbo != 0 && pointFbo != 0 && lampDataTex != 0 && lightGridTex != 0
+                && boxProg != 0 && triProg != 0 && pointBoxProg != 0 && pointTriProg != 0) {
+            if (sunRes != targetSunRes) {
+                if (depthTex != 0) glDeleteTextures(depthTex);
+                sunRes = targetSunRes;
+                depthTex = glCreateTextures(GL_TEXTURE_2D);
+                glTextureStorage2D(depthTex, 1, GL_DEPTH_COMPONENT24, sunRes, sunRes);
+                glTextureParameteri(depthTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTextureParameteri(depthTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTextureParameteri(depthTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+                glTextureParameteri(depthTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+                glTextureParameterfv(depthTex, GL_TEXTURE_BORDER_COLOR, new float[]{1f, 1f, 1f, 1f});
+                glNamedFramebufferTexture(fbo, GL_DEPTH_ATTACHMENT, depthTex, 0);
+            }
+            if (pointTileSize != targetTileSize) {
+                if (pointAtlasTex != 0) glDeleteTextures(pointAtlasTex);
+                pointTileSize = targetTileSize;
+                int atlasW = pointTileSize * POINT_COLS;
+                int atlasH = pointTileSize * POINT_ROWS;
+                pointAtlasTex = glCreateTextures(GL_TEXTURE_2D);
+                glTextureStorage2D(pointAtlasTex, 1, GL_DEPTH_COMPONENT24, atlasW, atlasH);
+                glTextureParameteri(pointAtlasTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTextureParameteri(pointAtlasTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glNamedFramebufferTexture(pointFbo, GL_DEPTH_ATTACHMENT, pointAtlasTex, 0);
+                for (var s : pointSlots) {
+                    s.rendered = false;
+                    s.renderedFaceMask = 0;
+                    s.dirtyFaceMask = 0x3F;
+                }
+                lastUploadSig = Long.MIN_VALUE;
+            }
             return true;
         }
+        sunRes = targetSunRes;
+        pointTileSize = targetTileSize;
         boxProg = linkProgram(BOX_VS, DEPTH_FS);
         triProg = linkProgram(TRI_VS, DEPTH_FS);
         pointBoxProg = linkProgram(POINT_BOX_VS, DEPTH_FS);
@@ -610,7 +1047,7 @@ final class GpuShadowMap {
 
         // Sun shadow depth texture
         depthTex = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(depthTex, 1, GL_DEPTH_COMPONENT24, RES, RES);
+        glTextureStorage2D(depthTex, 1, GL_DEPTH_COMPONENT24, sunRes, sunRes);
         glTextureParameteri(depthTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTextureParameteri(depthTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTextureParameteri(depthTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
@@ -643,9 +1080,11 @@ final class GpuShadowMap {
             return false;
         }
 
-        // Point-light cubemap shadow atlas (3072x2048 = 16 lamps x 6 faces @ 256x256, 12 MB VRAM!)
+        // Point-light cubemap shadow atlas (64x48 = 3072 tiles = 512 lamps x 6 faces @ 64..128px, 24-bit depth!)
+        int atlasW = pointTileSize * POINT_COLS;
+        int atlasH = pointTileSize * POINT_ROWS;
         pointAtlasTex = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(pointAtlasTex, 1, GL_DEPTH_COMPONENT16, POINT_ATLAS_W, POINT_ATLAS_H);
+        glTextureStorage2D(pointAtlasTex, 1, GL_DEPTH_COMPONENT24, atlasW, atlasH);
         glTextureParameteri(pointAtlasTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTextureParameteri(pointAtlasTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -667,6 +1106,21 @@ final class GpuShadowMap {
             dispose();
             return false;
         }
+
+        // 256x2 RGBA32F Lamp Data Texture + 144x192 RGBA16UI 3D Spatial Light Grid (192x64x192 blocks, 24 lamps/cell!)
+        lampDataTex = glCreateTextures(GL_TEXTURE_2D);
+        glTextureStorage2D(lampDataTex, 1, GL_RGBA32F, MAX_POINT_LAMPS, 2);
+        glTextureParameteri(lampDataTex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(lampDataTex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTextureParameteri(lampDataTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(lampDataTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+        lightGridTex = glCreateTextures(GL_TEXTURE_2D);
+        glTextureStorage2D(lightGridTex, 1, GL_RGBA16UI, GRID_W, GRID_H);
+        glTextureParameteri(lightGridTex, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTextureParameteri(lightGridTex, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTextureParameteri(lightGridTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(lightGridTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
         // Instanced box VAO (shared by sun & point shadow passes!)
         unitCubeVbo = glCreateBuffers();
@@ -732,6 +1186,8 @@ final class GpuShadowMap {
         if (pointFbo != 0) glDeleteFramebuffers(pointFbo);
         if (pointAtlasTex != 0) glDeleteTextures(pointAtlasTex);
         if (pointCompareSampler != 0) glDeleteSamplers(pointCompareSampler);
+        if (lampDataTex != 0) glDeleteTextures(lampDataTex);
+        if (lightGridTex != 0) glDeleteTextures(lightGridTex);
         if (boxProg != 0) glDeleteProgram(boxProg);
         if (triProg != 0) glDeleteProgram(triProg);
         if (pointBoxProg != 0) glDeleteProgram(pointBoxProg);
@@ -747,14 +1203,18 @@ final class GpuShadowMap {
         dynVbos.clear();
         for (var s : pointSlots) {
             s.occupied = s.rendered = false;
+            s.renderedFaceMask = s.dirtyFaceMask = 0;
             s.lastBoxSig = s.lastTriSig = s.lastDynSig = Long.MIN_VALUE;
         }
+        boxRanges = List.of();
+        triRanges = List.of();
         fbo = depthTex = compareSampler = rawSampler = 0;
-        pointFbo = pointAtlasTex = pointCompareSampler = 0;
+        pointFbo = pointAtlasTex = pointCompareSampler = lampDataTex = lightGridTex = 0;
         boxProg = triProg = pointBoxProg = pointTriProg = 0;
         boxVao = triVao = unitCubeVbo = boxInstanceVbo = staticTriVbo = 0;
         boxInstanceCap = staticTriCap = boxCount = staticTriVerts = 0;
-        lastBoxSig = lastStaticTriSig = Long.MIN_VALUE;
+        lastBoxSig = lastStaticTriSig = lastUploadSig = Long.MIN_VALUE;
+        prevDynBounds = List.of();
         sunValid = pointValid = false;
         publishedPointLamps = List.of();
     }

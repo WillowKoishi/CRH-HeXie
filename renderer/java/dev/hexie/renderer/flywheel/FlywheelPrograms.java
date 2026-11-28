@@ -54,7 +54,7 @@ public final class FlywheelPrograms {
                             ? (gl_FrontFacing ? flw_vertexNormal : -flw_vertexNormal) * inversesqrt(hexieNLen2)
                             : vec3(0.0, 1.0, 0.0);
                     vec3 hexieRelPos = flw_vertexPos.xyz - flw_cameraPos;
-                    float hexieLocal = smoothstep(48.0, 36.0, length(hexieRelPos));
+                    float hexieLocal = smoothstep(124.0, 108.0, length(hexieRelPos));
                     vec2 hexieUv = (vec2(hexieLight.x * mix(1.0, 0.0, hexieLocal), hexieLight.y) * 15.0 + 0.5) / 16.0;
                     lightColor = texture(flw_lightTex, hexieUv);
                     color.rgb = hexieShadeSurface(hexieRelPos, hexieAlb, hexieNrm, lightColor.rgb, hexieLight.y, 0.26);
