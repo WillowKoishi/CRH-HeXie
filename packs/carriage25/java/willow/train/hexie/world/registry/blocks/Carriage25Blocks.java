@@ -15,6 +15,7 @@ import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.world.blocks.carriage.Carriage25GFloorBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GPanelBlock;
+import willow.train.hexie.world.blocks.carriage.Carriage25GCarportBlock;
 import willow.train.hexie.world.blocks.parts.PartDefinitions;
 
 /** The carriage25 pack owns registration as well as its block and item resources. */
@@ -26,6 +27,10 @@ public final class Carriage25Blocks {
             Registries.BLOCK, HexieConstants.asResource("carriage25g_panel_bottom"));
     public static final DeferredHolder<Block, Carriage25GPanelBlock> PANEL_UPPER = DeferredHolder.create(
             Registries.BLOCK, HexieConstants.asResource("carriage25g_panel_upper"));
+    public static final DeferredHolder<Block, Carriage25GCarportBlock> CARPORT_MID = DeferredHolder.create(
+            Registries.BLOCK, HexieConstants.asResource("carriage25g_carport_mid"));
+    public static final DeferredHolder<Block, Carriage25GCarportBlock> CARPORT_SIDE = DeferredHolder.create(
+            Registries.BLOCK, HexieConstants.asResource("carriage25g_carport_side"));
 
     private Carriage25Blocks() {}
 
@@ -38,6 +43,9 @@ public final class Carriage25Blocks {
                     new PartDefinitions.Definition(PartDefinitions.Extension.SIDE, false, false));
             PartDefinitions.register(PANEL_UPPER.getId(),
                     new PartDefinitions.Definition(PartDefinitions.Extension.SIDE, false, false));
+            for (var roof : java.util.List.of(CARPORT_MID, CARPORT_SIDE))
+                PartDefinitions.register(roof.getId(),
+                        new PartDefinitions.Definition(PartDefinitions.Extension.ROOF, false, false));
         });
     }
 
@@ -54,6 +62,13 @@ public final class Carriage25Blocks {
                             .strength(2).sound(SoundType.METAL).noOcclusion(), panel.getId().getPath())));
             event.register(Registries.ITEM, helper -> helper.register(panel.getId(),
                     HexieBridges.itemFactory().createCRH2PartItem(panel.get(), new Item.Properties())));
+        }
+        for (var roof : java.util.List.of(CARPORT_MID, CARPORT_SIDE)) {
+            event.register(Registries.BLOCK, helper -> helper.register(roof.getId(),
+                    new Carriage25GCarportBlock(BlockBehaviour.Properties.of().mapColor(MapColor.METAL)
+                            .strength(2).sound(SoundType.METAL).noOcclusion(), roof.getId().getPath())));
+            event.register(Registries.ITEM, helper -> helper.register(roof.getId(),
+                    HexieBridges.itemFactory().createPartBlockItem(roof.get(), new Item.Properties())));
         }
     }
 }

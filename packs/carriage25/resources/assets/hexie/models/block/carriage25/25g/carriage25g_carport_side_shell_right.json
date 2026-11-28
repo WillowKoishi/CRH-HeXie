@@ -1,0 +1,15 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:obj",
+  "ambientocclusion": false,
+  "shade_quads": false,
+  "emissive_ambient": false,
+  "automatic_culling": false,
+  "flip_v": true,
+  "render_type": "minecraft:cutout",
+  "model": "hexie:models/block/carriage25/25g/carriage25g_carport_side_shell_right.obj",
+  "textures": {
+    "particle": "hexie:block/carriage25/25g/carriage25g_carport_side",
+    "t0": "hexie:block/carriage25/25g/carriage25g_carport_side"
+  }
+}

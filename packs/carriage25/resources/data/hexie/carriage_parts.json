@@ -16,5 +16,17 @@
     "palettes": {
       "Carriage25G": 19
     }
+  },
+  "hexie:carriage25g_carport_mid": {
+    "creative_order": 170,
+    "palettes": {
+      "Carriage25G": 20
+    }
+  },
+  "hexie:carriage25g_carport_side": {
+    "creative_order": 171,
+    "palettes": {
+      "Carriage25G": 21
+    }
   }
 }

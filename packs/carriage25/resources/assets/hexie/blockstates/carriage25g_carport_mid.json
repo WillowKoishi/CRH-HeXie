@@ -1,0 +1,172 @@
+{
+  "multipart": [
+    {
+      "when": {
+        "facing": "north",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hinge": "left",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton_right",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "facing": "north",
+        "hinge": "right",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell_right",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hinge": "left",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton_right",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "east",
+        "hinge": "right",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell_right",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hinge": "left",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton_right",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "south",
+        "hinge": "right",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell_right",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hinge": "left",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_skeleton_right",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "facing": "west",
+        "hinge": "right",
+        "open": "false"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_carport_mid_shell_right",
+        "y": 270
+      }
+    }
+  ]
+}
