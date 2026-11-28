@@ -9,6 +9,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.bridge.world.PartBlockBridge;
+import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 import willow.train.hexie.world.blocks.emu.CRH2PartBlock;
 import willow.train.hexie.world.blocks.emu.HarmonyMarking;
 import willow.train.hexie.world.blocks.parts.PartStructures;
@@ -80,22 +81,51 @@ public final class PanelAttachmentHit {
                 return new PanelAttachmentHit.Target(pos, state, PartBlockBridge.PanelAttachmentHitKind.HARMONY, slot);
         }
         int slot = slots > 1 ? Math.clamp(markings.markingSlot(), 0, slots - 1) : 0;
-        String[] fields = markings.fields();
-        if (fields.length >= 3) {
-            var number = PanelAttachmentTextMetrics.measure("hexie:head_number", fields[0], .132, .88, 0);
-            var chinese = PanelAttachmentTextMetrics.measure("hexie:carriage_marking_chinese", fields[1], .092, .64, 0);
-            var english = PanelAttachmentTextMetrics.measure("hexie:vehicle_pinyin", fields[2], .044, .64, 0);
-            double descriptionWidth = Math.max(chinese.width(), english.width());
-            double cellLeft = area.minX + slot;
-            double anchor = markings.descriptionLeft() ? cellLeft + .125 : cellLeft + 1 - .125;
-            double descriptionCenter = anchor + (markings.descriptionLeft() ? descriptionWidth / 2 : -descriptionWidth / 2);
-            double numberLeft = markings.descriptionLeft() ? anchor + descriptionWidth + .085
-                    : anchor - descriptionWidth - .085 - number.width();
-            if (line(local, numberLeft + number.width() / 2, .15, number)
-                    || line(local, descriptionCenter, .21, chinese) || line(local, descriptionCenter, .15, english))
+        if (markings.markingStyle() == PanelMarkingStyle.SERIES_25) {
+            String[] s25 = markings.series25Fields();
+            if (s25.length >= 5 && hitSeries25(local, area.minX + slot, s25, markings.descriptionLeft()))
                 return new PanelAttachmentHit.Target(pos, state, PartBlockBridge.PanelAttachmentHitKind.MARKING_FIELDS, slot);
+        } else {
+            String[] fields = markings.fields();
+            if (fields.length >= 3) {
+                var number = PanelAttachmentTextMetrics.measure("hexie:head_number", fields[0], .132, .88, 0);
+                var chinese = PanelAttachmentTextMetrics.measure("hexie:carriage_marking_chinese", fields[1], .092, .64, 0);
+                var english = PanelAttachmentTextMetrics.measure("hexie:vehicle_pinyin", fields[2], .044, .64, 0);
+                double descriptionWidth = Math.max(chinese.width(), english.width());
+                double cellLeft = area.minX + slot;
+                double anchor = markings.descriptionLeft() ? cellLeft + .125 : cellLeft + 1 - .125;
+                double descriptionCenter = anchor + (markings.descriptionLeft() ? descriptionWidth / 2 : -descriptionWidth / 2);
+                double numberLeft = markings.descriptionLeft() ? anchor + descriptionWidth + .085
+                        : anchor - descriptionWidth - .085 - number.width();
+                if (line(local, numberLeft + number.width() / 2, .15, number)
+                        || line(local, descriptionCenter, .21, chinese) || line(local, descriptionCenter, .15, english))
+                    return new PanelAttachmentHit.Target(pos, state, PartBlockBridge.PanelAttachmentHitKind.MARKING_FIELDS, slot);
+            }
         }
         return none;
+    }
+
+    private static boolean hitSeries25(Vec3 local, double cellLeft, String[] fields, boolean reversed) {
+        double[] sx = {.13, .08, .32, .12, .32};
+        String[] profiles = {"hexie:vehicle_chinese", "hexie:vehicle_pinyin", "hexie:vehicle_code", "hexie:vehicle_code", "hexie:vehicle_code"};
+        double[] w = new double[5];
+        for (int i = 0; i < 5; i++) {
+            w[i] = PanelAttachmentTextMetrics.measure(profiles[i], fields[i], 8, 180, 0).width() * sx[i];
+        }
+        double nameWidth = Math.max(w[0], w[1]);
+        double typeGap = w[2] > 0 && w[3] > 0 ? .12 : 0;
+        double typeWidth = w[2] + typeGap + w[3];
+        double numberGap = typeWidth > 0 && w[4] > 0 ? .65 : 0;
+        double codeWidth = typeWidth + numberGap + w[4];
+        double nameGap = nameWidth > 0 && codeWidth > 0 ? .65 : 0;
+        double totalUnits = nameWidth + nameGap + codeWidth;
+        if (totalUnits <= 0) return false;
+        double unit = .133 * .55;
+        double totalWidth = totalUnits * unit;
+        double totalHeight = 8 * .32 * unit;
+        double originX = reversed ? cellLeft + 1 - .1 - totalWidth : cellLeft + .1;
+        double topY = .2 + 1.7 * unit;
+        return rectangle(local.x, local.y, originX + totalWidth / 2, topY - totalHeight / 2, totalWidth, totalHeight);
     }
 
     /** Clipboard may populate the lower marking band without inventing a removable text/logo item. */
@@ -117,8 +147,9 @@ public final class PanelAttachmentHit {
         var bounds = surface.markingBounds(root.state());
         int slots = Math.min(2, surface.markingSlots(root.state()));
         int slot = (int) Math.floor(point.x - bounds.minX);
+        double maxY = bounds.getYsize() > 1 + EPS ? bounds.maxY - 1 - EPS : bounds.maxY + EPS;
         return slot >= 0 && slot < slots && point.y >= bounds.minY - EPS
-                && point.y < bounds.maxY - 1 - EPS ? slot : -1;
+                && point.y <= maxY ? slot : -1;
     }
 
     /** Empty-hand swap keeps the original "click the upper panel" interaction, in its installed column only. */

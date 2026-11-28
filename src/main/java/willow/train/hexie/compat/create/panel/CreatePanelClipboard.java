@@ -32,6 +32,8 @@ import willow.train.hexie.bridge.world.PartBlockBridge.PanelAttachmentHitTargetV
 import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingSurfaceView;
 import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingsView;
 import willow.train.hexie.core.api.interaction.HexieClipboardCloneable;
+import willow.train.hexie.core.api.panel.PanelMarkingColors;
+import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 
 /** Create's clipboard protocol, scoped to the visible attachment instead of the whole panel. */
 public final class CreatePanelClipboard {
@@ -157,8 +159,8 @@ public final class CreatePanelClipboard {
                 || target.slot() < 0 || target.slot() >= surface.markingSlots(target.state())) return null;
         boolean present = switch (target.kind()) {
             case MARKING_FIELDS -> markings.markingSlot() == target.slot()
-                    && java.util.Arrays.stream(markings.fields()).anyMatch(text -> !text.isBlank())
-                    || allowEmptyFields && java.util.Arrays.stream(markings.fields()).allMatch(String::isBlank)
+                    && markings.hasAnyMarkingText()
+                    || allowEmptyFields && !markings.hasAnyMarkingText()
                     && markings.harmony(target.slot()) == 0 && markings.panelText(target.slot()).text().isEmpty();
             case PANEL_TEXT -> !markings.panelText(target.slot()).text().isEmpty();
             case HARMONY -> markings.harmony(target.slot()) != 0;
@@ -205,6 +207,10 @@ public final class CreatePanelClipboard {
                 case MARKING_FIELDS -> {
                     var fields = markings.fields();
                     for (int i = 0; i < fields.length; i++) tag.putString("Field" + i, fields[i]);
+                    var s25 = markings.series25Fields();
+                    for (int i = 0; i < s25.length; i++) tag.putString("Series25Field" + i, s25[i]);
+                    tag.putString("Style", markings.markingStyle().serializedName());
+                    tag.putInt("Color", markings.markingColor());
                     tag.putBoolean("DescriptionLeft", markings.descriptionLeft());
                 }
                 case PANEL_TEXT -> tag.put("Text", markings.panelText(target.slot()).save());
@@ -220,16 +226,39 @@ public final class CreatePanelClipboard {
                     || attachment(entity.getLevel(), target, true) == null) return false;
             switch (target.kind()) {
                 case MARKING_FIELDS -> {
-                    var fields = new String[3];
-                    for (int i = 0; i < fields.length; i++) {
-                        if (!tag.contains("Field" + i, Tag.TAG_STRING)) return false;
-                        fields[i] = HexieBridges.worldBlock().groundStationSignEntity().clean(tag.getString("Field" + i));
-                    }
-                    if (!tag.contains("DescriptionLeft", Tag.TAG_BYTE)
-                            || java.util.Arrays.stream(fields).allMatch(String::isBlank)) return false;
-                    if (!simulate) {
-                        markings.selectMarkingSlot(target.slot());
-                        markings.update(fields, tag.getBoolean("DescriptionLeft"));
+                    if (!tag.contains("DescriptionLeft", Tag.TAG_BYTE)) return false;
+                    boolean left = tag.getBoolean("DescriptionLeft");
+                    PanelMarkingStyle style = tag.contains("Style", Tag.TAG_STRING)
+                            ? PanelMarkingStyle.fromName(tag.getString("Style"), PanelMarkingStyle.EMU_3)
+                            : PanelMarkingStyle.EMU_3;
+                    if (style == PanelMarkingStyle.SERIES_25) {
+                        var s25 = new String[5];
+                        for (int i = 0; i < s25.length; i++) {
+                            if (!tag.contains("Series25Field" + i, Tag.TAG_STRING)) return false;
+                            s25[i] = HexieBridges.worldBlock().groundStationSignEntity().clean(tag.getString("Series25Field" + i));
+                        }
+                        if (java.util.Arrays.stream(s25).allMatch(String::isBlank)) return false;
+                        int color = tag.contains("Color", Tag.TAG_ANY_NUMERIC)
+                                ? tag.getInt("Color") & 0xFFFFFF : PanelMarkingColors.RED;
+                        if (!simulate) {
+                            markings.selectMarkingSlot(target.slot());
+                            markings.updateFull(PanelMarkingStyle.SERIES_25, s25, color, left);
+                        }
+                    } else {
+                        var fields = new String[3];
+                        for (int i = 0; i < fields.length; i++) {
+                            if (!tag.contains("Field" + i, Tag.TAG_STRING)) return false;
+                            fields[i] = HexieBridges.worldBlock().groundStationSignEntity().clean(tag.getString("Field" + i));
+                        }
+                        if (java.util.Arrays.stream(fields).allMatch(String::isBlank)) return false;
+                        if (!simulate) {
+                            markings.selectMarkingSlot(target.slot());
+                            if (tag.contains("Color", Tag.TAG_ANY_NUMERIC)) {
+                                markings.updateFull(PanelMarkingStyle.EMU_3, fields, tag.getInt("Color") & 0xFFFFFF, left);
+                            } else {
+                                markings.update(fields, left);
+                            }
+                        }
                     }
                 }
                 case PANEL_TEXT -> {

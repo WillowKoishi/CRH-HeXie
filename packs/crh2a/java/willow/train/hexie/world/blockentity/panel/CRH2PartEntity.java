@@ -4,6 +4,7 @@ import java.util.Arrays;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.MenuProvider;
 import net.minecraft.world.entity.player.Inventory;
@@ -17,9 +18,12 @@ import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.api.display.PassengerDisplayHost;
 import willow.train.hexie.core.api.display.PassengerDisplaySource;
 import willow.train.hexie.core.api.display.PassengerDisplayState;
+import willow.train.hexie.core.api.panel.PanelMarkingColors;
+import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 import willow.train.hexie.world.blockentity.base.HexieBlockEntity;
 import willow.train.hexie.world.blockentity.sign.GroundStationSignEntity;
 import willow.train.hexie.world.blocks.parts.PanelText;
+import willow.train.hexie.world.blocks.parts.VehicleMarkingSurface;
 import willow.train.hexie.world.blocks.parts.VehicleMarkings;
 import willow.train.hexie.world.registry.core.BlockEntitiesInit;
 
@@ -39,6 +43,9 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
         sendData();
     }
     private final String[] fields = {"", "", ""};
+    private final String[] series25Fields = {"", "", "", "", ""};
+    private PanelMarkingStyle markingStyle;
+    private int markingColor;
     private boolean descriptionLeft;
     private int markingSlot;
     public int markingSlot() { return markingSlot; }
@@ -64,27 +71,78 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
     }
     public void attachHarmony(int slot) { setHarmony(slot, 1); }
     public void toggleHarmony(int slot) { if(harmony[slot]!=0) setHarmony(slot, 3-harmony[slot]); }
-    public CRH2PartEntity(BlockPos pos, BlockState state) { super(BlockEntitiesInit.CRH2A_PART.get(), pos, state); }
-    public String[] fields() { return fields.clone(); }
-    public boolean descriptionLeft() { return descriptionLeft; }
-    public void update(String[] values, boolean left) {
-        if (values.length != fields.length) return;
-        for (int i=0; i<fields.length; i++) fields[i]=GroundStationSignEntity.clean(values[i]);
-        descriptionLeft=left; setChanged(); sendData();
+    public CRH2PartEntity(BlockPos pos, BlockState state) {
+        super(BlockEntitiesInit.CRH2A_PART.get(), pos, state);
+        this.markingStyle = defaultStyle(state);
+        this.markingColor = defaultColor(state);
     }
-    public void toggleDescription() { descriptionLeft=!descriptionLeft; setChanged(); sendData(); }
+    private static PanelMarkingStyle defaultStyle(BlockState state) {
+        return state != null && state.getBlock() instanceof VehicleMarkingSurface surface
+                ? surface.defaultMarkingStyle() : PanelMarkingStyle.EMU_3;
+    }
+    private static int defaultColor(BlockState state) {
+        return state != null && state.getBlock() instanceof VehicleMarkingSurface surface
+                ? surface.defaultMarkingColor() : PanelMarkingColors.EMU_DARK;
+    }
+    @Override public String[] fields() { return fields.clone(); }
+    @Override public String[] series25Fields() { return series25Fields.clone(); }
+    @Override public PanelMarkingStyle markingStyle() { return markingStyle == null ? defaultStyle(getBlockState()) : markingStyle; }
+    @Override public int markingColor() { return markingColor; }
+    @Override public boolean descriptionLeft() { return descriptionLeft; }
+    @Override public boolean hasAnyMarkingText() {
+        String[] active = markingStyle() == PanelMarkingStyle.SERIES_25 ? series25Fields : fields;
+        return Arrays.stream(active).anyMatch(value -> !value.isBlank());
+    }
+    @Override public void update(String[] values, boolean left) {
+        if (values == null || values.length != fields.length) return;
+        for (int i=0; i<fields.length; i++) fields[i]=GroundStationSignEntity.clean(values[i]);
+        descriptionLeft=left;
+        if (Arrays.stream(fields).anyMatch(value -> !value.isBlank())) {
+            markingStyle = PanelMarkingStyle.EMU_3;
+        }
+        setChanged(); sendData();
+    }
+    @Override public void updateFull(PanelMarkingStyle style, String[] values, int color, boolean left) {
+        PanelMarkingStyle target = style == null ? defaultStyle(getBlockState()) : style;
+        if (target == PanelMarkingStyle.SERIES_25) {
+            if (values == null || values.length != series25Fields.length) return;
+            for (int i = 0; i < series25Fields.length; i++) series25Fields[i] = GroundStationSignEntity.clean(values[i]);
+        } else {
+            if (values == null || values.length != fields.length) return;
+            for (int i = 0; i < fields.length; i++) fields[i] = GroundStationSignEntity.clean(values[i]);
+        }
+        markingStyle = target;
+        markingColor = color & 0xFFFFFF;
+        descriptionLeft = left;
+        setChanged();
+        sendData();
+    }
+    @Override public void clearMarkingText() {
+        Arrays.fill(fields, "");
+        Arrays.fill(series25Fields, "");
+        descriptionLeft = false;
+        markingStyle = defaultStyle(getBlockState());
+        markingColor = defaultColor(getBlockState());
+        setChanged();
+        sendData();
+    }
+    @Override public void toggleDescription() { descriptionLeft=!descriptionLeft; setChanged(); sendData(); }
     public boolean hasMarkings() {
         return Arrays.stream(fields).anyMatch(value -> !value.isBlank())
+                || Arrays.stream(series25Fields).anyMatch(value -> !value.isBlank())
                 || Arrays.stream(harmony).anyMatch(value -> value != 0)
                 || Arrays.stream(labels).anyMatch(value -> !value.text().isEmpty());
     }
     /** Remove user-applied content while keeping the panel and its passenger data source. */
     public void clearMarkings() {
         Arrays.fill(fields, "");
+        Arrays.fill(series25Fields, "");
         Arrays.fill(harmony, 0);
         Arrays.fill(labels, PanelText.EMPTY);
         descriptionLeft = false;
         markingSlot = 0;
+        markingStyle = defaultStyle(getBlockState());
+        markingColor = defaultColor(getBlockState());
         setChanged();
         sendData();
     }
@@ -98,6 +156,9 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
     private void writeAppearance(CompoundTag tag) {
         PassengerCarriageNumber.write(tag, carriageNumber);
         for (int i=0;i<fields.length;i++) tag.putString("CarriageMarking"+i, fields[i]);
+        for (int i=0;i<series25Fields.length;i++) tag.putString("CarriageMarking25_"+i, series25Fields[i]);
+        tag.putString("CarriageMarkingStyle", markingStyle().serializedName());
+        tag.putInt("CarriageMarkingColor", markingColor);
         tag.putBoolean("DescriptionLeft", descriptionLeft);
         tag.putInt("CarriageMarkingSlot", markingSlot);
         tag.putIntArray("HarmonyLogos",harmony);
@@ -108,6 +169,25 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
         super.read(tag, registries, clientPacket);
         carriageNumber = PassengerCarriageNumber.read(tag);
         for (int i=0;i<fields.length;i++) fields[i]=GroundStationSignEntity.clean(tag.getString("CarriageMarking"+i));
+        for (int i=0;i<series25Fields.length;i++)
+            series25Fields[i]=tag.contains("CarriageMarking25_"+i, Tag.TAG_STRING)
+                    ? GroundStationSignEntity.clean(tag.getString("CarriageMarking25_"+i)) : "";
+        boolean hasLegacyText = Arrays.stream(fields).anyMatch(value -> !value.isBlank());
+        boolean hasSeries25Text = Arrays.stream(series25Fields).anyMatch(value -> !value.isBlank());
+        if (tag.contains("CarriageMarkingStyle", Tag.TAG_STRING)) {
+            markingStyle = PanelMarkingStyle.fromName(tag.getString("CarriageMarkingStyle"), defaultStyle(getBlockState()));
+        } else if (hasLegacyText) {
+            markingStyle = PanelMarkingStyle.EMU_3;
+        } else if (hasSeries25Text) {
+            markingStyle = PanelMarkingStyle.SERIES_25;
+        } else {
+            markingStyle = defaultStyle(getBlockState());
+        }
+        if (tag.contains("CarriageMarkingColor", Tag.TAG_ANY_NUMERIC)) {
+            markingColor = tag.getInt("CarriageMarkingColor") & 0xFFFFFF;
+        } else {
+            markingColor = hasLegacyText && !hasSeries25Text ? PanelMarkingColors.EMU_DARK : defaultColor(getBlockState());
+        }
         descriptionLeft=tag.getBoolean("DescriptionLeft");
         markingSlot=Math.clamp(tag.getInt("CarriageMarkingSlot"),0,1);
         for (int i = 0; i < labels.length; i++)

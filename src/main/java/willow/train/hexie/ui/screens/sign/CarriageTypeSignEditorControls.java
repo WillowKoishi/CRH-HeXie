@@ -418,7 +418,7 @@ abstract class CarriageTypeSignEditorControls extends TextInputScreen<CarriageTy
                                                     if (!isEmpty(
                                                             TypeChs,
                                                             TypePinyin,
-                                                            TypePinyin,
+                                                            TypeAbbr,
                                                             SubType,
                                                             No)) {
                                                         entity.setMessages(

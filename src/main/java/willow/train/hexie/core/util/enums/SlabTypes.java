@@ -17,7 +17,8 @@ public enum SlabTypes implements StringRepresentable {
     S25T,
     D25T,
     S25M,
-    CR200J;
+    CR200J,
+    DCR200J;
 
     @Override
     public String getSerializedName() {
@@ -57,6 +58,9 @@ public enum SlabTypes implements StringRepresentable {
             }
             case CR200J -> {
                 return "cr200j";
+            }
+            case DCR200J -> {
+                return "dcr200j";
             }
             default -> {
                 return "s25b";

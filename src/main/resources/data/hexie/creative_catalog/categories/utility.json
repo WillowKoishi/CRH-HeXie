@@ -1,5 +1,6 @@
 {
   "id": "hexie:utility",
   "banner": "hexie:utility",
-  "icon": "hexie:harmony_wrench"
+  "icon": "hexie:harmony_wrench",
+  "icon_texture": "hexie:textures/gui/creative_sidebar/main_utility.png"
 }

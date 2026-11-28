@@ -2,17 +2,21 @@ package willow.train.hexie.compat.bridge;
 
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.compat.CreatePanelBridge;
+import willow.train.hexie.compat.create.panel.CreateCarriageBoardOpenPacket;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboard;
 import willow.train.hexie.compat.create.panel.CreatePanelEditTarget;
 import willow.train.hexie.compat.create.panel.CreatePanelEditorOpenPacket;
+import willow.train.hexie.compat.create.panel.CreateStaticGlueDiscovery;
 
 final class CreatePanelPorts implements CreatePanelBridge {
     private final CreatePanelEditTargetOperations createPanelEditTarget = new CreatePanelEditTargetOperations() {
@@ -49,6 +53,11 @@ final class CreatePanelPorts implements CreatePanelBridge {
 
     @Override public void registerPanelPayloads(PayloadRegistrar registrar) {
         registrar.playToServer(CreatePanelEditorOpenPacket.TYPE, CreatePanelEditorOpenPacket.CODEC, CreatePanelEditorOpenPacket::handle);
+        registrar.playToServer(CreateCarriageBoardOpenPacket.TYPE, CreateCarriageBoardOpenPacket.CODEC, CreateCarriageBoardOpenPacket::handle);
+    }
+
+    @Override public @Nullable Set<BlockPos> discoverStaticSuperGlueCarriage(ServerLevel level, BlockPos seedPos, int maxBlocks) {
+        return CreateStaticGlueDiscovery.discover(level, seedPos, maxBlocks);
     }
 
     @Override public CreatePanelClipboardOperations createPanelClipboard() {

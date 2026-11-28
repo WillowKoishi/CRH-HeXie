@@ -23,6 +23,7 @@ import willow.train.hexie.sync.c2s.ExtendedBlockInteractPacket;
 import willow.train.hexie.sync.c2s.FloorHeightPacket;
 import willow.train.hexie.sync.c2s.HexiePacket;
 import willow.train.hexie.sync.c2s.ReleaseNativeControlsPacket;
+import willow.train.hexie.sync.c2s.signs.CarriageBoardUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageMarkingUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageNoSignUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageNumberUpdatePacket;
@@ -33,6 +34,7 @@ import willow.train.hexie.sync.c2s.signs.LacqueredBoardPacket;
 import willow.train.hexie.sync.c2s.signs.PanelTextUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.SS7DNumberUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.TrainSpeedSignUpdatePacket;
+import willow.train.hexie.sync.s2c.BatchPanelEditPacket;
 import willow.train.hexie.sync.s2c.CRH1HeadAnimationPacket;
 import willow.train.hexie.sync.s2c.CarriageNumberPacket;
 import willow.train.hexie.sync.s2c.CarriagePlayerStatePacket;
@@ -66,6 +68,7 @@ public final class HexieNetworkHandler {
         register(CarriageNumberUpdatePacket.class, CarriageNumberUpdatePacket::new);
         register(ControlInputPacket.class, ControlInputPacket::new);
         register(SS7DNumberUpdatePacket.class, SS7DNumberUpdatePacket::new);
+        register(CarriageBoardUpdatePacket.class, CarriageBoardUpdatePacket::new);
         var registrar = event.registrar("16");
         registrar.playToClient(ControlCapturePacket.TYPE, ControlCapturePacket.CODEC,
                 (packet, context) -> packet.handle(context));
@@ -76,6 +79,8 @@ public final class HexieNetworkHandler {
         registrar.playToClient(CRH1HeadAnimationPacket.TYPE, CRH1HeadAnimationPacket.CODEC,
                 (packet, context) -> packet.handle(context));
         registrar.playToClient(PanelEditPacket.TYPE, PanelEditPacket.CODEC,
+                (packet, context) -> packet.handle(context));
+        registrar.playToClient(BatchPanelEditPacket.TYPE, BatchPanelEditPacket.CODEC,
                 (packet, context) -> packet.handle(context));
         if (HexieBridges.modBootstrap().isCreateLoaded()) {
             HexieBridges.createPanel().registerPanelPayloads(registrar);

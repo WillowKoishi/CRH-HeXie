@@ -85,6 +85,16 @@ public class LacqueredBoardEntity extends HexieBlockEntity
 
     public void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(tag, registries, clientPacket);
+        writeBoardData(tag);
+    }
+
+    @Override
+    public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
+        super.writeSafe(tag, registries);
+        writeBoardData(tag);
+    }
+
+    private void writeBoardData(CompoundTag tag) {
         tag.putInt("type", type);
         for (int i = 0; i < messages.length; i++) {
             tag.putString("content " + i, messages[i].getString());

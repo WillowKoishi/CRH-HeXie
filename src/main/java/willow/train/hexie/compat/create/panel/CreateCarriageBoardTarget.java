@@ -1,0 +1,720 @@
+package willow.train.hexie.compat.create.panel;
+
+import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
+import com.simibubi.create.content.contraptions.Contraption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
+import net.minecraft.world.phys.Vec3;
+import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.compat.CreatePanelBridge.CreatePanelEditTargetContentType;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView;
+import willow.train.hexie.bridge.sync.SyncBridge.BatchBlockStateEdit;
+import willow.train.hexie.bridge.sync.SyncBridge.BatchElectronicNumberEdit;
+import willow.train.hexie.bridge.sync.SyncBridge.BatchPanelContentEdit;
+import willow.train.hexie.bridge.ui.MenuBridge.CarriageBoardSessionView;
+import willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.CarriageNoSignEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.CarriageTypeSignEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.SS7DHeadEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.TrainSpeedSignEntityView;
+import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingSurfaceView;
+import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingsView;
+import willow.train.hexie.bridge.world.WorldBlockBridge.SS7DHeadEntityOperations;
+import willow.train.hexie.compat.create.assembly.IndexedContraptionActors;
+import willow.train.hexie.compat.create.interaction.ContraptionInteractionTargets;
+import willow.train.hexie.compat.create.interaction.CreateCarriageNumberTarget;
+import willow.train.hexie.compat.create.motion.SnapshotCarriageEntity;
+import willow.train.hexie.compat.create.player.CarriagePlayerSupport;
+import willow.train.hexie.core.api.display.PassengerCarriageNumber;
+import willow.train.hexie.core.api.display.PassengerDisplayHost;
+import willow.train.hexie.core.api.panel.PanelMarkingStyle;
+import willow.train.hexie.core.board.CarriageBoardCategory;
+import willow.train.hexie.core.board.CarriageBoardData;
+import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
+import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
+import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
+import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
+import willow.train.hexie.core.board.CarriageBoardData.HeadNumberData;
+import willow.train.hexie.core.board.CarriageBoardData.LacqueredBoardData;
+import willow.train.hexie.core.board.CarriageBoardData.ModernMarkingData;
+import willow.train.hexie.core.board.CarriageBoardData.PanelTextData;
+import willow.train.hexie.core.board.CarriageBoardData.TrainSpeedData;
+import willow.train.hexie.core.board.CarriageBoardPresets;
+import willow.train.hexie.core.board.CarriageBoardSummary;
+
+/**
+ * Single-carriage Management Board session for an assembled Create or Snapshot contraption.
+ * Updates all three Create persisted representations without rebuilding colliders and sends
+ * one S2C BatchPanelEditPacket to tracking clients.
+ */
+public final class CreateCarriageBoardTarget implements CarriageBoardSessionView {
+    private static final Comparator<BlockPos> POS_ORDER = Comparator
+            .<BlockPos>comparingInt(BlockPos::getY)
+            .thenComparingInt(BlockPos::getX)
+            .thenComparingInt(BlockPos::getZ);
+
+    private record TextSlotRef(BlockPos rootPos, int slot) {}
+
+    private final ServerPlayer owner;
+    private final InteractionHand hand;
+    private final AbstractContraptionEntity carrier;
+    private final Contraption contraption;
+    private final BlockPos clickedPos;
+
+    private final List<BlockPos> carriageTypeTargets;
+    private final List<BlockPos> lacqueredBoardTargets;
+    private final List<BlockPos> carriageNoTargets;
+    private final List<BlockPos> trainSpeedTargets;
+    private final List<BlockPos> modernMarkingTargets;
+    private final List<TextSlotRef> panelTextTargets;
+    private final List<BlockPos> electronicNumberTargets;
+    private final List<BlockPos> crh2HeadTargets;
+    private final List<BlockPos> ss7dHeadTargets;
+    private final List<BlockPos> mid25zTargets;
+    private final List<BlockPos> window25zTargets;
+    private final List<BlockPos> ss7dCarportTargets;
+
+    private final CarriageBoardSummary summary;
+    private final CarriageBoardData initialData;
+
+    private CreateCarriageBoardTarget(
+            ServerPlayer owner,
+            InteractionHand hand,
+            AbstractContraptionEntity carrier,
+            BlockPos clickedPos,
+            ScanResult scan) {
+        this.owner = owner;
+        this.hand = hand;
+        this.carrier = carrier;
+        this.contraption = carrier.getContraption();
+        this.clickedPos = clickedPos.immutable();
+        this.carriageTypeTargets = List.copyOf(scan.carriageTypeTargets);
+        this.lacqueredBoardTargets = List.copyOf(scan.lacqueredBoardTargets);
+        this.carriageNoTargets = List.copyOf(scan.carriageNoTargets);
+        this.trainSpeedTargets = List.copyOf(scan.trainSpeedTargets);
+        this.modernMarkingTargets = List.copyOf(scan.modernMarkingTargets);
+        this.panelTextTargets = List.copyOf(scan.panelTextTargets);
+        this.electronicNumberTargets = List.copyOf(scan.electronicNumberTargets);
+        this.crh2HeadTargets = List.copyOf(scan.crh2HeadTargets);
+        this.ss7dHeadTargets = List.copyOf(scan.ss7dHeadTargets);
+        this.mid25zTargets = List.copyOf(scan.mid25zTargets);
+        this.window25zTargets = List.copyOf(scan.window25zTargets);
+        this.ss7dCarportTargets = List.copyOf(scan.ss7dCarportTargets);
+        this.summary = scan.summary;
+        this.initialData = scan.initialData;
+    }
+
+    public static boolean open(ServerPlayer player, AbstractContraptionEntity carrier,
+            InteractionHand hand, BlockPos clickedPos) {
+        if (player == null || carrier == null || clickedPos == null || hand == null) return false;
+        if (player.isSpectator() || !player.mayBuild() || carrier.isRemoved()
+                || carrier.level() != player.level() || carrier.getContraption() == null) return false;
+        if (!(player.getItemInHand(hand).getItem() instanceof CarriageBoardItemView)) return false;
+        if (!carrier.getContraption().getBlocks().containsKey(clickedPos)
+                || !carrier.canInteractWithBlock(player, clickedPos, 4)) return false;
+        if (!canInteractWorldAt(player, carrier, clickedPos)) return false;
+
+        ScanResult scan = scanSingleCarriage(carrier, clickedPos);
+        var target = new CreateCarriageBoardTarget(player, hand, carrier, clickedPos, scan);
+        return HexieBridges.menu().carriageBoardMenu().open(player, hand, target);
+    }
+
+    @Override
+    public CarriageBoardData initialData() {
+        return initialData;
+    }
+
+    @Override
+    public CarriageBoardSummary summary() {
+        return summary;
+    }
+
+    @Override
+    public boolean stillValid(Player player) {
+        if (player != owner || carrier.isRemoved() || carrier.level().isClientSide
+                || carrier.level() != player.level() || carrier.getContraption() != contraption
+                || player.isSpectator() || !player.mayBuild()
+                || !(player.getItemInHand(hand).getItem() instanceof CarriageBoardItemView)
+                || !carrier.canInteractWithBlock(player, clickedPos, 4)) {
+            return false;
+        }
+        return canInteractWorldAt(player, carrier, clickedPos);
+    }
+
+    @Override
+    public int apply(ServerPlayer player, CarriageBoardData rawData, int categoryMask) {
+        if (!stillValid(player) || rawData == null) return -1;
+        CarriageBoardData data = rawData.sanitized();
+        var registries = player.registryAccess();
+        var staticBoard = HexieBridges.worldRegistry().carriageBoardStatic();
+        var blocks = HexieBridges.worldRegistry().blockInit();
+
+        var contentEdits = new ArrayList<BatchPanelContentEdit>();
+        var numberEdits = new ArrayList<BatchElectronicNumberEdit>();
+        var stateEdits = new ArrayList<BatchBlockStateEdit>();
+        int updated = 0;
+
+        if (CarriageBoardCategory.CARRIAGE_TYPE.inMask(categoryMask)) {
+            var ct = data.carriageType();
+            String[] msgs = ct.toMessages();
+            for (BlockPos pos : carriageTypeTargets) {
+                var payload = new CompoundTag();
+                payload.putString("a", msgs[0]);
+                payload.putString("b", msgs[1]);
+                payload.putString("c", msgs[2]);
+                payload.putString("d", msgs[3]);
+                payload.putString("e", msgs[4]);
+                payload.putInt("Color", ct.color());
+                boolean changed = false;
+                if (CreatePanelEditTarget.updateCapturedContents(contraption, pos,
+                        CreatePanelEditTarget.ContentType.CARRIAGE_TYPE, 0, payload, registries)) {
+                    contentEdits.add(new BatchPanelContentEdit(
+                            pos, CreatePanelEditTargetContentType.CARRIAGE_TYPE, 0, payload));
+                    changed = true;
+                }
+                if (ct.applyMirror()) {
+                    var info = contraption.getBlocks().get(pos);
+                    if (info != null && staticBoard.isTrainPanelBlock(info.state())) {
+                        BlockState nextState = staticBoard.withTrainPanelMirror(info.state(), ct.mirror());
+                        if (!nextState.equals(info.state()) && applyCapturedBlockState(pos, nextState)) {
+                            stateEdits.add(new BatchBlockStateEdit(pos, nextState));
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed) updated++;
+            }
+        }
+
+        if (CarriageBoardCategory.LACQUERED_BOARD.inMask(categoryMask)) {
+            var lb = data.lacqueredBoard();
+            String[] msgs = lb.toMessages();
+            for (BlockPos pos : lacqueredBoardTargets) {
+                var info = contraption.getBlocks().get(pos);
+                if (info == null) continue;
+                var existing = info.nbt();
+                var payload = new CompoundTag();
+                for (int i = 0; i < 16; i++) {
+                    String val = i < msgs.length
+                            ? msgs[i]
+                            : (existing != null ? existing.getString("content " + i) : "");
+                    payload.putString("content " + i, val);
+                }
+                payload.putInt("beltColor", lb.beltColor());
+                payload.putInt("textColor", lb.textColor());
+                payload.putInt("pinyinColor", lb.pinyinColor());
+                if (CreatePanelEditTarget.updateCapturedContents(contraption, pos,
+                        CreatePanelEditTarget.ContentType.LACQUERED, 0, payload, registries)) {
+                    contentEdits.add(new BatchPanelContentEdit(
+                            pos, CreatePanelEditTargetContentType.LACQUERED, 0, payload));
+                    updated++;
+                }
+            }
+        }
+
+        if (CarriageBoardCategory.CARRIAGE_NO.inMask(categoryMask)) {
+            var cn = data.carriageNo();
+            for (BlockPos pos : carriageNoTargets) {
+                var payload = new CompoundTag();
+                payload.putString("message", cn.message());
+                payload.putInt("color", cn.color());
+                if (CreatePanelEditTarget.updateCapturedContents(contraption, pos,
+                        CreatePanelEditTarget.ContentType.CARRIAGE_NUMBER, 0, payload, registries)) {
+                    contentEdits.add(new BatchPanelContentEdit(
+                            pos, CreatePanelEditTargetContentType.CARRIAGE_NUMBER, 0, payload));
+                    updated++;
+                }
+            }
+        }
+
+        if (CarriageBoardCategory.TRAIN_SPEED.inMask(categoryMask)) {
+            var ts = data.trainSpeed();
+            for (BlockPos pos : trainSpeedTargets) {
+                var payload = new CompoundTag();
+                payload.putString("content", ts.content());
+                payload.putInt("color", ts.color());
+                if (CreatePanelEditTarget.updateCapturedContents(contraption, pos,
+                        CreatePanelEditTarget.ContentType.SPEED, 0, payload, registries)) {
+                    contentEdits.add(new BatchPanelContentEdit(
+                            pos, CreatePanelEditTargetContentType.SPEED, 0, payload));
+                    updated++;
+                }
+            }
+        }
+
+        if (CarriageBoardCategory.MODERN_MARKING.inMask(categoryMask)) {
+            var mm = data.modernMarking();
+            for (BlockPos pos : modernMarkingTargets) {
+                CompoundTag payload = buildModernMarkingPayload(mm);
+                if (CreatePanelEditTarget.updateCapturedContents(contraption, pos,
+                        CreatePanelEditTarget.ContentType.MARKINGS, 0, payload, registries)) {
+                    contentEdits.add(new BatchPanelContentEdit(
+                            pos, CreatePanelEditTargetContentType.MARKINGS, 0, payload));
+                    updated++;
+                }
+            }
+        }
+
+        if (CarriageBoardCategory.PANEL_TEXT.inMask(categoryMask)) {
+            var pt = data.panelText();
+            if (!pt.text().isBlank()) {
+                for (TextSlotRef ref : panelTextTargets) {
+                    var label = new CompoundTag();
+                    label.putString("Text", pt.text());
+                    label.putFloat("FontSize", pt.fontSize());
+                    label.putString("Font", pt.font());
+                    label.putInt("Spacing", pt.spacing());
+                    var payload = new CompoundTag();
+                    payload.put("PanelText" + ref.slot(), label);
+                    if (CreatePanelEditTarget.updateCapturedContents(contraption, ref.rootPos(),
+                            CreatePanelEditTarget.ContentType.PANEL_TEXT, ref.slot(), payload, registries)) {
+                        contentEdits.add(new BatchPanelContentEdit(
+                                ref.rootPos(), CreatePanelEditTargetContentType.PANEL_TEXT, ref.slot(), payload));
+                        updated++;
+                    }
+                }
+            }
+        }
+
+        if (CarriageBoardCategory.ELECTRONIC_NUMBER.inMask(categoryMask)) {
+            String number = data.electronicNumber().carriageNumber();
+            if (PassengerCarriageNumber.valid(number)) {
+                for (BlockPos pos : electronicNumberTargets) {
+                    var previous = contraption.getBlocks().get(pos);
+                    if (previous == null) continue;
+                    if (previous.nbt() == null && previous.state().getBlock() instanceof EntityBlock factory) {
+                        var be = factory.newBlockEntity(pos, previous.state());
+                        if (!(be instanceof PassengerDisplayHost)) continue;
+                        be.setLevel(carrier.level());
+                        CompoundTag initialized = be.saveWithFullMetadata(registries);
+                        contraption.getBlocks().put(pos, new StructureBlockInfo(pos, previous.state(), initialized));
+                    }
+                    CreateCarriageNumberTarget.updateCapturedNumber(contraption, pos, number);
+                    numberEdits.add(new BatchElectronicNumberEdit(pos, number));
+                    updated++;
+                }
+            }
+        }
+
+        if (CarriageBoardCategory.HEAD_NUMBER.inMask(categoryMask)) {
+            var hn = data.headNumber();
+            if (hn.applyCrh2()) {
+                for (BlockPos pos : crh2HeadTargets) {
+                    var payload = new CompoundTag();
+                    payload.putString("HeadNumber", hn.crh2Number());
+                    if (CreatePanelEditTarget.updateCapturedContents(contraption, pos,
+                            CreatePanelEditTarget.ContentType.HEAD_NUMBER, 0, payload, registries)) {
+                        contentEdits.add(new BatchPanelContentEdit(
+                                pos, CreatePanelEditTargetContentType.HEAD_NUMBER, 0, payload));
+                        updated++;
+                    }
+                }
+            }
+            if (hn.applySs7d()
+                    && CarriageBoardPresets.validSs7dDigits(hn.ss7dDigits())
+                    && CarriageBoardPresets.validSs7dUnit(hn.ss7dBureau())
+                    && CarriageBoardPresets.validSs7dUnit(hn.ss7dDepot())) {
+                for (BlockPos pos : ss7dHeadTargets) {
+                    var payload = new CompoundTag();
+                    payload.putString(SS7DHeadEntityOperations.NUMBER_TAG, hn.ss7dDigits());
+                    payload.putString(SS7DHeadEntityOperations.BUREAU_TAG, hn.ss7dBureau());
+                    payload.putString(SS7DHeadEntityOperations.DEPOT_TAG, hn.ss7dDepot());
+                    payload.putBoolean(SS7DHeadEntityOperations.DEPOT_VISIBLE_TAG, hn.ss7dDepotVisible());
+                    payload.putBoolean(SS7DHeadEntityOperations.SECOND_END_TAG, hn.ss7dSecondEnd());
+                    if (CreatePanelEditTarget.updateCapturedContents(contraption, pos,
+                            CreatePanelEditTarget.ContentType.SS7D_NUMBER, 0, payload, registries)) {
+                        contentEdits.add(new BatchPanelContentEdit(
+                                pos, CreatePanelEditTargetContentType.SS7D_NUMBER, 0, payload));
+                        updated++;
+                    }
+                }
+            }
+        }
+
+        if (CarriageBoardCategory.APPEARANCE.inMask(categoryMask)) {
+            var app = data.appearance();
+            if (app.applyMid25z()) {
+                for (BlockPos pos : mid25zTargets) {
+                    var info = contraption.getBlocks().get(pos);
+                    if (info == null || !info.state().is(blocks.panel25zOriginalMid())) continue;
+                    BlockState next = staticBoard.withMid25zType(info.state(), app.mid25zType());
+                    if (!next.equals(info.state()) && applyCapturedBlockState(pos, next)) {
+                        stateEdits.add(new BatchBlockStateEdit(pos, next));
+                        updated++;
+                    }
+                }
+            }
+            if (app.applyWindow25z()) {
+                for (BlockPos pos : window25zTargets) {
+                    var info = contraption.getBlocks().get(pos);
+                    if (info == null || !info.state().is(blocks.window25zLevel())) continue;
+                    BlockState next = staticBoard.withWindow25zType(info.state(), app.window25zType());
+                    if (!next.equals(info.state()) && applyCapturedBlockState(pos, next)) {
+                        stateEdits.add(new BatchBlockStateEdit(pos, next));
+                        updated++;
+                    }
+                }
+            }
+            if (app.applySs7dCarport()) {
+                for (BlockPos pos : ss7dCarportTargets) {
+                    var info = contraption.getBlocks().get(pos);
+                    if (info == null || !info.state().is(blocks.ss7dSideCarport())
+                            || !info.state().hasProperty(BlockStateProperties.OPEN)) continue;
+                    BlockState next = info.state().setValue(BlockStateProperties.OPEN, app.ss7dCarportAlternate());
+                    if (!next.equals(info.state()) && applyCapturedBlockState(pos, next)) {
+                        stateEdits.add(new BatchBlockStateEdit(pos, next));
+                        updated++;
+                    }
+                }
+            }
+        }
+
+        if (!contentEdits.isEmpty() || !numberEdits.isEmpty() || !stateEdits.isEmpty()) {
+            HexieBridges.sync().sendBatchPanelEditToTracking(
+                    carrier, carrier.getId(), carrier.getUUID(), contentEdits, numberEdits, stateEdits);
+        }
+        return updated;
+    }
+
+    /** Updates captured BlockState across contraption maps without invalidating colliders. */
+    private boolean applyCapturedBlockState(BlockPos pos, BlockState nextState) {
+        var previous = contraption.getBlocks().get(pos);
+        if (previous == null || !previous.state().is(nextState.getBlock())) return false;
+        var next = new StructureBlockInfo(pos, nextState, previous.nbt());
+        contraption.getBlocks().put(pos, next);
+        ContraptionInteractionTargets.update(contraption, pos, nextState);
+        var actor = IndexedContraptionActors.get(contraption, pos);
+        if (actor != null) {
+            actor.left = next;
+            if (actor.right != null) {
+                actor.right.state = nextState;
+            }
+        }
+        return true;
+    }
+
+    private static CompoundTag buildModernMarkingPayload(ModernMarkingData mm) {
+        var raw = new CompoundTag();
+        String[] legacy = mm.toLegacyFields();
+        for (int i = 0; i < 3; i++) {
+            raw.putString("CarriageMarking" + i, i < legacy.length ? legacy[i] : "");
+        }
+        String[] s25 = mm.to25zFields();
+        for (int i = 0; i < 5; i++) {
+            raw.putString("CarriageMarking25_" + i, i < s25.length ? s25[i] : "");
+        }
+        PanelMarkingStyle style = mm.type25zMode() ? PanelMarkingStyle.SERIES_25 : PanelMarkingStyle.EMU_3;
+        raw.putString("CarriageMarkingStyle", style.serializedName());
+        raw.putInt("CarriageMarkingColor", mm.color() & 0xFFFFFF);
+        raw.putBoolean("DescriptionLeft", mm.descriptionLeft());
+        CompoundTag projected = CreatePanelEditTarget.projectContents(
+                CreatePanelEditTarget.ContentType.MARKINGS, 0, raw);
+        return projected != null ? projected : raw;
+    }
+
+    private static ModernMarkingData readModernMarking(VehicleMarkingsView markings, BlockState state) {
+        String[] f = markings.fields();
+        String legNum = f.length > 0 ? f[0] : "";
+        String legChs = f.length > 1 ? f[1] : "";
+        String legEng = f.length > 2 ? f[2] : "";
+        String[] s25 = markings.series25Fields();
+        String chs = s25.length > 0 ? s25[0] : "";
+        String py = s25.length > 1 ? s25[1] : "";
+        String abbr = s25.length > 2 ? s25[2] : "";
+        String sub = s25.length > 3 ? s25[3] : "";
+        String num = s25.length > 4 ? s25[4] : "";
+        PanelMarkingStyle style = markings.markingStyle();
+        int color = markings.markingColor();
+        if (!markings.hasAnyMarkingText() && state.getBlock() instanceof VehicleMarkingSurfaceView surface) {
+            style = surface.defaultMarkingStyle();
+            color = surface.defaultMarkingColor();
+        }
+        return new ModernMarkingData(
+                style == PanelMarkingStyle.SERIES_25,
+                chs, py, abbr, sub, num,
+                legNum, legChs, legEng,
+                color,
+                markings.descriptionLeft());
+    }
+
+    private static BlockPos resolveModernMarkingRoot(CreatePanelInteractionTarget.CapturedView view, BlockPos pos) {
+        var resolved = HexieBridges.partBlock().partStructures().resolve(view, pos);
+        BlockPos candidate = resolved != null ? resolved.pos() : pos;
+        BlockState candidateState = view.getBlockState(candidate);
+        if (candidateState.getBlock() instanceof VehicleMarkingSurfaceView surface) {
+            return surface.markingRoot(view, candidate, candidateState).immutable();
+        }
+        return null;
+    }
+
+    private static boolean canInteractWorldAt(Player player, AbstractContraptionEntity carrier, BlockPos localPos) {
+        Vec3 pos = carrier instanceof SnapshotCarriageEntity snapshot
+                ? CarriagePlayerSupport.frame(snapshot, 1).world(Vec3.atCenterOf(localPos))
+                : carrier.toGlobalVector(Vec3.atCenterOf(localPos), 1);
+        return carrier.level().mayInteract(player, BlockPos.containing(pos));
+    }
+
+    private static ScanResult scanSingleCarriage(AbstractContraptionEntity carrier, BlockPos clickedPos) {
+        var contraption = carrier.getContraption();
+        var view = new CreatePanelInteractionTarget.CapturedView(carrier);
+        var blocks = HexieBridges.worldRegistry().blockInit();
+        var staticBoard = HexieBridges.worldRegistry().carriageBoardStatic();
+        var displayPanel = HexieBridges.signBlock().passengerDisplayPanel();
+        var displayMount = HexieBridges.signBlock().panelDisplayMount();
+
+        var sortedPositions = new ArrayList<>(contraption.getBlocks().keySet());
+        sortedPositions.sort(POS_ORDER);
+
+        var seenEntityRoots = new HashSet<BlockPos>();
+        var scan = new ScanResult();
+        BlockPos clickedModernRoot = resolveModernMarkingRoot(view, clickedPos);
+
+        CarriageTypeData carriageTypeData = null;
+        LacqueredBoardData lacqueredBoardData = null;
+        CarriageNoData carriageNoData = null;
+        TrainSpeedData trainSpeedData = null;
+        ModernMarkingData modernMarkingData = null;
+        PanelTextData panelTextData = null;
+        ElectronicNumberData electronicNumberData = null;
+
+        String crh2Number = null;
+        String ss7dDigits = "0001";
+        String ss7dBureau = "";
+        String ss7dDepot = "";
+        boolean ss7dDepotVisible = true;
+        boolean ss7dSecondEnd = false;
+        boolean hasSs7dData = false;
+
+        int mid25zType = 0;
+        boolean hasMid25z = false;
+        int window25zType = 0;
+        boolean hasWindow25z = false;
+        boolean ss7dCarportAlt = false;
+        boolean hasSs7dCarport = false;
+
+        for (BlockPos pos : sortedPositions) {
+            var info = contraption.getBlocks().get(pos);
+            if (info == null) continue;
+            BlockState state = info.state();
+
+            // Appearance blocks (may also be multi-block/marking surfaces, so do not skip BE scan)
+            if (state.is(blocks.panel25zOriginalMid())) {
+                scan.mid25zTargets.add(pos.immutable());
+                if (!hasMid25z) {
+                    int t = staticBoard.mid25zType(state);
+                    if (t >= 0) {
+                        mid25zType = t;
+                        hasMid25z = true;
+                    }
+                }
+            } else if (state.is(blocks.window25zLevel())) {
+                scan.window25zTargets.add(pos.immutable());
+                if (!hasWindow25z) {
+                    int t = staticBoard.window25zType(state);
+                    if (t >= 0) {
+                        window25zType = t;
+                        hasWindow25z = true;
+                    }
+                }
+            } else if (state.is(blocks.ss7dSideCarport())) {
+                scan.ss7dCarportTargets.add(pos.immutable());
+                if (!hasSs7dCarport && state.hasProperty(BlockStateProperties.OPEN)) {
+                    ss7dCarportAlt = state.getValue(BlockStateProperties.OPEN);
+                    hasSs7dCarport = true;
+                }
+            }
+
+            // Resolve multi-block PartStructure root so each root BE is counted & edited once
+            var resolved = HexieBridges.partBlock().partStructures().resolve(view, pos);
+            BlockPos rootPos = resolved == null ? pos : resolved.pos();
+            BlockState rootState = resolved == null ? state : resolved.state();
+            if (!seenEntityRoots.add(rootPos.immutable())) continue;
+
+            var entity = view.getBlockEntity(rootPos);
+            if (entity instanceof CarriageTypeSignEntityView sign) {
+                scan.carriageTypeTargets.add(rootPos.immutable());
+                if (carriageTypeData == null) {
+                    carriageTypeData = new CarriageTypeData(
+                            stripPlaceholder(sign.getMessage(0, false).getString(), "XXX"),
+                            stripPlaceholder(sign.getMessage(1, false).getString(), "XXXXXX"),
+                            stripPlaceholder(sign.getMessage(2, false).getString(), "XX"),
+                            stripPlaceholder(sign.getMessage(3, false).getString(), "XXX"),
+                            stripPlaceholder(sign.getMessage(4, false).getString(), "XXXXXX"),
+                            sign.getColor(),
+                            false,
+                            staticBoard.isTrainPanelBlock(rootState) && staticBoard.trainPanelMirror(rootState));
+                }
+            } else if (entity instanceof LacqueredBoardEntityView board) {
+                scan.lacqueredBoardTargets.add(rootPos.immutable());
+                if (lacqueredBoardData == null) {
+                    lacqueredBoardData = new LacqueredBoardData(
+                            board.getMessage(0).getString(),
+                            board.getMessage(1).getString(),
+                            board.getMessage(2).getString(),
+                            board.getMessage(3).getString(),
+                            board.getMessage(4).getString(),
+                            board.getMessage(5).getString(),
+                            board.getBackGroundColor(),
+                            board.getForGroundColor(),
+                            board.getBeltForGroundColor(),
+                            false,
+                            board.getXOffset());
+                }
+            } else if (entity instanceof CarriageNoSignEntityView noSign) {
+                scan.carriageNoTargets.add(rootPos.immutable());
+                if (carriageNoData == null) {
+                    carriageNoData = new CarriageNoData(
+                            noSign.getMessage().getString(),
+                            noSign.getColor(),
+                            false,
+                            noSign.isLeftSide());
+                }
+            } else if (entity instanceof TrainSpeedSignEntityView speed) {
+                scan.trainSpeedTargets.add(rootPos.immutable());
+                if (trainSpeedData == null) {
+                    trainSpeedData = new TrainSpeedData(
+                            speed.getContent().getString(),
+                            speed.getColor(),
+                            false,
+                            speed.getX_offset(),
+                            speed.getY_offset(),
+                            speed.isX_revert(),
+                            speed.isY_revert());
+                }
+            } else if (entity instanceof CRH2HeadEntityView head) {
+                scan.crh2HeadTargets.add(rootPos.immutable());
+                if (crh2Number == null) {
+                    crh2Number = head.number();
+                }
+            } else if (entity instanceof SS7DHeadEntityView head) {
+                scan.ss7dHeadTargets.add(rootPos.immutable());
+                if (!hasSs7dData) {
+                    ss7dDigits = head.digits();
+                    ss7dBureau = head.bureau();
+                    ss7dDepot = head.depot();
+                    ss7dDepotVisible = head.depotVisible();
+                    ss7dSecondEnd = head.secondEnd();
+                    hasSs7dData = true;
+                }
+            }
+
+            if (entity instanceof VehicleMarkingsView markings
+                    && rootState.getBlock() instanceof VehicleMarkingSurfaceView surface
+                    && surface.markingRoot(view, rootPos, rootState).equals(rootPos)) {
+                if (markings.hasAnyMarkingText()) {
+                    scan.modernMarkingTargets.add(rootPos.immutable());
+                    if (modernMarkingData == null) {
+                        modernMarkingData = readModernMarking(markings, rootState);
+                    }
+                }
+                int slots = Math.min(2, surface.markingSlots(rootState));
+                for (int slot = 0; slot < slots; slot++) {
+                    var label = markings.panelText(slot);
+                    if (label != null && !label.text().isBlank()) {
+                        scan.panelTextTargets.add(new TextSlotRef(rootPos.immutable(), slot));
+                        if (panelTextData == null) {
+                            panelTextData = new PanelTextData(
+                                    label.text(), label.size(), label.font(), label.spacing());
+                        }
+                    }
+                }
+            }
+
+            // Electronic carriage number display (may live on CRH2PartEntity OR PassengerPanelEntity)
+            if (displayPanel.supports(rootState.getBlock())
+                    && rootState.hasProperty(displayMount.property())
+                    && displayMount.hasNumber(rootState.getValue(displayMount.property()))) {
+                scan.electronicNumberTargets.add(rootPos.immutable());
+                if (electronicNumberData == null) {
+                    var rootInfo = contraption.getBlocks().get(rootPos);
+                    String num = rootInfo == null || rootInfo.nbt() == null
+                            ? "" : PassengerCarriageNumber.read(rootInfo.nbt());
+                    electronicNumberData = new ElectronicNumberData(num);
+                }
+            }
+        }
+
+        // If no modern panel in the carriage has markings yet, allow editing the specifically clicked modern panel.
+        if (scan.modernMarkingTargets.isEmpty() && clickedModernRoot != null
+                && seenEntityRoots.contains(clickedModernRoot)
+                && view.getBlockEntity(clickedModernRoot) instanceof VehicleMarkingsView clickedMarkings) {
+            scan.modernMarkingTargets.add(clickedModernRoot);
+            if (modernMarkingData == null) {
+                modernMarkingData = readModernMarking(clickedMarkings, view.getBlockState(clickedModernRoot));
+            }
+        }
+
+        scan.summary = new CarriageBoardSummary(
+                true,
+                false,
+                contraption.getBlocks().size(),
+                scan.carriageTypeTargets.size(),
+                scan.lacqueredBoardTargets.size(),
+                scan.carriageNoTargets.size(),
+                scan.trainSpeedTargets.size(),
+                scan.modernMarkingTargets.size(),
+                scan.panelTextTargets.size(),
+                scan.electronicNumberTargets.size(),
+                scan.crh2HeadTargets.size(),
+                scan.ss7dHeadTargets.size(),
+                scan.mid25zTargets.size(),
+                scan.window25zTargets.size(),
+                scan.ss7dCarportTargets.size());
+
+        scan.initialData = new CarriageBoardData(
+                carriageTypeData != null ? carriageTypeData : CarriageTypeData.DEFAULT,
+                lacqueredBoardData != null ? lacqueredBoardData : LacqueredBoardData.DEFAULT,
+                carriageNoData != null ? carriageNoData : CarriageNoData.DEFAULT,
+                trainSpeedData != null ? trainSpeedData : TrainSpeedData.DEFAULT,
+                modernMarkingData != null ? modernMarkingData : ModernMarkingData.DEFAULT,
+                panelTextData != null ? panelTextData : PanelTextData.DEFAULT,
+                electronicNumberData != null ? electronicNumberData : ElectronicNumberData.DEFAULT,
+                new HeadNumberData(
+                        !scan.crh2HeadTargets.isEmpty(),
+                        crh2Number != null ? crh2Number : "",
+                        !scan.ss7dHeadTargets.isEmpty(),
+                        ss7dDigits,
+                        ss7dBureau,
+                        ss7dDepot,
+                        ss7dDepotVisible,
+                        ss7dSecondEnd),
+                new AppearanceData(
+                        false, mid25zType,
+                        false, window25zType,
+                        false, ss7dCarportAlt));
+        return scan;
+    }
+
+    private static String stripPlaceholder(String value, String placeholder) {
+        return placeholder.equals(value) ? "" : value;
+    }
+
+    private static final class ScanResult {
+        final List<BlockPos> carriageTypeTargets = new ArrayList<>();
+        final List<BlockPos> lacqueredBoardTargets = new ArrayList<>();
+        final List<BlockPos> carriageNoTargets = new ArrayList<>();
+        final List<BlockPos> trainSpeedTargets = new ArrayList<>();
+        final List<BlockPos> modernMarkingTargets = new ArrayList<>();
+        final List<TextSlotRef> panelTextTargets = new ArrayList<>();
+        final List<BlockPos> electronicNumberTargets = new ArrayList<>();
+        final List<BlockPos> crh2HeadTargets = new ArrayList<>();
+        final List<BlockPos> ss7dHeadTargets = new ArrayList<>();
+        final List<BlockPos> mid25zTargets = new ArrayList<>();
+        final List<BlockPos> window25zTargets = new ArrayList<>();
+        final List<BlockPos> ss7dCarportTargets = new ArrayList<>();
+        CarriageBoardSummary summary = CarriageBoardSummary.EMPTY;
+        CarriageBoardData initialData = CarriageBoardData.DEFAULT;
+    }
+}

@@ -52,7 +52,7 @@ public TrainSpeedSignEntityRenderer(BlockEntityRendererProvider.Context pContext
         pPoseStack.mulPose(Axis.YP.rotationDegrees(f));
         // Center lettering on the y=12..16 slab face after the initial 0.5 translation.
         double textYOffset = switch (blockState.getValue(HexieBridges.signBlock().trainSpeedSignBlock().type())) {
-            case S25B, S25G, S25Z, S25K, S25T, S25M -> 6.0d / 16.0d;
+            case S25B, S25G, S25Z, S25K, S25T, S25M, DCR200J -> 6.0d / 16.0d;
             default -> 0.1d;
         };
         pPoseStack.translate(0.0d, textYOffset, 0.501d);

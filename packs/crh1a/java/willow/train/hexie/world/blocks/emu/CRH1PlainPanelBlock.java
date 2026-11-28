@@ -1,32 +1,21 @@
 package willow.train.hexie.world.blocks.emu;
 
-import net.minecraft.world.item.context.BlockPlaceContext;
-import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.state.BlockBehaviour;
-import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.StateDefinition;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.level.block.state.properties.DoorHingeSide;
-import willow.train.hexie.world.placement.EmuPlacement;
 
-/** CRH1 shell geometry with the shared carriage-panel placement and mirror rules. */
-public final class CRH1PlainPanelBlock extends CRH2PartBlock {
+/** CRH1 shell geometry with the shared carriage-panel placement, marking, and display rules. */
+public final class CRH1PlainPanelBlock extends CRH2PanelBlock {
     public CRH1PlainPanelBlock(BlockBehaviour.Properties properties, String model) {
         super(properties, model);
-        registerDefaultState(defaultBlockState().setValue(BlockStateProperties.DOOR_HINGE, DoorHingeSide.LEFT));
     }
 
-    @Override protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        super.createBlockStateDefinition(builder);
-        builder.add(BlockStateProperties.DOOR_HINGE);
+    @Override public double markingDepth(double y) {
+        double height = Math.clamp(y * 16, 0, 32);
+        if (height <= 7.9) return (.6 + 2 * height / 7.9) / 16;
+        if (height <= 16) return (2.6 - .1 * (height - 7.9) / 8.1) / 16;
+        return (2.5 - .7 * (height - 16) / 16) / 16;
     }
 
-    @Override public BlockState getStateForPlacement(BlockPlaceContext context) {
-        return EmuPlacement.ForCRH1PlainPanelBlock.getStateForPlacement(context, () -> super.getStateForPlacement(context));
-    }
+    @Override public double markingDepth() { return markingDepth(1); }
 
-    @Override public BlockState mirror(BlockState state, Mirror mirror) {
-        return mirror == Mirror.NONE ? state : super.mirror(state, mirror).cycle(BlockStateProperties.DOOR_HINGE);
-    }
+    @Override public double harmonyMarkingOffsetY() { return 2 / 16d; }
 }

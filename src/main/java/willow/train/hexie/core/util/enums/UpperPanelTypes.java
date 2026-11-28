@@ -13,7 +13,8 @@ public enum UpperPanelTypes implements StringRepresentable {
     P25TC,
     M25A,
     M25B,
-    CR200J;
+    CR200J,
+    CR200J_3;
 
     public String getSerializedName() {
         switch (this) {
@@ -49,6 +50,9 @@ public enum UpperPanelTypes implements StringRepresentable {
             }
             case CR200J -> {
                 return "cr200j";
+            }
+            case CR200J_3 -> {
+                return "cr200j_3";
             }
             default -> {
                 return "p25ba";

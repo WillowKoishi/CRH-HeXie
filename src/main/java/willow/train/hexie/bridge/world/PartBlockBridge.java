@@ -25,6 +25,8 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.core.api.interaction.HexieItemRequirementProvider;
 import willow.train.hexie.core.api.interaction.HexieWrenchable;
+import willow.train.hexie.core.api.panel.PanelMarkingColors;
+import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 
 public interface PartBlockBridge {
     CRH1DoorInteractionOperations crh1DoorInteraction();
@@ -191,17 +193,25 @@ public interface PartBlockBridge {
         Direction markingFacing(BlockState state);
         int markingSlots(BlockState state);
         int markingSlot(BlockState state, BlockPos root, Vec3 hit);
+        default PanelMarkingStyle defaultMarkingStyle() { return PanelMarkingStyle.EMU_3; }
+        default int defaultMarkingColor() { return PanelMarkingColors.EMU_DARK; }
     }
 
     interface VehicleMarkingsView {
         String[] fields();
+        String[] series25Fields();
+        PanelMarkingStyle markingStyle();
+        int markingColor();
         boolean descriptionLeft();
+        boolean hasAnyMarkingText();
         int markingSlot();
         int harmony(int slot);
         PanelTextView panelText(int slot);
         void setPanelText(int slot, PanelTextView text);
         void setHarmony(int slot, int direction);
         void update(String[] fields, boolean descriptionLeft);
+        void updateFull(PanelMarkingStyle style, String[] fields, int color, boolean descriptionLeft);
+        void clearMarkingText();
         void selectMarkingSlot(int slot);
         void attachHarmony(int slot);
         void toggleHarmony(int slot);

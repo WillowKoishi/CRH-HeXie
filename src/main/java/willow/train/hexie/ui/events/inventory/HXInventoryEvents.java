@@ -40,11 +40,19 @@ import willow.train.hexie.ui.screens.widget.ItemIconButton;
 @OnlyIn(Dist.CLIENT)
 public class HXInventoryEvents {
     private static final int SIDEBAR_VISIBLE_ROWS = 5;
-    private static final int SIDEBAR_SLOT_OFFSET_X = -20;
+    private static final int SIDEBAR_SLOT_OFFSET_X = -22;
     private static final int SIDEBAR_GRID_OFFSET_Y = 17;
     private static final int FLOW_SWITCH_OFFSET_Y = -5;
+    private static final float EXPAND_ROW_STAGGER_MS = 30.0F;
+    private static final float EXPAND_ROW_DURATION_MS = 210.0F;
+    private static final float COLLAPSE_ROW_STAGGER_MS = 16.0F;
+    private static final float COLLAPSE_ROW_DURATION_MS = 185.0F;
+    private static final float POP_START_OFFSET_X = -SIDEBAR_SLOT_OFFSET_X;
+    private static final float POP_MIN_SCALE = 0.85F;
     private static final ResourceLocation CARRIAGE_FLOW_ICON =
             ResourceLocation.fromNamespaceAndPath(HexieConstants.MOD_ID, "textures/gui/creative_sidebar/carriage_flow.png");
+
+    private enum SidebarAnimMode { NONE, EXPANDING, COLLAPSING }
 
     private record SidebarEntry(
             Component label,
@@ -72,6 +80,13 @@ public class HXInventoryEvents {
     private float pinnedScrollOffs = Float.NaN;
     @Nullable
     private CreativeModeTab lastSidebarTab;
+    private boolean lastCarriagePreviewValid = false;
+    private boolean lastCarriagePreview = false;
+    private SidebarAnimMode sidebarAnimMode = SidebarAnimMode.NONE;
+    private long sidebarAnimStartMs = 0L;
+    private List<SidebarEntry> collapseEntriesSnapshot = List.of();
+    private int collapseScrollOffset = 0;
+    private int collapseActiveIndex = -1;
 
     int guiLeft = 0, guiTop = 0;
     boolean onChanged = true;
@@ -254,21 +269,64 @@ public class HXInventoryEvents {
     }
 
     private void renderSidebarDock(CreativeModeInventoryScreen screen, GuiGraphics gui) {
-        if (screen instanceof CarriageFlowPaletteScreen || CarriageFlowClient.active(screen)
-                || sidebarEntries.size() <= SIDEBAR_VISIBLE_ROWS) {
+        if (screen instanceof CarriageFlowPaletteScreen) {
             return;
         }
-        // Slim scrollbar indicator on the outer-left edge when the sidebar has > 5 entries.
-        int slotX = screen.getGuiLeft() + SIDEBAR_SLOT_OFFSET_X;
+        boolean collapsing = sidebarAnimMode == SidebarAnimMode.COLLAPSING;
+        if (!collapsing && CarriageFlowClient.active(screen)) {
+            return;
+        }
+        List<SidebarEntry> dockEntries = collapsing ? collapseEntriesSnapshot : sidebarEntries;
+        int dockScroll = collapsing ? collapseScrollOffset : sidebarScrollOffset;
+        if (dockEntries.size() <= SIDEBAR_VISIBLE_ROWS) {
+            return;
+        }
+        int guiLeftPos = screen.getGuiLeft();
         int slotTop = screen.getGuiTop() + SIDEBAR_GRID_OFFSET_Y;
-        int trackX = slotX - 4;
+        // Place the slim scrollbar indicator on the main-panel side (between sidebar slots and guiLeft).
+        int trackX = guiLeftPos - 3;
         int trackHeight = SIDEBAR_VISIBLE_ROWS * ItemIconButton.SLOT_SIZE;
-        int total = sidebarEntries.size();
-        gui.fill(trackX, slotTop, trackX + 2, slotTop + trackHeight, 0x991E242E);
+        int total = dockEntries.size();
+
+        float offsetX = 0.0F;
+        float dockAlpha = 1.0F;
+        boolean animated = sidebarAnimMode != SidebarAnimMode.NONE;
+        if (animated) {
+            int visibleCount = Math.min(SIDEBAR_VISIBLE_ROWS, Math.max(0, total - dockScroll));
+            float elapsed = (float) (Util.getMillis() - sidebarAnimStartMs);
+            float trackStartOffset = guiLeftPos - trackX;
+            if (sidebarAnimMode == SidebarAnimMode.EXPANDING) {
+                float totalMs = Math.max(0, visibleCount - 1) * EXPAND_ROW_STAGGER_MS + EXPAND_ROW_DURATION_MS;
+                float t = Mth.clamp(elapsed / Math.max(1.0F, totalMs), 0.0F, 1.0F);
+                offsetX = (1.0F - easeOutBack(t)) * trackStartOffset;
+                dockAlpha = easeOutCubic(t);
+            } else {
+                float totalMs = Math.max(0, visibleCount - 1) * COLLAPSE_ROW_STAGGER_MS + COLLAPSE_ROW_DURATION_MS;
+                float t = Mth.clamp(elapsed / Math.max(1.0F, totalMs), 0.0F, 1.0F);
+                offsetX = easeInBack(t) * trackStartOffset;
+                dockAlpha = 1.0F - easeInCubic(t);
+            }
+            if (dockAlpha <= 0.01F || guiLeftPos <= 0) {
+                return;
+            }
+            gui.enableScissor(0, 0, guiLeftPos, screen.height);
+            gui.pose().pushPose();
+            gui.pose().translate(offsetX, 0.0F, 0.0F);
+        }
+
+        // Slim scrollbar indicator on the main-panel side when the sidebar has > 5 entries.
+        gui.fill(trackX, slotTop, trackX + 2, slotTop + trackHeight, scaleArgbAlpha(0x991E242E, dockAlpha));
         int maxScroll = total - SIDEBAR_VISIBLE_ROWS;
         int thumbHeight = Math.max(14, (trackHeight * SIDEBAR_VISIBLE_ROWS) / total);
-        int thumbOffset = maxScroll == 0 ? 0 : (trackHeight - thumbHeight) * sidebarScrollOffset / maxScroll;
-        gui.fill(trackX, slotTop + thumbOffset, trackX + 2, slotTop + thumbOffset + thumbHeight, 0xFF7CC8FF);
+        int thumbOffset = maxScroll == 0 ? 0 : (trackHeight - thumbHeight) * dockScroll / maxScroll;
+        gui.fill(trackX, slotTop + thumbOffset, trackX + 2, slotTop + thumbOffset + thumbHeight,
+                scaleArgbAlpha(0xFF7CC8FF, dockAlpha));
+
+        if (animated) {
+            gui.flush();
+            gui.pose().popPose();
+            gui.disableScissor();
+        }
     }
 
     private static void renderParallaxBanner(
@@ -511,11 +569,36 @@ public class HXInventoryEvents {
             sidebarScrollOffset = 0;
             pinnedSectionIndex = -1;
             pinnedScrollOffs = Float.NaN;
+            resetSidebarAnimation();
+        } else if (carriageTab && lastCarriagePreviewValid && preview != lastCarriagePreview) {
+            if (!preview) {
+                // Expanded from Carriage Flow -> Parts list: pop out from behind guiLeft.
+                sidebarAnimMode = SidebarAnimMode.EXPANDING;
+                sidebarAnimStartMs = Util.getMillis();
+                collapseEntriesSnapshot = List.of();
+                collapseScrollOffset = 0;
+                collapseActiveIndex = -1;
+            } else if (!sidebarEntries.isEmpty()) {
+                // Collapsed from Parts list -> Carriage Flow: keep snapshot and tuck back into guiLeft.
+                collapseEntriesSnapshot = List.copyOf(sidebarEntries);
+                collapseScrollOffset = sidebarScrollOffset;
+                collapseActiveIndex = sidebarActiveIndex;
+                sidebarAnimMode = SidebarAnimMode.COLLAPSING;
+                sidebarAnimStartMs = Util.getMillis();
+            } else {
+                resetSidebarAnimation();
+            }
+        } else if (!carriageTab && sidebarAnimMode != SidebarAnimMode.NONE) {
+            resetSidebarAnimation();
         }
+        lastCarriagePreviewValid = carriageTab;
+        lastCarriagePreview = preview;
 
+        int guiLeftPos = screen.getGuiLeft();
+        int guiTopPos = screen.getGuiTop();
         if (flowSwitchBtn != null) {
             flowSwitchBtn.visible = carriageTab && CarriageFlowClient.canSwitchMode(screen);
-            flowSwitchBtn.setPosition(screen.getGuiLeft() + SIDEBAR_SLOT_OFFSET_X, screen.getGuiTop() + FLOW_SWITCH_OFFSET_Y);
+            flowSwitchBtn.setPosition(guiLeftPos + SIDEBAR_SLOT_OFFSET_X, guiTopPos + FLOW_SWITCH_OFFSET_Y);
             // Collapsed (preview == true, parts list & sidebar not expanded) -> raised & breathing;
             // Expanded (preview == false, parts list & sidebar expanded) -> sunken & steady.
             flowSwitchBtn.setToggled(!preview);
@@ -564,8 +647,61 @@ public class HXInventoryEvents {
         }
         sidebarScrollOffset = Mth.clamp(sidebarScrollOffset, 0, maxScroll);
 
-        int slotX = screen.getGuiLeft() + SIDEBAR_SLOT_OFFSET_X;
-        int slotTop = screen.getGuiTop() + SIDEBAR_GRID_OFFSET_Y;
+        int slotX = guiLeftPos + SIDEBAR_SLOT_OFFSET_X;
+        int slotTop = guiTopPos + SIDEBAR_GRID_OFFSET_Y;
+
+        if (sidebarAnimMode == SidebarAnimMode.COLLAPSING) {
+            int visibleCount = Math.min(SIDEBAR_VISIBLE_ROWS, Math.max(0, collapseEntriesSnapshot.size() - collapseScrollOffset));
+            float totalMs = Math.max(0, visibleCount - 1) * COLLAPSE_ROW_STAGGER_MS + COLLAPSE_ROW_DURATION_MS;
+            float elapsed = (float) (Util.getMillis() - sidebarAnimStartMs);
+            if (visibleCount <= 0 || elapsed >= totalMs) {
+                resetSidebarAnimation();
+            } else {
+                for (int r = 0; r < SIDEBAR_VISIBLE_ROWS; r++) {
+                    ItemIconButton btn = sidebarSlots[r];
+                    if (btn == null) {
+                        continue;
+                    }
+                    int entryIdx = collapseScrollOffset + r;
+                    if (r < visibleCount && entryIdx < collapseEntriesSnapshot.size()) {
+                        SidebarEntry entry = collapseEntriesSnapshot.get(entryIdx);
+                        int staggerRank = (visibleCount - 1) - r;
+                        float rowT = Mth.clamp((elapsed - staggerRank * COLLAPSE_ROW_STAGGER_MS) / COLLAPSE_ROW_DURATION_MS, 0.0F, 1.0F);
+                        float offsetX = easeInBack(rowT) * POP_START_OFFSET_X;
+                        float easeIn = easeInCubic(rowT);
+                        float scale = Mth.lerp(easeIn, 1.0F, POP_MIN_SCALE);
+                        float alpha = 1.0F - easeIn;
+                        btn.visible = true;
+                        btn.active = false;
+                        btn.setTooltipSuppressed(true);
+                        btn.setPosition(slotX, slotTop + r * ItemIconButton.SLOT_SIZE);
+                        btn.setEntry(entry.label(), entry.iconTexture(), entry.icon());
+                        btn.setToggled(entryIdx == collapseActiveIndex);
+                        btn.setAnimationState(offsetX, scale, alpha, guiLeftPos);
+                    } else {
+                        btn.visible = false;
+                        btn.active = true;
+                        btn.setTooltipSuppressed(false);
+                        btn.clearAnimationState();
+                        btn.setToggled(false);
+                    }
+                }
+                return;
+            }
+        }
+
+        boolean expanding = sidebarAnimMode == SidebarAnimMode.EXPANDING;
+        float expandElapsed = 0.0F;
+        if (expanding) {
+            int visibleCount = Math.min(SIDEBAR_VISIBLE_ROWS, Math.max(0, sidebarEntries.size() - sidebarScrollOffset));
+            float totalMs = Math.max(0, visibleCount - 1) * EXPAND_ROW_STAGGER_MS + EXPAND_ROW_DURATION_MS;
+            expandElapsed = (float) (Util.getMillis() - sidebarAnimStartMs);
+            if (visibleCount <= 0 || expandElapsed >= totalMs) {
+                resetSidebarAnimation();
+                expanding = false;
+            }
+        }
+
         for (int r = 0; r < SIDEBAR_VISIBLE_ROWS; r++) {
             ItemIconButton btn = sidebarSlots[r];
             if (btn == null) {
@@ -575,14 +711,64 @@ public class HXInventoryEvents {
             if (entryIdx < sidebarEntries.size()) {
                 SidebarEntry entry = sidebarEntries.get(entryIdx);
                 btn.visible = true;
+                btn.active = true;
+                btn.setTooltipSuppressed(false);
                 btn.setPosition(slotX, slotTop + r * ItemIconButton.SLOT_SIZE);
                 btn.setEntry(entry.label(), entry.iconTexture(), entry.icon());
                 btn.setToggled(entryIdx == sidebarActiveIndex);
+                if (expanding) {
+                    float rowT = Mth.clamp((expandElapsed - r * EXPAND_ROW_STAGGER_MS) / EXPAND_ROW_DURATION_MS, 0.0F, 1.0F);
+                    float popE = easeOutBack(rowT);
+                    float offsetX = (1.0F - popE) * POP_START_OFFSET_X;
+                    float scale = POP_MIN_SCALE + (1.0F - POP_MIN_SCALE) * popE;
+                    float alpha = easeOutCubic(Mth.clamp(rowT * 1.35F, 0.0F, 1.0F));
+                    btn.setAnimationState(offsetX, scale, alpha, guiLeftPos);
+                } else {
+                    btn.clearAnimationState();
+                }
             } else {
                 btn.visible = false;
+                btn.active = true;
+                btn.setTooltipSuppressed(false);
+                btn.clearAnimationState();
                 btn.setToggled(false);
             }
         }
+    }
+
+    private void resetSidebarAnimation() {
+        sidebarAnimMode = SidebarAnimMode.NONE;
+        sidebarAnimStartMs = 0L;
+        collapseEntriesSnapshot = List.of();
+        collapseScrollOffset = 0;
+        collapseActiveIndex = -1;
+    }
+
+    private static float easeOutBack(float t) {
+        float c1 = 1.70158F;
+        float c3 = c1 + 1.0F;
+        float p = t - 1.0F;
+        return 1.0F + c3 * p * p * p + c1 * p * p;
+    }
+
+    private static float easeInBack(float t) {
+        float c1 = 1.15F;
+        float c3 = c1 + 1.0F;
+        return c3 * t * t * t - c1 * t * t;
+    }
+
+    private static float easeOutCubic(float t) {
+        float inv = 1.0F - t;
+        return 1.0F - inv * inv * inv;
+    }
+
+    private static float easeInCubic(float t) {
+        return t * t * t;
+    }
+
+    private static int scaleArgbAlpha(int argb, float alphaFactor) {
+        int a = Mth.clamp(Math.round(((argb >>> 24) & 0xFF) * alphaFactor), 0, 255);
+        return (a << 24) | (argb & 0x00FFFFFF);
     }
 
     private void onSidebarSlotClicked(CreativeModeInventoryScreen screen, int visibleSlotRow) {
@@ -615,6 +801,9 @@ public class HXInventoryEvents {
         pinnedSectionIndex = -1;
         pinnedScrollOffs = Float.NaN;
         lastSidebarTab = null;
+        lastCarriagePreviewValid = false;
+        lastCarriagePreview = false;
+        resetSidebarAnimation();
         HexieBridges.Client.clientSync().clear();
     }
 
@@ -684,6 +873,11 @@ public class HXInventoryEvents {
             event.addListener(sidebarSlots[r]);
         }
 
+        // Initialize straight into steady state on screen open / resize (never play a stray open/close animation).
+        resetSidebarAnimation();
+        lastSidebarTab = tab;
+        lastCarriagePreviewValid = isCarriageTab(tab);
+        lastCarriagePreview = CarriageFlowClient.previewMode();
         onChanged = true;
         syncMenu(screen);
     }

@@ -26,6 +26,11 @@
       "category": "hexie:utility"
     },
     {
+      "item": "hexie:carriage_board",
+      "order": 55,
+      "category": "hexie:utility"
+    },
+    {
       "item": "hexie:green_brush",
       "order": 60,
       "category": "hexie:utility"

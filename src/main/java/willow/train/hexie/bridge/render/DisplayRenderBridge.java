@@ -28,6 +28,7 @@ public interface DisplayRenderBridge {
 
     interface PanelEditUpdatesOperations {
         void apply(Level level, SyncBridge.PanelEditPacketView packet);
+        default void applyBatch(Level level, SyncBridge.BatchPanelEditPacketView packet) {}
     }
 
     PassengerDisplayCacheOperations passengerDisplayCache();

@@ -1,13 +1,18 @@
 package willow.train.hexie.world.bridge;
 
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.ui.MenuBridge;
 import willow.train.hexie.bridge.world.WorldRegistryBridge;
+import willow.train.hexie.world.board.StaticCarriageBoardTarget;
 import willow.train.hexie.world.registry.blocks.BlockInit;
 import willow.train.hexie.world.registry.core.BlockEntitiesInit;
 import willow.train.hexie.world.registry.core.EntityInit;
@@ -134,6 +139,12 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         @Override public Block panelCr200jMarshalledBottom() {
             return BlockInit.PANEL_CR200J_MARSHALLED_BOTTOM.get();
         }
+        @Override public Block panel25zOriginalMid() {
+            return BlockInit.PANEL_25Z_ORIGINAL_MID.get();
+        }
+        @Override public Block window25zLevel() {
+            return BlockInit.ORIGINAL_COLOR_WINDOW_25Z_LEVEL.get();
+        }
     };
     @Override public BlockInitOperations blockInit() { return BLOCK_INIT; }
 
@@ -143,6 +154,9 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         }
         @Override public Item coloredBrush() {
             return EditablePanelItemInit.ColoredBrush.get();
+        }
+        @Override public Item carriageBoard() {
+            return EditablePanelItemInit.CARRIAGE_BOARD.get();
         }
     };
     @Override public EditablePanelItemInitOperations editablePanelItemInit() { return EDITABLE_PANEL_ITEM_INIT; }
@@ -167,8 +181,35 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
     };
     @Override public LogoItemInitOperations logoItemInit() { return LOGO_ITEM_INIT; }
 
-
     @Override public MenuBridge.SS7DNumberMenuOperations ss7dNumberEditor() {
         return HexieBridges.menu().ss7DNumberMenu();
     }
+
+    private static final CarriageBoardStaticOperations CARRIAGE_BOARD_STATIC = new CarriageBoardStaticOperations() {
+        @Override public boolean open(ServerPlayer player, InteractionHand hand, BlockPos clickedPos) {
+            return StaticCarriageBoardTarget.open(player, hand, clickedPos);
+        }
+        @Override public int mid25zType(BlockState state) {
+            return StaticCarriageBoardTarget.mid25zType(state);
+        }
+        @Override public BlockState withMid25zType(BlockState state, int type) {
+            return StaticCarriageBoardTarget.withMid25zType(state, type);
+        }
+        @Override public int window25zType(BlockState state) {
+            return StaticCarriageBoardTarget.window25zType(state);
+        }
+        @Override public BlockState withWindow25zType(BlockState state, int type) {
+            return StaticCarriageBoardTarget.withWindow25zType(state, type);
+        }
+        @Override public boolean isTrainPanelBlock(BlockState state) {
+            return StaticCarriageBoardTarget.isTrainPanelBlock(state);
+        }
+        @Override public boolean trainPanelMirror(BlockState state) {
+            return StaticCarriageBoardTarget.trainPanelMirror(state);
+        }
+        @Override public BlockState withTrainPanelMirror(BlockState state, boolean mirror) {
+            return StaticCarriageBoardTarget.withTrainPanelMirror(state, mirror);
+        }
+    };
+    @Override public CarriageBoardStaticOperations carriageBoardStatic() { return CARRIAGE_BOARD_STATIC; }
 }

@@ -1,5 +1,6 @@
 {
   "id": "hexie:interior",
   "banner": "hexie:interior",
-  "icon": "hexie:seat_rz"
+  "icon": "hexie:seat_rz",
+  "icon_texture": "hexie:textures/gui/creative_sidebar/main_interior.png"
 }

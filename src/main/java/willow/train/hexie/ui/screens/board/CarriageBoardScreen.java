@@ -1,0 +1,1170 @@
+package willow.train.hexie.ui.screens.board;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.player.Inventory;
+import org.jetbrains.annotations.Nullable;
+import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.core.api.display.PassengerCarriageNumber;
+import willow.train.hexie.core.board.CarriageBoardAction;
+import willow.train.hexie.core.board.CarriageBoardCategory;
+import willow.train.hexie.core.board.CarriageBoardData;
+import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
+import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
+import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
+import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
+import willow.train.hexie.core.board.CarriageBoardData.HeadNumberData;
+import willow.train.hexie.core.board.CarriageBoardData.LacqueredBoardData;
+import willow.train.hexie.core.board.CarriageBoardData.ModernMarkingData;
+import willow.train.hexie.core.board.CarriageBoardData.PanelTextData;
+import willow.train.hexie.core.board.CarriageBoardData.TrainSpeedData;
+import willow.train.hexie.core.board.CarriageBoardPresets;
+import willow.train.hexie.core.board.CarriageBoardSummary;
+import willow.train.hexie.ui.menu.CarriageBoardMenu;
+import willow.train.hexie.ui.screens.base.TextInputScreen;
+
+/**
+ * Unified single-carriage editor screen for the handheld Carriage Management Board (车厢管理板).
+ * Left sidebar lists all 9 categories with live hit counts and per-category apply checkboxes;
+ * right panel presents the full form for the active category (text, colors, random serial,
+ * layout flags, and brush-toggleable appearance variants).
+ */
+public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu> {
+    private static final int SIDEBAR_W = 124;
+    private static final int HEADER_H = 26;
+    private static final int FOOTER_H = 28;
+    private static final int ROW_H = 20;
+    private static final int BG_MAIN = 0xEB181D26;
+    private static final int BG_HEADER = 0xF0222A38;
+    private static final int BG_SIDEBAR = 0xD8141820;
+    private static final int BORDER_OUTER = 0xFF5A687D;
+    private static final int BORDER_INNER = 0xFF333D4D;
+
+    private final Random random = new Random();
+    private final List<CarriageBoardCategory> visibleCategories;
+    private final int visibleCategoryMask;
+    private @Nullable CarriageBoardCategory activeCategory;
+    private int sidebarScroll = 0;
+    private int applyMask;
+    private @Nullable CarriageBoardData cachedTemplate;
+
+    // Mutable draft state across all 9 categories (preserved across tab switches and window resizes).
+    private CarriageTypeData carriageType;
+    private LacqueredBoardData lacqueredBoard;
+    private CarriageNoData carriageNo;
+    private TrainSpeedData trainSpeed;
+    private ModernMarkingData modernMarking;
+    private PanelTextData panelText;
+    private ElectronicNumberData electronicNumber;
+    private HeadNumberData headNumber;
+    private AppearanceData appearance;
+
+    private int randomCodeIndex = 0;
+    private String randomMinStr = "300000";
+    private String randomMaxStr = "399999";
+
+    // Active tab live widgets (flushed into draft state before switching tabs / submitting).
+    private EditBox ctChs, ctPinyin, ctAbbr, ctSub, ctNum, ctColor, ctRandMin, ctRandMax;
+    private EditBox lbLeftChs, lbRightChs, lbLeftPy, lbRightPy, lbType, lbNo, lbBeltCol, lbTextCol, lbPyCol, lbXOff;
+    private EditBox cnMsg, cnColor;
+    private EditBox tsContent, tsColor, tsXOff, tsYOff;
+    private EditBox mmChs, mmPinyin, mmAbbr, mmSub, mmNum, mmLegNum, mmLegChs, mmLegEng, mmColor;
+    private EditBox ptText, ptSize, ptSpacing;
+    private EditBox enNumber;
+    private EditBox hdCrh2, hdSs7dDigits, hdSs7dBureau, hdSs7dDepot;
+
+    public CarriageBoardScreen(CarriageBoardMenu menu, Inventory inventory, Component title) {
+        super(menu, inventory, title);
+        this.imageWidth = 424;
+        this.imageHeight = 250;
+        this.visibleCategories = computeVisibleCategories(menu.summary);
+        int mask = 0;
+        for (CarriageBoardCategory cat : this.visibleCategories) {
+            mask |= cat.bit();
+        }
+        this.visibleCategoryMask = mask;
+        this.applyMask = menu.summary.defaultApplyMask() & this.visibleCategoryMask;
+        this.cachedTemplate = menu.templateData;
+        loadFromData(menu.initialData);
+        this.activeCategory = this.visibleCategories.isEmpty() ? null : this.visibleCategories.getFirst();
+    }
+
+    private static List<CarriageBoardCategory> computeVisibleCategories(CarriageBoardSummary summary) {
+        List<CarriageBoardCategory> list = new ArrayList<>();
+        for (CarriageBoardCategory cat : CarriageBoardCategory.values()) {
+            if (summary.countFor(cat) > 0) {
+                list.add(cat);
+            }
+        }
+        return List.copyOf(list);
+    }
+
+    private void loadFromData(CarriageBoardData data) {
+        CarriageBoardData clean = data == null ? CarriageBoardData.DEFAULT : data.sanitized();
+        this.carriageType = clean.carriageType();
+        this.lacqueredBoard = clean.lacqueredBoard();
+        this.carriageNo = clean.carriageNo();
+        this.trainSpeed = clean.trainSpeed();
+        this.modernMarking = clean.modernMarking();
+        this.panelText = clean.panelText();
+        this.electronicNumber = clean.electronicNumber();
+        this.headNumber = clean.headNumber();
+        this.appearance = clean.appearance();
+    }
+
+    private CarriageBoardData buildData() {
+        flushActiveTab();
+        return new CarriageBoardData(
+                carriageType, lacqueredBoard, carriageNo, trainSpeed,
+                modernMarking, panelText, electronicNumber, headNumber, appearance).sanitized();
+    }
+
+    @Override
+    protected void init() {
+        this.imageWidth = Math.min(424, Math.max(320, this.width - 12));
+        this.imageHeight = Math.min(250, Math.max(220, this.height - 12));
+        super.init();
+        rebuildAllWidgets();
+    }
+
+    private void rebuildAllWidgets() {
+        clearWidgets();
+        clearActiveWidgetRefs();
+
+        // Header template actions (top-right)
+        int btnY = topPos + 4;
+        int loadW = 58;
+        int saveW = 58;
+        Button loadBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.load_template"), b -> {
+            if (cachedTemplate != null) {
+                loadFromData(cachedTemplate);
+                rebuildAllWidgets();
+            }
+        }).bounds(leftPos + imageWidth - loadW - 6, btnY, loadW, 18).build();
+        loadBtn.active = cachedTemplate != null;
+        addRenderableWidget(loadBtn);
+
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.save_template"), b -> {
+            CarriageBoardData snapshot = buildData();
+            this.cachedTemplate = snapshot;
+            HexieBridges.sync().sendCarriageBoardUpdate(menu.containerId, CarriageBoardAction.SAVE_TEMPLATE, snapshot, applyMask);
+            rebuildAllWidgets();
+        }).bounds(leftPos + imageWidth - loadW - saveW - 10, btnY, saveW, 18).build());
+
+        // Left sidebar: only display categories with hit count > 0, with scroll window + scrollbar indicator
+        int sideX = leftPos + 5;
+        int sideY = topPos + HEADER_H + 5;
+        int maxRows = sidebarVisibleRows();
+        int maxScroll = Math.max(0, visibleCategories.size() - maxRows);
+        sidebarScroll = Mth.clamp(sidebarScroll, 0, maxScroll);
+        boolean hasScrollbar = maxScroll > 0;
+        int tabWidth = SIDEBAR_W - 22 - (hasScrollbar ? 5 : 0);
+        int visibleEnd = Math.min(visibleCategories.size(), sidebarScroll + maxRows);
+        for (int idx = sidebarScroll; idx < visibleEnd; idx++) {
+            CarriageBoardCategory cat = visibleCategories.get(idx);
+            int rowY = sideY + (idx - sidebarScroll) * (ROW_H + 1);
+            boolean checked = cat.inMask(applyMask);
+            int hits = menu.summary.countFor(cat);
+            addRenderableWidget(Button.builder(Component.literal(checked ? "✓" : " "), b -> {
+                flushActiveTab();
+                applyMask ^= cat.bit();
+                rebuildAllWidgets();
+            }).bounds(sideX, rowY, 16, ROW_H - 1).build());
+
+            Component tabLabel = Component.translatable(categoryKey(cat))
+                    .append(Component.literal(" (" + hits + ")"));
+            Button tabBtn = Button.builder(tabLabel, b -> {
+                if (activeCategory != cat) {
+                    flushActiveTab();
+                    activeCategory = cat;
+                    ensureActiveCategoryVisible();
+                    rebuildAllWidgets();
+                }
+            }).bounds(sideX + 18, rowY, tabWidth, ROW_H - 1).build();
+            addRenderableWidget(tabBtn);
+        }
+
+        // Right content pane
+        if (activeCategory != null) {
+            int cx = leftPos + SIDEBAR_W + 8;
+            int cy = topPos + HEADER_H + 22;
+            int cw = imageWidth - SIDEBAR_W - 14;
+            buildCategoryWidgets(cx, cy, cw);
+        }
+
+        // Footer buttons
+        int footY = topPos + imageHeight - FOOTER_H + 5;
+        Button selectHitsBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.select_hits"), b -> {
+            flushActiveTab();
+            applyMask = menu.summary.defaultApplyMask() & visibleCategoryMask;
+            rebuildAllWidgets();
+        }).bounds(leftPos + 6, footY, 64, 18).build();
+        selectHitsBtn.active = !visibleCategories.isEmpty();
+        addRenderableWidget(selectHitsBtn);
+
+        Button selectNoneBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.select_none"), b -> {
+            flushActiveTab();
+            applyMask = 0;
+            rebuildAllWidgets();
+        }).bounds(leftPos + 74, footY, 48, 18).build();
+        selectNoneBtn.active = !visibleCategories.isEmpty();
+        addRenderableWidget(selectNoneBtn);
+
+        int cancelW = 54;
+        int applyW = 92;
+        addRenderableWidget(Button.builder(Component.translatable("container.hexie.carriage_type_sign_edit_menu.cancel"),
+                b -> onClose()).bounds(leftPos + imageWidth - cancelW - 6, footY, cancelW, 18).build());
+
+        Button applyBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.apply"), b -> {
+            CarriageBoardData payload = buildData();
+            HexieBridges.sync().sendCarriageBoardUpdate(menu.containerId, CarriageBoardAction.APPLY, payload, applyMask & visibleCategoryMask);
+            onClose();
+        }).bounds(leftPos + imageWidth - cancelW - applyW - 10, footY, applyW, 18).build();
+        applyBtn.active = !visibleCategories.isEmpty() && (applyMask & visibleCategoryMask) != 0;
+        addRenderableWidget(applyBtn);
+    }
+
+    private int sidebarVisibleRows() {
+        int available = imageHeight - HEADER_H - FOOTER_H - 8;
+        return Math.max(1, available / (ROW_H + 1));
+    }
+
+    private void ensureActiveCategoryVisible() {
+        if (activeCategory == null) return;
+        int idx = visibleCategories.indexOf(activeCategory);
+        if (idx < 0) return;
+        int maxRows = sidebarVisibleRows();
+        if (idx < sidebarScroll) {
+            sidebarScroll = idx;
+        } else if (idx >= sidebarScroll + maxRows) {
+            sidebarScroll = idx - maxRows + 1;
+        }
+        sidebarScroll = Mth.clamp(sidebarScroll, 0, Math.max(0, visibleCategories.size() - maxRows));
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        int maxRows = sidebarVisibleRows();
+        int maxScroll = Math.max(0, visibleCategories.size() - maxRows);
+        if (maxScroll > 0 && scrollY != 0.0
+                && mouseX >= leftPos && mouseX < leftPos + SIDEBAR_W
+                && mouseY >= topPos + HEADER_H && mouseY < topPos + imageHeight - FOOTER_H) {
+            int next = Mth.clamp(sidebarScroll + (scrollY > 0.0 ? -1 : 1), 0, maxScroll);
+            if (next != sidebarScroll) {
+                flushActiveTab();
+                sidebarScroll = next;
+                rebuildAllWidgets();
+            }
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    private void buildCategoryWidgets(int x, int y, int w) {
+        int half = (w - 6) / 2;
+        switch (activeCategory) {
+            case CARRIAGE_TYPE -> buildCarriageType(x, y, w, half);
+            case LACQUERED_BOARD -> buildLacqueredBoard(x, y, w, half);
+            case CARRIAGE_NO -> buildCarriageNo(x, y, w);
+            case TRAIN_SPEED -> buildTrainSpeed(x, y, w, half);
+            case MODERN_MARKING -> buildModernMarking(x, y, w, half);
+            case PANEL_TEXT -> buildPanelText(x, y, w);
+            case ELECTRONIC_NUMBER -> buildElectronicNumber(x, y, w);
+            case HEAD_NUMBER -> buildHeadNumber(x, y, w, half);
+            case APPEARANCE -> buildAppearance(x, y, w);
+        }
+    }
+
+    private void buildCarriageType(int x, int y, int w, int half) {
+        ctChs = addBox(x, y + 10, half, 16, carriageType.typeChs(), 64);
+        ctPinyin = addBox(x + half + 6, y + 10, half, 16, carriageType.typePinyin(), 64);
+        ctAbbr = addBox(x, y + 38, half / 2, 16, carriageType.typeAbbr(), 32);
+        ctSub = addBox(x + half / 2 + 4, y + 38, half / 2 - 4, 16, carriageType.subType(), 32);
+        ctNum = addBox(x + half + 6, y + 38, half - 46, 16, carriageType.number(), 32);
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.random_btn"), b -> {
+            flushActiveTab();
+            String code = ctAbbr.getValue().isBlank() ? CarriageBoardPresets.RANDOM_TYPE_CODES[randomCodeIndex] : ctAbbr.getValue();
+            int min = parseIntSafe(randomMinStr, 300000);
+            int max = parseIntSafe(randomMaxStr, 399999);
+            String gen = CarriageBoardPresets.generateRandomNumber(code, min, max, random);
+            ctNum.setValue(gen);
+            carriageType = new CarriageTypeData(carriageType.typeChs(), carriageType.typePinyin(),
+                    carriageType.typeAbbr(), carriageType.subType(), gen, carriageType.color(),
+                    carriageType.applyMirror(), carriageType.mirror());
+        }).bounds(x + w - 40, y + 38, 40, 16).build());
+
+        // Random type quick cycle + custom min/max range
+        addRenderableWidget(Button.builder(Component.literal(CarriageBoardPresets.RANDOM_TYPE_CODES[randomCodeIndex]), b -> {
+            flushActiveTab();
+            randomCodeIndex = (randomCodeIndex + 1) % CarriageBoardPresets.RANDOM_TYPE_CODES.length;
+            rebuildAllWidgets();
+        }).bounds(x, y + 60, 34, 16).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.random_by_code"), b -> {
+            flushActiveTab();
+            String code = CarriageBoardPresets.RANDOM_TYPE_CODES[randomCodeIndex];
+            String gen = CarriageBoardPresets.generateRandomNumber(code, 300000, 399999, random);
+            ctNum.setValue(gen);
+            carriageType = new CarriageTypeData(carriageType.typeChs(), carriageType.typePinyin(),
+                    carriageType.typeAbbr(), carriageType.subType(), gen, carriageType.color(),
+                    carriageType.applyMirror(), carriageType.mirror());
+        }).bounds(x + 36, y + 60, 44, 16).build());
+        ctRandMin = addBox(x + 84, y + 60, 56, 16, randomMinStr, 12);
+        ctRandMax = addBox(x + 144, y + 60, 56, 16, randomMaxStr, 12);
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.random_range"), b -> {
+            flushActiveTab();
+            int min = parseIntSafe(ctRandMin.getValue(), 300000);
+            int max = parseIntSafe(ctRandMax.getValue(), 399999);
+            String gen = CarriageBoardPresets.generateRandomNumber("", min, max, random);
+            ctNum.setValue(gen);
+        }).bounds(x + 204, y + 60, Math.max(44, w - 204), 16).build());
+
+        // Color input + 7 presets
+        ctColor = addBox(x, y + 90, 96, 16, CarriageBoardPresets.formatHexColor(carriageType.color()), 16);
+        addRenderableWidget(Button.builder(
+                Component.translatable(carriageType.applyMirror() ? "gui.hexie.carriage_board.sync_mirror_on" : "gui.hexie.carriage_board.sync_mirror_off"),
+                b -> {
+                    flushActiveTab();
+                    carriageType = new CarriageTypeData(carriageType.typeChs(), carriageType.typePinyin(),
+                            carriageType.typeAbbr(), carriageType.subType(), carriageType.number(),
+                            carriageType.color(), !carriageType.applyMirror(), carriageType.mirror());
+                    rebuildAllWidgets();
+                }).bounds(x + 118, y + 90, 86, 16).build());
+        Button mirrorBtn = Button.builder(
+                Component.translatable(carriageType.mirror() ? "gui.hexie.carriage_board.mirror_right" : "gui.hexie.carriage_board.mirror_left"),
+                b -> {
+                    flushActiveTab();
+                    carriageType = new CarriageTypeData(carriageType.typeChs(), carriageType.typePinyin(),
+                            carriageType.typeAbbr(), carriageType.subType(), carriageType.number(),
+                            carriageType.color(), carriageType.applyMirror(), !carriageType.mirror());
+                    rebuildAllWidgets();
+                }).bounds(x + 208, y + 90, Math.max(56, w - 208), 16).build();
+        mirrorBtn.active = carriageType.applyMirror();
+        addRenderableWidget(mirrorBtn);
+
+        addColorPresetRow(x, y + 114, w, color -> {
+            ctColor.setValue(CarriageBoardPresets.formatHexColor(color));
+            carriageType = new CarriageTypeData(carriageType.typeChs(), carriageType.typePinyin(),
+                    carriageType.typeAbbr(), carriageType.subType(), carriageType.number(),
+                    color, carriageType.applyMirror(), carriageType.mirror());
+        });
+    }
+
+    private void buildLacqueredBoard(int x, int y, int w, int half) {
+        lbLeftChs = addBox(x, y + 10, half, 16, lacqueredBoard.leftChs(), 64);
+        lbRightChs = addBox(x + half + 6, y + 10, half, 16, lacqueredBoard.rightChs(), 64);
+        lbLeftPy = addBox(x, y + 38, half, 16, lacqueredBoard.leftPinyin(), 64);
+        lbRightPy = addBox(x + half + 6, y + 38, half, 16, lacqueredBoard.rightPinyin(), 64);
+        lbType = addBox(x, y + 66, half, 16, lacqueredBoard.trainType(), 64);
+        lbNo = addBox(x + half + 6, y + 66, half, 16, lacqueredBoard.trainNo(), 64);
+
+        int third = (w - 12) / 3;
+        lbBeltCol = addBox(x, y + 96, third - 18, 16, CarriageBoardPresets.formatHexColor(lacqueredBoard.beltColor()), 16);
+        lbTextCol = addBox(x + third + 6, y + 96, third - 18, 16, CarriageBoardPresets.formatHexColor(lacqueredBoard.textColor()), 16);
+        lbPyCol = addBox(x + (third + 6) * 2, y + 96, third - 18, 16, CarriageBoardPresets.formatHexColor(lacqueredBoard.pinyinColor()), 16);
+
+        // Belt color presets
+        addColorPresetRow(x, y + 118, w, color -> {
+            lbBeltCol.setValue(CarriageBoardPresets.formatHexColor(color));
+            lacqueredBoard = new LacqueredBoardData(lacqueredBoard.leftChs(), lacqueredBoard.rightChs(),
+                    lacqueredBoard.leftPinyin(), lacqueredBoard.rightPinyin(),
+                    lacqueredBoard.trainType(), lacqueredBoard.trainNo(),
+                    color, lacqueredBoard.textColor(), lacqueredBoard.pinyinColor(),
+                    lacqueredBoard.applyXOffset(), lacqueredBoard.xOffset());
+        });
+
+        boolean allowOffset = !menu.summary.contraption();
+        boolean offsetActive = allowOffset && lacqueredBoard.applyXOffset();
+        Button syncOffBtn = Button.builder(
+                Component.translatable(offsetActive ? "gui.hexie.carriage_board.sync_offset_on" : "gui.hexie.carriage_board.sync_offset_off"),
+                b -> {
+                    flushActiveTab();
+                    lacqueredBoard = new LacqueredBoardData(lacqueredBoard.leftChs(), lacqueredBoard.rightChs(),
+                            lacqueredBoard.leftPinyin(), lacqueredBoard.rightPinyin(),
+                            lacqueredBoard.trainType(), lacqueredBoard.trainNo(),
+                            lacqueredBoard.beltColor(), lacqueredBoard.textColor(), lacqueredBoard.pinyinColor(),
+                            !lacqueredBoard.applyXOffset(), lacqueredBoard.xOffset());
+                    rebuildAllWidgets();
+                }).bounds(x, y + 142, 110, 16).build();
+        syncOffBtn.active = allowOffset;
+        addRenderableWidget(syncOffBtn);
+        lbXOff = addBox(x + 116, y + 142, 74, 16, Double.toString(lacqueredBoard.xOffset()), 16);
+        lbXOff.setEditable(offsetActive);
+        lbXOff.active = offsetActive;
+    }
+
+    private void buildCarriageNo(int x, int y, int w) {
+        cnMsg = addBox(x, y + 12, w, 18, carriageNo.message(), 64);
+        cnColor = addBox(x, y + 46, 108, 16, CarriageBoardPresets.formatHexColor(carriageNo.color()), 16);
+
+        addColorPresetRow(x, y + 70, w, color -> {
+            cnColor.setValue(CarriageBoardPresets.formatHexColor(color));
+            carriageNo = new CarriageNoData(carriageNo.message(), color, carriageNo.applySide(), carriageNo.leftSide());
+        });
+
+        boolean allowSide = !menu.summary.contraption();
+        boolean sideActive = allowSide && carriageNo.applySide();
+        Button syncSideBtn = Button.builder(
+                Component.translatable(sideActive ? "gui.hexie.carriage_board.sync_side_on" : "gui.hexie.carriage_board.sync_side_off"),
+                b -> {
+                    flushActiveTab();
+                    carriageNo = new CarriageNoData(carriageNo.message(), carriageNo.color(),
+                            !carriageNo.applySide(), carriageNo.leftSide());
+                    rebuildAllWidgets();
+                }).bounds(x, y + 100, 118, 18).build();
+        syncSideBtn.active = allowSide;
+        addRenderableWidget(syncSideBtn);
+        Button sideBtn = Button.builder(
+                Component.translatable(carriageNo.leftSide() ? "gui.hexie.carriage_board.side_left" : "gui.hexie.carriage_board.side_right"),
+                b -> {
+                    flushActiveTab();
+                    carriageNo = new CarriageNoData(carriageNo.message(), carriageNo.color(),
+                            carriageNo.applySide(), !carriageNo.leftSide());
+                    rebuildAllWidgets();
+                }).bounds(x + 124, y + 100, 88, 18).build();
+        sideBtn.active = sideActive;
+        addRenderableWidget(sideBtn);
+    }
+
+    private void buildTrainSpeed(int x, int y, int w, int half) {
+        tsContent = addBox(x, y + 10, w, 16, trainSpeed.content(), 64);
+        String[] quickSpeeds = { "120 km/h", "140 km/h", "160 km/h", "200 km/h" };
+        int bw = (w - 12) / quickSpeeds.length;
+        for (int i = 0; i < quickSpeeds.length; i++) {
+            String preset = quickSpeeds[i];
+            addRenderableWidget(Button.builder(Component.literal(preset), b -> tsContent.setValue(preset))
+                    .bounds(x + i * (bw + 4), y + 30, bw, 16).build());
+        }
+
+        tsColor = addBox(x, y + 60, 108, 16, CarriageBoardPresets.formatHexColor(trainSpeed.color()), 16);
+        addColorPresetRow(x, y + 82, w, color -> {
+            tsColor.setValue(CarriageBoardPresets.formatHexColor(color));
+            trainSpeed = new TrainSpeedData(trainSpeed.content(), color, trainSpeed.applyLayout(),
+                    trainSpeed.xOffset(), trainSpeed.yOffset(), trainSpeed.xRevert(), trainSpeed.yRevert());
+        });
+
+        boolean allowLayout = !menu.summary.contraption();
+        boolean layoutActive = allowLayout && trainSpeed.applyLayout();
+        Button syncLayoutBtn = Button.builder(
+                Component.translatable(layoutActive ? "gui.hexie.carriage_board.sync_layout_on" : "gui.hexie.carriage_board.sync_layout_off"),
+                b -> {
+                    flushActiveTab();
+                    trainSpeed = new TrainSpeedData(trainSpeed.content(), trainSpeed.color(),
+                            !trainSpeed.applyLayout(), trainSpeed.xOffset(), trainSpeed.yOffset(),
+                            trainSpeed.xRevert(), trainSpeed.yRevert());
+                    rebuildAllWidgets();
+                }).bounds(x, y + 112, 128, 16).build();
+        syncLayoutBtn.active = allowLayout;
+        addRenderableWidget(syncLayoutBtn);
+
+        tsXOff = addBox(x, y + 138, 60, 16, Float.toString(trainSpeed.xOffset()), 12);
+        tsYOff = addBox(x + 66, y + 138, 60, 16, Float.toString(trainSpeed.yOffset()), 12);
+        tsXOff.setEditable(layoutActive);
+        tsXOff.active = layoutActive;
+        tsYOff.setEditable(layoutActive);
+        tsYOff.active = layoutActive;
+
+        Button xrBtn = Button.builder(
+                Component.translatable(trainSpeed.xRevert() ? "gui.hexie.carriage_board.x_revert_on" : "gui.hexie.carriage_board.x_revert_off"),
+                b -> {
+                    flushActiveTab();
+                    trainSpeed = new TrainSpeedData(trainSpeed.content(), trainSpeed.color(),
+                            trainSpeed.applyLayout(), trainSpeed.xOffset(), trainSpeed.yOffset(),
+                            !trainSpeed.xRevert(), trainSpeed.yRevert());
+                    rebuildAllWidgets();
+                }).bounds(x + 132, y + 138, 68, 16).build();
+        xrBtn.active = layoutActive;
+        addRenderableWidget(xrBtn);
+
+        Button yrBtn = Button.builder(
+                Component.translatable(trainSpeed.yRevert() ? "gui.hexie.carriage_board.y_revert_on" : "gui.hexie.carriage_board.y_revert_off"),
+                b -> {
+                    flushActiveTab();
+                    trainSpeed = new TrainSpeedData(trainSpeed.content(), trainSpeed.color(),
+                            trainSpeed.applyLayout(), trainSpeed.xOffset(), trainSpeed.yOffset(),
+                            trainSpeed.xRevert(), !trainSpeed.yRevert());
+                    rebuildAllWidgets();
+                }).bounds(x + 204, y + 138, Math.max(64, w - 204), 16).build();
+        yrBtn.active = layoutActive;
+        addRenderableWidget(yrBtn);
+    }
+
+    private void buildModernMarking(int x, int y, int w, int half) {
+        addRenderableWidget(Button.builder(
+                Component.translatable(modernMarking.type25zMode()
+                        ? "gui.hexie.carriage_board.mode_25z" : "gui.hexie.carriage_board.mode_emu"),
+                b -> {
+                    flushActiveTab();
+                    modernMarking = new ModernMarkingData(
+                            !modernMarking.type25zMode(),
+                            modernMarking.typeChs(), modernMarking.typePinyin(), modernMarking.typeAbbr(),
+                            modernMarking.subType(), modernMarking.number(),
+                            modernMarking.legacyNumber(), modernMarking.legacyChinese(), modernMarking.legacyEnglish(),
+                            modernMarking.color(), modernMarking.descriptionLeft());
+                    rebuildAllWidgets();
+                }).bounds(x, y, 148, 16).build());
+
+        addRenderableWidget(Button.builder(
+                Component.translatable(modernMarking.descriptionLeft()
+                        ? "gui.hexie.carriage_board.desc_left" : "gui.hexie.carriage_board.desc_right"),
+                b -> {
+                    flushActiveTab();
+                    modernMarking = new ModernMarkingData(
+                            modernMarking.type25zMode(),
+                            modernMarking.typeChs(), modernMarking.typePinyin(), modernMarking.typeAbbr(),
+                            modernMarking.subType(), modernMarking.number(),
+                            modernMarking.legacyNumber(), modernMarking.legacyChinese(), modernMarking.legacyEnglish(),
+                            modernMarking.color(), !modernMarking.descriptionLeft());
+                    rebuildAllWidgets();
+                }).bounds(x + 154, y, Math.max(90, w - 154), 16).build());
+
+        if (modernMarking.type25zMode()) {
+            mmChs = addBox(x, y + 30, half, 16, modernMarking.typeChs(), 64);
+            mmPinyin = addBox(x + half + 6, y + 30, half, 16, modernMarking.typePinyin(), 64);
+            mmAbbr = addBox(x, y + 58, half / 2, 16, modernMarking.typeAbbr(), 32);
+            mmSub = addBox(x + half / 2 + 4, y + 58, half / 2 - 4, 16, modernMarking.subType(), 32);
+            mmNum = addBox(x + half + 6, y + 58, half - 46, 16, modernMarking.number(), 32);
+            addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.random_btn"), b -> {
+                flushActiveTab();
+                String code = mmAbbr.getValue().isBlank() ? "YZ" : mmAbbr.getValue();
+                String gen = CarriageBoardPresets.generateRandomNumber(code, 300000, 399999, random);
+                mmNum.setValue(gen);
+            }).bounds(x + w - 40, y + 58, 40, 16).build());
+
+            mmColor = addBox(x, y + 88, 108, 16, CarriageBoardPresets.formatHexColor(modernMarking.color()), 16);
+            addColorPresetRow(x, y + 112, w, color -> {
+                mmColor.setValue(CarriageBoardPresets.formatHexColor(color));
+                modernMarking = new ModernMarkingData(
+                        modernMarking.type25zMode(),
+                        modernMarking.typeChs(), modernMarking.typePinyin(), modernMarking.typeAbbr(),
+                        modernMarking.subType(), modernMarking.number(),
+                        modernMarking.legacyNumber(), modernMarking.legacyChinese(), modernMarking.legacyEnglish(),
+                        color, modernMarking.descriptionLeft());
+            });
+        } else {
+            mmLegNum = addBox(x, y + 28, w, 16, modernMarking.legacyNumber(), 64);
+            mmLegChs = addBox(x, y + 56, half, 16, modernMarking.legacyChinese(), 64);
+            mmLegEng = addBox(x + half + 6, y + 56, half, 16, modernMarking.legacyEnglish(), 64);
+            mmColor = addBox(x, y + 88, 108, 16, CarriageBoardPresets.formatHexColor(modernMarking.color()), 16);
+            addColorPresetRow(x, y + 112, w, color -> {
+                mmColor.setValue(CarriageBoardPresets.formatHexColor(color));
+                modernMarking = new ModernMarkingData(
+                        modernMarking.type25zMode(),
+                        modernMarking.typeChs(), modernMarking.typePinyin(), modernMarking.typeAbbr(),
+                        modernMarking.subType(), modernMarking.number(),
+                        modernMarking.legacyNumber(), modernMarking.legacyChinese(), modernMarking.legacyEnglish(),
+                        color, modernMarking.descriptionLeft());
+            });
+        }
+    }
+
+    private void buildPanelText(int x, int y, int w) {
+        ptText = addBox(x, y + 12, w, 18, panelText.text(), 64);
+
+        addRenderableWidget(Button.builder(Component.literal("-"), b -> stepPanelTextSize(-0.25f))
+                .bounds(x, y + 46, 20, 16).build());
+        ptSize = addBox(x + 24, y + 46, 62, 16, Float.toString(panelText.fontSize()), 12);
+        addRenderableWidget(Button.builder(Component.literal("+"), b -> stepPanelTextSize(0.25f))
+                .bounds(x + 90, y + 46, 20, 16).build());
+
+        addRenderableWidget(Button.builder(Component.literal("-"), b -> stepPanelTextSpacing(-1))
+                .bounds(x + 128, y + 46, 20, 16).build());
+        ptSpacing = addBox(x + 152, y + 46, 62, 16, Integer.toString(panelText.spacing()), 12);
+        addRenderableWidget(Button.builder(Component.literal("+"), b -> stepPanelTextSpacing(1))
+                .bounds(x + 218, y + 46, 20, 16).build());
+
+        int fontIdx = Math.max(0, CarriageBoardPresets.PANEL_TEXT_FONTS.indexOf(panelText.font()));
+        String fontKey = CarriageBoardPresets.PANEL_TEXT_FONTS.get(fontIdx).split(":")[1];
+        addRenderableWidget(Button.builder(
+                Component.translatable("gui.hexie.panel_text.font." + fontKey), b -> {
+                    flushActiveTab();
+                    int nextIdx = (Math.max(0, CarriageBoardPresets.PANEL_TEXT_FONTS.indexOf(panelText.font())) + 1)
+                            % CarriageBoardPresets.PANEL_TEXT_FONTS.size();
+                    panelText = new PanelTextData(panelText.text(), panelText.fontSize(),
+                            CarriageBoardPresets.PANEL_TEXT_FONTS.get(nextIdx), panelText.spacing());
+                    rebuildAllWidgets();
+                }).bounds(x, y + 80, w, 18).build());
+    }
+
+    private void stepPanelTextSize(float delta) {
+        flushActiveTab();
+        float next = Math.max(0.25f, Math.min(64.0f, panelText.fontSize() + delta));
+        panelText = new PanelTextData(panelText.text(), next, panelText.font(), panelText.spacing());
+        if (ptSize != null) ptSize.setValue(Float.toString(next));
+    }
+
+    private void stepPanelTextSpacing(int delta) {
+        flushActiveTab();
+        int next = Math.max(-50, Math.min(200, panelText.spacing() + delta));
+        panelText = new PanelTextData(panelText.text(), panelText.fontSize(), panelText.font(), next);
+        if (ptSpacing != null) ptSpacing.setValue(Integer.toString(next));
+    }
+
+    private void buildElectronicNumber(int x, int y, int w) {
+        enNumber = addBox(x, y + 14, 110, 18, electronicNumber.carriageNumber(), PassengerCarriageNumber.MAX_DIGITS);
+        enNumber.setFilter(s -> s.length() <= PassengerCarriageNumber.MAX_DIGITS
+                && s.chars().allMatch(c -> c >= '0' && c <= '9'));
+        addRenderableWidget(Button.builder(Component.literal("-1"), b -> stepElectronicNumber(-1))
+                .bounds(x + 116, y + 14, 34, 18).build());
+        addRenderableWidget(Button.builder(Component.literal("+1"), b -> stepElectronicNumber(1))
+                .bounds(x + 154, y + 14, 34, 18).build());
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.clear"), b -> {
+            enNumber.setValue("");
+            electronicNumber = new ElectronicNumberData("");
+        }).bounds(x + 194, y + 14, 52, 18).build());
+    }
+
+    private void stepElectronicNumber(int delta) {
+        int maxVal = 1;
+        for (int i = 0; i < PassengerCarriageNumber.MAX_DIGITS; i++) {
+            maxVal *= 10;
+        }
+        maxVal -= 1;
+        int val = parseIntSafe(enNumber.getValue(), 0);
+        int next = Math.max(0, Math.min(maxVal, val + delta));
+        String formatted = String.format(java.util.Locale.ROOT, "%0" + PassengerCarriageNumber.MAX_DIGITS + "d", next);
+        enNumber.setValue(formatted);
+        electronicNumber = new ElectronicNumberData(formatted);
+    }
+
+    private void buildHeadNumber(int x, int y, int w, int half) {
+        int curY = y;
+        if (menu.summary.crh2HeadCount() > 0) {
+            addRenderableWidget(Button.builder(
+                    Component.literal((headNumber.applyCrh2() ? "[✓] " : "[ ] ") + "CRH2A (" + menu.summary.crh2HeadCount() + ")"),
+                    b -> {
+                        flushActiveTab();
+                        headNumber = new HeadNumberData(!headNumber.applyCrh2(), headNumber.crh2Number(),
+                                headNumber.applySs7d(), headNumber.ss7dDigits(), headNumber.ss7dBureau(),
+                                headNumber.ss7dDepot(), headNumber.ss7dDepotVisible(), headNumber.ss7dSecondEnd());
+                        rebuildAllWidgets();
+                    }).bounds(x, curY, 108, 16).build());
+            hdCrh2 = addBox(x + 114, curY, w - 114, 16, headNumber.crh2Number(), CarriageBoardPresets.MAX_HEAD_NUMBER);
+            hdCrh2.setEditable(headNumber.applyCrh2());
+            hdCrh2.active = headNumber.applyCrh2();
+            curY += 30;
+        }
+
+        if (menu.summary.ss7dHeadCount() > 0) {
+            addRenderableWidget(Button.builder(
+                    Component.literal((headNumber.applySs7d() ? "[✓] " : "[ ] ") + "SS7D (" + menu.summary.ss7dHeadCount() + ")"),
+                    b -> {
+                        flushActiveTab();
+                        headNumber = new HeadNumberData(headNumber.applyCrh2(), headNumber.crh2Number(),
+                                !headNumber.applySs7d(), headNumber.ss7dDigits(), headNumber.ss7dBureau(),
+                                headNumber.ss7dDepot(), headNumber.ss7dDepotVisible(), headNumber.ss7dSecondEnd());
+                        rebuildAllWidgets();
+                    }).bounds(x, curY, 108, 16).build());
+            hdSs7dDigits = addBox(x + 114, curY, w - 114, 16, headNumber.ss7dDigits(), 4);
+            hdSs7dDigits.setFilter(s -> s.length() <= 4 && s.chars().allMatch(c -> c >= '0' && c <= '9'));
+            hdSs7dDigits.setEditable(headNumber.applySs7d());
+            hdSs7dDigits.active = headNumber.applySs7d();
+
+            hdSs7dBureau = addBox(x, curY + 32, half, 16, headNumber.ss7dBureau(), CarriageBoardPresets.MAX_SS7D_UNIT);
+            hdSs7dBureau.setEditable(headNumber.applySs7d());
+            hdSs7dBureau.active = headNumber.applySs7d();
+            hdSs7dDepot = addBox(x + half + 6, curY + 32, half, 16, headNumber.ss7dDepot(), CarriageBoardPresets.MAX_SS7D_UNIT);
+            hdSs7dDepot.setEditable(headNumber.applySs7d());
+            hdSs7dDepot.active = headNumber.applySs7d();
+
+            Button depotVis = Button.builder(
+                    Component.translatable(headNumber.ss7dDepotVisible()
+                            ? "gui.hexie.carriage_board.ss7d_depot_show" : "gui.hexie.carriage_board.ss7d_depot_hide"),
+                    b -> {
+                        flushActiveTab();
+                        headNumber = new HeadNumberData(headNumber.applyCrh2(), headNumber.crh2Number(),
+                                headNumber.applySs7d(), headNumber.ss7dDigits(), headNumber.ss7dBureau(),
+                                headNumber.ss7dDepot(), !headNumber.ss7dDepotVisible(), headNumber.ss7dSecondEnd());
+                        rebuildAllWidgets();
+                    }).bounds(x, curY + 58, half, 18).build();
+            depotVis.active = headNumber.applySs7d();
+            addRenderableWidget(depotVis);
+
+            Button endBtn = Button.builder(
+                    Component.translatable(headNumber.ss7dSecondEnd()
+                            ? "gui.hexie.carriage_board.ss7d_end_2" : "gui.hexie.carriage_board.ss7d_end_1"),
+                    b -> {
+                        flushActiveTab();
+                        headNumber = new HeadNumberData(headNumber.applyCrh2(), headNumber.crh2Number(),
+                                headNumber.applySs7d(), headNumber.ss7dDigits(), headNumber.ss7dBureau(),
+                                headNumber.ss7dDepot(), headNumber.ss7dDepotVisible(), !headNumber.ss7dSecondEnd());
+                        rebuildAllWidgets();
+                    }).bounds(x + half + 6, curY + 58, half, 18).build();
+            endBtn.active = headNumber.applySs7d();
+            addRenderableWidget(endBtn);
+        }
+    }
+
+    private void buildAppearance(int x, int y, int w) {
+        int rowY = y;
+        // 25Z Mid Panel (type 0..2)
+        if (menu.summary.mid25zCount() > 0) {
+            addRenderableWidget(Button.builder(
+                    Component.literal(appearance.applyMid25z() ? "✓" : " "),
+                    b -> {
+                        boolean nextApply = !appearance.applyMid25z();
+                        appearance = new AppearanceData(nextApply, appearance.mid25zType(),
+                                appearance.applyWindow25z(), appearance.window25zType(),
+                                appearance.applySs7dCarport(), appearance.ss7dCarportAlternate());
+                        if (nextApply) applyMask |= CarriageBoardCategory.APPEARANCE.bit();
+                        rebuildAllWidgets();
+                    }).bounds(x, rowY + 12, 18, 18).build());
+            Button midBtn = Button.builder(
+                    Component.translatable("gui.hexie.carriage_board.appearance_25z_mid_val",
+                            appearance.mid25zType(), menu.summary.mid25zCount()),
+                    b -> {
+                        appearance = new AppearanceData(true, (appearance.mid25zType() + 1) % 3,
+                                appearance.applyWindow25z(), appearance.window25zType(),
+                                appearance.applySs7dCarport(), appearance.ss7dCarportAlternate());
+                        applyMask |= CarriageBoardCategory.APPEARANCE.bit();
+                        rebuildAllWidgets();
+                    }).bounds(x + 22, rowY + 12, w - 22, 18).build();
+            addRenderableWidget(midBtn);
+            rowY += 36;
+        }
+
+        // 25Z Level Window (type 0..1)
+        if (menu.summary.window25zCount() > 0) {
+            addRenderableWidget(Button.builder(
+                    Component.literal(appearance.applyWindow25z() ? "✓" : " "),
+                    b -> {
+                        boolean nextApply = !appearance.applyWindow25z();
+                        appearance = new AppearanceData(appearance.applyMid25z(), appearance.mid25zType(),
+                                nextApply, appearance.window25zType(),
+                                appearance.applySs7dCarport(), appearance.ss7dCarportAlternate());
+                        if (nextApply) applyMask |= CarriageBoardCategory.APPEARANCE.bit();
+                        rebuildAllWidgets();
+                    }).bounds(x, rowY + 12, 18, 18).build());
+            Button winBtn = Button.builder(
+                    Component.translatable("gui.hexie.carriage_board.appearance_25z_win_val",
+                            appearance.window25zType(), menu.summary.window25zCount()),
+                    b -> {
+                        appearance = new AppearanceData(appearance.applyMid25z(), appearance.mid25zType(),
+                                true, (appearance.window25zType() + 1) % 2,
+                                appearance.applySs7dCarport(), appearance.ss7dCarportAlternate());
+                        applyMask |= CarriageBoardCategory.APPEARANCE.bit();
+                        rebuildAllWidgets();
+                    }).bounds(x + 22, rowY + 12, w - 22, 18).build();
+            addRenderableWidget(winBtn);
+            rowY += 36;
+        }
+
+        // SS7D Side Carport (OPEN false/true)
+        if (menu.summary.ss7dCarportCount() > 0) {
+            addRenderableWidget(Button.builder(
+                    Component.literal(appearance.applySs7dCarport() ? "✓" : " "),
+                    b -> {
+                        boolean nextApply = !appearance.applySs7dCarport();
+                        appearance = new AppearanceData(appearance.applyMid25z(), appearance.mid25zType(),
+                                appearance.applyWindow25z(), appearance.window25zType(),
+                                nextApply, appearance.ss7dCarportAlternate());
+                        if (nextApply) applyMask |= CarriageBoardCategory.APPEARANCE.bit();
+                        rebuildAllWidgets();
+                    }).bounds(x, rowY + 12, 18, 18).build());
+            Button cpBtn = Button.builder(
+                    Component.translatable(appearance.ss7dCarportAlternate()
+                                    ? "gui.hexie.carriage_board.appearance_ss7d_alt"
+                                    : "gui.hexie.carriage_board.appearance_ss7d_def",
+                            menu.summary.ss7dCarportCount()),
+                    b -> {
+                        appearance = new AppearanceData(appearance.applyMid25z(), appearance.mid25zType(),
+                                appearance.applyWindow25z(), appearance.window25zType(),
+                                true, !appearance.ss7dCarportAlternate());
+                        applyMask |= CarriageBoardCategory.APPEARANCE.bit();
+                        rebuildAllWidgets();
+                    }).bounds(x + 22, rowY + 12, w - 22, 18).build();
+            addRenderableWidget(cpBtn);
+        }
+    }
+
+    private void addColorPresetRow(int x, int y, int w, java.util.function.IntConsumer onPick) {
+        int count = CarriageBoardPresets.COLOR_VALUES.length;
+        int gap = 2;
+        int bw = (w - gap * (count - 1)) / count;
+        String[] shortKeys = {
+            "gui.hexie.carriage_board.color.yellow",
+            "gui.hexie.carriage_board.color.yellow_2",
+            "gui.hexie.carriage_board.color.red",
+            "gui.hexie.carriage_board.color.blue",
+            "gui.hexie.carriage_board.color.blue_2",
+            "gui.hexie.carriage_board.color.blue_3",
+            "gui.hexie.carriage_board.color.black"
+        };
+        for (int i = 0; i < count; i++) {
+            int colorVal = CarriageBoardPresets.COLOR_VALUES[i];
+            addRenderableWidget(Button.builder(Component.translatable(shortKeys[i]), b -> onPick.accept(colorVal))
+                    .bounds(x + i * (bw + gap), y, bw, 16).build());
+        }
+    }
+
+    private EditBox addBox(int x, int y, int w, int h, String value, int maxLen) {
+        EditBox box = new EditBox(font, x, y, Math.max(24, w), h, Component.empty());
+        box.setMaxLength(maxLen);
+        box.setValue(value == null ? "" : value);
+        addRenderableWidget(box);
+        return box;
+    }
+
+    private void clearActiveWidgetRefs() {
+        ctChs = ctPinyin = ctAbbr = ctSub = ctNum = ctColor = ctRandMin = ctRandMax = null;
+        lbLeftChs = lbRightChs = lbLeftPy = lbRightPy = lbType = lbNo = lbBeltCol = lbTextCol = lbPyCol = lbXOff = null;
+        cnMsg = cnColor = null;
+        tsContent = tsColor = tsXOff = tsYOff = null;
+        mmChs = mmPinyin = mmAbbr = mmSub = mmNum = mmLegNum = mmLegChs = mmLegEng = mmColor = null;
+        ptText = ptSize = ptSpacing = null;
+        enNumber = null;
+        hdCrh2 = hdSs7dDigits = hdSs7dBureau = hdSs7dDepot = null;
+    }
+
+    private void flushActiveTab() {
+        if (activeCategory == null) return;
+        switch (activeCategory) {
+            case CARRIAGE_TYPE -> {
+                if (ctChs != null) {
+                    randomMinStr = ctRandMin != null ? ctRandMin.getValue() : randomMinStr;
+                    randomMaxStr = ctRandMax != null ? ctRandMax.getValue() : randomMaxStr;
+                    carriageType = new CarriageTypeData(
+                            ctChs.getValue(), ctPinyin.getValue(), ctAbbr.getValue(), ctSub.getValue(),
+                            ctNum.getValue(), CarriageBoardPresets.parseColor(ctColor.getValue(), carriageType.color()),
+                            carriageType.applyMirror(), carriageType.mirror());
+                }
+            }
+            case LACQUERED_BOARD -> {
+                if (lbLeftChs != null) {
+                    lacqueredBoard = new LacqueredBoardData(
+                            lbLeftChs.getValue(), lbRightChs.getValue(),
+                            lbLeftPy.getValue(), lbRightPy.getValue(),
+                            lbType.getValue(), lbNo.getValue(),
+                            CarriageBoardPresets.parseColor(lbBeltCol.getValue(), lacqueredBoard.beltColor()),
+                            CarriageBoardPresets.parseColor(lbTextCol.getValue(), lacqueredBoard.textColor()),
+                            CarriageBoardPresets.parseColor(lbPyCol.getValue(), lacqueredBoard.pinyinColor()),
+                            lacqueredBoard.applyXOffset(),
+                            parseDoubleSafe(lbXOff.getValue(), lacqueredBoard.xOffset()));
+                }
+            }
+            case CARRIAGE_NO -> {
+                if (cnMsg != null) {
+                    carriageNo = new CarriageNoData(
+                            cnMsg.getValue(),
+                            CarriageBoardPresets.parseColor(cnColor.getValue(), carriageNo.color()),
+                            carriageNo.applySide(), carriageNo.leftSide());
+                }
+            }
+            case TRAIN_SPEED -> {
+                if (tsContent != null) {
+                    trainSpeed = new TrainSpeedData(
+                            tsContent.getValue(),
+                            CarriageBoardPresets.parseColor(tsColor.getValue(), trainSpeed.color()),
+                            trainSpeed.applyLayout(),
+                            parseFloatSafe(tsXOff.getValue(), trainSpeed.xOffset()),
+                            parseFloatSafe(tsYOff.getValue(), trainSpeed.yOffset()),
+                            trainSpeed.xRevert(), trainSpeed.yRevert());
+                }
+            }
+            case MODERN_MARKING -> {
+                if (modernMarking.type25zMode() && mmChs != null) {
+                    modernMarking = new ModernMarkingData(
+                            true, mmChs.getValue(), mmPinyin.getValue(), mmAbbr.getValue(),
+                            mmSub.getValue(), mmNum.getValue(),
+                            modernMarking.legacyNumber(), modernMarking.legacyChinese(), modernMarking.legacyEnglish(),
+                            CarriageBoardPresets.parseColor(mmColor.getValue(), modernMarking.color()),
+                            modernMarking.descriptionLeft());
+                } else if (!modernMarking.type25zMode() && mmLegNum != null) {
+                    modernMarking = new ModernMarkingData(
+                            false, modernMarking.typeChs(), modernMarking.typePinyin(), modernMarking.typeAbbr(),
+                            modernMarking.subType(), modernMarking.number(),
+                            mmLegNum.getValue(), mmLegChs.getValue(), mmLegEng.getValue(),
+                            CarriageBoardPresets.parseColor(mmColor.getValue(), modernMarking.color()),
+                            modernMarking.descriptionLeft());
+                }
+            }
+            case PANEL_TEXT -> {
+                if (ptText != null) {
+                    panelText = new PanelTextData(
+                            ptText.getValue(),
+                            parseFloatSafe(ptSize.getValue(), panelText.fontSize()),
+                            panelText.font(),
+                            parseIntSafe(ptSpacing.getValue(), panelText.spacing()));
+                }
+            }
+            case ELECTRONIC_NUMBER -> {
+                if (enNumber != null) {
+                    electronicNumber = new ElectronicNumberData(enNumber.getValue());
+                }
+            }
+            case HEAD_NUMBER -> {
+                String crh2Num = hdCrh2 != null ? hdCrh2.getValue() : headNumber.crh2Number();
+                String ss7dDig = hdSs7dDigits != null ? hdSs7dDigits.getValue() : headNumber.ss7dDigits();
+                String ss7dBur = hdSs7dBureau != null ? hdSs7dBureau.getValue() : headNumber.ss7dBureau();
+                String ss7dDep = hdSs7dDepot != null ? hdSs7dDepot.getValue() : headNumber.ss7dDepot();
+                headNumber = new HeadNumberData(
+                        headNumber.applyCrh2(), crh2Num,
+                        headNumber.applySs7d(), ss7dDig, ss7dBur, ss7dDep,
+                        headNumber.ss7dDepotVisible(), headNumber.ss7dSecondEnd());
+            }
+            case APPEARANCE -> {
+                // Updated immediately on toggle clicks.
+            }
+        }
+    }
+
+    @Override
+    protected void renderBg(GuiGraphics gui, float partialTick, int mouseX, int mouseY) {
+        int x0 = leftPos;
+        int y0 = topPos;
+        int x1 = x0 + imageWidth;
+        int y1 = y0 + imageHeight;
+
+        gui.fill(x0, y0, x1, y1, BG_MAIN);
+        gui.fill(x0, y0, x1, y0 + HEADER_H, BG_HEADER);
+        gui.fill(x0, y0 + HEADER_H, x0 + SIDEBAR_W, y1 - FOOTER_H, BG_SIDEBAR);
+        gui.fill(x0, y1 - FOOTER_H, x1, y1, BG_HEADER);
+
+        gui.renderOutline(x0, y0, imageWidth, imageHeight, BORDER_OUTER);
+        gui.hLine(x0 + 1, x1 - 2, y0 + HEADER_H, BORDER_INNER);
+        gui.hLine(x0 + 1, x1 - 2, y1 - FOOTER_H, BORDER_INNER);
+        gui.vLine(x0 + SIDEBAR_W, y0 + HEADER_H, y1 - FOOTER_H, BORDER_INNER);
+
+        // Highlight active category row in sidebar (respecting sidebar scroll window)
+        int maxRows = sidebarVisibleRows();
+        int activeIdx = activeCategory == null ? -1 : visibleCategories.indexOf(activeCategory);
+        int visibleIdx = activeIdx - sidebarScroll;
+        if (activeIdx >= 0 && visibleIdx >= 0 && visibleIdx < maxRows) {
+            int activeY = y0 + HEADER_H + 5 + visibleIdx * (ROW_H + 1);
+            gui.fill(x0 + 2, activeY - 1, x0 + 4, activeY + ROW_H - 1, 0xFF4CA6FF);
+        }
+
+        // Slim scrollbar indicator inside left sidebar when categories exceed visible rows
+        int maxScroll = Math.max(0, visibleCategories.size() - maxRows);
+        if (maxScroll > 0) {
+            int trackX = x0 + SIDEBAR_W - 4;
+            int trackTop = y0 + HEADER_H + 5;
+            int trackHeight = Math.max(20, maxRows * (ROW_H + 1) - 2);
+            gui.fill(trackX, trackTop, trackX + 2, trackTop + trackHeight, 0x991E242E);
+            int thumbHeight = Math.max(16, (trackHeight * maxRows) / visibleCategories.size());
+            int thumbOffset = (trackHeight - thumbHeight) * sidebarScroll / maxScroll;
+            gui.fill(trackX, trackTop + thumbOffset, trackX + 2, trackTop + thumbOffset + thumbHeight, 0xFF5EB8FF);
+        }
+
+        // Live color swatch previews
+        renderColorSwatches(gui);
+    }
+
+    private void renderColorSwatches(GuiGraphics gui) {
+        if (activeCategory == null) return;
+        int cx = leftPos + SIDEBAR_W + 8;
+        int cy = topPos + HEADER_H + 22;
+        int cw = imageWidth - SIDEBAR_W - 14;
+        switch (activeCategory) {
+            case CARRIAGE_TYPE -> {
+                if (ctColor != null) {
+                    int col = CarriageBoardPresets.parseColor(ctColor.getValue(), carriageType.color());
+                    drawSwatch(gui, cx + 100, cy + 91, 14, 14, col);
+                }
+            }
+            case LACQUERED_BOARD -> {
+                if (lbBeltCol != null) {
+                    int third = (cw - 12) / 3;
+                    drawSwatch(gui, cx + third - 15, cy + 97, 14, 14,
+                            CarriageBoardPresets.parseColor(lbBeltCol.getValue(), lacqueredBoard.beltColor()));
+                    drawSwatch(gui, cx + third + 6 + third - 15, cy + 97, 14, 14,
+                            CarriageBoardPresets.parseColor(lbTextCol.getValue(), lacqueredBoard.textColor()));
+                    drawSwatch(gui, cx + (third + 6) * 2 + third - 15, cy + 97, 14, 14,
+                            CarriageBoardPresets.parseColor(lbPyCol.getValue(), lacqueredBoard.pinyinColor()));
+                }
+            }
+            case CARRIAGE_NO -> {
+                if (cnColor != null) {
+                    drawSwatch(gui, cx + 112, cy + 47, 14, 14,
+                            CarriageBoardPresets.parseColor(cnColor.getValue(), carriageNo.color()));
+                }
+            }
+            case TRAIN_SPEED -> {
+                if (tsColor != null) {
+                    drawSwatch(gui, cx + 112, cy + 61, 14, 14,
+                            CarriageBoardPresets.parseColor(tsColor.getValue(), trainSpeed.color()));
+                }
+            }
+            case MODERN_MARKING -> {
+                if (mmColor != null) {
+                    drawSwatch(gui, cx + 112, cy + 89, 14, 14,
+                            CarriageBoardPresets.parseColor(mmColor.getValue(), modernMarking.color()));
+                }
+            }
+            default -> {}
+        }
+    }
+
+    private static void drawSwatch(GuiGraphics gui, int x, int y, int w, int h, int rgb) {
+        gui.fill(x, y, x + w, y + h, 0xFF000000 | (rgb & 0xFFFFFF));
+        gui.renderOutline(x, y, w, h, 0xFFD0D8E4);
+    }
+
+    @Override
+    protected void renderLabels(GuiGraphics gui, int mouseX, int mouseY) {
+        // Header title + scan mode summary
+        gui.drawString(font, title, 8, 5, 0xFFFFFF, false);
+        Component modeBadge = menu.summary.contraption()
+                ? Component.translatable("gui.hexie.carriage_board.mode_contraption",
+                        menu.summary.scannedBlocks(), menu.summary.totalEditableTargets())
+                : Component.translatable(menu.summary.usedSuperGlue()
+                                ? "gui.hexie.carriage_board.mode_static_glue"
+                                : "gui.hexie.carriage_board.mode_static_bfs",
+                        menu.summary.scannedBlocks(), menu.summary.totalEditableTargets());
+        gui.drawString(font, modeBadge, 8, 15, 0x90B4D8, false);
+
+        // Active category title bar inside content pane
+        int cx = SIDEBAR_W + 8;
+        int cy = HEADER_H + 8;
+        int cw = imageWidth - SIDEBAR_W - 14;
+        int half = (cw - 6) / 2;
+        if (activeCategory == null) {
+            gui.drawWordWrap(font, Component.translatable("gui.hexie.carriage_board.no_targets"), cx, cy + 8, cw, 0xD8B480);
+            int selectedCount = Integer.bitCount(applyMask & visibleCategoryMask);
+            gui.drawString(font, Component.translatable("gui.hexie.carriage_board.selected_count", selectedCount),
+                    128, imageHeight - FOOTER_H + 10, 0xB8C6D8, false);
+            return;
+        }
+        int hits = menu.summary.countFor(activeCategory);
+        Component catHeader = Component.translatable(categoryKey(activeCategory))
+                .append(Component.literal(" · "))
+                .append(Component.translatable("gui.hexie.carriage_board.hits", hits));
+        gui.drawString(font, catHeader, cx, cy, hits > 0 ? 0xA8E0B4 : 0xD8B480, false);
+
+        int fy = HEADER_H + 22;
+        int labelCol = 0xCFD8E3;
+        switch (activeCategory) {
+            case CARRIAGE_TYPE -> {
+                gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.type_chs"), cx, fy, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.type_chs_py"), cx + half + 6, fy, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.type_abbr"), cx, fy + 28, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.sub_type"), cx + half / 2 + 4, fy + 28, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.no"), cx + half + 6, fy + 28, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.color_label"), cx, fy + 80, labelCol, false);
+            }
+            case LACQUERED_BOARD -> {
+                gui.drawString(font, Component.translatable("container.hexie.laquered_board_edit_menu.terminal_chs_l"), cx, fy, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.laquered_board_edit_menu.terminal_chs_r"), cx + half + 6, fy, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.laquered_board_edit_menu.terminal_pinyin_l"), cx, fy + 28, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.laquered_board_edit_menu.terminal_pinyin_r"), cx + half + 6, fy + 28, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.laquered_board_edit_menu.train_type"), cx, fy + 56, labelCol, false);
+                gui.drawString(font, Component.translatable("container.hexie.laquered_board_edit_menu.no"), cx + half + 6, fy + 56, labelCol, false);
+                int third = (cw - 12) / 3;
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.belt_color"), cx, fy + 86, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.text_color"), cx + third + 6, fy + 86, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.pinyin_color"), cx + (third + 6) * 2, fy + 86, labelCol, false);
+            }
+            case CARRIAGE_NO -> {
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.carriage_no_label"), cx, fy + 2, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.color_label"), cx, fy + 36, labelCol, false);
+            }
+            case TRAIN_SPEED -> {
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.speed_label"), cx, fy, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.color_label"), cx, fy + 50, labelCol, false);
+                gui.drawString(font, Component.literal("X / Y"), cx, fy + 129, 0x90A0B4, false);
+            }
+            case MODERN_MARKING -> {
+                if (modernMarking.type25zMode()) {
+                    gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.type_chs"), cx, fy + 20, labelCol, false);
+                    gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.type_chs_py"), cx + half + 6, fy + 20, labelCol, false);
+                    gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.type_abbr"), cx, fy + 48, labelCol, false);
+                    gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.sub_type"), cx + half / 2 + 4, fy + 48, labelCol, false);
+                    gui.drawString(font, Component.translatable("container.hexie.carriage_type_sign_edit_menu.no"), cx + half + 6, fy + 48, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_board.color_label"), cx, fy + 78, labelCol, false);
+                } else {
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_marking.number"), cx, fy + 18, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_marking.chinese"), cx, fy + 46, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_marking.english"), cx + half + 6, fy + 46, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_board.color_label"), cx, fy + 78, labelCol, false);
+                }
+            }
+            case PANEL_TEXT -> {
+                gui.drawString(font, Component.translatable("item.hexie.panel_text"), cx, fy + 2, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.panel_text.size"), cx, fy + 36, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.panel_text.spacing"), cx + 128, fy + 36, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.panel_text.font"), cx, fy + 70, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.panel_text_hint"), cx, fy + 106, 0x90A0B4, false);
+            }
+            case ELECTRONIC_NUMBER -> {
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_number.title"), cx, fy + 2, labelCol, false);
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.electronic_hint"), cx, fy + 40, 0x90A0B4, false);
+            }
+            case HEAD_NUMBER -> {
+                if (menu.summary.ss7dHeadCount() > 0) {
+                    int ss7dY = menu.summary.crh2HeadCount() > 0 ? fy + 30 : fy;
+                    gui.drawString(font, Component.translatable("gui.hexie.ss7d_bureau"), cx, ss7dY + 22, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.ss7d_depot"), cx + half + 6, ss7dY + 22, labelCol, false);
+                }
+            }
+            case APPEARANCE -> {
+                int rowY = fy;
+                if (menu.summary.mid25zCount() > 0) {
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_board.appearance_25z_mid"), cx, rowY + 2, labelCol, false);
+                    rowY += 36;
+                }
+                if (menu.summary.window25zCount() > 0) {
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_board.appearance_25z_win"), cx, rowY + 2, labelCol, false);
+                    rowY += 36;
+                }
+                if (menu.summary.ss7dCarportCount() > 0) {
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_board.appearance_ss7d"), cx, rowY + 2, labelCol, false);
+                }
+            }
+        }
+
+        // Footer selected count
+        int selectedCount = Integer.bitCount(applyMask & visibleCategoryMask);
+        gui.drawString(font, Component.translatable("gui.hexie.carriage_board.selected_count", selectedCount),
+                128, imageHeight - FOOTER_H + 10, 0xB8C6D8, false);
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    private static String categoryKey(CarriageBoardCategory category) {
+        return switch (category) {
+            case CARRIAGE_TYPE -> "gui.hexie.carriage_board.cat.carriage_type";
+            case LACQUERED_BOARD -> "gui.hexie.carriage_board.cat.lacquered_board";
+            case CARRIAGE_NO -> "gui.hexie.carriage_board.cat.carriage_no";
+            case TRAIN_SPEED -> "gui.hexie.carriage_board.cat.train_speed";
+            case MODERN_MARKING -> "gui.hexie.carriage_board.cat.modern_marking";
+            case PANEL_TEXT -> "gui.hexie.carriage_board.cat.panel_text";
+            case ELECTRONIC_NUMBER -> "gui.hexie.carriage_board.cat.electronic_number";
+            case HEAD_NUMBER -> "gui.hexie.carriage_board.cat.head_number";
+            case APPEARANCE -> "gui.hexie.carriage_board.cat.appearance";
+        };
+    }
+
+    private static int parseIntSafe(String raw, int fallback) {
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private static float parseFloatSafe(String raw, float fallback) {
+        try {
+            float v = Float.parseFloat(raw.trim());
+            return Float.isFinite(v) ? v : fallback;
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private static double parseDoubleSafe(String raw, double fallback) {
+        try {
+            double v = Double.parseDouble(raw.trim());
+            return Double.isFinite(v) ? v : fallback;
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+}

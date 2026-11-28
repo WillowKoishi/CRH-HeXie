@@ -29,7 +29,7 @@
       "y": 90
     },
     "type=p25b,hinge=right,facing=south,open=false": {
-       "model": "hexie:block/carriage/carriage25b/panel_25b_original_bottom",
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_bottom",
       "y": 0
     },
     "type=p25b,hinge=left,facing=east,open=true": {
@@ -64,9 +64,6 @@
       "model": "hexie:block/carriage/carriage25b/panel_25b_original_bottom",
       "y": 0
     },
-
-
-
     "type=p25g,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25g/panel_25g_original_bottom",
       "y": 270
@@ -131,9 +128,6 @@
       "model": "hexie:block/carriage/carriage25g/panel_25g_original_bottom",
       "y": 0
     },
-
-
-
     "type=p25za,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25z/panel_25z_original_bottom_side",
       "y": 270
@@ -198,8 +192,6 @@
       "model": "hexie:block/carriage/carriage25z/panel_25z_original_bottom_side",
       "y": 0
     },
-
-
     "type=p25zb,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25z/panel_25z_original_bottom_line",
       "y": 270
@@ -264,8 +256,6 @@
       "model": "hexie:block/carriage/carriage25z/panel_25z_original_bottom_line",
       "y": 0
     },
-
-
     "type=p25zc,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25z/panel_25z_original_bottom_toilet",
       "y": 270
@@ -330,8 +320,6 @@
       "model": "hexie:block/carriage/carriage25z/panel_25z_original_bottom_toilet",
       "y": 0
     },
-
-
     "type=p25ta,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25t/panel_25t_original_bottom",
       "y": 270
@@ -396,9 +384,6 @@
       "model": "hexie:block/carriage/carriage25t/panel_25t_original_bottom",
       "y": 0
     },
-
-
-
     "type=p25tb,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25t/panel_25t_original_bottom_b_lh",
       "y": 270
@@ -463,9 +448,6 @@
       "model": "hexie:block/carriage/carriage25t/panel_25t_original_bottom_b",
       "y": 0
     },
-
-
-
     "type=p25ka,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25k/panel_25k_original_bottom",
       "y": 270
@@ -530,9 +512,6 @@
       "model": "hexie:block/carriage/carriage25k/panel_25k_original_bottom",
       "y": 0
     },
-
-
-
     "type=p25kb,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25k/panel_25k_original_bottom_line",
       "y": 270
@@ -597,9 +576,6 @@
       "model": "hexie:block/carriage/carriage25k/panel_25k_original_bottom_line",
       "y": 0
     },
-
-
-
     "type=p25kc,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25k/panel_25k_original_symbol",
       "y": 270
@@ -664,9 +640,6 @@
       "model": "hexie:block/carriage/carriage25k/panel_25k_original_symbol",
       "y": 0
     },
-
-
-
     "type=m25b,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25b/panel_25b_marshalled_symbol_lh",
       "y": 270
@@ -713,7 +686,7 @@
     },
     "type=m25b,hinge=left,facing=south,open=true": {
       "model": "hexie:block/carriage/carriage25b/panel_25b_marshalled_symbol_lh",
-      "y": 90
+      "y": 0
     },
     "type=m25b,hinge=right,facing=east,open=true": {
       "model": "hexie:block/carriage/carriage25b/panel_25b_marshalled_symbol",
@@ -731,9 +704,6 @@
       "model": "hexie:block/carriage/carriage25b/panel_25b_marshalled_symbol",
       "y": 0
     },
-
-
-
     "type=m25g,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25g/panel_25g_marshalled_symbol_lh",
       "y": 270
@@ -798,9 +768,6 @@
       "model": "hexie:block/carriage/carriage25g/panel_25g_marshalled_symbol",
       "y": 0
     },
-
-
-
     "type=m25z,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_bottom",
       "y": 270
@@ -865,8 +832,6 @@
       "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_bottom",
       "y": 0
     },
-
-
     "type=m25t,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_bottom_line",
       "y": 270
@@ -931,9 +896,6 @@
       "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_bottom_line",
       "y": 0
     },
-
-
-
     "type=m25ka,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage25k/panel_25k_marshalled_symbol_lh",
       "y": 270
@@ -998,9 +960,6 @@
       "model": "hexie:block/carriage/carriage25k/panel_25k_marshalled_symbol",
       "y": 0
     },
-
-
-
     "type=m25kb,hinge=left,facing=east,open=false": {
       "model": "hexie:block/carriage/carriage_marshalled_cr200j/panel_bottom",
       "y": 270
@@ -1063,6 +1022,326 @@
     },
     "type=m25kb,hinge=right,facing=south,open=true": {
       "model": "hexie:block/carriage/carriage_marshalled_cr200j/panel_bottom",
+      "y": 0
+    },
+    "type=p25bm,hinge=left,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 270
+    },
+    "type=p25bm,hinge=left,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 180
+    },
+    "type=p25bm,hinge=left,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 90
+    },
+    "type=p25bm,hinge=left,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 0
+    },
+    "type=p25bm,hinge=right,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 270
+    },
+    "type=p25bm,hinge=right,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 180
+    },
+    "type=p25bm,hinge=right,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 90
+    },
+    "type=p25bm,hinge=right,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 0
+    },
+    "type=p25bm,hinge=left,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 270
+    },
+    "type=p25bm,hinge=left,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 180
+    },
+    "type=p25bm,hinge=left,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 90
+    },
+    "type=p25bm,hinge=left,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 0
+    },
+    "type=p25bm,hinge=right,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 270
+    },
+    "type=p25bm,hinge=right,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 180
+    },
+    "type=p25bm,hinge=right,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 90
+    },
+    "type=p25bm,hinge=right,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25b/panel_25b_original_mid",
+      "y": 0
+    },
+    "type=p25gm,hinge=left,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 270
+    },
+    "type=p25gm,hinge=left,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 180
+    },
+    "type=p25gm,hinge=left,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 90
+    },
+    "type=p25gm,hinge=left,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 0
+    },
+    "type=p25gm,hinge=right,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 270
+    },
+    "type=p25gm,hinge=right,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 180
+    },
+    "type=p25gm,hinge=right,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 90
+    },
+    "type=p25gm,hinge=right,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 0
+    },
+    "type=p25gm,hinge=left,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 270
+    },
+    "type=p25gm,hinge=left,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 180
+    },
+    "type=p25gm,hinge=left,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 90
+    },
+    "type=p25gm,hinge=left,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 0
+    },
+    "type=p25gm,hinge=right,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 270
+    },
+    "type=p25gm,hinge=right,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 180
+    },
+    "type=p25gm,hinge=right,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 90
+    },
+    "type=p25gm,hinge=right,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25g/panel_25g_original_mid",
+      "y": 0
+    },
+    "type=p25km,hinge=left,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 270
+    },
+    "type=p25km,hinge=left,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 180
+    },
+    "type=p25km,hinge=left,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 90
+    },
+    "type=p25km,hinge=left,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 0
+    },
+    "type=p25km,hinge=right,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 270
+    },
+    "type=p25km,hinge=right,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 180
+    },
+    "type=p25km,hinge=right,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 90
+    },
+    "type=p25km,hinge=right,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 0
+    },
+    "type=p25km,hinge=left,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 270
+    },
+    "type=p25km,hinge=left,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 180
+    },
+    "type=p25km,hinge=left,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 90
+    },
+    "type=p25km,hinge=left,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 0
+    },
+    "type=p25km,hinge=right,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 270
+    },
+    "type=p25km,hinge=right,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 180
+    },
+    "type=p25km,hinge=right,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 90
+    },
+    "type=p25km,hinge=right,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25k/panel_25k_original_mid",
+      "y": 0
+    },
+    "type=p25tm,hinge=left,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 270
+    },
+    "type=p25tm,hinge=left,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 180
+    },
+    "type=p25tm,hinge=left,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 90
+    },
+    "type=p25tm,hinge=left,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 0
+    },
+    "type=p25tm,hinge=right,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 270
+    },
+    "type=p25tm,hinge=right,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 180
+    },
+    "type=p25tm,hinge=right,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 90
+    },
+    "type=p25tm,hinge=right,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 0
+    },
+    "type=p25tm,hinge=left,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 270
+    },
+    "type=p25tm,hinge=left,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 180
+    },
+    "type=p25tm,hinge=left,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 90
+    },
+    "type=p25tm,hinge=left,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 0
+    },
+    "type=p25tm,hinge=right,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 270
+    },
+    "type=p25tm,hinge=right,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 180
+    },
+    "type=p25tm,hinge=right,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 90
+    },
+    "type=p25tm,hinge=right,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25t/panel_25t_original_mid",
+      "y": 0
+    },
+    "type=m25m,hinge=left,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 270
+    },
+    "type=m25m,hinge=left,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 180
+    },
+    "type=m25m,hinge=left,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 90
+    },
+    "type=m25m,hinge=left,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 0
+    },
+    "type=m25m,hinge=right,facing=east,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 270
+    },
+    "type=m25m,hinge=right,facing=north,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 180
+    },
+    "type=m25m,hinge=right,facing=west,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 90
+    },
+    "type=m25m,hinge=right,facing=south,open=false": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 0
+    },
+    "type=m25m,hinge=left,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 270
+    },
+    "type=m25m,hinge=left,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 180
+    },
+    "type=m25m,hinge=left,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 90
+    },
+    "type=m25m,hinge=left,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 0
+    },
+    "type=m25m,hinge=right,facing=east,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 270
+    },
+    "type=m25m,hinge=right,facing=north,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 180
+    },
+    "type=m25m,hinge=right,facing=west,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
+      "y": 90
+    },
+    "type=m25m,hinge=right,facing=south,open=true": {
+      "model": "hexie:block/carriage/carriage25gaozu_niucha/panel_25_marshalled_mid",
       "y": 0
     }
   }
