@@ -171,15 +171,20 @@ def mergedCarriagePartsDir = layout.buildDirectory.dir('generated/merged-carriag
 def mergeCarriagePartCatalog = tasks.register('mergeCarriagePartCatalog') {
     group = 'build'
     description = 'Merges the core carriage part catalog and built-in pack declarations.'
-    def catalogs = [file('src/main/resources/data/hexie/carriage_parts.json')] +
-            builtinPacks.collect { pack -> file("packs/${pack}/resources/data/hexie/carriage_parts.json") }
-    inputs.files(catalogs).withPathSensitivity(PathSensitivity.RELATIVE)
+    def catalogs = [
+            [pack: null, file: file('src/main/resources/data/hexie/carriage_parts.json')]
+    ] + builtinPacks.collect { pack ->
+        [pack: pack, file: file("packs/${pack}/resources/data/hexie/carriage_parts.json")]
+    }
+    inputs.files(catalogs.collect { it.file }).withPathSensitivity(PathSensitivity.RELATIVE)
     outputs.dir(mergedCarriagePartsDir)
     doLast {
         def merged = new LinkedHashMap<String, Object>()
         def orders = [:]
         def parser = new groovy.json.JsonSlurper()
-        catalogs.findAll { it.isFile() }.each { catalog ->
+        catalogs.findAll { it.file.isFile() }.each { spec ->
+            File catalog = spec.file
+            String pack = spec.pack
             def entries = parser.parseText(catalog.getText('UTF-8'))
             if (!(entries instanceof Map)) throw new GradleException("Invalid carriage part catalog: ${catalog}")
             entries.each { id, entry ->
@@ -191,7 +196,12 @@ def mergeCarriagePartCatalog = tasks.register('mergeCarriagePartCatalog') {
                     if (!seen.add(order.intValue())) throw new GradleException("Duplicate ${groupName} order ${order}: ${catalog}")
                 }
                 if (entry.containsKey('creative_order') && entry.creative_order != -1) checkOrder('creative', entry.creative_order)
-                (entry.palettes ?: [:]).each { palette, order -> checkOrder(palette, order) }
+                def palettes = entry.palettes instanceof Map ? new LinkedHashMap(entry.palettes) : new LinkedHashMap()
+                if (pack == 'carriage25' && palettes.containsKey('Carriage25G') && !palettes.containsKey('Carriage25GScale')) {
+                    palettes['Carriage25GScale'] = palettes['Carriage25G']
+                    entry.palettes = palettes
+                }
+                palettes.each { palette, order -> checkOrder(palette, order) }
                 merged[id] = entry
             }
         }

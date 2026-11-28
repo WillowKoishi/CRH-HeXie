@@ -81,6 +81,39 @@ public class HXInventoryEvents {
         return sectionedTab;
     }
 
+    private static boolean hasActiveCarriageFilterBanners(@Nullable CreativeModeInventoryScreen screen) {
+        if (instance == null || screen == null || screen instanceof CarriageFlowPaletteScreen
+                || CarriageFlowClient.active(screen) || CarriageFlowClient.previewMode()) {
+            return false;
+        }
+        return isCarriageTab(CreativeModeInventoryScreen.selectedTab)
+                && instance.filter.hasActiveBanners()
+                && instance.filter.hasAppliedFilter(screen.getMenu());
+    }
+
+    @Nullable
+    private static BannerSection activeBannerAtRow(CreativeModeInventoryScreen screen, int absoluteRow) {
+        SectionedCreativeTab tab = activeSectionedTab(screen);
+        if (tab != null) {
+            return tab.getBannerAtRow(absoluteRow);
+        }
+        if (hasActiveCarriageFilterBanners(screen)) {
+            return instance.filter.bannerAtRow(absoluteRow);
+        }
+        return null;
+    }
+
+    private static List<ItemStack> activeSectionItemsAtRow(CreativeModeInventoryScreen screen, int absoluteRow) {
+        SectionedCreativeTab tab = activeSectionedTab(screen);
+        if (tab != null) {
+            return tab.getSectionItemsAtRow(absoluteRow);
+        }
+        if (hasActiveCarriageFilterBanners(screen)) {
+            return instance.filter.sectionItemsAtRow(absoluteRow);
+        }
+        return List.of();
+    }
+
     public static void applySectionedTabLayout(CreativeModeInventoryScreen screen, CreativeModeTab tab) {
         if (screen instanceof CarriageFlowPaletteScreen
                 || !(tab instanceof SectionedCreativeTab sectionedTab)
@@ -101,8 +134,8 @@ public class HXInventoryEvents {
         if (slot == null || !(screen instanceof CreativeModeInventoryScreen creative)) {
             return false;
         }
-        SectionedCreativeTab tab = activeSectionedTab(creative);
-        if (tab == null || !creative.isCreativeSlot(slot)) {
+        if ((activeSectionedTab(creative) == null && !hasActiveCarriageFilterBanners(creative))
+                || !creative.isCreativeSlot(slot)) {
             return false;
         }
         int slotIdx = slot.getSlotIndex();
@@ -111,12 +144,11 @@ public class HXInventoryEvents {
         }
         int visibleRow = slotIdx / SectionedCreativeTab.COLUMNS;
         int startRow = creative.getMenu().getRowIndexForScroll(creative.scrollOffs);
-        return tab.isBannerRow(startRow + visibleRow);
+        return activeBannerAtRow(creative, startRow + visibleRow) != null;
     }
 
     public static void renderSectionBanners(CreativeModeInventoryScreen screen, GuiGraphics guiGraphics) {
-        SectionedCreativeTab tab = activeSectionedTab(screen);
-        if (tab == null) {
+        if (activeSectionedTab(screen) == null && !hasActiveCarriageFilterBanners(screen)) {
             return;
         }
         CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
@@ -136,7 +168,7 @@ public class HXInventoryEvents {
 
         for (int row = 0; row < 5; row++) {
             int absoluteRow = startRow + row;
-            BannerSection banner = tab.getBannerAtRow(absoluteRow);
+            BannerSection banner = activeBannerAtRow(screen, absoluteRow);
             if (banner == null) {
                 continue;
             }
@@ -147,7 +179,7 @@ public class HXInventoryEvents {
 
             int x = leftPos + firstSlot.x - 1;
             int y = topPos + firstSlot.y - 1;
-            List<ItemStack> sectionItems = banner.hasItemShowcase() ? tab.getSectionItemsAtRow(absoluteRow) : List.of();
+            List<ItemStack> sectionItems = banner.hasItemShowcase() ? activeSectionItemsAtRow(screen, absoluteRow) : List.of();
             boolean hasItems = banner.hasItemShowcase() && !sectionItems.isEmpty();
 
             if (banner.hasParallaxLayers() || hasItems) {

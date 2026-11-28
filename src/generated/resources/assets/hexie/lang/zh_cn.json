@@ -233,6 +233,8 @@
   "itemGroup.hexie.section.building_blocks": "建筑方块",
   "itemGroup.hexie.section.interior": "内饰",
   "itemGroup.hexie.section.dining": "餐饮",
+  "itemGroup.hexie.section.carriage_25g_scale": "等比例25G",
+  "itemGroup.hexie.section.carriage_25g_legacy": "旧资产",
   "itemGroup.hexie.item_group_diet": "和谐·餐饮",
   "itemGroup.hexie.item_group_ground": "和谐·地面系统",
   "itemGroup.hexie.item_group_normal_speed_passage_carriage": "和谐·普速客车组件",

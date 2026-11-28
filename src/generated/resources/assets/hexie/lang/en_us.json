@@ -231,6 +231,8 @@
   "itemGroup.hexie.section.building_blocks": "Building Blocks",
   "itemGroup.hexie.section.interior": "Interior",
   "itemGroup.hexie.section.dining": "Dining",
+  "itemGroup.hexie.section.carriage_25g_scale": "True-Scale 25G",
+  "itemGroup.hexie.section.carriage_25g_legacy": "Legacy Assets",
   "itemGroup.hexie.item_group_diet": "Hexie | Foods",
   "itemGroup.hexie.item_group_ground": "Hexie | Station System",
   "itemGroup.hexie.item_group_normal_speed_passage_carriage": "Hexie | Regular-Speed Passanger Train Carriage",
