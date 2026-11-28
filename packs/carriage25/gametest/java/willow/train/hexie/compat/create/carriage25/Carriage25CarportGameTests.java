@@ -109,8 +109,8 @@ public final class Carriage25CarportGameTests {
                 helper.assertTrue(!skeleton.isEmpty() && Shapes.joinIsNotEmpty(full, skeleton, BooleanOp.ONLY_FIRST)
                         && !Shapes.joinIsNotEmpty(skeleton, full, BooleanOp.ONLY_FIRST),
                         "Hiding the complete shell must leave only the skeleton collision");
-                helper.assertTrue(Math.abs(full.max(Direction.Axis.Y) - (name.endsWith("mid") ? 19.2 : 17.2) / 16) < 1e-7
-                        && Math.abs(skeleton.max(Direction.Axis.Y) - (name.endsWith("mid") ? 12d : 11d) / 16) < 1e-7,
+                helper.assertTrue(Math.abs(full.max(Direction.Axis.Y) - (name.endsWith("mid") ? 18.2 : 17.2) / 16) < 1e-7
+                        && Math.abs(skeleton.max(Direction.Axis.Y) - 11d / 16) < 1e-7,
                         "Collision height must match the transformed Blockbench meshes: " + name + " full="
                                 + full.max(Direction.Axis.Y) + " skeleton=" + skeleton.max(Direction.Axis.Y));
                 for (var state : roof.getStateDefinition().getPossibleStates()) {

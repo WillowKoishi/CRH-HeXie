@@ -11,12 +11,13 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.freeplace.FreePlaceClientBridge;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.freeplace.FreePlaceConfig;
-import willow.train.hexie.core.sticker.StickerPlaneMath;
+import willow.train.hexie.core.freeplace.FreePlaceSurface;
 
 /**
  * Client-side controller implementing {@link FreePlaceClientBridge}:
@@ -59,7 +60,7 @@ public final class FreePlaceClientController implements FreePlaceClientBridge {
         ItemStack stack = mc.player.getItemInHand(hand);
         if (!isFreePlaceItem(stack)) return false;
 
-        PlacementPreview preview = computePreview(mc, stack, clickedPos, clickedFace, hitLocation);
+        PlacementPreview preview = computePreview(mc, stack, clickedPos, hitLocation);
         if (preview == null) return false;
         HexieBridges.sync().sendFreePlacePlace(preview.placePos(), hand, preview.config());
         return true;
@@ -77,13 +78,22 @@ public final class FreePlaceClientController implements FreePlaceClientBridge {
         if (!mc.player.isShiftKeyDown() && mc.level.getBlockEntity(clickedPos) instanceof FreePlaceBlockEntityView) {
             return null;
         }
-        return computePreview(mc, held, clickedPos, bhr.getDirection(), bhr.getLocation());
+        return computePreview(mc, held, clickedPos, bhr.getLocation());
     }
 
-    private static PlacementPreview computePreview(Minecraft mc, ItemStack stack,
-                                                   BlockPos clickedPos, Direction clickedFace, Vec3 hitLocation) {
+    private static PlacementPreview computePreview(Minecraft mc, ItemStack stack, BlockPos clickedPos, Vec3 hitLocation) {
         if (mc.level == null || mc.player == null) return null;
-        BlockPos placePos = mc.level.getBlockState(clickedPos).canBeReplaced()
+        var targetState = mc.level.getBlockState(clickedPos);
+        var collision = targetState.getCollisionShape(mc.level, clickedPos, CollisionContext.of(mc.player));
+        Vec3 eye = mc.player.getEyePosition();
+        // Follow the actual selection ray, including the sub-tick hit used by the preview.
+        Vec3 end = eye.add(hitLocation.subtract(eye).normalize().scale(mc.player.blockInteractionRange() + 1e-4));
+        var collisionHit = collision.clip(eye, end, clickedPos);
+        if (collisionHit == null) return null;
+        var surface = FreePlaceSurface.find(collision, clickedPos, collisionHit);
+        if (surface == null) return null;
+        Direction clickedFace = surface.face();
+        BlockPos placePos = targetState.canBeReplaced()
                 ? clickedPos.immutable()
                 : clickedPos.relative(clickedFace).immutable();
         if (!mc.level.getBlockState(placePos).canBeReplaced()) return null;
@@ -92,23 +102,15 @@ public final class FreePlaceClientController implements FreePlaceClientBridge {
         float yaw = FreePlaceConfig.initialYawForPlacement(clickedFace, mc.player.getDirection());
 
         boolean gridSnap = Screen.hasControlDown();
-        int su = 8, sv = 8;
-        float ox = 0f, oy = 0f, oz = 0f;
-        if (gridSnap) {
-            StickerPlaneMath.UV raw = StickerPlaneMath.project(clickedPos, clickedFace, hitLocation);
-            su = Math.max(0, Math.min(16, (int) Math.round((raw.u() + 0.5) * 16.0)));
-            sv = Math.max(0, Math.min(16, (int) Math.round((raw.v() + 0.5) * 16.0)));
-            double offU = su / 16.0 - 0.5;
-            double offV = sv / 16.0 - 0.5;
-            Vec3 delta = StickerPlaneMath.axisU(clickedFace).scale(offU)
-                    .add(StickerPlaneMath.axisV(clickedFace).scale(offV));
-            ox = (float) delta.x;
-            oy = (float) delta.y;
-            oz = (float) delta.z;
-        }
-
-        FreePlaceConfig config = new FreePlaceConfig(modelId, yaw, 0f, 0f, ox, oy, oz);
-        return new PlacementPreview(clickedPos.immutable(), clickedFace, placePos, config, gridSnap, su, sv);
+        Vec3 offset = surface.offset(placePos, gridSnap);
+        if (Math.abs(offset.x) > FreePlaceConfig.MAX_OFFSET || Math.abs(offset.y) > FreePlaceConfig.MAX_OFFSET
+                || Math.abs(offset.z) > FreePlaceConfig.MAX_OFFSET) return null;
+        var grid = surface.project(clickedPos, surface.placementPoint(gridSnap));
+        int su = (int) Math.round((grid.u() + .5) * 16);
+        int sv = (int) Math.round((grid.v() + .5) * 16);
+        FreePlaceConfig config = new FreePlaceConfig(modelId, yaw, 0f, 0f,
+                (float) offset.x, (float) offset.y, (float) offset.z);
+        return new PlacementPreview(clickedPos.immutable(), clickedFace, placePos, config, gridSnap, su, sv, surface);
     }
 
     private static ItemStack heldFreePlaceStack(Player player) {

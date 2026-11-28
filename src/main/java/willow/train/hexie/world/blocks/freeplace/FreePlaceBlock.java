@@ -23,7 +23,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
-import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.HexieBridges;
@@ -43,7 +42,7 @@ public class FreePlaceBlock extends BaseEntityBlock {
     private static final VoxelShape LOW_COLLISION = box(2, 0, 2, 14, 4, 14);
 
     public FreePlaceBlock(Properties properties) {
-        super(properties.noOcclusion());
+        super(properties.noOcclusion().dynamicShape());
     }
 
     @Override
@@ -77,18 +76,17 @@ public class FreePlaceBlock extends BaseEntityBlock {
     protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
             FreePlaceConfig cfg = be.config();
-            double ox = Math.max(-0.5, Math.min(0.5, cfg.offsetX()));
-            double oy = Math.max(-0.25, Math.min(0.75, cfg.offsetY()));
-            double oz = Math.max(-0.5, Math.min(0.5, cfg.offsetZ()));
-            if (ox != 0.0 || oy != 0.0 || oz != 0.0) {
-                return Shapes.box(0.125 + ox, oy, 0.125 + oz, 0.875 + ox, 0.75 + oy, 0.875 + oz);
-            }
+            return DEFAULT_OUTLINE.move(cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
         }
         return DEFAULT_OUTLINE;
     }
 
     @Override
     protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+        if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
+            FreePlaceConfig cfg = be.config();
+            return LOW_COLLISION.move(cfg.offsetX(), cfg.offsetY(), cfg.offsetZ());
+        }
         return LOW_COLLISION;
     }
 
