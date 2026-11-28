@@ -38,7 +38,7 @@ public final class StickerEditorScreen extends Screen {
     private EditBox frameColorBox, glassColorBox, glassAlphaBox, thicknessBox, radiusBox, widthBox, heightBox, offUBox, offVBox;
 
     public StickerEditorScreen() {
-        super(Component.literal("車窗自由編輯"));
+        super(Component.translatable("gui.hexie.sticker.editor_title"));
     }
 
     @Override
@@ -53,32 +53,32 @@ public final class StickerEditorScreen extends Screen {
         WindowStickerParams p = entry.window();
 
         int y = panelY + TITLE_H + 6;
-        frameColorBox = addColorField("邊框色", String.format("#%06X", p.frameColorRgb()), y); y += 21;
-        glassColorBox = addColorField("玻璃色", String.format("#%06X", p.glassColorRgb()), y); y += 21;
-        glassAlphaBox = addParamRow("透明度", fmt(p.glassAlpha()), y, 0, 0.05f); y += 21;
-        thicknessBox = addParamRow("邊框厚", fmt(p.frameThickness()), y, 1, 0.015625f); y += 21;
-        radiusBox = addParamRow("圓角", fmt(p.cornerRadius()), y, 2, 0.03125f); y += 21;
-        widthBox = addParamRow("寬度", fmt(p.width()), y, 3, 0.0625f); y += 21;
-        heightBox = addParamRow("高度", fmt(p.height()), y, 4, 0.0625f); y += 21;
-        offUBox = addParamRow("水平偏移", fmt(p.offsetU()), y, 5, 0.0625f); y += 21;
-        offVBox = addParamRow("垂直偏移", fmt(p.offsetV()), y, 6, 0.0625f); y += 24;
+        frameColorBox = addColorField(Component.translatable("gui.hexie.sticker.frame_color"), String.format("#%06X", p.frameColorRgb()), y); y += 21;
+        glassColorBox = addColorField(Component.translatable("gui.hexie.sticker.glass_color"), String.format("#%06X", p.glassColorRgb()), y); y += 21;
+        glassAlphaBox = addParamRow(Component.translatable("gui.hexie.sticker.glass_opacity"), fmt(p.glassAlpha()), y, 0, 0.05f); y += 21;
+        thicknessBox = addParamRow(Component.translatable("gui.hexie.sticker.frame_thickness"), fmt(p.frameThickness()), y, 1, 0.015625f); y += 21;
+        radiusBox = addParamRow(Component.translatable("gui.hexie.sticker.corner_radius"), fmt(p.cornerRadius()), y, 2, 0.03125f); y += 21;
+        widthBox = addParamRow(Component.translatable("gui.hexie.sticker.width"), fmt(p.width()), y, 3, 0.0625f); y += 21;
+        heightBox = addParamRow(Component.translatable("gui.hexie.sticker.height"), fmt(p.height()), y, 4, 0.0625f); y += 21;
+        offUBox = addParamRow(Component.translatable("gui.hexie.sticker.offset_horizontal"), fmt(p.offsetU()), y, 5, 0.0625f); y += 21;
+        offVBox = addParamRow(Component.translatable("gui.hexie.sticker.offset_vertical"), fmt(p.offsetV()), y, 6, 0.0625f); y += 24;
 
-        addRenderableWidget(Button.builder(Component.literal("套用數值"), b -> applyFieldsAndCommit())
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.apply_values"), b -> applyFieldsAndCommit())
                 .bounds(panelX + 10, y, 108, 18).build());
-        addRenderableWidget(Button.builder(Component.literal("完成 (ESC)"), b -> onClose())
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.done_esc"), b -> onClose())
                 .bounds(panelX + 126, y, 112, 18).build());
     }
 
-    private EditBox addColorField(String label, String val, int y) {
-        EditBox box = new EditBox(font, panelX + 76, y, 110, 17, Component.literal(label));
+    private EditBox addColorField(Component label, String val, int y) {
+        EditBox box = new EditBox(font, panelX + 76, y, 110, 17, label);
         box.setValue(val);
         box.setResponder(s -> applyFieldsLive());
         addRenderableWidget(box);
         return box;
     }
 
-    private EditBox addParamRow(String label, String val, int y, int idx, float step) {
-        EditBox box = new EditBox(font, panelX + 76, y, 76, 17, Component.literal(label));
+    private EditBox addParamRow(Component label, String val, int y, int idx, float step) {
+        EditBox box = new EditBox(font, panelX + 76, y, 76, 17, label);
         box.setValue(val);
         addRenderableWidget(box);
         addRenderableWidget(Button.builder(Component.literal("-"), b -> stepParam(idx, -step))
@@ -331,18 +331,28 @@ public final class StickerEditorScreen extends Screen {
         gui.fill(panelX, panelY, panelX + PANEL_W, panelY + PANEL_H, 0xCC161A22);
         gui.fill(panelX, panelY, panelX + PANEL_W, panelY + TITLE_H, 0xEE263042);
         gui.renderOutline(panelX, panelY, PANEL_W, PANEL_H, 0xFF6B7B94);
-        gui.drawString(font, "車窗參數 (拖動標題欄移動)", panelX + 8, panelY + 6, 0xFFFFFF);
+        gui.drawString(font, Component.translatable("gui.hexie.sticker.editor_panel_title"), panelX + 8, panelY + 6, 0xFFFFFF);
 
         int y = panelY + TITLE_H + 10;
-        String[] labels = {"邊框顏色", "玻璃顏色", "透明度", "邊框粗細", "圓角程度", "寬度", "高度", "水平偏移", "垂直偏移"};
-        for (String lbl : labels) {
+        Component[] labels = {
+                Component.translatable("gui.hexie.sticker.frame_color"),
+                Component.translatable("gui.hexie.sticker.glass_color"),
+                Component.translatable("gui.hexie.sticker.glass_opacity"),
+                Component.translatable("gui.hexie.sticker.frame_thickness"),
+                Component.translatable("gui.hexie.sticker.corner_radius"),
+                Component.translatable("gui.hexie.sticker.width"),
+                Component.translatable("gui.hexie.sticker.height"),
+                Component.translatable("gui.hexie.sticker.offset_horizontal"),
+                Component.translatable("gui.hexie.sticker.offset_vertical")
+        };
+        for (Component lbl : labels) {
             gui.drawString(font, lbl, panelX + 10, y, 0xDCE3EC);
             y += 21;
         }
 
-        String hint = StickerToolState.isCursorUnlocked()
-                ? "WASD/空白/Shift 移動鏡頭 | 拖曳窗戶箭頭移動位置 | 右鍵鎖定視角 | ESC 儲存退出"
-                : "視角鎖定中 — 移動滑鼠轉動鏡頭 | 右鍵解放滑鼠指標 | ESC 儲存退出";
+        Component hint = Component.translatable(StickerToolState.isCursorUnlocked()
+                ? "gui.hexie.sticker.editor_hint_unlocked"
+                : "gui.hexie.sticker.editor_hint_locked");
         gui.drawCenteredString(font, hint, width / 2, height - 18, 0xFFE6A3);
 
         super.render(gui, mouseX, mouseY, partialTick);

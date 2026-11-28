@@ -32,7 +32,7 @@ public final class StickerModeScreen extends Screen {
     private String lastLoadedPath = "";
 
     public StickerModeScreen(StickerMode mode) {
-        super(Component.literal(mode == StickerMode.WINDOW ? "随心贴 · 万象车窗参数" : "随心贴 · 图片贴花设置"));
+        super(Component.translatable(mode == StickerMode.WINDOW ? "gui.hexie.sticker.window_title" : "gui.hexie.sticker.decal_title"));
         this.mode = mode;
     }
 
@@ -48,7 +48,7 @@ public final class StickerModeScreen extends Screen {
             initDecalControls();
         }
 
-        addRenderableWidget(Button.builder(Component.literal("確定"), b -> {
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.confirm"), b -> {
             applyCurrentInputs();
             onClose();
         }).bounds(left + PANEL_W - 82, top + PANEL_H - 28, 70, 20).build());
@@ -57,24 +57,24 @@ public final class StickerModeScreen extends Screen {
     private void initWindowControls() {
         WindowStickerParams p = StickerToolState.windowParams();
         int y = top + 54;
-        frameColorBox = addRow("邊框顏色", String.format("#%06X", p.frameColorRgb()), y); y += 22;
-        glassColorBox = addRow("玻璃顏色", String.format("#%06X", p.glassColorRgb()), y); y += 22;
-        glassAlphaBox = addNumericRow("玻璃透明度", fmt(p.glassAlpha()), y, -0.05f, 0.05f, 0); y += 22;
-        thicknessBox = addNumericRow("邊框粗細", fmt(p.frameThickness()), y, -0.015625f, 0.015625f, 1); y += 22;
-        radiusBox = addNumericRow("圓角程度", fmt(p.cornerRadius()), y, -0.03125f, 0.03125f, 2); y += 22;
-        widthBox = addNumericRow("寬度 (格)", fmt(p.width()), y, -0.0625f, 0.0625f, 3); y += 22;
-        heightBox = addNumericRow("高度 (格)", fmt(p.height()), y, -0.0625f, 0.0625f, 4);
+        frameColorBox = addRow(Component.translatable("gui.hexie.sticker.frame_color"), String.format("#%06X", p.frameColorRgb()), y); y += 22;
+        glassColorBox = addRow(Component.translatable("gui.hexie.sticker.glass_color"), String.format("#%06X", p.glassColorRgb()), y); y += 22;
+        glassAlphaBox = addNumericRow(Component.translatable("gui.hexie.sticker.glass_opacity"), fmt(p.glassAlpha()), y, -0.05f, 0.05f, 0); y += 22;
+        thicknessBox = addNumericRow(Component.translatable("gui.hexie.sticker.frame_thickness"), fmt(p.frameThickness()), y, -0.015625f, 0.015625f, 1); y += 22;
+        radiusBox = addNumericRow(Component.translatable("gui.hexie.sticker.corner_radius"), fmt(p.cornerRadius()), y, -0.03125f, 0.03125f, 2); y += 22;
+        widthBox = addNumericRow(Component.translatable("gui.hexie.sticker.width_blocks"), fmt(p.width()), y, -0.0625f, 0.0625f, 3); y += 22;
+        heightBox = addNumericRow(Component.translatable("gui.hexie.sticker.height_blocks"), fmt(p.height()), y, -0.0625f, 0.0625f, 4);
     }
 
-    private EditBox addRow(String label, String initial, int y) {
-        EditBox box = new EditBox(font, left + 112, y, 118, 18, Component.literal(label));
+    private EditBox addRow(Component label, String initial, int y) {
+        EditBox box = new EditBox(font, left + 112, y, 118, 18, label);
         box.setValue(initial);
         addRenderableWidget(box);
         return box;
     }
 
-    private EditBox addNumericRow(String label, String initial, int y, float minusStep, float plusStep, int fieldIndex) {
-        EditBox box = new EditBox(font, left + 112, y, 80, 18, Component.literal(label));
+    private EditBox addNumericRow(Component label, String initial, int y, float minusStep, float plusStep, int fieldIndex) {
+        EditBox box = new EditBox(font, left + 112, y, 80, 18, label);
         box.setValue(initial);
         addRenderableWidget(box);
         addRenderableWidget(Button.builder(Component.literal("-"), b -> stepWindowField(fieldIndex, minusStep))
@@ -103,14 +103,14 @@ public final class StickerModeScreen extends Screen {
     }
 
     private void initDecalControls() {
-        imagePathBox = new EditBox(font, left + 14, top + 64, PANEL_W - 28, 18, Component.literal("圖片路徑"));
+        imagePathBox = new EditBox(font, left + 14, top + 64, PANEL_W - 28, 18, Component.translatable("gui.hexie.sticker.image_path"));
         imagePathBox.setMaxLength(512);
         addRenderableWidget(imagePathBox);
 
-        addRenderableWidget(Button.builder(Component.literal("瀏覽本地圖片..."), b -> openNativeFileDialog())
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.browse_image"), b -> openNativeFileDialog())
                 .bounds(left + 14, top + 90, 132, 20).build());
 
-        addRenderableWidget(Button.builder(Component.literal("載入路徑"), b -> loadPath(imagePathBox.getValue()))
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.sticker.load_path"), b -> loadPath(imagePathBox.getValue()))
                 .bounds(left + 154, top + 90, 122, 20).build());
     }
 
@@ -143,13 +143,14 @@ public final class StickerModeScreen extends Screen {
             filters.put(stack.UTF8("*.bmp"));
             filters.flip();
             return TinyFileDialogs.tinyfd_openFileDialog(
-                    "Select Decal Image (PNG/JPG)", "", filters, "Image Files (*.png, *.jpg, *.jpeg, *.bmp)", false);
+                    Component.translatable("gui.hexie.sticker.file_dialog_title").getString(), "", filters,
+                    Component.translatable("gui.hexie.sticker.file_filter").getString(), false);
         }
     }
 
     private String pickWithAwtFallback() {
         try {
-            FileDialog dialog = new FileDialog((Frame) null, "選擇隨心貼圖片 (PNG/JPG)", FileDialog.LOAD);
+            FileDialog dialog = new FileDialog((Frame) null, Component.translatable("gui.hexie.sticker.file_dialog_title").getString(), FileDialog.LOAD);
             dialog.setFile("*.png;*.jpg;*.jpeg;*.bmp");
             dialog.setVisible(true);
             String dir = dialog.getDirectory();
@@ -157,26 +158,26 @@ public final class StickerModeScreen extends Screen {
             dialog.dispose();
             return (dir != null && file != null) ? Path.of(dir, file).toString() : null;
         } catch (Throwable t) {
-            Minecraft.getInstance().execute(() -> statusMessage = "無法開啟檔案對話框，請直接貼上圖片路徑");
+            Minecraft.getInstance().execute(() -> statusMessage = Component.translatable("gui.hexie.sticker.file_dialog_failed").getString());
             return null;
         }
     }
 
     private void loadPath(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
-            statusMessage = "請先選擇或輸入圖片路徑";
+            statusMessage = Component.translatable("gui.hexie.sticker.choose_path").getString();
             return;
         }
         String cleaned = rawPath.trim().replace("\"", "");
         Path p = Path.of(cleaned);
         if (!Files.isRegularFile(p)) {
-            statusMessage = "找不到檔案: " + p.getFileName();
+            statusMessage = Component.translatable("gui.hexie.sticker.file_not_found", p.getFileName()).getString();
             return;
         }
         String err = StickerToolState.loadLocalImage(p);
         if (err == null) {
             lastLoadedPath = cleaned;
-            statusMessage = "已載入本地預覽（右鍵方塊確認上傳）";
+            statusMessage = Component.translatable("gui.hexie.sticker.preview_loaded").getString();
         } else {
             statusMessage = err;
         }
@@ -211,21 +212,21 @@ public final class StickerModeScreen extends Screen {
 
         if (mode == StickerMode.WINDOW) {
             int y = top + 59;
-            gui.drawString(font, "邊框顏色", left + 16, y, 0xDCE3EC); y += 22;
-            gui.drawString(font, "玻璃顏色", left + 16, y, 0xDCE3EC); y += 22;
-            gui.drawString(font, "玻璃透明度", left + 16, y, 0xDCE3EC); y += 22;
-            gui.drawString(font, "邊框粗細", left + 16, y, 0xDCE3EC); y += 22;
-            gui.drawString(font, "圓角程度", left + 16, y, 0xDCE3EC); y += 22;
-            gui.drawString(font, "寬度 (格)", left + 16, y, 0xDCE3EC); y += 22;
-            gui.drawString(font, "高度 (格)", left + 16, y, 0xDCE3EC);
-            gui.drawString(font, "預覽: 按住 Ctrl 進入 16x16 精細放置", left + 14, top + PANEL_H - 22, 0x9BB4D0);
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.frame_color"), left + 16, y, 0xDCE3EC); y += 22;
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.glass_color"), left + 16, y, 0xDCE3EC); y += 22;
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.glass_opacity"), left + 16, y, 0xDCE3EC); y += 22;
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.frame_thickness"), left + 16, y, 0xDCE3EC); y += 22;
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.corner_radius"), left + 16, y, 0xDCE3EC); y += 22;
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.width_blocks"), left + 16, y, 0xDCE3EC); y += 22;
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.height_blocks"), left + 16, y, 0xDCE3EC);
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.precision_hint"), left + 14, top + PANEL_H - 22, 0x9BB4D0);
         } else {
-            gui.drawString(font, "本地圖片路徑 (PNG/JPG):", left + 14, top + 52, 0xDCE3EC);
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.local_image_path"), left + 14, top + 52, 0xDCE3EC);
             String loaded = StickerToolState.hasLocalImage()
-                    ? "已載入: " + StickerToolState.localImageName()
-                    : "尚未選擇圖片";
+                    ? Component.translatable("gui.hexie.sticker.image_loaded", StickerToolState.localImageName()).getString()
+                    : Component.translatable("gui.hexie.sticker.no_image").getString();
             gui.drawString(font, loaded, left + 14, top + 122, 0xA8E0B4);
-            gui.drawString(font, "操作: 滾輪縮放 | Ctrl+滾輪旋轉 | 右鍵確認上傳", left + 14, top + 140, 0x9BB4D0);
+            gui.drawString(font, Component.translatable("gui.hexie.sticker.decal_controls"), left + 14, top + 140, 0x9BB4D0);
             if (!statusMessage.isEmpty()) {
                 gui.drawString(font, statusMessage, left + 14, top + 160, 0xFFD27F);
             }

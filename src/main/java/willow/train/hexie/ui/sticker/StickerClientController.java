@@ -81,7 +81,7 @@ public final class StickerClientController implements StickerClientBridge {
         } else {
             // DECAL mode: right-click confirms upload & placement!
             if (!StickerToolState.hasLocalImage()) {
-                mc.player.displayClientMessage(Component.literal("請先對空氣右鍵選擇本地圖片"), true);
+                mc.player.displayClientMessage(Component.translatable("gui.hexie.sticker.select_image_first"), true);
                 return true;
             }
             DecalStickerParams base = StickerToolState.decalParams();
