@@ -9,6 +9,7 @@ import java.security.MessageDigest;
 import javax.imageio.ImageIO;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.sticker.*;
@@ -61,9 +62,9 @@ public final class StickerToolState {
     public static String loadLocalImage(Path file) {
         try {
             BufferedImage src = ImageIO.read(file.toFile());
-            if (src == null) return "無法解析圖片格式";
+            if (src == null) return Component.translatable("gui.hexie.sticker.invalid_image_format").getString();
             int srcW = src.getWidth(), srcH = src.getHeight();
-            if (srcW <= 0 || srcH <= 0) return "圖片尺寸無效";
+            if (srcW <= 0 || srcH <= 0) return Component.translatable("gui.hexie.sticker.invalid_image_size").getString();
             // Always normalize to TYPE_INT_ARGB and iteratively downscale if needed to stay under the C2S packet limit.
             int[] caps = {MAX_DIMENSION, 768, 512, 384, 256, 192};
             byte[] bytes = null;
@@ -88,7 +89,7 @@ public final class StickerToolState {
                     break;
                 }
             }
-            if (bytes == null) return "圖片壓縮後仍超過 768KB 上限";
+            if (bytes == null) return Component.translatable("gui.hexie.sticker.image_too_large").getString();
             String hash = sha256(bytes);
             localImageBytes = bytes;
             localImageHash = hash;
@@ -100,7 +101,7 @@ public final class StickerToolState {
             HexieBridges.sticker().putClientImage(hash, bytes);
             return null;
         } catch (Exception e) {
-            return "讀取失敗: " + e.getMessage();
+            return Component.translatable("gui.hexie.sticker.read_failed", e.getMessage()).getString();
         }
     }
 
