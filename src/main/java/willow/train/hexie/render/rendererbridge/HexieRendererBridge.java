@@ -53,4 +53,18 @@ public final class HexieRendererBridge {
     public static void onLevelUnload() {
         HexieRendererAdapter.onLevelUnload();
     }
+
+    public static boolean handleLacqueredBoardRender(
+            willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView sign) {
+        return HexieRendererAdapter.handleLacqueredBoardRender(sign);
+    }
+
+    public static boolean handleFreePlaceRender(
+            willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView view) {
+        return HexieRendererAdapter.handleFreePlaceRender(view);
+    }
+
+    public static void onSignResourcesReloaded() {
+        HexieRendererAdapter.onSignResourcesReloaded();
+    }
 }

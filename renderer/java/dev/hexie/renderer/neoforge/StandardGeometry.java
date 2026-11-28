@@ -194,6 +194,23 @@ final class StandardGeometry {
                         var tm = Minecraft.getInstance().getTextureManager();
                         if (entry.location != null) tm.release(entry.location);
                         entry.texture = new DynamicTexture(img);
+                        entry.texture.bind();
+                        int mipLevels = Math.min(5, 31 - Integer.numberOfLeadingZeros(
+                                Math.max(1, Math.min(lease.width(), lease.height()))));
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, mipLevels);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                mipLevels > 0 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        if (mipLevels > 0) {
+                            glGenerateMipmap(GL_TEXTURE_2D);
+                        }
+                        if (org.lwjgl.opengl.GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
+                            float maxAniso = glGetFloat(0x84FF); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+                            glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(8f, Math.max(1f, maxAniso)));
+                        }
                         String safe = id.replaceAll("[^a-z0-9_.-]", "_");
                         entry.location = ResourceLocation.fromNamespaceAndPath("hexie", "dynamic/decal_" + safe);
                         tm.register(entry.location, entry.texture);

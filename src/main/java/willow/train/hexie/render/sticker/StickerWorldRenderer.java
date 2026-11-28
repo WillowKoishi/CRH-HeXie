@@ -40,6 +40,7 @@ public final class StickerWorldRenderer {
 
     public static void install() {
         BlockModelCutter.install();
+        willow.train.hexie.render.freeplace.FreePlacePreviewRenderer.install();
         NeoForge.EVENT_BUS.addListener(StickerWorldRenderer::onRenderLevel);
         NeoForge.EVENT_BUS.addListener(StickerWorldRenderer::onRenderGui);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.level.LevelEvent.Unload e) -> {

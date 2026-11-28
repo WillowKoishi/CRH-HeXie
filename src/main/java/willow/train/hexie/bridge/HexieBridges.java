@@ -272,6 +272,8 @@ public final class HexieBridges {
         private static final ServiceSlot<SurfaceInputClientBridge> SURFACE_INPUT_CLIENT = new ServiceSlot<>("SurfaceInputClientBridge");
         private static final ServiceSlot<StickerClientBridge> STICKER_CLIENT = new ServiceSlot<>("StickerClientBridge");
         private static final ServiceSlot<StickerMeshCutterBridge> STICKER_MESH_CUTTER = new ServiceSlot<>("StickerMeshCutterBridge");
+        private static final ServiceSlot<willow.train.hexie.bridge.freeplace.FreePlaceClientBridge> FREE_PLACE_CLIENT =
+                new ServiceSlot<>("FreePlaceClientBridge");
 
         public static void registerIris(IrisBridge service) {
             IRIS.register(service);
@@ -354,6 +356,13 @@ public final class HexieBridges {
         }
         public static StickerMeshCutterBridge stickerMeshCutter() {
             return STICKER_MESH_CUTTER.isPresent() ? STICKER_MESH_CUTTER.get() : null;
+        }
+
+        public static void registerFreePlaceClient(willow.train.hexie.bridge.freeplace.FreePlaceClientBridge service) {
+            FREE_PLACE_CLIENT.register(service);
+        }
+        public static willow.train.hexie.bridge.freeplace.FreePlaceClientBridge freePlaceClient() {
+            return FREE_PLACE_CLIENT.get();
         }
 
         public static BlockEntityRenderBridge blockEntityRender() { return render().blockEntityRender(); }

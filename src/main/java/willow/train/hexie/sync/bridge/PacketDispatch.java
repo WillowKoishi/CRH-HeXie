@@ -331,4 +331,20 @@ final class PacketDispatch implements SyncBridge {
         PacketDistributor.sendToPlayersTrackingChunk(level, chunkPos,
                 new willow.train.hexie.sync.sticker.StickerChunkSyncPacket(chunkPos.x, chunkPos.z, entries));
     }
+
+    @Override
+    public void sendFreePlaceUpdate(BlockPos pos, willow.train.hexie.core.freeplace.FreePlaceConfig config) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.freeplace.FreePlaceUpdatePacket(pos, config));
+    }
+
+    @Override
+    public void sendFreePlacePlace(BlockPos placePos, InteractionHand hand,
+                                   willow.train.hexie.core.freeplace.FreePlaceConfig config) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.freeplace.FreePlacePlacePacket(placePos, hand, config));
+    }
+
+    @Override
+    public void sendFreePlaceItemSelect(InteractionHand hand, String modelId) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.freeplace.FreePlaceItemSelectPacket(hand, modelId));
+    }
 }

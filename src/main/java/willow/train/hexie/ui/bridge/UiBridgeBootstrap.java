@@ -16,6 +16,7 @@ public final class UiBridgeBootstrap {
     public static void installClient() {
         HexieBridges.Client.registerClientCarriageUi(new ClientCarriageUi());
         StickerClientController.install();
+        willow.train.hexie.ui.freeplace.FreePlaceClientController.install();
     }
 
     public static void registerScreens(RegisterMenuScreensEvent event) {

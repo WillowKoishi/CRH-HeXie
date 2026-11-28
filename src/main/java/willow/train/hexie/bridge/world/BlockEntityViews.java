@@ -244,4 +244,10 @@ public interface BlockEntityViews {
         default BlockEntity asBlockEntity() { return (BlockEntity) this; }
     }
 
+    interface FreePlaceBlockEntityView {
+        willow.train.hexie.core.freeplace.FreePlaceConfig config();
+        void setConfig(willow.train.hexie.core.freeplace.FreePlaceConfig config);
+        default BlockEntity asBlockEntity() { return (BlockEntity) this; }
+    }
+
 }

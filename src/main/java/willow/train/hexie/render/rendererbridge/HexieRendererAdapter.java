@@ -390,11 +390,25 @@ final class HexieRendererAdapter {
         lastCutSyncTick = Long.MIN_VALUE;
         IMAGE_SOURCES.clear();
         IMAGE_REQUEST_TIMES.clear();
+        LacqueredBoardGroups.onLevelUnload(engine);
+        FreePlaceGroups.onLevelUnload(engine);
         BakedModelMeshCompiler.clearShadowCache();
         if (net.neoforged.fml.ModList.get().isLoaded("create")) {
             CreateContraptionGroups.onLevelUnload(engine);
             CreateContraptionCasters.clearCache();
         }
+    }
+
+    static boolean handleLacqueredBoardRender(willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView sign) {
+        return LacqueredBoardGroups.handleBoardRender(sign);
+    }
+
+    static boolean handleFreePlaceRender(willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView view) {
+        return FreePlaceGroups.handleRender(view);
+    }
+
+    static void onSignResourcesReloaded() {
+        LacqueredBoardGroups.onSignResourcesReloaded();
     }
 
     static void publishChunkStickers(Level level, int chunkX, int chunkZ, List<StickerEntry> entries) {
@@ -835,7 +849,13 @@ final class HexieRendererAdapter {
             poses.add(new GroupPose(groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty()));
         }
 
-        // 4. Assembled Create trains & contraptions (StaticShell carriage shells, window-cut blocks, and decals)
+        // 4. Static world lacquered destination boards (水牌) & free-placed models (随心放)
+        if (mc != null && mc.level != null && engine != null) {
+            LacqueredBoardGroups.collectHostFrame(mc.level, engine, poses);
+            FreePlaceGroups.collectHostFrame(mc.level, engine, poses);
+        }
+
+        // 5. Assembled Create trains & contraptions (StaticShell carriage shells, window-cut blocks, decals, and boards)
         if (mc != null && mc.level != null && engine != null && net.neoforged.fml.ModList.get().isLoaded("create")) {
             CreateContraptionGroups.collectHostFrame(mc.level, engine, partialTick, poses);
         }

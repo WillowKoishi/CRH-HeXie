@@ -46,6 +46,11 @@
       "category": "hexie:utility"
     },
     {
+      "item": "hexie:free_place",
+      "order": 95,
+      "category": "hexie:utility"
+    },
+    {
       "item": "hexie:weathering_resistant_steel_ingot",
       "order": 100,
       "category": "hexie:utility"

@@ -42,5 +42,11 @@ public final class SyncBridgeBootstrap {
         channel.playToServer(StickerImageRequestPacket.TYPE, StickerImageRequestPacket.CODEC, (p, c) -> p.handle(c));
         channel.playToClient(StickerImageSyncPacket.TYPE, StickerImageSyncPacket.CODEC, (p, c) -> p.handle(c));
         channel.playToClient(StickerChunkSyncPacket.TYPE, StickerChunkSyncPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.freeplace.FreePlaceUpdatePacket.TYPE,
+                willow.train.hexie.sync.freeplace.FreePlaceUpdatePacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.freeplace.FreePlacePlacePacket.TYPE,
+                willow.train.hexie.sync.freeplace.FreePlacePlacePacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.freeplace.FreePlaceItemSelectPacket.TYPE,
+                willow.train.hexie.sync.freeplace.FreePlaceItemSelectPacket.CODEC, (p, c) -> p.handle(c));
     }
 }

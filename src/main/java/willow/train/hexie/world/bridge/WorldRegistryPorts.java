@@ -72,6 +72,9 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         @Override public BlockEntityType<? extends BlockEntity> customRenderedDoorEntity() {
             return BlockEntitiesInit.CUSTOM_RENDERED_DOOR_ENTITY.get();
         }
+        @Override public BlockEntityType<? extends BlockEntity> freePlace() {
+            return BlockEntitiesInit.FREE_PLACE.get();
+        }
     };
     @Override public BlockEntitiesInitOperations blockEntitiesInit() { return BLOCK_ENTITIES_INIT; }
 

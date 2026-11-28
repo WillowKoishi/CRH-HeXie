@@ -60,6 +60,8 @@ public final class SignFontProfiles extends SimplePreparableReloadListener<Map<R
         return Map.copyOf(result);
     }
     @Override protected void apply(Map<ResourceLocation, Loaded> prepared, ResourceManager manager, ProfilerFiller profiler) {
-        SignTextTextures.clear(); loaded = prepared;
+        SignTextTextures.clear();
+        loaded = prepared;
+        willow.train.hexie.render.rendererbridge.HexieRendererBridge.onSignResourcesReloaded();
     }
 }

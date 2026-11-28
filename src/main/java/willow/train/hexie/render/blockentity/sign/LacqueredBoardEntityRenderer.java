@@ -11,6 +11,7 @@ import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView;
 import willow.train.hexie.render.model.LacqueredBoardLogo;
+import willow.train.hexie.render.rendererbridge.HexieRendererBridge;
 import willow.train.hexie.render.sign.SignLettering;
 import willow.train.hexie.render.sign.SignTextMetrics;
 import willow.train.hexie.render.sign.SignTextRenderer;
@@ -30,6 +31,7 @@ public class LacqueredBoardEntityRenderer implements BlockEntityRenderer<BlockEn
     @Override public void render(BlockEntity blockEntity, float tick, PoseStack pose,
                                  MultiBufferSource buffers, int light, int overlay) {
         if (!(blockEntity instanceof LacqueredBoardEntityView sign)) return;
+        if (HexieRendererBridge.handleLacqueredBoardRender(sign)) return;
         var messages = sign.getRenderMessages(net.minecraft.network.chat.Component::getVisualOrderText, 6);
         pose.pushPose();
         pose.translate(.5, -.5, .5);

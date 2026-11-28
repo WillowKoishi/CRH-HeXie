@@ -128,6 +128,12 @@ public interface SyncBridge {
     void sendStickerChunkToTracking(net.minecraft.server.level.ServerLevel level, net.minecraft.world.level.ChunkPos chunkPos,
             java.util.List<willow.train.hexie.core.sticker.StickerEntry> entries);
 
+    void sendFreePlaceUpdate(BlockPos pos, willow.train.hexie.core.freeplace.FreePlaceConfig config);
+
+    void sendFreePlacePlace(BlockPos placePos, InteractionHand hand, willow.train.hexie.core.freeplace.FreePlaceConfig config);
+
+    void sendFreePlaceItemSelect(InteractionHand hand, String modelId);
+
 
     void sendExtendedBlockInteract(BlockPos pos, Direction face, Vec3 location, InteractionHand hand, boolean inside);
 

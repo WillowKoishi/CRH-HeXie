@@ -36,6 +36,7 @@ public interface WorldRegistryBridge {
         BlockEntityType<? extends BlockEntity> objRenderableEndFaceBlockEntity();
         BlockEntityType<? extends BlockEntity> cr200jFrontBlockEntity();
         BlockEntityType<? extends BlockEntity> customRenderedDoorEntity();
+        BlockEntityType<? extends BlockEntity> freePlace();
     }
 
     BlockInitOperations blockInit();

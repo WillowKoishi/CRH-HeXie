@@ -59,4 +59,6 @@ public interface ItemFactoryBridge {
 
     Item createCRHLogoItem(Item.Properties properties);
 
+    BlockItem createFreePlaceItem(Block block, Item.Properties properties);
+
 }

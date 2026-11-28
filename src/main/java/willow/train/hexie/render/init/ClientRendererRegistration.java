@@ -68,6 +68,9 @@ final class ClientRendererRegistration {
         event.registerBlockEntityRenderer(
                 entities.customRenderedDoorEntity(),
                 CustomRenderedDoorRenderer::new);
+        event.registerBlockEntityRenderer(
+                entities.freePlace(),
+                willow.train.hexie.render.blockentity.freeplace.FreePlaceBlockEntityRenderer::new);
     }
 
     static final class CreateOnlyRenderers {

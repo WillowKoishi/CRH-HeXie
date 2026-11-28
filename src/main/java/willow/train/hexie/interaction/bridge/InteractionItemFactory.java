@@ -153,4 +153,9 @@ final class InteractionItemFactory implements ItemFactoryBridge {
         return new CRHLogoItem(properties);
     }
 
+    @Override
+    public BlockItem createFreePlaceItem(Block block, Item.Properties properties) {
+        return new willow.train.hexie.interaction.item.tools.FreePlaceItem(block, properties);
+    }
+
 }
