@@ -2,9 +2,14 @@ package willow.train.hexie.ui.hud;
 
 // split from willow/train/hexie/client/events/DrivingConsoleHud.java
 
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import java.util.UUID;
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.GameType;
@@ -16,6 +21,7 @@ import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderGuiLayerEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+import org.joml.Matrix4f;
 import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.api.cab.DmiState;
@@ -27,10 +33,26 @@ import willow.train.hexie.ui.events.input.DrivingConsoleClient;
 public final class DrivingConsoleHud {
     private static final int SCALE_REFERENCE_WIDTH = 600;
     private static final int HEIGHT = 40;
-    private static final int COLUMN_PADDING = 5;
+    private static final int COLUMN_PADDING = 7;
     private static final int ICON_GAP = 4;
     private static final int MAX_ROUTE_TEXT_WIDTH = 140;
+    private static final float RIBBON_RADIUS = 7.5F;
+    private static final int HINT_HEIGHT = 16;
+    private static final float HINT_RADIUS = 8.0F;
+    private static final int ROUNDED_ARC_SEGMENTS = 10;
+
+    // Hint animation timeline: 3.0s macOS Dock bounce + flash -> 2.0s calm hold -> smooth fade-out.
+    private static final double HINT_ANIM_SECONDS = 3.0;
+    private static final double HINT_HOLD_SECONDS = 2.0;
+    private static final double HINT_FADE_SECONDS = 0.35;
+    private static final double HINT_HIDE_START_SECONDS = HINT_ANIM_SECONDS + HINT_HOLD_SECONDS;
+    private static final double HINT_TOTAL_SECONDS = HINT_HIDE_START_SECONDS + HINT_FADE_SECONDS;
+
+    private record CabSession(int playerId, UUID vehicleId, BlockPos consolePos) {}
+
     private static boolean visible = true;
+    private static CabSession activeSession;
+    private static long hintStartMs = -1L;
 
     private DrivingConsoleHud() {}
 
@@ -53,7 +75,21 @@ public final class DrivingConsoleHud {
     public static void render(RenderGuiEvent.Post event) {
         var mc = Minecraft.getInstance();
         var cab = occupiedCab(mc);
-        if (cab == null || !gameplay(mc) || mc.options.hideGui) return;
+        if (cab == null) {
+            activeSession = null;
+            hintStartMs = -1L;
+            return;
+        }
+        if (!gameplay(mc) || mc.options.hideGui) return;
+
+        CabSession session = new CabSession(
+                mc.player.getId(),
+                cab.seatAccess().vehicle().getUUID(),
+                cab.console().immutable());
+        if (!session.equals(activeSession)) {
+            activeSession = session;
+            hintStartMs = Util.getMillis();
+        }
 
         var graphics = event.getGuiGraphics();
         if (visible) renderRibbon(graphics, DrivingConsoleTelemetry.readings(cab), mc.level.getDayTime());
@@ -119,12 +155,13 @@ public final class DrivingConsoleHud {
         pose.translate((graphics.guiWidth() - width * scale) / 2, 8, 0);
         pose.scale(scale, scale, 1);
 
-        graphics.fill(0, 0, width, HEIGHT, 0xe70a111a);
-        graphics.fill(0, 0, width, 2, 0xff4aa7b6);
-        graphics.fill(0, HEIGHT - 2, width, HEIGHT, 0xff263b48);
-        graphics.fillGradient(0, 2, width, HEIGHT - 2, 0xe7162029, 0xe8091018);
+        fillRoundedGradient(graphics, 0.0F, 1.5F, width, HEIGHT, RIBBON_RADIUS, 0x38000000, 0x52000000);
+        fillRoundedGradient(graphics, 0.0F, 0.0F, width, HEIGHT, RIBBON_RADIUS, 0xE7162029, 0xEA091018);
+        drawRoundedOutline(graphics, 0.0F, 0.0F, width, HEIGHT, RIBBON_RADIUS, 1.35F, 0xFF4AA7B6, 0xFF263B48);
+        graphics.flush();
+        graphics.fill(Mth.ceil(RIBBON_RADIUS), 1, width - Mth.ceil(RIBBON_RADIUS), 2, 0x448CE8F5);
         for (int x : new int[]{routeLeft, currentLeft, targetLeft, loadLeft})
-            graphics.fill(x, 6, x + 1, HEIGHT - 6, 0x664d7c88);
+            graphics.fill(x, 7, x + 1, HEIGHT - 7, 0x664d7c88);
 
         int clockX = (clockWidth - clockGroupWidth) / 2;
         drawClock(graphics, clockX, 5, 0xffb9e4e8, 0xe7162029);
@@ -165,14 +202,107 @@ public final class DrivingConsoleHud {
     }
 
     private static void renderHint(GuiGraphics graphics) {
+        if (hintStartMs < 0L) return;
+        double elapsed = (Util.getMillis() - hintStartMs) / 1000.0;
+        if (elapsed < 0.0 || elapsed >= HINT_TOTAL_SECONDS) return;
+
+        float fadeAlpha = 1.0F;
+        float fadeSinkY = 0.0F;
+        if (elapsed >= HINT_HIDE_START_SECONDS) {
+            float tFade = (float) Mth.clamp((elapsed - HINT_HIDE_START_SECONDS) / HINT_FADE_SECONDS, 0.0, 1.0);
+            float easeOut = 1.0F - (1.0F - tFade) * (1.0F - tFade);
+            fadeAlpha = 1.0F - easeOut;
+            fadeSinkY = 3.5F * easeOut;
+        }
+        if (fadeAlpha <= 0.02F) return;
+
+        // 0.0s .. 3.0s: macOS Dock-style multi-hop bounce + smooth luminous flash.
+        float bounceHeight = 0.0F;
+        float scaleX = 1.0F;
+        float scaleY = 1.0F;
+        float flash = 0.0F;
+        if (elapsed < HINT_ANIM_SECONDS) {
+            double cycle = elapsed % 1.0;
+            if (cycle < 0.56) {
+                float p = (float) (cycle / 0.56);
+                float arc = 4.0F * p * (1.0F - p);
+                bounceHeight = 11.5F * arc;
+                if (p < 0.12F) {
+                    float sq = (float) Math.sin((p / 0.12F) * Math.PI);
+                    scaleX = 1.0F + 0.04F * sq;
+                    scaleY = 1.0F - 0.06F * sq;
+                } else {
+                    float st = (float) Math.sin(p * Math.PI);
+                    scaleX = 1.0F - 0.02F * st;
+                    scaleY = 1.0F + 0.03F * st;
+                }
+            } else if (cycle < 0.80) {
+                float p = (float) ((cycle - 0.56) / 0.24);
+                float arc = 4.0F * p * (1.0F - p);
+                bounceHeight = 3.4F * arc;
+                if (p < 0.22F) {
+                    float sq = (float) Math.sin((p / 0.22F) * Math.PI);
+                    scaleX = 1.0F + 0.03F * sq;
+                    scaleY = 1.0F - 0.04F * sq;
+                }
+            }
+            float rawFlash = (float) (0.5 - 0.5 * Math.cos(elapsed * Math.PI * 4.0));
+            float flashEnvelope = elapsed < (HINT_ANIM_SECONDS - 0.25)
+                    ? 1.0F
+                    : (float) Mth.clamp((HINT_ANIM_SECONDS - elapsed) / 0.25, 0.0, 1.0);
+            flash = rawFlash * flashEnvelope;
+        }
+
         var font = Minecraft.getInstance().font;
         var text = HudFonts.layout(font, localized("tab_hint"));
-        int width = text.width() + 14;
-        int x = (graphics.guiWidth() - width) / 2;
-        int y = graphics.guiHeight() - 20;
-        graphics.fill(x, y, x + width, y + 15, 0xb90a111a);
-        graphics.fill(x, y, x + width, y + 1, 0x995b8790);
-        text.draw(graphics, x + 7, y + 3, 0xffe1e7e9);
+        int width = text.width() + 20;
+        float baseX = (graphics.guiWidth() - width) * 0.5F;
+        float baseY = graphics.guiHeight() - 22.0F + fadeSinkY;
+
+        // Grounded Dock shadow shrinks and softens as the pill bounces upward.
+        float heightFactor = Mth.clamp(bounceHeight / 11.5F, 0.0F, 1.0F);
+        float shadowShrink = width * 0.07F * heightFactor;
+        int shadowColor = withAlphaScale(0x66000000, fadeAlpha * (1.0F - 0.55F * heightFactor));
+        fillRoundedGradient(
+                graphics,
+                baseX + 3.0F + shadowShrink,
+                baseY + HINT_HEIGHT - 2.0F,
+                width - 6.0F - shadowShrink * 2.0F,
+                3.5F,
+                1.75F,
+                shadowColor,
+                withAlphaScale(0x28000000, fadeAlpha * (1.0F - 0.55F * heightFactor)));
+
+        var pose = graphics.pose();
+        pose.pushPose();
+        float pivotX = baseX + width * 0.5F;
+        float pivotY = baseY + HINT_HEIGHT;
+        pose.translate(pivotX, pivotY - bounceHeight, 0.0F);
+        pose.scale(scaleX, scaleY, 1.0F);
+        pose.translate(-width * 0.5F, -HINT_HEIGHT, 0.0F);
+
+        // Luminous outer flash halo during the 3-second attention animation.
+        if (flash > 0.01F) {
+            int haloTop = withAlphaScale(0xB862E2FF, fadeAlpha * flash);
+            int haloBot = withAlphaScale(0x9040C4F0, fadeAlpha * flash);
+            drawRoundedOutline(graphics, -1.6F, -1.6F, width + 3.2F, HINT_HEIGHT + 3.2F,
+                    HINT_RADIUS + 1.6F, 1.6F, haloTop, haloBot);
+        }
+
+        int bgTop = withAlphaScale(lerpArgb(0xCC13202B, 0xE6224B60, flash), fadeAlpha);
+        int bgBot = withAlphaScale(lerpArgb(0xD40A111A, 0xE6143040, flash), fadeAlpha);
+        fillRoundedGradient(graphics, 0.0F, 0.0F, width, HINT_HEIGHT, HINT_RADIUS, bgTop, bgBot);
+
+        int borderTop = withAlphaScale(lerpArgb(0xB85B8790, 0xFFBDF7FF, flash), fadeAlpha);
+        int borderBot = withAlphaScale(lerpArgb(0x90304B56, 0xEE5AD4F5, flash), fadeAlpha);
+        drawRoundedOutline(graphics, 0.0F, 0.0F, width, HINT_HEIGHT, HINT_RADIUS, 1.15F, borderTop, borderBot);
+        graphics.flush();
+
+        int textColor = withAlphaScale(lerpArgb(0xFFE1E7E9, 0xFFFFFFFF, flash), fadeAlpha);
+        if (((textColor >>> 24) & 0xFF) > 4) {
+            text.draw(graphics, 10.0F, 3.5F, textColor);
+        }
+        pose.popPose();
     }
 
     private static int speedColor(double current, double target) {
@@ -252,5 +382,136 @@ public final class DrivingConsoleHud {
             int dx = (int) Math.floor(Math.sqrt(radius * radius - dy * dy));
             graphics.fill(cx - dx, cy + dy, cx + dx + 1, cy + dy + 1, color);
         }
+    }
+
+    private static void fillRoundedGradient(
+            GuiGraphics graphics,
+            float x,
+            float y,
+            float width,
+            float height,
+            float radius,
+            int topColor,
+            int bottomColor
+    ) {
+        if (width <= 0.0F || height <= 0.0F) return;
+        float r = Mth.clamp(radius, 0.0F, Math.min(width, height) * 0.5F);
+        VertexConsumer vc = graphics.bufferSource().getBuffer(RenderType.gui());
+        Matrix4f mat = graphics.pose().last().pose();
+
+        for (int i = 0; i < ROUNDED_ARC_SEGMENTS; i++) {
+            double a0 = (Math.PI * 0.5 * i) / ROUNDED_ARC_SEGMENTS;
+            double a1 = (Math.PI * 0.5 * (i + 1)) / ROUNDED_ARC_SEGMENTS;
+            float y0 = y + r * (1.0F - (float) Math.cos(a0));
+            float y1 = y + r * (1.0F - (float) Math.cos(a1));
+            float in0 = r * (1.0F - (float) Math.sin(a0));
+            float in1 = r * (1.0F - (float) Math.sin(a1));
+            int c0 = lerpArgb(topColor, bottomColor, (y0 - y) / height);
+            int c1 = lerpArgb(topColor, bottomColor, (y1 - y) / height);
+            emitQuad(vc, mat, x + in0, y0, c0, x + in1, y1, c1, x + width - in1, y1, c1, x + width - in0, y0, c0);
+        }
+
+        if (height > r * 2.0F + 1.0E-4F) {
+            float yTop = y + r;
+            float yBot = y + height - r;
+            int cTop = lerpArgb(topColor, bottomColor, r / height);
+            int cBot = lerpArgb(topColor, bottomColor, (height - r) / height);
+            emitQuad(vc, mat, x, yTop, cTop, x, yBot, cBot, x + width, yBot, cBot, x + width, yTop, cTop);
+        }
+
+        for (int i = 0; i < ROUNDED_ARC_SEGMENTS; i++) {
+            double a0 = (Math.PI * 0.5 * i) / ROUNDED_ARC_SEGMENTS;
+            double a1 = (Math.PI * 0.5 * (i + 1)) / ROUNDED_ARC_SEGMENTS;
+            float y0 = y + height - r + r * (float) Math.sin(a0);
+            float y1 = y + height - r + r * (float) Math.sin(a1);
+            float in0 = r * (1.0F - (float) Math.cos(a0));
+            float in1 = r * (1.0F - (float) Math.cos(a1));
+            int c0 = lerpArgb(topColor, bottomColor, (y0 - y) / height);
+            int c1 = lerpArgb(topColor, bottomColor, (y1 - y) / height);
+            emitQuad(vc, mat, x + in0, y0, c0, x + in1, y1, c1, x + width - in1, y1, c1, x + width - in0, y0, c0);
+        }
+    }
+
+    private static void drawRoundedOutline(
+            GuiGraphics graphics,
+            float x,
+            float y,
+            float width,
+            float height,
+            float radius,
+            float thickness,
+            int topColor,
+            int bottomColor
+    ) {
+        if (width <= 0.0F || height <= 0.0F || thickness <= 0.0F) return;
+        float rOut = Mth.clamp(radius, 0.0F, Math.min(width, height) * 0.5F);
+        float t = Math.min(thickness, Math.min(width, height) * 0.5F);
+        float rIn = Math.max(0.0F, rOut - t);
+
+        int perCorner = ROUNDED_ARC_SEGMENTS + 1;
+        int total = perCorner * 4;
+        float[] ox = new float[total];
+        float[] oy = new float[total];
+        float[] ix = new float[total];
+        float[] iy = new float[total];
+        int[] col = new int[total];
+
+        float[] cx = {x + rOut, x + width - rOut, x + width - rOut, x + rOut};
+        float[] cy = {y + rOut, y + rOut, y + height - rOut, y + height - rOut};
+        double[] startAngles = {Math.PI, Math.PI * 1.5, 0.0, Math.PI * 0.5};
+
+        int idx = 0;
+        for (int c = 0; c < 4; c++) {
+            for (int s = 0; s < perCorner; s++) {
+                double a = startAngles[c] + (Math.PI * 0.5 * s) / ROUNDED_ARC_SEGMENTS;
+                float cos = (float) Math.cos(a);
+                float sin = (float) Math.sin(a);
+                ox[idx] = cx[c] + rOut * cos;
+                oy[idx] = cy[c] + rOut * sin;
+                ix[idx] = cx[c] + rIn * cos;
+                iy[idx] = cy[c] + rIn * sin;
+                col[idx] = lerpArgb(topColor, bottomColor, Mth.clamp((oy[idx] - y) / height, 0.0F, 1.0F));
+                idx++;
+            }
+        }
+
+        VertexConsumer vc = graphics.bufferSource().getBuffer(RenderType.gui());
+        Matrix4f mat = graphics.pose().last().pose();
+        for (int i = 0; i < total; i++) {
+            int next = (i + 1) % total;
+            emitQuad(vc, mat,
+                    ox[i], oy[i], col[i],
+                    ix[i], iy[i], col[i],
+                    ix[next], iy[next], col[next],
+                    ox[next], oy[next], col[next]);
+        }
+    }
+
+    private static void emitQuad(
+            VertexConsumer vc,
+            Matrix4f mat,
+            float x0, float y0, int c0,
+            float x1, float y1, int c1,
+            float x2, float y2, int c2,
+            float x3, float y3, int c3
+    ) {
+        vc.addVertex(mat, x0, y0, 0.0F).setColor(c0);
+        vc.addVertex(mat, x1, y1, 0.0F).setColor(c1);
+        vc.addVertex(mat, x2, y2, 0.0F).setColor(c2);
+        vc.addVertex(mat, x3, y3, 0.0F).setColor(c3);
+    }
+
+    private static int lerpArgb(int from, int to, float t) {
+        float k = Mth.clamp(t, 0.0F, 1.0F);
+        int a = Mth.clamp(Math.round(((from >>> 24) & 0xFF) + (((to >>> 24) & 0xFF) - ((from >>> 24) & 0xFF)) * k), 0, 255);
+        int r = Mth.clamp(Math.round(((from >>> 16) & 0xFF) + (((to >>> 16) & 0xFF) - ((from >>> 16) & 0xFF)) * k), 0, 255);
+        int g = Mth.clamp(Math.round(((from >>> 8) & 0xFF) + (((to >>> 8) & 0xFF) - ((from >>> 8) & 0xFF)) * k), 0, 255);
+        int b = Mth.clamp(Math.round((from & 0xFF) + ((to & 0xFF) - (from & 0xFF)) * k), 0, 255);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    private static int withAlphaScale(int argb, float scale) {
+        int a = Mth.clamp(Math.round(((argb >>> 24) & 0xFF) * scale), 0, 255);
+        return (a << 24) | (argb & 0x00FFFFFF);
     }
 }
