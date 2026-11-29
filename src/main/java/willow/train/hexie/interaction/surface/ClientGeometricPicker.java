@@ -23,6 +23,8 @@ import willow.train.hexie.core.api.interaction.BlockControlContext;
 import willow.train.hexie.core.api.interaction.BlockControlHit;
 import willow.train.hexie.core.api.interaction.BlockControlHost;
 import willow.train.hexie.core.api.interaction.ControlSurface;
+import willow.train.hexie.core.freeplace.FreePlaceBlockType;
+import willow.train.hexie.core.sticker.StickerMode;
 
 @EventBusSubscriber(modid = "hexie", value = Dist.CLIENT)
 public final class ClientGeometricPicker {
@@ -105,6 +107,12 @@ public final class ClientGeometricPicker {
     @SubscribeEvent(priority = EventPriority.LOW)
     public static void use(InputEvent.InteractionKeyMappingTriggered event) {
         if (!event.isUseItem()) return;
+        var player = Minecraft.getInstance().player;
+        if (player != null) {
+            var held = player.getItemInHand(event.getHand());
+            // Client-driven placement tools (随心贴 / 随心放) must not be rerouted to server-only ExtendedBlockInteractPacket.
+            if (StickerMode.fromItem(held) != null || FreePlaceBlockType.fromItem(held) != null) return;
+        }
         var selected = worldSelection();
         if (selected == null || !selected.wins && !selected.outsideOwner()) return;
         var host = BlockControlHost.find(selected.target.state());

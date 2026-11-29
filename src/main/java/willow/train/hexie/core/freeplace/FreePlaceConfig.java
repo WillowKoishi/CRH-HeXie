@@ -9,6 +9,8 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.block.Mirror;
+import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.AABB;
 import org.joml.Quaterniond;
@@ -65,6 +67,50 @@ public record FreePlaceConfig(
 
     public FreePlaceConfig withOffset(float nextX, float nextY, float nextZ) {
         return new FreePlaceConfig(modelId, yaw, pitch, roll, nextX, nextY, nextZ);
+    }
+
+    /** Transforms rotation and sub-block offset by Minecraft's Mirror (applied first) then Y-axis Rotation. */
+    public FreePlaceConfig transform(Mirror mirror, Rotation rotation) {
+        float nextYaw = yaw;
+        float nextPitch = pitch;
+        float nextRoll = roll;
+        float ox = offsetX;
+        float oy = offsetY;
+        float oz = offsetZ;
+
+        if (mirror == Mirror.LEFT_RIGHT) {
+            nextYaw = 180f - nextYaw;
+            nextRoll = -nextRoll;
+            oz = -oz;
+        } else if (mirror == Mirror.FRONT_BACK) {
+            nextYaw = -nextYaw;
+            nextRoll = -nextRoll;
+            ox = -ox;
+        }
+
+        if (rotation != null) {
+            switch (rotation) {
+                case CLOCKWISE_90 -> {
+                    nextYaw += 90f;
+                    float tmp = ox;
+                    ox = -oz;
+                    oz = tmp;
+                }
+                case CLOCKWISE_180 -> {
+                    nextYaw += 180f;
+                    ox = -ox;
+                    oz = -oz;
+                }
+                case COUNTERCLOCKWISE_90 -> {
+                    nextYaw += 270f;
+                    float tmp = ox;
+                    ox = oz;
+                    oz = -tmp;
+                }
+                default -> {}
+            }
+        }
+        return new FreePlaceConfig(modelId, nextYaw, nextPitch, nextRoll, ox, oy, oz);
     }
 
     public void writeNbt(CompoundTag tag) {

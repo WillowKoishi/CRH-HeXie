@@ -50,7 +50,7 @@ public final class FreePlaceClientController implements FreePlaceClientBridge {
         ItemStack stack = mc.player.getItemInHand(hand);
         if (!isFreePlaceItem(stack)) return false;
 
-        PlacementPreview preview = computePreview(mc, stack, clickedPos, hitLocation);
+        PlacementPreview preview = computePreview(mc, stack, clickedPos, clickedFace, hitLocation);
         if (preview == null) return false;
         HexieBridges.sync().sendFreePlacePlace(preview.placePos(), hand, preview.config());
         return true;
@@ -68,19 +68,38 @@ public final class FreePlaceClientController implements FreePlaceClientBridge {
         if (!mc.player.isShiftKeyDown() && mc.level.getBlockEntity(clickedPos) instanceof FreePlaceBlockEntityView) {
             return null;
         }
-        return computePreview(mc, held, clickedPos, bhr.getLocation());
+        return computePreview(mc, held, clickedPos, bhr.getDirection(), bhr.getLocation());
     }
 
-    private static PlacementPreview computePreview(Minecraft mc, ItemStack stack, BlockPos clickedPos, Vec3 hitLocation) {
+    private static PlacementPreview computePreview(Minecraft mc, ItemStack stack, BlockPos clickedPos,
+                                                   Direction fallbackFace, Vec3 hitLocation) {
         if (mc.level == null || mc.player == null) return null;
         var targetState = mc.level.getBlockState(clickedPos);
-        var collision = targetState.getCollisionShape(mc.level, clickedPos, CollisionContext.of(mc.player));
-        Vec3 eye = mc.player.getEyePosition();
+        var ctx = CollisionContext.of(mc.player);
+        var collision = targetState.getCollisionShape(mc.level, clickedPos, ctx);
+        float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        Vec3 eye = mc.player.getEyePosition(partial);
+        Vec3 delta = hitLocation.subtract(eye);
+        Vec3 dir = delta.lengthSqr() > 1e-10 ? delta.normalize() : mc.player.getViewVector(partial);
         // Follow the actual selection ray, including the sub-tick hit used by the preview.
-        Vec3 end = eye.add(hitLocation.subtract(eye).normalize().scale(mc.player.blockInteractionRange() + 1e-4));
-        var collisionHit = collision.clip(eye, end, clickedPos);
-        if (collisionHit == null) return null;
-        var surface = FreePlaceSurface.find(collision, clickedPos, collisionHit);
+        Vec3 end = eye.add(dir.scale(mc.player.blockInteractionRange() + 1e-3));
+        var activeShape = collision;
+        var activeHit = collision.isEmpty() ? null : collision.clip(eye, end, clickedPos);
+        if (activeHit == null) {
+            var outline = targetState.getShape(mc.level, clickedPos, ctx);
+            if (!outline.isEmpty()) {
+                activeShape = outline;
+                activeHit = outline.clip(eye, end, clickedPos);
+            }
+        }
+        if (activeHit == null && fallbackFace != null) {
+            if (activeShape.isEmpty()) activeShape = targetState.getShape(mc.level, clickedPos, ctx);
+            if (!activeShape.isEmpty()) {
+                activeHit = new BlockHitResult(hitLocation, fallbackFace, clickedPos, false);
+            }
+        }
+        if (activeHit == null) return null;
+        var surface = FreePlaceSurface.find(activeShape, clickedPos, activeHit);
         if (surface == null) return null;
         Direction clickedFace = surface.face();
         BlockPos placePos = targetState.canBeReplaced()

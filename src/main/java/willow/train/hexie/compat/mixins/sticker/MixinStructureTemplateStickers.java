@@ -1,0 +1,79 @@
+package willow.train.hexie.compat.mixins.sticker;
+
+import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderGetter;
+import net.minecraft.core.Vec3i;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ServerLevelAccessor;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
+import org.jetbrains.annotations.Nullable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import willow.train.hexie.compat.sticker.TemplateStickers;
+import willow.train.hexie.core.sticker.StickerEntry;
+
+/**
+ * Persists custom stickers (windows & decals) inside Minecraft {@link StructureTemplate}s so both
+ * Create schematics/blueprints and vanilla structure blocks preserve them across save, rotate, mirror, and paste.
+ */
+@Mixin(StructureTemplate.class)
+public abstract class MixinStructureTemplateStickers {
+    @Unique private List<StickerEntry> hexie$stickers = List.of();
+    @Unique private Map<String, byte[]> hexie$stickerImages = Map.of();
+
+    @Inject(method = "fillFromWorld", at = @At("TAIL"))
+    private void hexie$captureStickers(Level level, BlockPos pos, Vec3i size, boolean withEntities,
+                                       @Nullable Block toIgnore, CallbackInfo ci) {
+        if (size.getX() < 1 || size.getY() < 1 || size.getZ() < 1) {
+            hexie$stickers = List.of();
+            hexie$stickerImages = Map.of();
+            return;
+        }
+        BlockPos end = pos.offset(size).offset(-1, -1, -1);
+        BlockPos minPos = new BlockPos(
+                Math.min(pos.getX(), end.getX()),
+                Math.min(pos.getY(), end.getY()),
+                Math.min(pos.getZ(), end.getZ()));
+        BlockPos maxPos = new BlockPos(
+                Math.max(pos.getX(), end.getX()),
+                Math.max(pos.getY(), end.getY()),
+                Math.max(pos.getZ(), end.getZ()));
+        var captured = TemplateStickers.capture(level, minPos, maxPos);
+        hexie$stickers = captured.entries();
+        hexie$stickerImages = captured.images();
+    }
+
+    @Inject(method = "save", at = @At("RETURN"))
+    private void hexie$saveStickers(CompoundTag tag, CallbackInfoReturnable<CompoundTag> cir) {
+        CompoundTag out = cir.getReturnValue();
+        if (out != null && !hexie$stickers.isEmpty()) {
+            TemplateStickers.writeToTag(out, hexie$stickers, hexie$stickerImages);
+        }
+    }
+
+    @Inject(method = "load", at = @At("TAIL"))
+    private void hexie$loadStickers(HolderGetter<Block> blockGetter, CompoundTag tag, CallbackInfo ci) {
+        var loaded = TemplateStickers.readFromTag(tag);
+        hexie$stickers = loaded.entries();
+        hexie$stickerImages = loaded.images();
+    }
+
+    @Inject(method = "placeInWorld", at = @At("TAIL"))
+    private void hexie$placeStickers(ServerLevelAccessor serverLevel, BlockPos offset, BlockPos pos,
+                                     StructurePlaceSettings settings, RandomSource random, int flags,
+                                     CallbackInfoReturnable<Boolean> cir) {
+        if (cir.getReturnValue() && !hexie$stickers.isEmpty()) {
+            TemplateStickers.onPlaceInWorld(serverLevel, hexie$stickers, hexie$stickerImages, offset, settings);
+        }
+    }
+}

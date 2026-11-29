@@ -36,9 +36,22 @@ public class CustomStickerItem extends Item {
         return InteractionResultHolder.sidedSuccess(stack, level.isClientSide);
     }
 
-    /** Right-clicking a block face confirms placement or enters free-camera edit mode for saved windows. */
+    /**
+     * Intercepts block right-clicks BEFORE target blocks consume them (e.g. doors, signs, endfaces, seats)
+     * so placing or editing a sticker always succeeds on the very first right-click.
+     */
+    @Override
+    public InteractionResult onItemUseFirst(ItemStack stack, UseOnContext context) {
+        return handleBlockUse(context);
+    }
+
+    /** Fallback for programmatic callers invoking {@link Item#useOn} directly. */
     @Override
     public InteractionResult useOn(UseOnContext context) {
+        return handleBlockUse(context);
+    }
+
+    private InteractionResult handleBlockUse(UseOnContext context) {
         if (context.getPlayer() != null && context.getPlayer().isShiftKeyDown()) {
             if (context.getLevel().isClientSide) {
                 HexieBridges.Client.stickerClient().openSettingsScreen(mode);

@@ -83,9 +83,12 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
     public void setPlacedBy(Level level, BlockPos pos, BlockState state,
                             @Nullable LivingEntity placer, ItemStack stack) {
         super.setPlacedBy(level, pos, state, placer, stack);
+        // Schematic / programmatic placement passes placer == null after loading BlockEntity NBT;
+        // never overwrite the saved rotation, offset, or model config in that path.
+        if (placer == null) return;
         if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
             String modelId = FreePlaceConfig.readItemModelId(stack);
-            float yaw = FreePlaceConfig.initialYawForPlacement(Direction.UP, placer != null ? placer.getDirection() : Direction.SOUTH);
+            float yaw = FreePlaceConfig.initialYawForPlacement(Direction.UP, placer.getDirection());
             be.setConfig(new FreePlaceConfig(modelId, yaw, 0f, 0f, 0f, 0f, 0f));
         }
     }

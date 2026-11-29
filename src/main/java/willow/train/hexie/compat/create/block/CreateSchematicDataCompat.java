@@ -13,7 +13,7 @@ public final class CreateSchematicDataCompat {
         for (var type : List.of(entities.customRenderedDoorEntity(), entities.objRenderableEndFaceBlockEntity(),
                 entities.cr200jFrontBlockEntity(), entities.crh1aHead(), entities.crh2aHead(), entities.crh2aPart(),
                 entities.carriageNoSign(), entities.carriageTypeSign(), entities.groundStationSign(),
-                entities.laqueredBoard(), entities.trainSpeedSign(), entities.ss7dHead())) {
+                entities.laqueredBoard(), entities.trainSpeedSign(), entities.ss7dHead(), entities.freePlace())) {
             SafeNbtWriterRegistry.REGISTRY.register(type, (entity, tag, registries) ->
                     ((HexieSchematicData) entity).writeSafe(tag, registries));
         }

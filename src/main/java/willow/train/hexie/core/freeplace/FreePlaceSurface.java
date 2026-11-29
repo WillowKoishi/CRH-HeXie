@@ -12,9 +12,10 @@ import willow.train.hexie.core.sticker.StickerPlaneMath;
 
 /** The particular collision-box face under the cursor, including inset and stepped surfaces. */
 public record FreePlaceSurface(AABB bounds, Direction face, Vec3 hit) {
-    private static final double EPSILON = 1e-7;
+    private static final double EPSILON = 1e-4;
 
     public static FreePlaceSurface find(VoxelShape shape, BlockPos pos, BlockHitResult hit) {
+        if (shape == null || shape.isEmpty() || hit == null) return null;
         Direction face = hit.getDirection();
         Vec3 local = hit.getLocation().subtract(Vec3.atLowerCornerOf(pos));
         AABB selected = null;
@@ -49,7 +50,14 @@ public record FreePlaceSurface(AABB bounds, Direction face, Vec3 hit) {
                 }
             }
         }
-        return selected == null ? null : new FreePlaceSurface(selected.move(pos), face, hit.getLocation());
+        if (selected == null) {
+            // Fallback to the overall face plane when grazing a stepped edge or floating-point boundary.
+            AABB b = shape.bounds();
+            double edge = face.getAxisDirection() == Direction.AxisDirection.POSITIVE
+                    ? b.max(face.getAxis()) : b.min(face.getAxis());
+            selected = slice(b, face.getAxis(), edge, edge);
+        }
+        return new FreePlaceSurface(selected.move(pos), face, hit.getLocation());
     }
 
     private static AABB slice(AABB box, Direction.Axis axis, double min, double max) {

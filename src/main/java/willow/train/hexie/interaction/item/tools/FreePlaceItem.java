@@ -53,7 +53,22 @@ public class FreePlaceItem extends BlockItem implements FreePlaceBlockType {
     }
 
     @Override
+    public InteractionResult onItemUseFirst(ItemStack stack, UseOnContext context) {
+        var player = context.getPlayer();
+        var clickedBlock = context.getLevel().getBlockState(context.getClickedPos()).getBlock();
+        // Clicking an already-placed Free Place block without sneaking should open its editor via FreePlaceBlock.useItemOn.
+        if ((player == null || !player.isShiftKeyDown()) && clickedBlock instanceof FreePlaceBlockType) {
+            return InteractionResult.PASS;
+        }
+        return handlePlaceUse(context);
+    }
+
+    @Override
     public InteractionResult useOn(UseOnContext context) {
+        return handlePlaceUse(context);
+    }
+
+    private InteractionResult handlePlaceUse(UseOnContext context) {
         if (context.getLevel().isClientSide) {
             boolean handled = HexieBridges.Client.freePlaceClient().handlePlaceBlock(
                     context.getClickedPos(), context.getClickedFace(), context.getClickLocation(), context.getHand());
