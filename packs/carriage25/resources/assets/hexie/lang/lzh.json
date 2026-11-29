@@ -7,5 +7,14 @@
   "block.hexie.carriage25g_ac_kld29": "KLD29空調隨心貼",
   "block.hexie.carriage25g_ac_kld40": "KLD40空調隨心貼",
   "block.hexie.carriage25g_foldingdoor_ladder": "原色折頁25G登車梯",
-  "block.hexie.carriage25g_folding_door": "原色二五G折頁門"
+  "block.hexie.carriage25g_folding_door": "原色二五G折頁門",
+  "block.hexie.carriage25g_endface_dc600": "二五G型客車端面（直流六百伏供電）",
+  "block.hexie.carriage25g_endface_dc600.variant.ac": "空調端面",
+  "block.hexie.carriage25g_endface_dc600.variant.no_ac": "無空調端面",
+  "block.hexie.carriage25g_endface_dc600.variant.changed": "端面樣式：%s",
+  "block.hexie.carriage25g_endface_dc600.tooltip.summary": "具詹氏車鉤、柔性風擋與端面門之二五G直流六百伏端面；實體化後與同式端面連掛，自動接通雙側線纜與風管。",
+  "block.hexie.carriage25g_endface_dc600.tooltip.condition1": "執和諧扳手",
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour1": "右鍵切換空調端面與無空調端面。",
+  "block.hexie.carriage25g_endface_dc600.tooltip.condition2": "右鍵端面門",
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "啟閉端面門。"
 }

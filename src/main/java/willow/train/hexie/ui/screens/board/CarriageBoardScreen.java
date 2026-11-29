@@ -44,7 +44,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private static final int SIDEBAR_W = 124;
     private static final int HEADER_H = 26;
     private static final int TRAIN_BAR_H = 22;
-    private static final int TRAIN_PILL_W = 34;
+    private static final int TRAIN_PILL_W = 40;
     private static final int TRAIN_PILL_H = 16;
     private static final int TRAIN_PILL_GAP = 3;
     private static final int TRAIN_ARROW_W = 14;
@@ -61,6 +61,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private static final int BORDER_INNER = 0xFF333D4D;
 
     private static final class CarriageDraftState {
+        final CarriageBoardCarriage.Role role;
         final CarriageBoardSummary summary;
         final List<CarriageBoardCategory> visibleCategories;
         final int visibleCategoryMask;
@@ -72,6 +73,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         CarriageBoardData appliedSnapshot;
 
         CarriageDraftState(CarriageBoardCarriage carriage) {
+            this.role = carriage.role();
             this.summary = carriage.summary();
             this.visibleCategories = computeVisibleCategories(this.summary);
             int mask = 0;
@@ -429,11 +431,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         for (int idx = trainBarScroll; idx < visibleEnd; idx++) {
             final int carIdx = idx;
             int pillX = pillsStartX + (carIdx - trainBarScroll) * (TRAIN_PILL_W + TRAIN_PILL_GAP);
-            CarriageDraftState state = carriageStates[carIdx];
             Component label = Component.translatable("gui.hexie.carriage_board.car_tab", carIdx + 1);
-            if (state.isDirty()) {
-                label = Component.literal("*").append(label);
-            }
             Button pill = Button.builder(label, b -> switchCarriage(carIdx))
                     .bounds(pillX, barY, TRAIN_PILL_W, TRAIN_PILL_H)
                     .tooltip(Tooltip.create(buildCarriageTooltip(carIdx)))
@@ -445,6 +443,13 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private Component buildCarriageTooltip(int carIdx) {
         CarriageDraftState state = carriageStates[carIdx];
         var tip = Component.translatable("gui.hexie.carriage_board.car_tooltip_title", carIdx + 1);
+        if (state.role == CarriageBoardCarriage.Role.LOCOMOTIVE) {
+            tip = tip.append(Component.literal(" · "))
+                    .append(Component.translatable("gui.hexie.carriage_board.role.locomotive"));
+        } else if (state.role == CarriageBoardCarriage.Role.HEAD) {
+            tip = tip.append(Component.literal(" · "))
+                    .append(Component.translatable("gui.hexie.carriage_board.role.head"));
+        }
         if (carIdx == menu.initialCarriageIndex) {
             tip = tip.append(Component.literal(" "))
                     .append(Component.translatable("gui.hexie.carriage_board.car_tooltip_clicked"));
@@ -456,6 +461,10 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         tip = tip.append(Component.literal("\n"))
                 .append(Component.translatable("gui.hexie.carriage_board.car_tooltip_stats",
                         state.summary.scannedBlocks(), state.summary.totalEditableTargets()));
+        if (state.isDirty()) {
+            tip = tip.append(Component.literal("\n"))
+                    .append(Component.translatable("gui.hexie.carriage_board.car_tooltip_dirty"));
+        }
         return tip;
     }
 
@@ -1531,6 +1540,28 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         gui.renderOutline(x, y, w, h, 0xFFD0D8E4);
     }
 
+    /** Crisp 4x5 pixel flat-front locomotive glyph (gold body + twin headlights). */
+    private static void drawLocomotiveBadge(GuiGraphics gui, int x, int y) {
+        gui.fill(x, y, x + 4, y + 5, 0xFFF2B94B);
+        gui.fill(x + 1, y + 1, x + 3, y + 2, 0xFF1A2230); // windshield
+        gui.fill(x, y + 3, x + 1, y + 4, 0xFFFFF5C2);     // left headlight
+        gui.fill(x + 3, y + 3, x + 4, y + 4, 0xFFFFF5C2); // right headlight
+    }
+
+    /** Crisp 4x5 pixel streamlined EMU/cab nose glyph pointing outward. */
+    private static void drawHeadBadge(GuiGraphics gui, int x, int y, boolean faceRight) {
+        int col = 0xFF7CE4FF;
+        if (faceRight) {
+            gui.fill(x, y, x + 2, y + 5, col);
+            gui.fill(x + 2, y + 1, x + 3, y + 4, col);
+            gui.fill(x + 3, y + 2, x + 4, y + 3, 0xFFE6FAFF);
+        } else {
+            gui.fill(x + 2, y, x + 4, y + 5, col);
+            gui.fill(x + 1, y + 1, x + 2, y + 4, col);
+            gui.fill(x, y + 2, x + 1, y + 3, 0xFFE6FAFF);
+        }
+    }
+
     @Override
     protected void renderLabels(GuiGraphics gui, int mouseX, int mouseY) {
         // Header title + scan mode summary
@@ -1561,11 +1592,23 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             int barY = HEADER_H + 3;
             for (int idx = trainBarScroll; idx < visibleEnd; idx++) {
                 int pillX = pillsStartX + (idx - trainBarScroll) * (TRAIN_PILL_W + TRAIN_PILL_GAP);
+                CarriageDraftState state = carriageStates[idx];
+                boolean faceRight = idx == carriageStates.length - 1 && idx > 0;
+                if (state.role == CarriageBoardCarriage.Role.LOCOMOTIVE) {
+                    drawLocomotiveBadge(gui, faceRight ? pillX + TRAIN_PILL_W - 7 : pillX + 3, barY + 5);
+                    gui.fill(pillX + 1, barY, pillX + TRAIN_PILL_W - 1, barY + 1, 0xCCF2B94B);
+                } else if (state.role == CarriageBoardCarriage.Role.HEAD) {
+                    drawHeadBadge(gui, faceRight ? pillX + TRAIN_PILL_W - 7 : pillX + 3, barY + 5, faceRight);
+                    gui.fill(pillX + 1, barY, pillX + TRAIN_PILL_W - 1, barY + 1, 0xCC7CE4FF);
+                }
                 if (idx == activeCarriageIndex) {
                     gui.fill(pillX + 1, barY + TRAIN_PILL_H - 1, pillX + TRAIN_PILL_W - 1, barY + TRAIN_PILL_H + 1, 0xFF4CA6FF);
                 }
                 if (idx == menu.initialCarriageIndex) {
                     gui.fill(pillX + TRAIN_PILL_W - 4, barY + 2, pillX + TRAIN_PILL_W - 2, barY + 4, 0xFF5CE08A);
+                }
+                if (state.isDirty()) {
+                    gui.fill(pillX + 2, barY + 2, pillX + 4, barY + 4, 0xFFFFC857);
                 }
             }
         }

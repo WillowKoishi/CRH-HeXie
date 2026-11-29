@@ -77,7 +77,7 @@ public final class ContraptionInteractionTargets {
                 Direction facing = state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING);
                 var previous = holder.shells.get(owner);
                 if (previous == null || previous.endFace != endFace || previous.facing != facing
-                        || previous.state.getBlock() != state.getBlock())
+                        || !previous.state.equals(state))
                     holder.shells.put(owner, new ContraptionPlayerShells.Shell(owner, facing, endFace, state));
             } else holder.shells.remove(owner);
             if (bogey) holder.bogeys.add(owner);

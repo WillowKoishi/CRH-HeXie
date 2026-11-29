@@ -12,6 +12,7 @@ import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH2DoorBlockView;
 import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH2EndFaceBlockView;
 import willow.train.hexie.bridge.world.PartBlockBridge.VariantPartBlockView;
 import willow.train.hexie.core.HexieConstants;
+import willow.train.hexie.core.api.interaction.CouplerInteractionFilter;
 
 /** Adds the short Harmony Wrench edit hint to compatible parts. */
 @EventBusSubscriber(modid = HexieConstants.MOD_ID, value = Dist.CLIENT)
@@ -24,6 +25,7 @@ public final class HarmonyWrenchTooltip {
             var block = blockItem.getBlock();
             if (block instanceof CRH2DoorBlockView door && door.supportsPassengerFrame()
                     || block instanceof CRH2EndFaceBlockView
+                    || block instanceof CouplerInteractionFilter filter && filter.showHarmonyWrenchTooltip()
                     || block instanceof VariantPartBlockView
                     || block == HexieBridges.worldRegistry().blockInit().crh2aCarriageNumberDisplay())
                 event.getToolTip().add(Component.translatable("tooltip.hexie.harmony_wrench.edit")

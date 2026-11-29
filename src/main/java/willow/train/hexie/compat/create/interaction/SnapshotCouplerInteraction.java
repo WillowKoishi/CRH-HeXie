@@ -17,6 +17,7 @@ import willow.train.hexie.bridge.interaction.ToolOpsBridge.FloorSwitcherItemView
 import willow.train.hexie.bridge.railway.TrackGeometryView.Vector;
 import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH2EndFaceBlockView;
 import willow.train.hexie.compat.create.motion.SnapshotCarriageEntity;
+import willow.train.hexie.core.api.interaction.CouplerInteractionFilter;
 import willow.train.hexie.core.api.vehicle.Point3;
 
 /** Explicit two-click shunting of the verification coupler, through the existing interaction packet. */
@@ -37,6 +38,22 @@ public final class SnapshotCouplerInteraction {
         // This wrench changes only the end-face appearance through its moving interaction behaviour.
         if (info.state().getBlock() instanceof CRH2EndFaceBlockView
                 && player.getItemInHand(hand).getItem() instanceof FloorSwitcherItemView) return false;
+        if (info.state().getBlock() instanceof CouplerInteractionFilter filter) {
+            var stack = player.getItemInHand(hand);
+            boolean wrench = stack.getItem() instanceof FloorSwitcherItemView
+                    || stack.isEmpty() && hand == InteractionHand.MAIN_HAND
+                    && player.getOffhandItem().getItem() instanceof FloorSwitcherItemView;
+            boolean adapter = stack.getItem() instanceof CouplerAdapterItemView;
+            var frame = HexieBridges.createPlayer().frame(entity, 1);
+            Vec3 eye = player.getEyePosition();
+            Vec3 end = eye.add(player.getViewVector(1).scale(player.blockInteractionRange()));
+            Vec3 from = frame == null ? entity.toLocalVector(eye, 1) : frame.local(eye);
+            Vec3 to = frame == null ? entity.toLocalVector(end, 1) : frame.local(end);
+            float progress = info.state().getOptionalValue(
+                    net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN).orElse(false) ? 1f : 0f;
+            if (filter.bypassCouplerInteraction(info.state(), wrench, adapter, progress, from, to, position))
+                return false;
+        }
         if (entity.level().isClientSide) return true;
         if (HexieBridges.partBlock().couplerInteraction().hasGeometry(info.state())) {
             var hit = SnapshotCouplerModelInteraction.classify(entity, player, position);

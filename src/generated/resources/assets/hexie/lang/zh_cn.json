@@ -469,7 +469,7 @@
   "gui.hexie.carriage_board.appearance_ss7d_def": "默认样式（命中 %s 块）",
   "gui.hexie.carriage_board.appearance_ss7d_alt": "替换样式（命中 %s 块）",
   "gui.hexie.carriage_board.cat.bogey": "转向架",
-  "gui.hexie.carriage_board.bogey_height_label": "地板高度（全车统一）",
+  "gui.hexie.carriage_board.bogey_height_label": "地板高度（本车厢统一）",
   "gui.hexie.carriage_board.bogey_height_original": "原始高度 (2.4)",
   "gui.hexie.carriage_board.bogey_height_default_btn": "2.0",
   "gui.hexie.carriage_board.bogey_height_orig_btn": "原始",
@@ -496,5 +496,8 @@
   "gui.hexie.carriage_board.mode_contraption_consist": "动态列车 · 第 %s/%s 节 · %s 方块 · %s 处目标",
   "gui.hexie.carriage_board.applied_car": "已同步更新第 %s 节车厢的 %s 处设置",
   "gui.hexie.carriage_board.applied_toast": "✓ 已应用到第 %s 节",
-  "gui.hexie.carriage_board.close": "关闭"
+  "gui.hexie.carriage_board.close": "关闭",
+  "gui.hexie.carriage_board.role.locomotive": "机车",
+  "gui.hexie.carriage_board.role.head": "头车/驾驶车厢",
+  "gui.hexie.carriage_board.car_tooltip_dirty": "有未应用的草稿改动"
 }

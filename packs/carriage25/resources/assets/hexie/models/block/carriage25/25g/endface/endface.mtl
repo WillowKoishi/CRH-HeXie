@@ -1,0 +1,12 @@
+newmtl t0
+map_Kd hexie:block/carriage25/25g/endface/general_janney_coupler
+Kd 1 1 1
+d 1
+newmtl t1
+map_Kd hexie:block/carriage25/25g/endface/carriage25g_endface
+Kd 1 1 1
+d 1
+newmtl t2
+map_Kd hexie:block/carriage25/25g/endface/carriage25g_endface_cable600
+Kd 1 1 1
+d 1

@@ -17,6 +17,7 @@ import willow.train.hexie.world.blocks.carriage.Carriage25GFloorBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GPanelBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GCarportBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25AirConditionerBlock;
+import willow.train.hexie.world.blocks.carriage.Carriage25GEndFaceBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GFoldingDoorLadderBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GFoldingDoorBlock;
 import willow.train.hexie.core.freeplace.FreePlaceModel;
@@ -43,6 +44,8 @@ public final class Carriage25Blocks {
             Registries.BLOCK, HexieConstants.asResource("carriage25g_foldingdoor_ladder"));
     public static final DeferredHolder<Block, Carriage25GFoldingDoorBlock> FOLDING_DOOR = DeferredHolder.create(
             Registries.BLOCK, HexieConstants.asResource("carriage25g_folding_door"));
+    public static final DeferredHolder<Block, Carriage25GEndFaceBlock> ENDFACE_DC600 = DeferredHolder.create(
+            Registries.BLOCK, HexieConstants.asResource("carriage25g_endface_dc600"));
 
     private Carriage25Blocks() {}
 
@@ -76,6 +79,11 @@ public final class Carriage25Blocks {
                         .strength(2).sound(SoundType.METAL).noOcclusion())));
         event.register(Registries.ITEM, helper -> helper.register(FOLDINGDOOR_LADDER.getId(),
                 HexieBridges.itemFactory().createPartBlockItem(FOLDINGDOOR_LADDER.get(), new Item.Properties())));
+        event.register(Registries.BLOCK, helper -> helper.register(ENDFACE_DC600.getId(),
+                new Carriage25GEndFaceBlock(BlockBehaviour.Properties.of().mapColor(MapColor.METAL)
+                        .strength(2).sound(SoundType.METAL).noOcclusion())));
+        event.register(Registries.ITEM, helper -> helper.register(ENDFACE_DC600.getId(),
+                new net.minecraft.world.item.BlockItem(ENDFACE_DC600.get(), new Item.Properties())));
         event.register(Registries.BLOCK, helper -> helper.register(FLOOR_DC600.getId(),
                 new Carriage25GFloorBlock(BlockBehaviour.Properties.of().mapColor(MapColor.METAL)
                         .strength(2).sound(SoundType.METAL).noOcclusion())));

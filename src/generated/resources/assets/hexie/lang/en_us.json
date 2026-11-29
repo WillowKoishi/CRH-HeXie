@@ -499,7 +499,7 @@
   "gui.hexie.carriage_board.appearance_ss7d_def": "Default (%s blocks)",
   "gui.hexie.carriage_board.appearance_ss7d_alt": "Alternate (%s blocks)",
   "gui.hexie.carriage_board.cat.bogey": "Bogeys",
-  "gui.hexie.carriage_board.bogey_height_label": "Floor Height (Unified)",
+  "gui.hexie.carriage_board.bogey_height_label": "Floor Height (Carriage Unified)",
   "gui.hexie.carriage_board.bogey_height_original": "Original (2.4)",
   "gui.hexie.carriage_board.bogey_height_default_btn": "2.0",
   "gui.hexie.carriage_board.bogey_height_orig_btn": "Orig",
@@ -526,5 +526,8 @@
   "gui.hexie.carriage_board.mode_contraption_consist": "Train · Car %s/%s · %s blocks · %s targets",
   "gui.hexie.carriage_board.applied_car": "Updated %2$s targets on Carriage #%1$s",
   "gui.hexie.carriage_board.applied_toast": "✓ Applied to Car #%s",
-  "gui.hexie.carriage_board.close": "Close"
+  "gui.hexie.carriage_board.close": "Close",
+  "gui.hexie.carriage_board.role.locomotive": "Locomotive",
+  "gui.hexie.carriage_board.role.head": "Cab / Head Car",
+  "gui.hexie.carriage_board.car_tooltip_dirty": "Unsaved draft changes"
 }

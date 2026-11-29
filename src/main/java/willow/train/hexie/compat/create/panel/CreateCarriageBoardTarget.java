@@ -2,8 +2,10 @@ package willow.train.hexie.compat.create.panel;
 
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
+import com.simibubi.create.content.contraptions.actors.trainControls.ControlsBlock;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,12 +15,15 @@ import java.util.Map;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
@@ -38,6 +43,9 @@ import willow.train.hexie.bridge.world.BlockEntityViews.CarriageTypeSignEntityVi
 import willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.SS7DHeadEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.TrainSpeedSignEntityView;
+import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH1HeadBlockView;
+import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH2HeadBlockView;
+import willow.train.hexie.bridge.world.CarriageBlockBridge.SS7DHeadBlockView;
 import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingSurfaceView;
 import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingsView;
 import willow.train.hexie.bridge.world.WorldBlockBridge.SS7DHeadEntityOperations;
@@ -46,10 +54,13 @@ import willow.train.hexie.compat.create.interaction.ContraptionInteractionTarget
 import willow.train.hexie.compat.create.interaction.CreateCarriageNumberTarget;
 import willow.train.hexie.compat.create.motion.SnapshotCarriageEntity;
 import willow.train.hexie.compat.create.player.CarriagePlayerSupport;
+import willow.train.hexie.core.HexieConstants;
+import willow.train.hexie.core.api.cab.CabControlHost;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.api.display.PassengerDisplayHost;
 import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 import willow.train.hexie.core.board.CarriageBoardCarriage;
+import willow.train.hexie.core.board.CarriageBoardCarriage.Role;
 import willow.train.hexie.core.board.CarriageBoardCategory;
 import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
@@ -84,6 +95,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         final AbstractContraptionEntity carrier;
         final Contraption contraption;
         final BlockPos anchorLocalPos;
+        final Role role;
         final List<BlockPos> carriageTypeTargets;
         final List<BlockPos> lacqueredBoardTargets;
         final List<BlockPos> carriageNoTargets;
@@ -100,10 +112,11 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         final CarriageBoardSummary summary;
         final CarriageBoardData initialData;
 
-        CarriageEntry(AbstractContraptionEntity carrier, BlockPos anchorLocalPos, ScanResult scan) {
+        CarriageEntry(AbstractContraptionEntity carrier, BlockPos anchorLocalPos, Role role, ScanResult scan) {
             this.carrier = carrier;
             this.contraption = carrier.getContraption();
             this.anchorLocalPos = anchorLocalPos.immutable();
+            this.role = role;
             this.carriageTypeTargets = List.copyOf(scan.carriageTypeTargets);
             this.lacqueredBoardTargets = List.copyOf(scan.lacqueredBoardTargets);
             this.carriageNoTargets = List.copyOf(scan.carriageNoTargets);
@@ -148,7 +161,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         List<CarriageBoardCarriage> snapshots = new ArrayList<>(entries.size());
         for (int i = 0; i < entries.size(); i++) {
             CarriageEntry e = entries.get(i);
-            snapshots.add(new CarriageBoardCarriage(i, e.summary, e.initialData));
+            snapshots.add(new CarriageBoardCarriage(i, e.role, e.summary, e.initialData));
         }
         this.carriages = List.copyOf(snapshots);
     }
@@ -163,16 +176,23 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 || !carrier.canInteractWithBlock(player, clickedPos, 4)) return false;
         if (!canInteractWorldAt(player, carrier, clickedPos)) return false;
 
-        List<AbstractContraptionEntity> consistCarriers = resolveTrainCarriers(carrier);
-        int clickedIndex = consistCarriers.indexOf(carrier);
-        if (clickedIndex < 0) {
-            consistCarriers = List.of(carrier);
-            clickedIndex = 0;
+        List<AbstractContraptionEntity> consistCarriers = new ArrayList<>(resolveTrainCarriers(carrier));
+        if (!consistCarriers.contains(carrier)) {
+            consistCarriers = new ArrayList<>(List.of(carrier));
         }
+        // If only the trailing end of the consist has a locomotive/head/cab, orient that end as Car #1.
+        if (consistCarriers.size() >= 2) {
+            boolean firstLead = detectCarriageRole(consistCarriers.getFirst()).isLeadCapable();
+            boolean lastLead = detectCarriageRole(consistCarriers.getLast()).isLeadCapable();
+            if (!firstLead && lastLead) {
+                Collections.reverse(consistCarriers);
+            }
+        }
+        int clickedIndex = consistCarriers.indexOf(carrier);
         if (consistCarriers.size() > CarriageBoardCarriage.MAX_CARRIAGES) {
             int max = CarriageBoardCarriage.MAX_CARRIAGES;
             int start = Math.max(0, Math.min(consistCarriers.size() - max, clickedIndex - max / 2));
-            consistCarriers = consistCarriers.subList(start, start + max);
+            consistCarriers = new ArrayList<>(consistCarriers.subList(start, start + max));
             clickedIndex = consistCarriers.indexOf(carrier);
         }
 
@@ -182,12 +202,42 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             boolean isClicked = (i == clickedIndex);
             BlockPos memberClicked = isClicked ? clickedPos : null;
             BlockPos anchorLocal = isClicked ? clickedPos : representativeLocalPos(member);
+            Role role = detectCarriageRole(member);
             ScanResult scan = scanSingleCarriage(member, memberClicked);
-            entries.add(new CarriageEntry(member, anchorLocal, scan));
+            entries.add(new CarriageEntry(member, anchorLocal, role, scan));
         }
 
         var target = new CreateCarriageBoardTarget(player, hand, carrier, clickedPos, entries, clickedIndex);
         return HexieBridges.menu().carriageBoardMenu().open(player, hand, target);
+    }
+
+    private static Role detectCarriageRole(AbstractContraptionEntity entity) {
+        if (entity == null || entity.getContraption() == null) return Role.COACH;
+        boolean hasHeadOrCab = false;
+        for (StructureBlockInfo info : entity.getContraption().getBlocks().values()) {
+            Block block = info.state().getBlock();
+            if (block instanceof SS7DHeadBlockView) {
+                return Role.LOCOMOTIVE;
+            }
+            ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+            if (id != null && HexieConstants.MOD_ID.equals(id.getNamespace())) {
+                String path = id.getPath();
+                if ("df11g_front".equals(path) || "hxd3d_front".equals(path)
+                        || "cr200j_front".equals(path) || "ss7d_head".equals(path)) {
+                    return Role.LOCOMOTIVE;
+                }
+                if ("crh1a_head".equals(path) || "crh2a_head".equals(path) || "crh2a_physical_head".equals(path)) {
+                    hasHeadOrCab = true;
+                }
+            }
+            if (block instanceof CRH1HeadBlockView
+                    || block instanceof CRH2HeadBlockView
+                    || block instanceof CabControlHost
+                    || block instanceof ControlsBlock) {
+                hasHeadOrCab = true;
+            }
+        }
+        return hasHeadOrCab ? Role.HEAD : Role.COACH;
     }
 
     private static List<AbstractContraptionEntity> resolveTrainCarriers(AbstractContraptionEntity clicked) {

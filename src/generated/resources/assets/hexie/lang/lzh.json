@@ -486,7 +486,7 @@
   "gui.hexie.carriage_board.appearance_ss7d_def": "常樣（得 %s 塊）",
   "gui.hexie.carriage_board.appearance_ss7d_alt": "替樣（得 %s 塊）",
   "gui.hexie.carriage_board.cat.bogey": "轉向架",
-  "gui.hexie.carriage_board.bogey_height_label": "地板高度（全車統一）",
+  "gui.hexie.carriage_board.bogey_height_label": "地板高度（本車廂統一）",
   "gui.hexie.carriage_board.bogey_height_original": "原高 (2.4)",
   "gui.hexie.carriage_board.bogey_height_default_btn": "2.0",
   "gui.hexie.carriage_board.bogey_height_orig_btn": "原高",
@@ -513,5 +513,8 @@
   "gui.hexie.carriage_board.mode_contraption_consist": "動車列 · 第 %s/%s 節 · %s 塊 · %s 處",
   "gui.hexie.carriage_board.applied_car": "已更第 %s 節車廂 %s 處",
   "gui.hexie.carriage_board.applied_toast": "✓ 已施於第 %s 節",
-  "gui.hexie.carriage_board.close": "關閉"
+  "gui.hexie.carriage_board.close": "關閉",
+  "gui.hexie.carriage_board.role.locomotive": "曳車",
+  "gui.hexie.carriage_board.role.head": "車首/駕廂",
+  "gui.hexie.carriage_board.car_tooltip_dirty": "尚有未施之稿"
 }

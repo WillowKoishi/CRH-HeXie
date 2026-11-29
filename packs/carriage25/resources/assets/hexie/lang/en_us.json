@@ -7,5 +7,14 @@
   "block.hexie.carriage25g_ac_kld29": "KLD29 Free-Place Air Conditioner",
   "block.hexie.carriage25g_ac_kld40": "KLD40 Free-Place Air Conditioner",
   "block.hexie.carriage25g_foldingdoor_ladder": "Original Color 25G Folding-Door Boarding Steps",
-  "block.hexie.carriage25g_folding_door": "Original Color 25G Folding Door"
+  "block.hexie.carriage25g_folding_door": "Original Color 25G Folding Door",
+  "block.hexie.carriage25g_endface_dc600": "25G Passenger Coach End Face (DC 600 V)",
+  "block.hexie.carriage25g_endface_dc600.variant.ac": "AC End Face",
+  "block.hexie.carriage25g_endface_dc600.variant.no_ac": "Non-AC End Face",
+  "block.hexie.carriage25g_endface_dc600.variant.changed": "End face variant: %s",
+  "block.hexie.carriage25g_endface_dc600.tooltip.summary": "25G DC600V coach end face with Janney coupler, deformable gangway bellows, and hinged end door; automatically connects both-side cables and air hose when assembled and coupled to the same end face.",
+  "block.hexie.carriage25g_endface_dc600.tooltip.condition1": "With Harmony Wrench",
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour1": "Right-click to toggle between AC End Face and Non-AC End Face.",
+  "block.hexie.carriage25g_endface_dc600.tooltip.condition2": "Right-Click End Door",
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "Open or close the end-face door."
 }

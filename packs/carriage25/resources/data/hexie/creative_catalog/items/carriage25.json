@@ -64,6 +64,12 @@
       "order": 90,
       "legacy_order": 25,
       "creative_order": 175
+    },
+    {
+      "item": "hexie:carriage25g_endface_dc600",
+      "order": 100,
+      "legacy_order": 26,
+      "creative_order": 176
     }
   ]
 }
