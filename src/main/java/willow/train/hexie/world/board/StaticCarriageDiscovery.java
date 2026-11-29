@@ -15,6 +15,7 @@ import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.world.WorldBlockBridge.HexieBogeyBlockView;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.world.blocks.carriage.OBJRenderableEndFaceBlock;
 import willow.train.hexie.world.blocks.carriage.Train25KTEndFaceBlock;
@@ -225,6 +226,7 @@ public final class StaticCarriageDiscovery {
     }
 
     private static boolean isBogeyBlock(BlockState state) {
+        if (state.getBlock() instanceof HexieBogeyBlockView) return true;
         ResourceLocation id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
         return id != null && id.getPath().contains("bogey");
     }

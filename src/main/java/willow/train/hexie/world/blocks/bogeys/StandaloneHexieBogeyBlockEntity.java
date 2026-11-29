@@ -18,6 +18,13 @@ public final class StandaloneHexieBogeyBlockEntity extends BlockEntity implement
     }
 
     public CompoundTag getBogeyData() { return bogeyData; }
+    public void syncBogeyData(CompoundTag data) {
+        bogeyData = data == null ? new CompoundTag() : data.copy();
+        setChanged();
+        if (level != null) {
+            level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
+        }
+    }
     @Override public void markCarriageView() { carriageView = true; }
     @Override public boolean isCarriageView() { return carriageView; }
 

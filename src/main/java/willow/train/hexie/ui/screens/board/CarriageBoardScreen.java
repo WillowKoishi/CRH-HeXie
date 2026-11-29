@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
@@ -16,6 +17,8 @@ import willow.train.hexie.core.board.CarriageBoardAction;
 import willow.train.hexie.core.board.CarriageBoardCategory;
 import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
+import willow.train.hexie.core.board.CarriageBoardData.BogeyData;
+import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
 import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
@@ -40,6 +43,9 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private static final int HEADER_H = 26;
     private static final int FOOTER_H = 28;
     private static final int ROW_H = 20;
+    private static final int BOGEY_LIST_OFFSET_Y = 52;
+    private static final int BOGEY_CARD_H = 54;
+    private static final int BOGEY_CARD_GAP = 4;
     private static final int BG_MAIN = 0xEB181D26;
     private static final int BG_HEADER = 0xF0222A38;
     private static final int BG_SIDEBAR = 0xD8141820;
@@ -51,10 +57,11 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private final int visibleCategoryMask;
     private @Nullable CarriageBoardCategory activeCategory;
     private int sidebarScroll = 0;
+    private int bogeyScroll = 0;
     private int applyMask;
     private @Nullable CarriageBoardData cachedTemplate;
 
-    // Mutable draft state across all 9 categories (preserved across tab switches and window resizes).
+    // Mutable draft state across all categories (preserved across tab switches and window resizes).
     private CarriageTypeData carriageType;
     private LacqueredBoardData lacqueredBoard;
     private CarriageNoData carriageNo;
@@ -64,6 +71,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private ElectronicNumberData electronicNumber;
     private HeadNumberData headNumber;
     private AppearanceData appearance;
+    private BogeyData bogey;
 
     private int randomCodeIndex = 0;
     private String randomMinStr = "300000";
@@ -78,6 +86,8 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private EditBox ptText, ptSize, ptSpacing;
     private EditBox enNumber;
     private EditBox hdCrh2, hdSs7dDigits, hdSs7dBureau, hdSs7dDepot;
+    private @Nullable Button bogeyCheckBtn;
+    private @Nullable Button applyBtn;
 
     public CarriageBoardScreen(CarriageBoardMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
@@ -91,7 +101,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         this.visibleCategoryMask = mask;
         this.applyMask = menu.summary.defaultApplyMask() & this.visibleCategoryMask;
         this.cachedTemplate = menu.templateData;
-        loadFromData(menu.initialData);
+        loadFromData(menu.initialData, false);
         this.activeCategory = this.visibleCategories.isEmpty() ? null : this.visibleCategories.getFirst();
     }
 
@@ -105,7 +115,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         return List.copyOf(list);
     }
 
-    private void loadFromData(CarriageBoardData data) {
+    private void loadFromData(CarriageBoardData data, boolean preserveCurrentBogeySlots) {
         CarriageBoardData clean = data == null ? CarriageBoardData.DEFAULT : data.sanitized();
         this.carriageType = clean.carriageType();
         this.lacqueredBoard = clean.lacqueredBoard();
@@ -116,13 +126,18 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         this.electronicNumber = clean.electronicNumber();
         this.headNumber = clean.headNumber();
         this.appearance = clean.appearance();
+        if (preserveCurrentBogeySlots && this.bogey != null) {
+            this.bogey = this.bogey.mergeTemplateOntoCurrent(clean.bogey());
+        } else {
+            this.bogey = clean.bogey();
+        }
     }
 
     private CarriageBoardData buildData() {
         flushActiveTab();
         return new CarriageBoardData(
                 carriageType, lacqueredBoard, carriageNo, trainSpeed,
-                modernMarking, panelText, electronicNumber, headNumber, appearance).sanitized();
+                modernMarking, panelText, electronicNumber, headNumber, appearance, bogey).sanitized();
     }
 
     @Override
@@ -143,7 +158,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         int saveW = 58;
         Button loadBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.load_template"), b -> {
             if (cachedTemplate != null) {
-                loadFromData(cachedTemplate);
+                loadFromData(cachedTemplate, true);
                 rebuildAllWidgets();
             }
         }).bounds(leftPos + imageWidth - loadW - 6, btnY, loadW, 18).build();
@@ -171,11 +186,15 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             int rowY = sideY + (idx - sidebarScroll) * (ROW_H + 1);
             boolean checked = cat.inMask(applyMask);
             int hits = menu.summary.countFor(cat);
-            addRenderableWidget(Button.builder(Component.literal(checked ? "✓" : " "), b -> {
+            Button checkBtn = Button.builder(Component.literal(checked ? "✓" : " "), b -> {
                 flushActiveTab();
                 applyMask ^= cat.bit();
                 rebuildAllWidgets();
-            }).bounds(sideX, rowY, 16, ROW_H - 1).build());
+            }).bounds(sideX, rowY, 16, ROW_H - 1).build();
+            if (cat == CarriageBoardCategory.BOGEY) {
+                bogeyCheckBtn = checkBtn;
+            }
+            addRenderableWidget(checkBtn);
 
             Component tabLabel = Component.translatable(categoryKey(cat))
                     .append(Component.literal(" (" + hits + ")"));
@@ -221,13 +240,31 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         addRenderableWidget(Button.builder(Component.translatable("container.hexie.carriage_type_sign_edit_menu.cancel"),
                 b -> onClose()).bounds(leftPos + imageWidth - cancelW - 6, footY, cancelW, 18).build());
 
-        Button applyBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.apply"), b -> {
+        Button applyButton = Button.builder(Component.translatable("gui.hexie.carriage_board.apply"), b -> {
             CarriageBoardData payload = buildData();
             HexieBridges.sync().sendCarriageBoardUpdate(menu.containerId, CarriageBoardAction.APPLY, payload, applyMask & visibleCategoryMask);
             onClose();
         }).bounds(leftPos + imageWidth - cancelW - applyW - 10, footY, applyW, 18).build();
-        applyBtn.active = !visibleCategories.isEmpty() && (applyMask & visibleCategoryMask) != 0;
-        addRenderableWidget(applyBtn);
+        applyButton.active = !visibleCategories.isEmpty() && (applyMask & visibleCategoryMask) != 0;
+        this.applyBtn = applyButton;
+        addRenderableWidget(applyButton);
+    }
+
+    private void markBogeyModified() {
+        applyMask |= CarriageBoardCategory.BOGEY.bit();
+        if (bogeyCheckBtn != null) {
+            bogeyCheckBtn.setMessage(Component.literal("✓"));
+        }
+        if (applyBtn != null) {
+            applyBtn.active = !visibleCategories.isEmpty() && (applyMask & visibleCategoryMask) != 0;
+        }
+    }
+
+    private int bogeyVisibleCards() {
+        int listTop = topPos + HEADER_H + 22 + BOGEY_LIST_OFFSET_Y;
+        int listBottom = topPos + imageHeight - FOOTER_H - 4;
+        int available = Math.max(BOGEY_CARD_H, listBottom - listTop);
+        return Math.max(1, (available + BOGEY_CARD_GAP) / (BOGEY_CARD_H + BOGEY_CARD_GAP));
     }
 
     private int sidebarVisibleRows() {
@@ -263,7 +300,41 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             }
             return true;
         }
+        if (activeCategory == CarriageBoardCategory.BOGEY && scrollY != 0.0
+                && mouseX >= leftPos + SIDEBAR_W && mouseX < leftPos + imageWidth
+                && mouseY >= topPos + HEADER_H && mouseY < topPos + imageHeight - FOOTER_H) {
+            int maxBogeyScroll = Math.max(0, bogey.entries().size() - bogeyVisibleCards());
+            if (maxBogeyScroll > 0) {
+                int next = Mth.clamp(bogeyScroll + (scrollY > 0.0 ? -1 : 1), 0, maxBogeyScroll);
+                if (next != bogeyScroll) {
+                    bogeyScroll = next;
+                    rebuildAllWidgets();
+                }
+                return true;
+            }
+        }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        // AbstractContainerScreen.mouseDragged handles slot dragging and skips ContainerEventHandler.mouseDragged,
+        // so forward left-button drags to the focused widget (e.g. bogey sliders) explicitly.
+        if (button == 0 && isDragging() && getFocused() != null
+                && getFocused().mouseDragged(mouseX, mouseY, button, dragX, dragY)) {
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        boolean wasDragging = isDragging();
+        setDragging(false);
+        if (wasDragging && getFocused() != null && getFocused().mouseReleased(mouseX, mouseY, button)) {
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
     }
 
     private void buildCategoryWidgets(int x, int y, int w) {
@@ -278,6 +349,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             case ELECTRONIC_NUMBER -> buildElectronicNumber(x, y, w);
             case HEAD_NUMBER -> buildHeadNumber(x, y, w, half);
             case APPEARANCE -> buildAppearance(x, y, w);
+            case BOGEY -> buildBogey(x, y, w);
         }
     }
 
@@ -782,6 +854,157 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         }
     }
 
+    private void buildBogey(int x, int y, int w) {
+        // 1. Unified floor height across the entire carriage (10..30, 24 = original height)
+        int stepW = 18;
+        int defBtnW = 32;
+        int origBtnW = 38;
+        int sliderW = Math.max(54, w - stepW * 2 - defBtnW - origBtnW - 12);
+        int heightRowY = y + 12;
+
+        IntSlider heightSlider = new IntSlider(
+                x + stepW + 2, heightRowY, sliderW, 18,
+                BogeyData.MIN_HEIGHT, BogeyData.MAX_HEIGHT, bogey.floorHeight(),
+                CarriageBoardScreen::formatFloorHeight,
+                val -> {
+                    bogey = bogey.withFloorHeight(val);
+                    markBogeyModified();
+                });
+
+        addRenderableWidget(Button.builder(Component.literal("-"), b -> {
+            int next = Mth.clamp(bogey.floorHeight() - 1, BogeyData.MIN_HEIGHT, BogeyData.MAX_HEIGHT);
+            bogey = bogey.withFloorHeight(next);
+            heightSlider.setIntValue(next);
+            markBogeyModified();
+        }).bounds(x, heightRowY, stepW, 18).build());
+
+        addRenderableWidget(heightSlider);
+
+        int plusX = x + stepW + 2 + sliderW + 2;
+        addRenderableWidget(Button.builder(Component.literal("+"), b -> {
+            int next = Mth.clamp(bogey.floorHeight() + 1, BogeyData.MIN_HEIGHT, BogeyData.MAX_HEIGHT);
+            bogey = bogey.withFloorHeight(next);
+            heightSlider.setIntValue(next);
+            markBogeyModified();
+        }).bounds(plusX, heightRowY, stepW, 18).build());
+
+        int defX = plusX + stepW + 4;
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.bogey_height_default_btn"), b -> {
+            bogey = bogey.withFloorHeight(BogeyData.DEFAULT_HEIGHT);
+            heightSlider.setIntValue(BogeyData.DEFAULT_HEIGHT);
+            markBogeyModified();
+        }).bounds(defX, heightRowY, defBtnW, 18).build());
+
+        int origX = defX + defBtnW + 2;
+        addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.bogey_height_orig_btn"), b -> {
+            bogey = bogey.withFloorHeight(BogeyData.ORIGINAL_HEIGHT);
+            heightSlider.setIntValue(BogeyData.ORIGINAL_HEIGHT);
+            markBogeyModified();
+        }).bounds(origX, heightRowY, Math.max(origBtnW, x + w - origX), 18).build());
+
+        // 2. Per-bogey independent cards (longitudinal offset -8..8 + reverse direction)
+        List<BogeyEntryData> entries = bogey.entries();
+        int maxCards = bogeyVisibleCards();
+        int maxScroll = Math.max(0, entries.size() - maxCards);
+        bogeyScroll = Mth.clamp(bogeyScroll, 0, maxScroll);
+        boolean hasScrollbar = maxScroll > 0;
+        int cardW = w - (hasScrollbar ? 6 : 0);
+        int visibleEnd = Math.min(entries.size(), bogeyScroll + maxCards);
+
+        for (int idx = bogeyScroll; idx < visibleEnd; idx++) {
+            final int bogeyIdx = idx;
+            BogeyEntryData entry = entries.get(bogeyIdx);
+            int cardY = y + BOGEY_LIST_OFFSET_Y + (bogeyIdx - bogeyScroll) * (BOGEY_CARD_H + BOGEY_CARD_GAP);
+
+            // Reverse direction toggle button on card header right
+            int revW = 74;
+            addRenderableWidget(Button.builder(
+                    Component.translatable(entry.reversed()
+                            ? "gui.hexie.carriage_board.bogey_dir_reversed"
+                            : "gui.hexie.carriage_board.bogey_dir_normal"),
+                    b -> {
+                        BogeyEntryData current = bogey.entries().get(bogeyIdx);
+                        bogey = bogey.withEntry(bogeyIdx, current.withReversed(!current.reversed()));
+                        markBogeyModified();
+                        rebuildAllWidgets();
+                    }).bounds(x + cardW - revW - 4, cardY + 3, revW, 16).build());
+
+            // Longitudinal offset row inside card
+            int ctrlX = x + 6;
+            int ctrlY = cardY + 32;
+            int innerW = cardW - 12;
+            int resetW = 34;
+            int offSliderW = Math.max(48, innerW - stepW * 2 - resetW - 8);
+
+            IntSlider offsetSlider = new IntSlider(
+                    ctrlX + stepW + 2, ctrlY, offSliderW, 18,
+                    BogeyEntryData.MIN_LONGITUDINAL, BogeyEntryData.MAX_LONGITUDINAL, entry.longitudinal(),
+                    CarriageBoardScreen::formatLongitudinal,
+                    val -> {
+                        BogeyEntryData current = bogey.entries().get(bogeyIdx);
+                        bogey = bogey.withEntry(bogeyIdx, current.withLongitudinal(val));
+                        markBogeyModified();
+                    });
+
+            addRenderableWidget(Button.builder(Component.literal("-"), b -> {
+                BogeyEntryData current = bogey.entries().get(bogeyIdx);
+                int next = Mth.clamp(current.longitudinal() - 1,
+                        BogeyEntryData.MIN_LONGITUDINAL, BogeyEntryData.MAX_LONGITUDINAL);
+                bogey = bogey.withEntry(bogeyIdx, current.withLongitudinal(next));
+                offsetSlider.setIntValue(next);
+                markBogeyModified();
+            }).bounds(ctrlX, ctrlY, stepW, 18).build());
+
+            addRenderableWidget(offsetSlider);
+
+            int offPlusX = ctrlX + stepW + 2 + offSliderW + 2;
+            addRenderableWidget(Button.builder(Component.literal("+"), b -> {
+                BogeyEntryData current = bogey.entries().get(bogeyIdx);
+                int next = Mth.clamp(current.longitudinal() + 1,
+                        BogeyEntryData.MIN_LONGITUDINAL, BogeyEntryData.MAX_LONGITUDINAL);
+                bogey = bogey.withEntry(bogeyIdx, current.withLongitudinal(next));
+                offsetSlider.setIntValue(next);
+                markBogeyModified();
+            }).bounds(offPlusX, ctrlY, stepW, 18).build());
+
+            int resetX = offPlusX + stepW + 4;
+            addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.bogey_reset"), b -> {
+                BogeyEntryData current = bogey.entries().get(bogeyIdx);
+                bogey = bogey.withEntry(bogeyIdx, current.withLongitudinal(0));
+                offsetSlider.setIntValue(0);
+                markBogeyModified();
+            }).bounds(resetX, ctrlY, Math.max(resetW, ctrlX + innerW - resetX), 18).build());
+        }
+    }
+
+    private static Component formatFloorHeight(int height) {
+        if (height == BogeyData.ORIGINAL_HEIGHT) {
+            return Component.translatable("gui.hexie.carriage_board.bogey_height_original");
+        }
+        return Component.literal((height / 10) + "." + (height % 10));
+    }
+
+    private static Component formatLongitudinal(int offset) {
+        String sign = offset > 0 ? "+" : "";
+        return Component.literal(sign + offset + " / 16");
+    }
+
+    private static Component bogeyCardTitle(int index, int total, BogeyEntryData entry) {
+        if (total <= 1) {
+            return Component.translatable("gui.hexie.carriage_board.bogey_single");
+        }
+        var label = Component.translatable("gui.hexie.carriage_board.bogey_item", index + 1);
+        if (!entry.sideKey().isEmpty()) {
+            label = label.append(Component.literal(" · "))
+                    .append(Component.translatable("gui.hexie.carriage_board.bogey_side." + entry.sideKey()));
+        }
+        if (entry.nearest()) {
+            label = label.append(Component.literal(" · "))
+                    .append(Component.translatable("gui.hexie.carriage_board.bogey_nearest"));
+        }
+        return label;
+    }
+
     private void addColorPresetRow(int x, int y, int w, java.util.function.IntConsumer onPick) {
         int count = CarriageBoardPresets.COLOR_VALUES.length;
         int gap = 2;
@@ -819,6 +1042,8 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         ptText = ptSize = ptSpacing = null;
         enNumber = null;
         hdCrh2 = hdSs7dDigits = hdSs7dBureau = hdSs7dDepot = null;
+        bogeyCheckBtn = null;
+        applyBtn = null;
     }
 
     private void flushActiveTab() {
@@ -907,8 +1132,8 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                         headNumber.applySs7d(), ss7dDig, ss7dBur, ss7dDep,
                         headNumber.ss7dDepotVisible(), headNumber.ss7dSecondEnd());
             }
-            case APPEARANCE -> {
-                // Updated immediately on toggle clicks.
+            case APPEARANCE, BOGEY -> {
+                // Updated immediately on slider/button interactions.
             }
         }
     }
@@ -953,6 +1178,45 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
 
         // Live color swatch previews
         renderColorSwatches(gui);
+
+        // Bogey section divider, per-bogey cards, and optional scrollbar
+        if (activeCategory == CarriageBoardCategory.BOGEY) {
+            renderBogeyCardsBg(gui);
+        }
+    }
+
+    private void renderBogeyCardsBg(GuiGraphics gui) {
+        int cx = leftPos + SIDEBAR_W + 8;
+        int cy = topPos + HEADER_H + 22;
+        int cw = imageWidth - SIDEBAR_W - 14;
+
+        gui.hLine(cx, cx + cw - 1, cy + 35, BORDER_INNER);
+
+        List<BogeyEntryData> entries = bogey.entries();
+        int maxCards = bogeyVisibleCards();
+        int maxScroll = Math.max(0, entries.size() - maxCards);
+        boolean hasScrollbar = maxScroll > 0;
+        int cardW = cw - (hasScrollbar ? 6 : 0);
+        int visibleEnd = Math.min(entries.size(), bogeyScroll + maxCards);
+
+        for (int idx = bogeyScroll; idx < visibleEnd; idx++) {
+            BogeyEntryData entry = entries.get(idx);
+            int cardY = cy + BOGEY_LIST_OFFSET_Y + (idx - bogeyScroll) * (BOGEY_CARD_H + BOGEY_CARD_GAP);
+            gui.fill(cx, cardY, cx + cardW, cardY + BOGEY_CARD_H, 0x881F2633);
+            gui.renderOutline(cx, cardY, cardW, BOGEY_CARD_H, BORDER_INNER);
+            int accent = entry.nearest() ? 0xFF4CA6FF : 0xFF5A6B84;
+            gui.fill(cx + 1, cardY + 1, cx + 3, cardY + BOGEY_CARD_H - 1, accent);
+        }
+
+        if (hasScrollbar) {
+            int trackX = cx + cw - 3;
+            int trackTop = cy + BOGEY_LIST_OFFSET_Y;
+            int trackHeight = Math.max(24, maxCards * (BOGEY_CARD_H + BOGEY_CARD_GAP) - BOGEY_CARD_GAP);
+            gui.fill(trackX, trackTop, trackX + 2, trackTop + trackHeight, 0x991E242E);
+            int thumbHeight = Math.max(16, (trackHeight * maxCards) / entries.size());
+            int thumbOffset = (trackHeight - thumbHeight) * bogeyScroll / maxScroll;
+            gui.fill(trackX, trackTop + thumbOffset, trackX + 2, trackTop + thumbOffset + thumbHeight, 0xFF5EB8FF);
+        }
     }
 
     private void renderColorSwatches(GuiGraphics gui) {
@@ -1115,6 +1379,30 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                     gui.drawString(font, Component.translatable("gui.hexie.carriage_board.appearance_ss7d"), cx, rowY + 2, labelCol, false);
                 }
             }
+            case BOGEY -> {
+                gui.drawString(font, Component.translatable("gui.hexie.carriage_board.bogey_height_label"), cx, fy + 1, labelCol, false);
+
+                List<BogeyEntryData> entries = bogey.entries();
+                int count = entries.size();
+                int maxCards = bogeyVisibleCards();
+                int maxScroll = Math.max(0, count - maxCards);
+                Component listHeader = count <= 1
+                        ? Component.translatable("gui.hexie.carriage_board.bogey_list_single")
+                        : Component.translatable(maxScroll > 0
+                                ? "gui.hexie.carriage_board.bogey_list_multi_scroll"
+                                : "gui.hexie.carriage_board.bogey_list_multi", count);
+                gui.drawString(font, listHeader, cx, fy + 40, 0x90B4D8, false);
+
+                int visibleEnd = Math.min(count, bogeyScroll + maxCards);
+                for (int idx = bogeyScroll; idx < visibleEnd; idx++) {
+                    BogeyEntryData entry = entries.get(idx);
+                    int cardY = fy + BOGEY_LIST_OFFSET_Y + (idx - bogeyScroll) * (BOGEY_CARD_H + BOGEY_CARD_GAP);
+                    gui.drawString(font, bogeyCardTitle(idx, count, entry), cx + 6, cardY + 6,
+                            entry.nearest() ? 0x8ED0FF : 0xE6EEF8, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage_board.bogey_offset_label"),
+                            cx + 6, cardY + 21, 0xA8B6C8, false);
+                }
+            }
         }
 
         // Footer selected count
@@ -1139,7 +1427,76 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             case ELECTRONIC_NUMBER -> "gui.hexie.carriage_board.cat.electronic_number";
             case HEAD_NUMBER -> "gui.hexie.carriage_board.cat.head_number";
             case APPEARANCE -> "gui.hexie.carriage_board.cat.appearance";
+            case BOGEY -> "gui.hexie.carriage_board.cat.bogey";
         };
+    }
+
+    private static final class IntSlider extends AbstractSliderButton {
+        private final int min;
+        private final int max;
+        private final java.util.function.IntFunction<Component> labelFormatter;
+        private final java.util.function.IntConsumer onChange;
+        private int currentValue;
+
+        IntSlider(int x, int y, int width, int height, int min, int max, int initial,
+                java.util.function.IntFunction<Component> labelFormatter,
+                java.util.function.IntConsumer onChange) {
+            super(x, y, width, height, Component.empty(),
+                    max > min ? (double) (Mth.clamp(initial, min, max) - min) / (double) (max - min) : 0.0);
+            this.min = min;
+            this.max = max;
+            this.labelFormatter = labelFormatter;
+            this.onChange = onChange;
+            this.currentValue = Mth.clamp(initial, min, max);
+            updateMessage();
+        }
+
+        void setIntValue(int val) {
+            int clamped = Mth.clamp(val, min, max);
+            this.currentValue = clamped;
+            this.value = max > min ? (double) (clamped - min) / (double) (max - min) : 0.0;
+            updateMessage();
+        }
+
+        @Override
+        protected void updateMessage() {
+            setMessage(labelFormatter.apply(currentValue));
+        }
+
+        @Override
+        protected void applyValue() {
+            int next = min + (int) Math.round(this.value * (max - min));
+            next = Mth.clamp(next, min, max);
+            if (next != currentValue) {
+                currentValue = next;
+                updateMessage();
+                onChange.accept(currentValue);
+            } else {
+                updateMessage();
+            }
+        }
+
+        @Override
+        public void onRelease(double mouseX, double mouseY) {
+            super.onRelease(mouseX, mouseY);
+            if (max > min) {
+                this.value = (double) (currentValue - min) / (double) (max - min);
+            }
+        }
+
+        @Override
+        public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+            if (keyCode == 263 || keyCode == 262) { // GLFW_KEY_LEFT / GLFW_KEY_RIGHT
+                int delta = keyCode == 263 ? -1 : 1;
+                int next = Mth.clamp(currentValue + delta, min, max);
+                if (next != currentValue) {
+                    setIntValue(next);
+                    onChange.accept(currentValue);
+                }
+                return true;
+            }
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
     }
 
     private static int parseIntSafe(String raw, int fallback) {

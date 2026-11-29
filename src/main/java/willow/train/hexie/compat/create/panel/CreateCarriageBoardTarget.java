@@ -5,9 +5,13 @@ import com.simibubi.create.content.contraptions.Contraption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Player;
@@ -43,6 +47,8 @@ import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 import willow.train.hexie.core.board.CarriageBoardCategory;
 import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
+import willow.train.hexie.core.board.CarriageBoardData.BogeyData;
+import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
 import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
@@ -85,6 +91,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
     private final List<BlockPos> mid25zTargets;
     private final List<BlockPos> window25zTargets;
     private final List<BlockPos> ss7dCarportTargets;
+    private final List<BlockPos> bogeyTargets;
 
     private final CarriageBoardSummary summary;
     private final CarriageBoardData initialData;
@@ -112,6 +119,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         this.mid25zTargets = List.copyOf(scan.mid25zTargets);
         this.window25zTargets = List.copyOf(scan.window25zTargets);
         this.ss7dCarportTargets = List.copyOf(scan.ss7dCarportTargets);
+        this.bogeyTargets = List.copyOf(scan.bogeyTargets);
         this.summary = scan.summary;
         this.initialData = scan.initialData;
     }
@@ -381,9 +389,92 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
+        if (CarriageBoardCategory.BOGEY.inMask(categoryMask)
+                && carrier instanceof SnapshotCarriageEntity snapshotEntity
+                && !bogeyTargets.isEmpty()) {
+            updated += applySnapshotBogeys(player, snapshotEntity, data.bogey());
+        }
+
         if (!contentEdits.isEmpty() || !numberEdits.isEmpty() || !stateEdits.isEmpty()) {
             HexieBridges.sync().sendBatchPanelEditToTracking(
                     carrier, carrier.getId(), carrier.getUUID(), contentEdits, numberEdits, stateEdits);
+        }
+        return updated;
+    }
+
+    private int applySnapshotBogeys(ServerPlayer player, SnapshotCarriageEntity entity, BogeyData cfg) {
+        var motion = entity.motion();
+        var floorData = HexieBridges.worldBlock().bogeyFloorData();
+        var resolver = HexieBridges.vehicle().assemblyBogeySupport();
+        var snapshot = entity.level() instanceof ServerLevel sl
+                ? HexieBridges.vehicle().carriageSnapshotStore().get(sl).find(entity.getUUID()).orElse(null)
+                : null;
+
+        int targetHeight = cfg.floorHeight();
+        int currentHeight = motion != null
+                ? floorData.heightFromOffset(motion.runtime().definition(entity.getUUID()).floorOffset())
+                : floorData.heightFromOffset(entity.couplerAnimation().floorOffset());
+
+        boolean anyChanged = false;
+        boolean longitudinalFailed = false;
+        if (motion != null && targetHeight != currentHeight && floorData.valid(targetHeight)) {
+            motion.runtime().setFloorOffset(entity.getUUID(), floorData.offset(targetHeight));
+            anyChanged = true;
+        }
+
+        int updated = 0;
+        for (int i = 0; i < bogeyTargets.size(); i++) {
+            BlockPos localPos = bogeyTargets.get(i);
+            var support = resolver.resolve(contraption.getBlocks(), localPos);
+            if (support == null) continue;
+            CompoundTag entityData = support.entityData() == null ? new CompoundTag() : support.entityData();
+            int prevHeight = floorData.value(entityData);
+            int prevLong = floorData.longitudinalFromEntity(entityData);
+            boolean prevRev = floorData.reversedFromEntity(entityData);
+
+            int targetLong = i < cfg.entries().size() ? cfg.entries().get(i).longitudinal() : prevLong;
+            boolean targetRev = i < cfg.entries().size() ? cfg.entries().get(i).reversed() : prevRev;
+
+            if (targetLong != prevLong && floorData.validLongitudinal(targetLong)) {
+                int supportIdx = snapshot != null ? snapshot.supports().indexOf(localPos) : -1;
+                if (motion != null && supportIdx >= 0) {
+                    var shift = floorData.displacement(support.state(), targetLong)
+                            .subtract(floorData.displacement(support.state(), prevLong));
+                    try {
+                        motion.runtime().shiftBogeyMount(entity.getUUID(), supportIdx,
+                                HexieBridges.vehicle().vehicleAssemblyPreparer()
+                                        .northForward(shift, motion.forward(entity.getUUID())));
+                    } catch (RuntimeException failure) {
+                        longitudinalFailed = true;
+                        targetLong = prevLong;
+                    }
+                } else {
+                    targetLong = prevLong;
+                }
+            }
+
+            floorData.write(entityData, targetHeight);
+            floorData.writeLongitudinal(entityData, targetLong);
+            floorData.writeReversed(entityData, targetRev);
+
+            if (targetHeight != prevHeight || targetLong != prevLong || targetRev != prevRev) {
+                var ownerInfo = contraption.getBlocks().get(support.owner());
+                if (ownerInfo != null) {
+                    entity.setBlock(support.owner(), new StructureBlockInfo(support.owner(), ownerInfo.state(), entityData));
+                }
+                anyChanged = true;
+                updated++;
+            }
+        }
+
+        if (anyChanged) {
+            if (motion != null) motion.applyCurrent(entity);
+            entity.syncCarriage();
+        }
+        if (longitudinalFailed) {
+            player.displayClientMessage(
+                    Component.translatable("gui.hexie.bogey_offset.failed").withStyle(ChatFormatting.YELLOW),
+                    false);
         }
         return updated;
     }
@@ -656,6 +747,10 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
+        BogeyData bogeyData = carrier instanceof SnapshotCarriageEntity snapshotEntity
+                ? scanSnapshotBogeys(snapshotEntity, clickedPos, scan.bogeyTargets)
+                : BogeyData.DEFAULT;
+
         scan.summary = new CarriageBoardSummary(
                 true,
                 false,
@@ -671,7 +766,8 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 scan.ss7dHeadTargets.size(),
                 scan.mid25zTargets.size(),
                 scan.window25zTargets.size(),
-                scan.ss7dCarportTargets.size());
+                scan.ss7dCarportTargets.size(),
+                scan.bogeyTargets.size());
 
         scan.initialData = new CarriageBoardData(
                 carriageTypeData != null ? carriageTypeData : CarriageTypeData.DEFAULT,
@@ -693,8 +789,100 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 new AppearanceData(
                         false, mid25zType,
                         false, window25zType,
-                        false, ss7dCarportAlt));
+                        false, ss7dCarportAlt),
+                bogeyData);
         return scan;
+    }
+
+    private static BogeyData scanSnapshotBogeys(SnapshotCarriageEntity entity, BlockPos clickedPos,
+            List<BlockPos> outTargets) {
+        var contraption = entity.getContraption();
+        if (contraption == null) return BogeyData.DEFAULT;
+        var resolver = HexieBridges.vehicle().assemblyBogeySupport();
+        var floorData = HexieBridges.worldBlock().bogeyFloorData();
+        var seen = new LinkedHashSet<BlockPos>();
+
+        if (entity.level() instanceof ServerLevel sl) {
+            var snapshot = HexieBridges.vehicle().carriageSnapshotStore().get(sl).find(entity.getUUID()).orElse(null);
+            if (snapshot != null) {
+                for (BlockPos pos : snapshot.supports()) {
+                    var support = resolver.resolve(contraption.getBlocks(), pos);
+                    if (support != null && seen.add(support.position().immutable())
+                            && outTargets.size() < BogeyData.MAX_BOGEYS) {
+                        outTargets.add(support.position().immutable());
+                    }
+                }
+            }
+        }
+        for (BlockPos pos : ContraptionInteractionTargets.bogeys(contraption)) {
+            var support = resolver.resolve(contraption.getBlocks(), pos);
+            if (support != null && seen.add(support.position().immutable())
+                    && outTargets.size() < BogeyData.MAX_BOGEYS) {
+                outTargets.add(support.position().immutable());
+            }
+        }
+
+        if (outTargets.isEmpty()) return BogeyData.DEFAULT;
+
+        int count = outTargets.size();
+        var frame = CarriagePlayerSupport.frame(entity, 1);
+        Vec3 worldClicked = frame.world(Vec3.atCenterOf(clickedPos));
+        List<Vec3> worldPositions = new ArrayList<>(count);
+        double avgX = 0.0, avgZ = 0.0;
+        double minX = Double.MAX_VALUE, maxX = -Double.MAX_VALUE;
+        double minZ = Double.MAX_VALUE, maxZ = -Double.MAX_VALUE;
+        int nearestIdx = -1;
+        double bestDist = Double.MAX_VALUE;
+        double secondDist = Double.MAX_VALUE;
+
+        for (int i = 0; i < count; i++) {
+            Vec3 wp = frame.world(Vec3.atCenterOf(outTargets.get(i)));
+            worldPositions.add(wp);
+            avgX += wp.x;
+            avgZ += wp.z;
+            minX = Math.min(minX, wp.x);
+            maxX = Math.max(maxX, wp.x);
+            minZ = Math.min(minZ, wp.z);
+            maxZ = Math.max(maxZ, wp.z);
+            double d = wp.distanceToSqr(worldClicked);
+            if (d < bestDist) {
+                secondDist = bestDist;
+                bestDist = d;
+                nearestIdx = i;
+            } else if (d < secondDist) {
+                secondDist = d;
+            }
+        }
+        avgX /= count;
+        avgZ /= count;
+        boolean alongX = (maxX - minX) >= (maxZ - minZ);
+        boolean markNearest = count >= 2 && nearestIdx >= 0 && (secondDist - bestDist) > 1.0;
+
+        double floorOffset = entity.motion() != null
+                ? entity.motion().runtime().definition(entity.getUUID()).floorOffset()
+                : entity.couplerAnimation().floorOffset();
+        int floorHeight = floorData.heightFromOffset(floorOffset);
+
+        List<BogeyEntryData> entries = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            var support = resolver.resolve(contraption.getBlocks(), outTargets.get(i));
+            CompoundTag data = support == null || support.entityData() == null ? new CompoundTag() : support.entityData();
+            int longitudinal = floorData.longitudinalFromEntity(data);
+            boolean reversed = floorData.reversedFromEntity(data);
+            String sideKey = "";
+            if (count >= 2) {
+                Vec3 wp = worldPositions.get(i);
+                if (alongX) {
+                    double dx = wp.x - avgX;
+                    sideKey = dx < -0.5 ? "west" : (dx > 0.5 ? "east" : "center");
+                } else {
+                    double dz = wp.z - avgZ;
+                    sideKey = dz < -0.5 ? "north" : (dz > 0.5 ? "south" : "center");
+                }
+            }
+            entries.add(new BogeyEntryData(longitudinal, reversed, sideKey, markNearest && i == nearestIdx));
+        }
+        return new BogeyData(floorHeight, entries);
     }
 
     private static String stripPlaceholder(String value, String placeholder) {
@@ -714,6 +902,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         final List<BlockPos> mid25zTargets = new ArrayList<>();
         final List<BlockPos> window25zTargets = new ArrayList<>();
         final List<BlockPos> ss7dCarportTargets = new ArrayList<>();
+        final List<BlockPos> bogeyTargets = new ArrayList<>();
         CarriageBoardSummary summary = CarriageBoardSummary.EMPTY;
         CarriageBoardData initialData = CarriageBoardData.DEFAULT;
     }

@@ -1,5 +1,6 @@
 package willow.train.hexie.world.board;
 
+import java.util.List;
 import java.util.Set;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -31,16 +32,19 @@ public final class StaticCarriageBoardTarget implements CarriageBoardSessionView
     private final InteractionHand hand;
     private final BlockPos anchorPos;
     private final Set<BlockPos> blocks;
+    private final List<BlockPos> bogeyPositions;
     private final CarriageBoardData initialData;
     private final CarriageBoardSummary summary;
 
     private StaticCarriageBoardTarget(ServerPlayer owner, ServerLevel level, InteractionHand hand,
-            BlockPos anchorPos, Set<BlockPos> blocks, CarriageBoardData initialData, CarriageBoardSummary summary) {
+            BlockPos anchorPos, Set<BlockPos> blocks, List<BlockPos> bogeyPositions,
+            CarriageBoardData initialData, CarriageBoardSummary summary) {
         this.owner = owner;
         this.level = level;
         this.hand = hand;
         this.anchorPos = anchorPos.immutable();
         this.blocks = blocks;
+        this.bogeyPositions = List.copyOf(bogeyPositions);
         this.initialData = initialData;
         this.summary = summary;
     }
@@ -62,7 +66,8 @@ public final class StaticCarriageBoardTarget implements CarriageBoardSessionView
 
         CarriageTextApplier.ScanResult scan = CarriageTextApplier.scan(level, clickedPos, discovered);
         StaticCarriageBoardTarget session = new StaticCarriageBoardTarget(
-                player, level, hand, clickedPos, discovered.blocks(), scan.initialData(), scan.summary());
+                player, level, hand, clickedPos, discovered.blocks(), scan.bogeyPositions(),
+                scan.initialData(), scan.summary());
         return HexieBridges.menu().carriageBoardMenu().open(player, hand, session);
     }
 
@@ -90,7 +95,7 @@ public final class StaticCarriageBoardTarget implements CarriageBoardSessionView
     @Override
     public int apply(ServerPlayer player, CarriageBoardData data, int categoryMask) {
         if (!stillValid(player) || data == null) return -1;
-        return CarriageTextApplier.apply(level, player, hand, anchorPos, blocks, data.sanitized(), categoryMask);
+        return CarriageTextApplier.apply(level, player, hand, anchorPos, blocks, bogeyPositions, data.sanitized(), categoryMask);
     }
 
     // ---- BlockState property helpers exposed via WorldRegistryBridge.CarriageBoardStaticOperations ----

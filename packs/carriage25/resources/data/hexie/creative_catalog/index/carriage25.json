@@ -4,9 +4,9 @@
       "id": "hexie:hexie_normalspeedpassagecarriagetab",
       "sub_tabs": [
         {
-          "id": "25g",
-          "order": 200,
-          "label": "container.hexie.inventory.button.25g",
+          "id": "25g_scale",
+          "order": 50,
+          "label": "container.hexie.inventory.button.25g_scale",
           "icon": "hexie:carriage25g_panel_bottom",
           "icon_texture": "hexie:textures/gui/creative_sidebar/sub_25g.png",
           "sections": [

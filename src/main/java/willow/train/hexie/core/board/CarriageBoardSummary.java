@@ -18,10 +18,11 @@ public record CarriageBoardSummary(
         int ss7dHeadCount,
         int mid25zCount,
         int window25zCount,
-        int ss7dCarportCount) {
+        int ss7dCarportCount,
+        int bogeyCount) {
 
     public static final CarriageBoardSummary EMPTY = new CarriageBoardSummary(
-            false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     public int headTotal() {
         return crh2HeadCount + ss7dHeadCount;
@@ -34,7 +35,7 @@ public record CarriageBoardSummary(
     public int totalEditableTargets() {
         return carriageTypeCount + lacqueredBoardCount + carriageNoCount + trainSpeedCount
                 + modernMarkingCount + panelTextSlotCount + electronicNumberCount
-                + headTotal() + appearanceTotal();
+                + headTotal() + appearanceTotal() + bogeyCount;
     }
 
     public int countFor(CarriageBoardCategory category) {
@@ -48,16 +49,21 @@ public record CarriageBoardSummary(
             case ELECTRONIC_NUMBER -> electronicNumberCount;
             case HEAD_NUMBER -> headTotal();
             case APPEARANCE -> appearanceTotal();
+            case BOGEY -> bogeyCount;
         };
     }
 
     public int defaultApplyMask() {
         int mask = 0;
         for (CarriageBoardCategory category : CarriageBoardCategory.values()) {
-            if (category == CarriageBoardCategory.APPEARANCE) continue;
+            if (category == CarriageBoardCategory.APPEARANCE
+                    || category == CarriageBoardCategory.BOGEY) continue;
             if (countFor(category) > 0) {
                 mask |= category.bit();
             }
+        }
+        if (mask == 0 && bogeyCount > 0) {
+            mask |= CarriageBoardCategory.BOGEY.bit();
         }
         return mask;
     }
@@ -78,12 +84,14 @@ public record CarriageBoardSummary(
         buf.writeVarInt(mid25zCount);
         buf.writeVarInt(window25zCount);
         buf.writeVarInt(ss7dCarportCount);
+        buf.writeVarInt(bogeyCount);
     }
 
     public static CarriageBoardSummary readBuf(FriendlyByteBuf buf) {
         return new CarriageBoardSummary(
                 buf.readBoolean(),
                 buf.readBoolean(),
+                buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),

@@ -2,9 +2,11 @@ package willow.train.hexie.compat.create.panel;
 
 import com.simibubi.create.api.contraption.BlockMovementChecks;
 import com.simibubi.create.content.contraptions.glue.SuperGlueEntity;
+import com.simibubi.create.content.trains.bogey.AbstractBogeyBlock;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -12,6 +14,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.AABB;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.vehicle.VehicleBridge.OwnedBogeyMountView;
+import willow.train.hexie.bridge.world.CarriageBlockBridge.HeadFloorBlockView;
+import willow.train.hexie.bridge.world.WorldBlockBridge.HexieBogeyBlockView;
 
 /** Discovers the SuperGlue-connected single carriage around a clicked world block without mutating anything. */
 public final class CreateStaticGlueDiscovery {
@@ -19,7 +24,7 @@ public final class CreateStaticGlueDiscovery {
 
     public static @Nullable Set<BlockPos> discover(ServerLevel level, BlockPos seedPos, int maxBlocks) {
         if (level == null || seedPos == null || maxBlocks <= 0 || !level.isLoaded(seedPos)) return null;
-        var seedCells = expandPartCells(level, seedPos);
+        var seedCells = expandSeedCells(level, seedPos);
         var glueCache = new HashSet<SuperGlueEntity>();
         if (!hasTouchingGlue(level, seedCells, glueCache)) return null;
 
@@ -58,7 +63,51 @@ public final class CreateStaticGlueDiscovery {
         }
 
         if (visited.size() <= seedCells.size()) return null;
+        attachStickyBogeys(level, visited, maxBlocks);
         return visited;
+    }
+
+    private static Set<BlockPos> expandSeedCells(ServerLevel level, BlockPos seedPos) {
+        var result = new LinkedHashSet<>(expandPartCells(level, seedPos));
+        // Create bogeys attach to the carriage body via getStickySurfaces (typically UP) without SuperGlue.
+        var support = HexieBridges.vehicle().assemblyBogeySupport().resolve(level, seedPos);
+        if (support != null && support.state().getBlock() instanceof AbstractBogeyBlock<?> bogey) {
+            result.add(support.position().immutable());
+            result.add(support.owner().immutable());
+            for (Direction dir : bogey.getStickySurfaces(level, support.position(), support.state())) {
+                BlockPos attached = support.position().relative(dir);
+                if (level.isLoaded(attached) && !level.getBlockState(attached).isAir()) {
+                    result.addAll(expandPartCells(level, attached));
+                }
+            }
+        }
+        return result;
+    }
+
+    private static void attachStickyBogeys(ServerLevel level, Set<BlockPos> visited, int maxBlocks) {
+        List<BlockPos> snapshot = List.copyOf(visited);
+        for (BlockPos pos : snapshot) {
+            if (visited.size() >= maxBlocks) break;
+            for (Direction dir : Direction.values()) {
+                BlockPos neighbor = pos.relative(dir);
+                if (visited.contains(neighbor) || !level.isLoaded(neighbor)) continue;
+                var state = level.getBlockState(neighbor);
+                if (!(state.getBlock() instanceof HexieBogeyBlockView
+                        || state.getBlock() instanceof HeadFloorBlockView
+                        || state.getBlock() instanceof OwnedBogeyMountView)) {
+                    continue;
+                }
+                var support = HexieBridges.vehicle().assemblyBogeySupport().resolve(level, neighbor);
+                if (support == null) continue;
+                if (support.state().getBlock() instanceof AbstractBogeyBlock<?> bogey
+                        && bogey.getStickySurfaces(level, support.position(), support.state()).contains(dir.getOpposite())) {
+                    visited.add(support.position().immutable());
+                    if (visited.size() < maxBlocks && level.isLoaded(support.owner())) {
+                        visited.add(support.owner().immutable());
+                    }
+                }
+            }
+        }
     }
 
     private static Set<BlockPos> expandPartCells(ServerLevel level, BlockPos pos) {

@@ -1,11 +1,13 @@
 package willow.train.hexie.world.board;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -14,6 +16,9 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.HexieBogeyBlockEntityView;
 import willow.train.hexie.bridge.world.PartBlockBridge.PanelTextView;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.api.display.PassengerDisplayHost;
@@ -21,6 +26,8 @@ import willow.train.hexie.core.api.panel.PanelMarkingStyle;
 import willow.train.hexie.core.board.CarriageBoardCategory;
 import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
+import willow.train.hexie.core.board.CarriageBoardData.BogeyData;
+import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
 import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
@@ -35,6 +42,8 @@ import willow.train.hexie.world.blockentity.sign.CarriageNoSignEntity;
 import willow.train.hexie.world.blockentity.sign.CarriageTypeSignEntity;
 import willow.train.hexie.world.blockentity.sign.LacqueredBoardEntity;
 import willow.train.hexie.world.blockentity.sign.TrainSpeedSignEntity;
+import willow.train.hexie.world.blocks.bogeys.BogeyFloorData;
+import willow.train.hexie.world.blocks.bogeys.StandaloneHexieBogeyBlockEntity;
 import willow.train.hexie.world.blocks.carriage.MultiType25ZMidBlock;
 import willow.train.hexie.world.blocks.carriage.Window25ZLevel;
 import willow.train.hexie.world.blocks.locos.SS7DHeadEntity;
@@ -54,7 +63,12 @@ import willow.train.hexie.world.blocks.signs.TrainPanelBlock;
 public final class CarriageTextApplier {
     private CarriageTextApplier() {}
 
-    public record ScanResult(CarriageBoardData initialData, CarriageBoardSummary summary) {}
+    private static final Comparator<BlockPos> BOGEY_ORDER = Comparator
+            .<BlockPos>comparingInt(BlockPos::getX)
+            .thenComparingInt(BlockPos::getZ)
+            .thenComparingInt(BlockPos::getY);
+
+    public record ScanResult(CarriageBoardData initialData, CarriageBoardSummary summary, List<BlockPos> bogeyPositions) {}
 
     private record TextSlotRef(BlockPos rootPos, int slot) {}
 
@@ -70,7 +84,8 @@ public final class CarriageTextApplier {
             List<BlockPos> ss7dHeads,
             List<BlockPos> mid25zBlocks,
             List<BlockPos> window25zBlocks,
-            List<BlockPos> ss7dCarports) {}
+            List<BlockPos> ss7dCarports,
+            List<BlockPos> bogeyPositions) {}
 
     public static ScanResult scan(ServerLevel level, BlockPos clickedPos, StaticCarriageDiscovery.Result discovered) {
         CollectedTargets targets = collect(level, clickedPos, discovered.blocks());
@@ -193,9 +208,11 @@ public final class CarriageTextApplier {
         AppearanceData appearance = new AppearanceData(
                 false, mid25zType, false, window25zType, false, ss7dCarportAlt);
 
+        BogeyData bogey = scanBogeys(level, clickedPos, targets.bogeyPositions);
+
         CarriageBoardData data = new CarriageBoardData(
                 carriageType, lacqueredBoard, carriageNo, trainSpeed,
-                modernMarking, panelText, electronicNumber, headNumber, appearance);
+                modernMarking, panelText, electronicNumber, headNumber, appearance, bogey);
 
         CarriageBoardSummary summary = new CarriageBoardSummary(
                 false,
@@ -212,13 +229,15 @@ public final class CarriageTextApplier {
                 targets.ss7dHeads.size(),
                 targets.mid25zBlocks.size(),
                 targets.window25zBlocks.size(),
-                targets.ss7dCarports.size());
+                targets.ss7dCarports.size(),
+                targets.bogeyPositions.size());
 
-        return new ScanResult(data, summary);
+        return new ScanResult(data, summary, List.copyOf(targets.bogeyPositions));
     }
 
     public static int apply(ServerLevel level, ServerPlayer player, InteractionHand hand,
-            BlockPos clickedPos, Set<BlockPos> carriageBlocks, CarriageBoardData data, int categoryMask) {
+            BlockPos clickedPos, Set<BlockPos> carriageBlocks, List<BlockPos> bogeyPositions,
+            CarriageBoardData data, int categoryMask) {
         CollectedTargets targets = collect(level, clickedPos, carriageBlocks);
         ItemStack held = player.getItemInHand(hand);
         int updated = 0;
@@ -411,7 +430,104 @@ public final class CarriageTextApplier {
             }
         }
 
+        if (CarriageBoardCategory.BOGEY.inMask(categoryMask) && !bogeyPositions.isEmpty()) {
+            BogeyData cfg = data.bogey();
+            int targetHeight = cfg.floorHeight();
+            var resolver = HexieBridges.vehicle().assemblyBogeySupport();
+            for (int i = 0; i < bogeyPositions.size(); i++) {
+                BlockPos pos = bogeyPositions.get(i);
+                var support = resolver.resolve(level, pos);
+                if (support == null) continue;
+                if (!canModify(level, player, pos, held) || !canModify(level, player, support.owner(), held)) continue;
+                CompoundTag entityData = support.entityData();
+                int prevLong = BogeyFloorData.longitudinalFromEntity(entityData);
+                boolean prevRev = BogeyFloorData.reversedFromEntity(entityData);
+                int targetLong = i < cfg.entries().size() ? cfg.entries().get(i).longitudinal() : prevLong;
+                boolean targetRev = i < cfg.entries().size() ? cfg.entries().get(i).reversed() : prevRev;
+
+                BogeyFloorData.write(entityData, targetHeight);
+                BogeyFloorData.writeLongitudinal(entityData, targetLong);
+                BogeyFloorData.writeReversed(entityData, targetRev);
+
+                BlockEntity owner = level.getBlockEntity(support.owner());
+                CompoundTag bogeyTag = entityData.getCompound("BogeyData");
+                if (owner instanceof CRH2HeadEntityView head) {
+                    head.updateBogey(true, bogeyTag);
+                    updated++;
+                } else if (owner instanceof HexieBogeyBlockEntityView bogey) {
+                    bogey.syncBogeyData(bogeyTag);
+                    updated++;
+                } else if (owner instanceof StandaloneHexieBogeyBlockEntity standalone) {
+                    standalone.syncBogeyData(bogeyTag);
+                    updated++;
+                }
+            }
+        }
+
         return updated;
+    }
+
+    private static BogeyData scanBogeys(ServerLevel level, BlockPos clickedPos, List<BlockPos> bogeyPositions) {
+        if (bogeyPositions.isEmpty()) return BogeyData.DEFAULT;
+        var resolver = HexieBridges.vehicle().assemblyBogeySupport();
+        int count = bogeyPositions.size();
+
+        double avgX = 0.0;
+        double avgZ = 0.0;
+        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+        int nearestIdx = -1;
+        double bestDist = Double.MAX_VALUE;
+        double secondDist = Double.MAX_VALUE;
+
+        for (int i = 0; i < count; i++) {
+            BlockPos pos = bogeyPositions.get(i);
+            avgX += pos.getX();
+            avgZ += pos.getZ();
+            minX = Math.min(minX, pos.getX());
+            maxX = Math.max(maxX, pos.getX());
+            minZ = Math.min(minZ, pos.getZ());
+            maxZ = Math.max(maxZ, pos.getZ());
+            double d = pos.distSqr(clickedPos);
+            if (d < bestDist) {
+                secondDist = bestDist;
+                bestDist = d;
+                nearestIdx = i;
+            } else if (d < secondDist) {
+                secondDist = d;
+            }
+        }
+        avgX /= count;
+        avgZ /= count;
+        boolean alongX = (maxX - minX) >= (maxZ - minZ);
+        boolean markNearest = count >= 2 && nearestIdx >= 0 && (secondDist - bestDist) > 1.0;
+
+        int floorHeight = BogeyData.DEFAULT_HEIGHT;
+        boolean heightSet = false;
+        List<BogeyEntryData> entries = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            BlockPos pos = bogeyPositions.get(i);
+            var support = resolver.resolve(level, pos);
+            CompoundTag data = support == null ? new CompoundTag() : support.entityData();
+            if (!heightSet) {
+                floorHeight = BogeyFloorData.value(data);
+                heightSet = true;
+            }
+            int longitudinal = BogeyFloorData.longitudinalFromEntity(data);
+            boolean reversed = BogeyFloorData.reversedFromEntity(data);
+            String sideKey = "";
+            if (count >= 2) {
+                if (alongX) {
+                    double dx = pos.getX() - avgX;
+                    sideKey = dx < -0.5 ? "west" : (dx > 0.5 ? "east" : "center");
+                } else {
+                    double dz = pos.getZ() - avgZ;
+                    sideKey = dz < -0.5 ? "north" : (dz > 0.5 ? "south" : "center");
+                }
+            }
+            entries.add(new BogeyEntryData(longitudinal, reversed, sideKey, markNearest && i == nearestIdx));
+        }
+        return new BogeyData(floorHeight, entries);
     }
 
     private static CollectedTargets collect(ServerLevel level, BlockPos clickedPos, Set<BlockPos> blocks) {
@@ -427,12 +543,20 @@ public final class CarriageTextApplier {
         List<BlockPos> mid25zBlocks = new ArrayList<>();
         List<BlockPos> window25zBlocks = new ArrayList<>();
         List<BlockPos> ss7dCarports = new ArrayList<>();
+        List<BlockPos> bogeyPositions = new ArrayList<>();
 
         Set<BlockPos> seenRoots = new LinkedHashSet<>();
+        Set<BlockPos> seenBogeys = new LinkedHashSet<>();
+        var bogeyResolver = HexieBridges.vehicle().assemblyBogeySupport();
         BlockPos clickedModernRoot = resolveModernMarkingRoot(level, clickedPos);
 
         for (BlockPos rawPos : blocks) {
             if (!level.isLoaded(rawPos)) continue;
+            var bogeySupport = bogeyResolver.resolve(level, rawPos);
+            if (bogeySupport != null && seenBogeys.add(bogeySupport.position().immutable())
+                    && bogeyPositions.size() < BogeyData.MAX_BOGEYS) {
+                bogeyPositions.add(bogeySupport.position().immutable());
+            }
             BlockState rawState = level.getBlockState(rawPos);
             Block rawBlock = rawState.getBlock();
 
@@ -494,10 +618,12 @@ public final class CarriageTextApplier {
             markedModernPanels.add(clickedModernRoot);
         }
 
+        bogeyPositions.sort(BOGEY_ORDER);
+
         return new CollectedTargets(
                 carriageTypes, lacqueredBoards, carriageNos, trainSpeeds,
                 markedModernPanels, panelTextSlots, electronicNumbers,
-                crh2Heads, ss7dHeads, mid25zBlocks, window25zBlocks, ss7dCarports);
+                crh2Heads, ss7dHeads, mid25zBlocks, window25zBlocks, ss7dCarports, bogeyPositions);
     }
 
     private static BlockPos resolveModernMarkingRoot(ServerLevel level, BlockPos pos) {

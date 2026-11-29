@@ -10,7 +10,8 @@ public enum CarriageBoardCategory {
     PANEL_TEXT,
     ELECTRONIC_NUMBER,
     HEAD_NUMBER,
-    APPEARANCE;
+    APPEARANCE,
+    BOGEY;
 
     public int bit() {
         return 1 << ordinal();
