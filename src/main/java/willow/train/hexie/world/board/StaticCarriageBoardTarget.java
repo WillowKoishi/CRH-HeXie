@@ -93,8 +93,8 @@ public final class StaticCarriageBoardTarget implements CarriageBoardSessionView
     }
 
     @Override
-    public int apply(ServerPlayer player, CarriageBoardData data, int categoryMask) {
-        if (!stillValid(player) || data == null) return -1;
+    public int apply(ServerPlayer player, int carriageIndex, CarriageBoardData data, int categoryMask) {
+        if (carriageIndex != 0 || !stillValid(player) || data == null) return -1;
         return CarriageTextApplier.apply(level, player, hand, anchorPos, blocks, bogeyPositions, data.sanitized(), categoryMask);
     }
 

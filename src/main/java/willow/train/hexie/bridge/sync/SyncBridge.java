@@ -99,7 +99,8 @@ public interface SyncBridge {
     void sendPanelEditToTracking(Entity trackedEntity, int entityId, UUID entityUuid, BlockPos rootPos,
             CreatePanelBridge.CreatePanelEditTargetContentType contentType, int slot, CompoundTag content);
 
-    void sendCarriageBoardUpdate(int menuId, CarriageBoardAction action, CarriageBoardData data, int categoryMask);
+    void sendCarriageBoardUpdate(int menuId, int carriageIndex, CarriageBoardAction action,
+            CarriageBoardData data, int categoryMask);
 
     void sendBatchPanelEditToTracking(Entity trackedEntity, int entityId, UUID entityUuid,
             List<BatchPanelContentEdit> contentEdits,

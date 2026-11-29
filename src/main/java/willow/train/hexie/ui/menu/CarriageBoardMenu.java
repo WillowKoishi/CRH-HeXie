@@ -1,5 +1,7 @@
 package willow.train.hexie.ui.menu;
 
+import java.util.ArrayList;
+import java.util.List;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.chat.Component;
@@ -16,15 +18,18 @@ import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView
 import willow.train.hexie.bridge.ui.MenuBridge.CarriageBoardMenuView;
 import willow.train.hexie.bridge.ui.MenuBridge.CarriageBoardSessionView;
 import willow.train.hexie.core.board.CarriageBoardAction;
+import willow.train.hexie.core.board.CarriageBoardCarriage;
 import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.core.board.CarriageBoardSummary;
 
 /**
  * Server-authoritative editing session for the handheld Carriage Management Board.
- * Works identically for static carriages and assembled Create/Snapshot contraptions.
+ * Supports single static carriages as well as whole assembled Create/Snapshot trains.
  */
 public final class CarriageBoardMenu extends AbstractContainerMenu implements CarriageBoardMenuView {
     public final InteractionHand hand;
+    public final List<CarriageBoardCarriage> carriages;
+    public final int initialCarriageIndex;
     public final CarriageBoardSummary summary;
     public final CarriageBoardData initialData;
     public final @Nullable CarriageBoardData templateData;
@@ -33,8 +38,16 @@ public final class CarriageBoardMenu extends AbstractContainerMenu implements Ca
     public CarriageBoardMenu(int id, Inventory inventory, FriendlyByteBuf buf) {
         super(HexieBridges.menu().menuInit().carriageBoardMenu(), id);
         this.hand = buf.readEnum(InteractionHand.class);
-        this.summary = CarriageBoardSummary.readBuf(buf);
-        this.initialData = CarriageBoardData.readBuf(buf);
+        int count = Math.max(1, Math.min(CarriageBoardCarriage.MAX_CARRIAGES, buf.readVarInt()));
+        List<CarriageBoardCarriage> list = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            list.add(CarriageBoardCarriage.readBuf(buf));
+        }
+        this.carriages = List.copyOf(list);
+        this.initialCarriageIndex = Math.max(0, Math.min(this.carriages.size() - 1, buf.readVarInt()));
+        CarriageBoardCarriage initial = this.carriages.get(this.initialCarriageIndex);
+        this.summary = initial.summary();
+        this.initialData = initial.initialData();
         this.templateData = buf.readBoolean() ? CarriageBoardData.readBuf(buf) : null;
         this.session = null;
     }
@@ -43,8 +56,14 @@ public final class CarriageBoardMenu extends AbstractContainerMenu implements Ca
         super(HexieBridges.menu().menuInit().carriageBoardMenu(), id);
         this.hand = hand;
         this.session = session;
-        this.summary = session.summary();
-        this.initialData = session.initialData();
+        List<CarriageBoardCarriage> list = session.carriages();
+        this.carriages = list == null || list.isEmpty()
+                ? List.of(new CarriageBoardCarriage(0, session.summary(), session.initialData()))
+                : List.copyOf(list);
+        this.initialCarriageIndex = Math.max(0, Math.min(this.carriages.size() - 1, session.initialCarriageIndex()));
+        CarriageBoardCarriage initial = this.carriages.get(this.initialCarriageIndex);
+        this.summary = initial.summary();
+        this.initialData = initial.initialData();
         this.templateData = CarriageBoardData.readItemTemplate(inventory.player.getItemInHand(hand));
     }
 
@@ -53,18 +72,30 @@ public final class CarriageBoardMenu extends AbstractContainerMenu implements Ca
         ItemStack stack = player.getItemInHand(hand);
         if (!(stack.getItem() instanceof CarriageBoardItemView)) return false;
         CarriageBoardData template = CarriageBoardData.readItemTemplate(stack);
+        List<CarriageBoardCarriage> raw = session.carriages();
+        List<CarriageBoardCarriage> carriages = raw == null || raw.isEmpty()
+                ? List.of(new CarriageBoardCarriage(0, session.summary(), session.initialData()))
+                : List.copyOf(raw);
+        int initIdx = Math.max(0, Math.min(carriages.size() - 1, session.initialCarriageIndex()));
         player.openMenu(
                 new SimpleMenuProvider(
                         (id, inv, p) -> new CarriageBoardMenu(id, inv, hand, session),
                         Component.translatable("gui.hexie.carriage_board.title")),
                 buf -> {
                     buf.writeEnum(hand);
-                    session.summary().writeBuf(buf);
-                    session.initialData().writeBuf(buf);
+                    buf.writeVarInt(carriages.size());
+                    for (CarriageBoardCarriage entry : carriages) {
+                        entry.writeBuf(buf);
+                    }
+                    buf.writeVarInt(initIdx);
                     buf.writeBoolean(template != null);
                     if (template != null) template.writeBuf(buf);
                 });
         return true;
+    }
+
+    public boolean isAssembledTrain() {
+        return summary.contraption();
     }
 
     @Override
@@ -75,7 +106,7 @@ public final class CarriageBoardMenu extends AbstractContainerMenu implements Ca
     }
 
     @Override
-    public boolean handleAction(ServerPlayer player, CarriageBoardAction action,
+    public boolean handleAction(ServerPlayer player, int carriageIndex, CarriageBoardAction action,
             CarriageBoardData data, int categoryMask) {
         if (session == null || !stillValid(player) || action == null || data == null) return false;
         CarriageBoardData clean = data.sanitized();
@@ -91,11 +122,13 @@ public final class CarriageBoardMenu extends AbstractContainerMenu implements Ca
                     true);
             return true;
         }
-        int updated = session.apply(player, clean, categoryMask);
+        int updated = session.apply(player, carriageIndex, clean, categoryMask);
         if (updated < 0) return false;
+        Component msg = carriages.size() > 1
+                ? Component.translatable("gui.hexie.carriage_board.applied_car", carriageIndex + 1, updated)
+                : Component.translatable("gui.hexie.carriage_board.applied", updated);
         player.displayClientMessage(
-                Component.translatable("gui.hexie.carriage_board.applied", updated)
-                        .withStyle(updated > 0 ? ChatFormatting.GREEN : ChatFormatting.YELLOW),
+                msg.copy().withStyle(updated > 0 ? ChatFormatting.GREEN : ChatFormatting.YELLOW),
                 true);
         return true;
     }

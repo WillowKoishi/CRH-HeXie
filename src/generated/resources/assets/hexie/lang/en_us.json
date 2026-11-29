@@ -517,5 +517,14 @@
   "gui.hexie.carriage_board.bogey_side.east": "East",
   "gui.hexie.carriage_board.bogey_side.west": "West",
   "gui.hexie.carriage_board.bogey_side.center": "Center",
-  "gui.hexie.carriage_board.bogey_nearest": "Near"
+  "gui.hexie.carriage_board.bogey_nearest": "Near",
+  "gui.hexie.carriage_board.consist_label": "Cars",
+  "gui.hexie.carriage_board.car_tab": "#%s",
+  "gui.hexie.carriage_board.car_tooltip_title": "Carriage #%s",
+  "gui.hexie.carriage_board.car_tooltip_clicked": "(Clicked)",
+  "gui.hexie.carriage_board.car_tooltip_stats": "%s blocks · %s editable targets",
+  "gui.hexie.carriage_board.mode_contraption_consist": "Train · Car %s/%s · %s blocks · %s targets",
+  "gui.hexie.carriage_board.applied_car": "Updated %2$s targets on Carriage #%1$s",
+  "gui.hexie.carriage_board.applied_toast": "✓ Applied to Car #%s",
+  "gui.hexie.carriage_board.close": "Close"
 }

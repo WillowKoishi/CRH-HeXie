@@ -2,6 +2,7 @@ package willow.train.hexie.bridge.ui;
 
 import java.util.function.Supplier;
 import javax.annotation.Nullable;
+import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
@@ -15,6 +16,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import willow.train.hexie.bridge.world.BlockEntityViews;
 import willow.train.hexie.bridge.world.PartBlockBridge;
 import willow.train.hexie.core.board.CarriageBoardAction;
+import willow.train.hexie.core.board.CarriageBoardCarriage;
 import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.core.board.CarriageBoardSummary;
 
@@ -203,15 +205,22 @@ public interface MenuBridge {
     }
 
     interface CarriageBoardMenuView {
-        boolean handleAction(ServerPlayer player, CarriageBoardAction action, CarriageBoardData data, int categoryMask);
+        boolean handleAction(ServerPlayer player, int carriageIndex, CarriageBoardAction action,
+                CarriageBoardData data, int categoryMask);
         default AbstractContainerMenu asMenu() { return (AbstractContainerMenu) this; }
     }
 
     interface CarriageBoardSessionView {
         CarriageBoardData initialData();
         CarriageBoardSummary summary();
+        default List<CarriageBoardCarriage> carriages() {
+            return List.of(new CarriageBoardCarriage(0, summary(), initialData()));
+        }
+        default int initialCarriageIndex() {
+            return 0;
+        }
         boolean stillValid(Player player);
-        /** Applies enabled categories to the single carriage; returns updated target count, or -1 if invalid. */
-        int apply(ServerPlayer player, CarriageBoardData data, int categoryMask);
+        /** Applies enabled categories to the selected carriage; returns updated target count, or -1 if invalid. */
+        int apply(ServerPlayer player, int carriageIndex, CarriageBoardData data, int categoryMask);
     }
 }

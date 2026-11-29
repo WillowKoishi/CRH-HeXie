@@ -504,5 +504,14 @@
   "gui.hexie.carriage_board.bogey_side.east": "東側",
   "gui.hexie.carriage_board.bogey_side.west": "西側",
   "gui.hexie.carriage_board.bogey_side.center": "中部",
-  "gui.hexie.carriage_board.bogey_nearest": "較近"
+  "gui.hexie.carriage_board.bogey_nearest": "較近",
+  "gui.hexie.carriage_board.consist_label": "編組",
+  "gui.hexie.carriage_board.car_tab": "第%s",
+  "gui.hexie.carriage_board.car_tooltip_title": "第 %s 節車廂",
+  "gui.hexie.carriage_board.car_tooltip_clicked": "(右鍵所選)",
+  "gui.hexie.carriage_board.car_tooltip_stats": "%s 塊 · %s 處可編",
+  "gui.hexie.carriage_board.mode_contraption_consist": "動車列 · 第 %s/%s 節 · %s 塊 · %s 處",
+  "gui.hexie.carriage_board.applied_car": "已更第 %s 節車廂 %s 處",
+  "gui.hexie.carriage_board.applied_toast": "✓ 已施於第 %s 節",
+  "gui.hexie.carriage_board.close": "關閉"
 }

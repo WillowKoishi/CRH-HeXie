@@ -202,8 +202,9 @@ final class PacketDispatch implements SyncBridge {
     }
 
     @Override
-    public void sendCarriageBoardUpdate(int menuId, CarriageBoardAction action, CarriageBoardData data, int categoryMask) {
-        HexieNetworkHandler.sendToServer(new CarriageBoardUpdatePacket(menuId, action, data, categoryMask));
+    public void sendCarriageBoardUpdate(int menuId, int carriageIndex, CarriageBoardAction action,
+            CarriageBoardData data, int categoryMask) {
+        HexieNetworkHandler.sendToServer(new CarriageBoardUpdatePacket(menuId, carriageIndex, action, data, categoryMask));
     }
 
     @Override

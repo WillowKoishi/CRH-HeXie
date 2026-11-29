@@ -7,6 +7,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
@@ -14,6 +15,7 @@ import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.board.CarriageBoardAction;
+import willow.train.hexie.core.board.CarriageBoardCarriage;
 import willow.train.hexie.core.board.CarriageBoardCategory;
 import willow.train.hexie.core.board.CarriageBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
@@ -41,6 +43,11 @@ import willow.train.hexie.ui.screens.base.TextInputScreen;
 public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu> {
     private static final int SIDEBAR_W = 124;
     private static final int HEADER_H = 26;
+    private static final int TRAIN_BAR_H = 22;
+    private static final int TRAIN_PILL_W = 34;
+    private static final int TRAIN_PILL_H = 16;
+    private static final int TRAIN_PILL_GAP = 3;
+    private static final int TRAIN_ARROW_W = 14;
     private static final int FOOTER_H = 28;
     private static final int ROW_H = 20;
     private static final int BOGEY_LIST_OFFSET_Y = 52;
@@ -48,20 +55,57 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private static final int BOGEY_CARD_GAP = 4;
     private static final int BG_MAIN = 0xEB181D26;
     private static final int BG_HEADER = 0xF0222A38;
+    private static final int BG_TRAIN_BAR = 0xE81A2230;
     private static final int BG_SIDEBAR = 0xD8141820;
     private static final int BORDER_OUTER = 0xFF5A687D;
     private static final int BORDER_INNER = 0xFF333D4D;
 
+    private static final class CarriageDraftState {
+        final CarriageBoardSummary summary;
+        final List<CarriageBoardCategory> visibleCategories;
+        final int visibleCategoryMask;
+        int applyMask;
+        @Nullable CarriageBoardCategory activeCategory;
+        int sidebarScroll;
+        int bogeyScroll;
+        CarriageBoardData data;
+        CarriageBoardData appliedSnapshot;
+
+        CarriageDraftState(CarriageBoardCarriage carriage) {
+            this.summary = carriage.summary();
+            this.visibleCategories = computeVisibleCategories(this.summary);
+            int mask = 0;
+            for (CarriageBoardCategory cat : this.visibleCategories) {
+                mask |= cat.bit();
+            }
+            this.visibleCategoryMask = mask;
+            this.applyMask = this.summary.defaultApplyMask() & this.visibleCategoryMask;
+            this.activeCategory = this.visibleCategories.isEmpty() ? null : this.visibleCategories.getFirst();
+            this.data = carriage.initialData().sanitized();
+            this.appliedSnapshot = this.data;
+        }
+
+        boolean isDirty() {
+            return !data.equals(appliedSnapshot);
+        }
+    }
+
     private final Random random = new Random();
-    private final List<CarriageBoardCategory> visibleCategories;
-    private final int visibleCategoryMask;
+    private final CarriageDraftState[] carriageStates;
+    private int activeCarriageIndex;
+    private int trainBarScroll = 0;
+    private CarriageBoardSummary currentSummary;
+    private List<CarriageBoardCategory> visibleCategories;
+    private int visibleCategoryMask;
     private @Nullable CarriageBoardCategory activeCategory;
     private int sidebarScroll = 0;
     private int bogeyScroll = 0;
     private int applyMask;
     private @Nullable CarriageBoardData cachedTemplate;
+    private @Nullable Component statusFeedback;
+    private long statusFeedbackUntilMs = 0L;
 
-    // Mutable draft state across all categories (preserved across tab switches and window resizes).
+    // Mutable draft state across all categories (preserved across tab switches, carriage switches, and resizes).
     private CarriageTypeData carriageType;
     private LacqueredBoardData lacqueredBoard;
     private CarriageNoData carriageNo;
@@ -92,17 +136,52 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     public CarriageBoardScreen(CarriageBoardMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
         this.imageWidth = 424;
-        this.imageHeight = 250;
-        this.visibleCategories = computeVisibleCategories(menu.summary);
-        int mask = 0;
-        for (CarriageBoardCategory cat : this.visibleCategories) {
-            mask |= cat.bit();
+        this.imageHeight = menu.isAssembledTrain() ? 250 + TRAIN_BAR_H : 250;
+        this.carriageStates = new CarriageDraftState[menu.carriages.size()];
+        for (int i = 0; i < menu.carriages.size(); i++) {
+            this.carriageStates[i] = new CarriageDraftState(menu.carriages.get(i));
         }
-        this.visibleCategoryMask = mask;
-        this.applyMask = menu.summary.defaultApplyMask() & this.visibleCategoryMask;
+        this.activeCarriageIndex = Math.max(0, Math.min(this.carriageStates.length - 1, menu.initialCarriageIndex));
         this.cachedTemplate = menu.templateData;
-        loadFromData(menu.initialData, false);
-        this.activeCategory = this.visibleCategories.isEmpty() ? null : this.visibleCategories.getFirst();
+        loadCarriageState(this.activeCarriageIndex);
+    }
+
+    private boolean hasTrainBar() {
+        return menu.isAssembledTrain();
+    }
+
+    private int topAreaH() {
+        return HEADER_H + (hasTrainBar() ? TRAIN_BAR_H : 0);
+    }
+
+    private void loadCarriageState(int index) {
+        CarriageDraftState state = carriageStates[index];
+        this.currentSummary = state.summary;
+        this.visibleCategories = state.visibleCategories;
+        this.visibleCategoryMask = state.visibleCategoryMask;
+        this.applyMask = state.applyMask;
+        this.activeCategory = state.activeCategory;
+        this.sidebarScroll = state.sidebarScroll;
+        this.bogeyScroll = state.bogeyScroll;
+        loadFromData(state.data, false);
+    }
+
+    private void saveCurrentCarriageState() {
+        CarriageDraftState state = carriageStates[activeCarriageIndex];
+        state.data = buildData();
+        state.applyMask = this.applyMask;
+        state.activeCategory = this.activeCategory;
+        state.sidebarScroll = this.sidebarScroll;
+        state.bogeyScroll = this.bogeyScroll;
+    }
+
+    private void switchCarriage(int nextIndex) {
+        if (nextIndex < 0 || nextIndex >= carriageStates.length || nextIndex == activeCarriageIndex) return;
+        saveCurrentCarriageState();
+        activeCarriageIndex = nextIndex;
+        loadCarriageState(activeCarriageIndex);
+        ensureActiveCarriageVisible();
+        rebuildAllWidgets();
     }
 
     private static List<CarriageBoardCategory> computeVisibleCategories(CarriageBoardSummary summary) {
@@ -142,9 +221,11 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
 
     @Override
     protected void init() {
+        int preferredH = hasTrainBar() ? 250 + TRAIN_BAR_H : 250;
         this.imageWidth = Math.min(424, Math.max(320, this.width - 12));
-        this.imageHeight = Math.min(250, Math.max(220, this.height - 12));
+        this.imageHeight = Math.min(preferredH, Math.max(220, this.height - 12));
         super.init();
+        ensureActiveCarriageVisible();
         rebuildAllWidgets();
     }
 
@@ -159,6 +240,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         Button loadBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.load_template"), b -> {
             if (cachedTemplate != null) {
                 loadFromData(cachedTemplate, true);
+                carriageStates[activeCarriageIndex].data = buildData();
                 rebuildAllWidgets();
             }
         }).bounds(leftPos + imageWidth - loadW - 6, btnY, loadW, 18).build();
@@ -167,14 +249,22 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
 
         addRenderableWidget(Button.builder(Component.translatable("gui.hexie.carriage_board.save_template"), b -> {
             CarriageBoardData snapshot = buildData();
+            carriageStates[activeCarriageIndex].data = snapshot;
             this.cachedTemplate = snapshot;
-            HexieBridges.sync().sendCarriageBoardUpdate(menu.containerId, CarriageBoardAction.SAVE_TEMPLATE, snapshot, applyMask);
+            HexieBridges.sync().sendCarriageBoardUpdate(
+                    menu.containerId, activeCarriageIndex, CarriageBoardAction.SAVE_TEMPLATE, snapshot, applyMask);
             rebuildAllWidgets();
         }).bounds(leftPos + imageWidth - loadW - saveW - 10, btnY, saveW, 18).build());
 
+        // Train consist selector top bar (assembled trains only)
+        if (hasTrainBar()) {
+            buildTrainConsistBar();
+        }
+
         // Left sidebar: only display categories with hit count > 0, with scroll window + scrollbar indicator
+        int topH = topAreaH();
         int sideX = leftPos + 5;
-        int sideY = topPos + HEADER_H + 5;
+        int sideY = topPos + topH + 5;
         int maxRows = sidebarVisibleRows();
         int maxScroll = Math.max(0, visibleCategories.size() - maxRows);
         sidebarScroll = Mth.clamp(sidebarScroll, 0, maxScroll);
@@ -185,7 +275,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             CarriageBoardCategory cat = visibleCategories.get(idx);
             int rowY = sideY + (idx - sidebarScroll) * (ROW_H + 1);
             boolean checked = cat.inMask(applyMask);
-            int hits = menu.summary.countFor(cat);
+            int hits = currentSummary.countFor(cat);
             Button checkBtn = Button.builder(Component.literal(checked ? "✓" : " "), b -> {
                 flushActiveTab();
                 applyMask ^= cat.bit();
@@ -212,7 +302,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         // Right content pane
         if (activeCategory != null) {
             int cx = leftPos + SIDEBAR_W + 8;
-            int cy = topPos + HEADER_H + 22;
+            int cy = topPos + topH + 22;
             int cw = imageWidth - SIDEBAR_W - 14;
             buildCategoryWidgets(cx, cy, cw);
         }
@@ -221,7 +311,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         int footY = topPos + imageHeight - FOOTER_H + 5;
         Button selectHitsBtn = Button.builder(Component.translatable("gui.hexie.carriage_board.select_hits"), b -> {
             flushActiveTab();
-            applyMask = menu.summary.defaultApplyMask() & visibleCategoryMask;
+            applyMask = currentSummary.defaultApplyMask() & visibleCategoryMask;
             rebuildAllWidgets();
         }).bounds(leftPos + 6, footY, 64, 18).build();
         selectHitsBtn.active = !visibleCategories.isEmpty();
@@ -235,19 +325,155 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         selectNoneBtn.active = !visibleCategories.isEmpty();
         addRenderableWidget(selectNoneBtn);
 
+        boolean multiCarTrain = carriageStates.length > 1;
         int cancelW = 54;
         int applyW = 92;
-        addRenderableWidget(Button.builder(Component.translatable("container.hexie.carriage_type_sign_edit_menu.cancel"),
+        addRenderableWidget(Button.builder(
+                Component.translatable(multiCarTrain
+                        ? "gui.hexie.carriage_board.close"
+                        : "container.hexie.carriage_type_sign_edit_menu.cancel"),
                 b -> onClose()).bounds(leftPos + imageWidth - cancelW - 6, footY, cancelW, 18).build());
 
         Button applyButton = Button.builder(Component.translatable("gui.hexie.carriage_board.apply"), b -> {
             CarriageBoardData payload = buildData();
-            HexieBridges.sync().sendCarriageBoardUpdate(menu.containerId, CarriageBoardAction.APPLY, payload, applyMask & visibleCategoryMask);
-            onClose();
+            CarriageDraftState active = carriageStates[activeCarriageIndex];
+            active.data = payload;
+            active.appliedSnapshot = payload;
+            active.applyMask = applyMask;
+            HexieBridges.sync().sendCarriageBoardUpdate(
+                    menu.containerId, activeCarriageIndex, CarriageBoardAction.APPLY,
+                    payload, applyMask & visibleCategoryMask);
+            if (multiCarTrain) {
+                statusFeedback = Component.translatable("gui.hexie.carriage_board.applied_toast", activeCarriageIndex + 1);
+                statusFeedbackUntilMs = System.currentTimeMillis() + 2500L;
+                rebuildAllWidgets();
+            } else {
+                onClose();
+            }
         }).bounds(leftPos + imageWidth - cancelW - applyW - 10, footY, applyW, 18).build();
         applyButton.active = !visibleCategories.isEmpty() && (applyMask & visibleCategoryMask) != 0;
         this.applyBtn = applyButton;
         addRenderableWidget(applyButton);
+    }
+
+    private int trainBarStripLeft() {
+        return leftPos + 36;
+    }
+
+    private int trainBarStripWidth() {
+        return Math.max(TRAIN_PILL_W, imageWidth - 42);
+    }
+
+    private boolean trainBarNeedsScroll() {
+        int count = carriageStates.length;
+        int totalNeeded = count * TRAIN_PILL_W + Math.max(0, count - 1) * TRAIN_PILL_GAP;
+        return totalNeeded > trainBarStripWidth();
+    }
+
+    private int trainBarVisiblePills() {
+        int available = trainBarStripWidth();
+        if (trainBarNeedsScroll()) {
+            available = Math.max(TRAIN_PILL_W, available - (TRAIN_ARROW_W + 2) * 2);
+        }
+        return Math.max(1, (available + TRAIN_PILL_GAP) / (TRAIN_PILL_W + TRAIN_PILL_GAP));
+    }
+
+    private void ensureActiveCarriageVisible() {
+        if (!hasTrainBar()) return;
+        int visible = trainBarVisiblePills();
+        int maxScroll = Math.max(0, carriageStates.length - visible);
+        if (activeCarriageIndex < trainBarScroll) {
+            trainBarScroll = activeCarriageIndex;
+        } else if (activeCarriageIndex >= trainBarScroll + visible) {
+            trainBarScroll = activeCarriageIndex - visible + 1;
+        }
+        trainBarScroll = Mth.clamp(trainBarScroll, 0, maxScroll);
+    }
+
+    private void buildTrainConsistBar() {
+        int barY = topPos + HEADER_H + 3;
+        int stripLeft = trainBarStripLeft();
+        int stripW = trainBarStripWidth();
+        int count = carriageStates.length;
+        boolean needsScroll = trainBarNeedsScroll();
+        int visible = trainBarVisiblePills();
+        int maxScroll = Math.max(0, count - visible);
+        trainBarScroll = Mth.clamp(trainBarScroll, 0, maxScroll);
+
+        int pillsStartX = stripLeft;
+        if (needsScroll) {
+            Button prevBtn = Button.builder(Component.literal("<"), b -> {
+                if (trainBarScroll > 0) {
+                    saveCurrentCarriageState();
+                    trainBarScroll--;
+                    rebuildAllWidgets();
+                }
+            }).bounds(stripLeft, barY, TRAIN_ARROW_W, TRAIN_PILL_H).build();
+            prevBtn.active = trainBarScroll > 0;
+            addRenderableWidget(prevBtn);
+
+            Button nextBtn = Button.builder(Component.literal(">"), b -> {
+                if (trainBarScroll < maxScroll) {
+                    saveCurrentCarriageState();
+                    trainBarScroll++;
+                    rebuildAllWidgets();
+                }
+            }).bounds(stripLeft + stripW - TRAIN_ARROW_W, barY, TRAIN_ARROW_W, TRAIN_PILL_H).build();
+            nextBtn.active = trainBarScroll < maxScroll;
+            addRenderableWidget(nextBtn);
+
+            pillsStartX = stripLeft + TRAIN_ARROW_W + 2;
+        }
+
+        int visibleEnd = Math.min(count, trainBarScroll + visible);
+        for (int idx = trainBarScroll; idx < visibleEnd; idx++) {
+            final int carIdx = idx;
+            int pillX = pillsStartX + (carIdx - trainBarScroll) * (TRAIN_PILL_W + TRAIN_PILL_GAP);
+            CarriageDraftState state = carriageStates[carIdx];
+            Component label = Component.translatable("gui.hexie.carriage_board.car_tab", carIdx + 1);
+            if (state.isDirty()) {
+                label = Component.literal("*").append(label);
+            }
+            Button pill = Button.builder(label, b -> switchCarriage(carIdx))
+                    .bounds(pillX, barY, TRAIN_PILL_W, TRAIN_PILL_H)
+                    .tooltip(Tooltip.create(buildCarriageTooltip(carIdx)))
+                    .build();
+            addRenderableWidget(pill);
+        }
+    }
+
+    private Component buildCarriageTooltip(int carIdx) {
+        CarriageDraftState state = carriageStates[carIdx];
+        var tip = Component.translatable("gui.hexie.carriage_board.car_tooltip_title", carIdx + 1);
+        if (carIdx == menu.initialCarriageIndex) {
+            tip = tip.append(Component.literal(" "))
+                    .append(Component.translatable("gui.hexie.carriage_board.car_tooltip_clicked"));
+        }
+        String extraId = summarizeCarriageIdentity(state);
+        if (!extraId.isEmpty()) {
+            tip = tip.append(Component.literal("\n" + extraId));
+        }
+        tip = tip.append(Component.literal("\n"))
+                .append(Component.translatable("gui.hexie.carriage_board.car_tooltip_stats",
+                        state.summary.scannedBlocks(), state.summary.totalEditableTargets()));
+        return tip;
+    }
+
+    private static String summarizeCarriageIdentity(CarriageDraftState state) {
+        CarriageBoardData d = state.data;
+        if (state.summary.crh2HeadCount() > 0 && !d.headNumber().crh2Number().isBlank()) {
+            return d.headNumber().crh2Number();
+        }
+        if (state.summary.ss7dHeadCount() > 0 && !d.headNumber().ss7dDigits().isBlank()) {
+            return "SS7D-" + d.headNumber().ss7dDigits();
+        }
+        if (state.summary.electronicNumberCount() > 0 && !d.electronicNumber().carriageNumber().isBlank()) {
+            return "#" + d.electronicNumber().carriageNumber();
+        }
+        if (state.summary.carriageNoCount() > 0 && !d.carriageNo().message().isBlank()) {
+            return "#" + d.carriageNo().message();
+        }
+        return "";
     }
 
     private void markBogeyModified() {
@@ -261,14 +487,14 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     }
 
     private int bogeyVisibleCards() {
-        int listTop = topPos + HEADER_H + 22 + BOGEY_LIST_OFFSET_Y;
+        int listTop = topPos + topAreaH() + 22 + BOGEY_LIST_OFFSET_Y;
         int listBottom = topPos + imageHeight - FOOTER_H - 4;
         int available = Math.max(BOGEY_CARD_H, listBottom - listTop);
         return Math.max(1, (available + BOGEY_CARD_GAP) / (BOGEY_CARD_H + BOGEY_CARD_GAP));
     }
 
     private int sidebarVisibleRows() {
-        int available = imageHeight - HEADER_H - FOOTER_H - 8;
+        int available = imageHeight - topAreaH() - FOOTER_H - 8;
         return Math.max(1, available / (ROW_H + 1));
     }
 
@@ -287,11 +513,26 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (hasTrainBar() && scrollY != 0.0
+                && mouseX >= leftPos && mouseX < leftPos + imageWidth
+                && mouseY >= topPos + HEADER_H && mouseY < topPos + HEADER_H + TRAIN_BAR_H) {
+            int maxTrainScroll = Math.max(0, carriageStates.length - trainBarVisiblePills());
+            if (maxTrainScroll > 0) {
+                int next = Mth.clamp(trainBarScroll + (scrollY > 0.0 ? -1 : 1), 0, maxTrainScroll);
+                if (next != trainBarScroll) {
+                    saveCurrentCarriageState();
+                    trainBarScroll = next;
+                    rebuildAllWidgets();
+                }
+                return true;
+            }
+        }
+        int topH = topAreaH();
         int maxRows = sidebarVisibleRows();
         int maxScroll = Math.max(0, visibleCategories.size() - maxRows);
         if (maxScroll > 0 && scrollY != 0.0
                 && mouseX >= leftPos && mouseX < leftPos + SIDEBAR_W
-                && mouseY >= topPos + HEADER_H && mouseY < topPos + imageHeight - FOOTER_H) {
+                && mouseY >= topPos + topH && mouseY < topPos + imageHeight - FOOTER_H) {
             int next = Mth.clamp(sidebarScroll + (scrollY > 0.0 ? -1 : 1), 0, maxScroll);
             if (next != sidebarScroll) {
                 flushActiveTab();
@@ -302,7 +543,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         }
         if (activeCategory == CarriageBoardCategory.BOGEY && scrollY != 0.0
                 && mouseX >= leftPos + SIDEBAR_W && mouseX < leftPos + imageWidth
-                && mouseY >= topPos + HEADER_H && mouseY < topPos + imageHeight - FOOTER_H) {
+                && mouseY >= topPos + topH && mouseY < topPos + imageHeight - FOOTER_H) {
             int maxBogeyScroll = Math.max(0, bogey.entries().size() - bogeyVisibleCards());
             if (maxBogeyScroll > 0) {
                 int next = Mth.clamp(bogeyScroll + (scrollY > 0.0 ? -1 : 1), 0, maxBogeyScroll);
@@ -450,7 +691,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                     lacqueredBoard.applyXOffset(), lacqueredBoard.xOffset());
         });
 
-        boolean allowOffset = !menu.summary.contraption();
+        boolean allowOffset = !currentSummary.contraption();
         boolean offsetActive = allowOffset && lacqueredBoard.applyXOffset();
         Button syncOffBtn = Button.builder(
                 Component.translatable(offsetActive ? "gui.hexie.carriage_board.sync_offset_on" : "gui.hexie.carriage_board.sync_offset_off"),
@@ -479,7 +720,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             carriageNo = new CarriageNoData(carriageNo.message(), color, carriageNo.applySide(), carriageNo.leftSide());
         });
 
-        boolean allowSide = !menu.summary.contraption();
+        boolean allowSide = !currentSummary.contraption();
         boolean sideActive = allowSide && carriageNo.applySide();
         Button syncSideBtn = Button.builder(
                 Component.translatable(sideActive ? "gui.hexie.carriage_board.sync_side_on" : "gui.hexie.carriage_board.sync_side_off"),
@@ -520,7 +761,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                     trainSpeed.xOffset(), trainSpeed.yOffset(), trainSpeed.xRevert(), trainSpeed.yRevert());
         });
 
-        boolean allowLayout = !menu.summary.contraption();
+        boolean allowLayout = !currentSummary.contraption();
         boolean layoutActive = allowLayout && trainSpeed.applyLayout();
         Button syncLayoutBtn = Button.builder(
                 Component.translatable(layoutActive ? "gui.hexie.carriage_board.sync_layout_on" : "gui.hexie.carriage_board.sync_layout_off"),
@@ -706,9 +947,9 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
 
     private void buildHeadNumber(int x, int y, int w, int half) {
         int curY = y;
-        if (menu.summary.crh2HeadCount() > 0) {
+        if (currentSummary.crh2HeadCount() > 0) {
             addRenderableWidget(Button.builder(
-                    Component.literal((headNumber.applyCrh2() ? "[✓] " : "[ ] ") + "CRH2A (" + menu.summary.crh2HeadCount() + ")"),
+                    Component.literal((headNumber.applyCrh2() ? "[✓] " : "[ ] ") + "CRH2A (" + currentSummary.crh2HeadCount() + ")"),
                     b -> {
                         flushActiveTab();
                         headNumber = new HeadNumberData(!headNumber.applyCrh2(), headNumber.crh2Number(),
@@ -722,9 +963,9 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             curY += 30;
         }
 
-        if (menu.summary.ss7dHeadCount() > 0) {
+        if (currentSummary.ss7dHeadCount() > 0) {
             addRenderableWidget(Button.builder(
-                    Component.literal((headNumber.applySs7d() ? "[✓] " : "[ ] ") + "SS7D (" + menu.summary.ss7dHeadCount() + ")"),
+                    Component.literal((headNumber.applySs7d() ? "[✓] " : "[ ] ") + "SS7D (" + currentSummary.ss7dHeadCount() + ")"),
                     b -> {
                         flushActiveTab();
                         headNumber = new HeadNumberData(headNumber.applyCrh2(), headNumber.crh2Number(),
@@ -775,7 +1016,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private void buildAppearance(int x, int y, int w) {
         int rowY = y;
         // 25Z Mid Panel (type 0..2)
-        if (menu.summary.mid25zCount() > 0) {
+        if (currentSummary.mid25zCount() > 0) {
             addRenderableWidget(Button.builder(
                     Component.literal(appearance.applyMid25z() ? "✓" : " "),
                     b -> {
@@ -788,7 +1029,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                     }).bounds(x, rowY + 12, 18, 18).build());
             Button midBtn = Button.builder(
                     Component.translatable("gui.hexie.carriage_board.appearance_25z_mid_val",
-                            appearance.mid25zType(), menu.summary.mid25zCount()),
+                            appearance.mid25zType(), currentSummary.mid25zCount()),
                     b -> {
                         appearance = new AppearanceData(true, (appearance.mid25zType() + 1) % 3,
                                 appearance.applyWindow25z(), appearance.window25zType(),
@@ -801,7 +1042,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         }
 
         // 25Z Level Window (type 0..1)
-        if (menu.summary.window25zCount() > 0) {
+        if (currentSummary.window25zCount() > 0) {
             addRenderableWidget(Button.builder(
                     Component.literal(appearance.applyWindow25z() ? "✓" : " "),
                     b -> {
@@ -814,7 +1055,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                     }).bounds(x, rowY + 12, 18, 18).build());
             Button winBtn = Button.builder(
                     Component.translatable("gui.hexie.carriage_board.appearance_25z_win_val",
-                            appearance.window25zType(), menu.summary.window25zCount()),
+                            appearance.window25zType(), currentSummary.window25zCount()),
                     b -> {
                         appearance = new AppearanceData(appearance.applyMid25z(), appearance.mid25zType(),
                                 true, (appearance.window25zType() + 1) % 2,
@@ -827,7 +1068,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         }
 
         // SS7D Side Carport (OPEN false/true)
-        if (menu.summary.ss7dCarportCount() > 0) {
+        if (currentSummary.ss7dCarportCount() > 0) {
             addRenderableWidget(Button.builder(
                     Component.literal(appearance.applySs7dCarport() ? "✓" : " "),
                     b -> {
@@ -842,7 +1083,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                     Component.translatable(appearance.ss7dCarportAlternate()
                                     ? "gui.hexie.carriage_board.appearance_ss7d_alt"
                                     : "gui.hexie.carriage_board.appearance_ss7d_def",
-                            menu.summary.ss7dCarportCount()),
+                            currentSummary.ss7dCarportCount()),
                     b -> {
                         appearance = new AppearanceData(appearance.applyMid25z(), appearance.mid25zType(),
                                 appearance.applyWindow25z(), appearance.window25zType(),
@@ -1144,23 +1385,31 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         int y0 = topPos;
         int x1 = x0 + imageWidth;
         int y1 = y0 + imageHeight;
+        int topH = topAreaH();
 
         gui.fill(x0, y0, x1, y1, BG_MAIN);
         gui.fill(x0, y0, x1, y0 + HEADER_H, BG_HEADER);
-        gui.fill(x0, y0 + HEADER_H, x0 + SIDEBAR_W, y1 - FOOTER_H, BG_SIDEBAR);
+        if (hasTrainBar()) {
+            gui.fill(x0, y0 + HEADER_H, x1, y0 + topH, BG_TRAIN_BAR);
+        }
+        gui.fill(x0, y0 + topH, x0 + SIDEBAR_W, y1 - FOOTER_H, BG_SIDEBAR);
         gui.fill(x0, y1 - FOOTER_H, x1, y1, BG_HEADER);
 
         gui.renderOutline(x0, y0, imageWidth, imageHeight, BORDER_OUTER);
         gui.hLine(x0 + 1, x1 - 2, y0 + HEADER_H, BORDER_INNER);
+        if (hasTrainBar()) {
+            gui.hLine(x0 + 1, x1 - 2, y0 + topH, BORDER_INNER);
+            renderTrainBarScrollbarBg(gui);
+        }
         gui.hLine(x0 + 1, x1 - 2, y1 - FOOTER_H, BORDER_INNER);
-        gui.vLine(x0 + SIDEBAR_W, y0 + HEADER_H, y1 - FOOTER_H, BORDER_INNER);
+        gui.vLine(x0 + SIDEBAR_W, y0 + topH, y1 - FOOTER_H, BORDER_INNER);
 
         // Highlight active category row in sidebar (respecting sidebar scroll window)
         int maxRows = sidebarVisibleRows();
         int activeIdx = activeCategory == null ? -1 : visibleCategories.indexOf(activeCategory);
         int visibleIdx = activeIdx - sidebarScroll;
         if (activeIdx >= 0 && visibleIdx >= 0 && visibleIdx < maxRows) {
-            int activeY = y0 + HEADER_H + 5 + visibleIdx * (ROW_H + 1);
+            int activeY = y0 + topH + 5 + visibleIdx * (ROW_H + 1);
             gui.fill(x0 + 2, activeY - 1, x0 + 4, activeY + ROW_H - 1, 0xFF4CA6FF);
         }
 
@@ -1168,7 +1417,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         int maxScroll = Math.max(0, visibleCategories.size() - maxRows);
         if (maxScroll > 0) {
             int trackX = x0 + SIDEBAR_W - 4;
-            int trackTop = y0 + HEADER_H + 5;
+            int trackTop = y0 + topH + 5;
             int trackHeight = Math.max(20, maxRows * (ROW_H + 1) - 2);
             gui.fill(trackX, trackTop, trackX + 2, trackTop + trackHeight, 0x991E242E);
             int thumbHeight = Math.max(16, (trackHeight * maxRows) / visibleCategories.size());
@@ -1185,9 +1434,22 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         }
     }
 
+    private void renderTrainBarScrollbarBg(GuiGraphics gui) {
+        int visible = trainBarVisiblePills();
+        int maxScroll = Math.max(0, carriageStates.length - visible);
+        if (maxScroll <= 0) return;
+        int trackLeft = trainBarStripLeft() + TRAIN_ARROW_W + 2;
+        int trackWidth = Math.max(24, trainBarStripWidth() - (TRAIN_ARROW_W + 2) * 2);
+        int trackY = topPos + HEADER_H + TRAIN_BAR_H - 2;
+        gui.fill(trackLeft, trackY, trackLeft + trackWidth, trackY + 1, 0x991E242E);
+        int thumbWidth = Math.max(16, (trackWidth * visible) / carriageStates.length);
+        int thumbOffset = (trackWidth - thumbWidth) * trainBarScroll / maxScroll;
+        gui.fill(trackLeft + thumbOffset, trackY, trackLeft + thumbOffset + thumbWidth, trackY + 1, 0xFF5EB8FF);
+    }
+
     private void renderBogeyCardsBg(GuiGraphics gui) {
         int cx = leftPos + SIDEBAR_W + 8;
-        int cy = topPos + HEADER_H + 22;
+        int cy = topPos + topAreaH() + 22;
         int cw = imageWidth - SIDEBAR_W - 14;
 
         gui.hLine(cx, cx + cw - 1, cy + 35, BORDER_INNER);
@@ -1222,7 +1484,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private void renderColorSwatches(GuiGraphics gui) {
         if (activeCategory == null) return;
         int cx = leftPos + SIDEBAR_W + 8;
-        int cy = topPos + HEADER_H + 22;
+        int cy = topPos + topAreaH() + 22;
         int cw = imageWidth - SIDEBAR_W - 14;
         switch (activeCategory) {
             case CARRIAGE_TYPE -> {
@@ -1273,34 +1535,59 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     protected void renderLabels(GuiGraphics gui, int mouseX, int mouseY) {
         // Header title + scan mode summary
         gui.drawString(font, title, 8, 5, 0xFFFFFF, false);
-        Component modeBadge = menu.summary.contraption()
-                ? Component.translatable("gui.hexie.carriage_board.mode_contraption",
-                        menu.summary.scannedBlocks(), menu.summary.totalEditableTargets())
-                : Component.translatable(menu.summary.usedSuperGlue()
-                                ? "gui.hexie.carriage_board.mode_static_glue"
-                                : "gui.hexie.carriage_board.mode_static_bfs",
-                        menu.summary.scannedBlocks(), menu.summary.totalEditableTargets());
+        Component modeBadge;
+        if (currentSummary.contraption()) {
+            modeBadge = carriageStates.length > 1
+                    ? Component.translatable("gui.hexie.carriage_board.mode_contraption_consist",
+                            activeCarriageIndex + 1, carriageStates.length,
+                            currentSummary.scannedBlocks(), currentSummary.totalEditableTargets())
+                    : Component.translatable("gui.hexie.carriage_board.mode_contraption",
+                            currentSummary.scannedBlocks(), currentSummary.totalEditableTargets());
+        } else {
+            modeBadge = Component.translatable(currentSummary.usedSuperGlue()
+                            ? "gui.hexie.carriage_board.mode_static_glue"
+                            : "gui.hexie.carriage_board.mode_static_bfs",
+                    currentSummary.scannedBlocks(), currentSummary.totalEditableTargets());
+        }
         gui.drawString(font, modeBadge, 8, 15, 0x90B4D8, false);
 
+        // Train consist bar label + active/clicked indicators drawn crisp over buttons
+        if (hasTrainBar()) {
+            gui.drawString(font, Component.translatable("gui.hexie.carriage_board.consist_label"),
+                    8, HEADER_H + 7, 0x90B4D8, false);
+            int pillsStartX = 36 + (trainBarNeedsScroll() ? TRAIN_ARROW_W + 2 : 0);
+            int visible = trainBarVisiblePills();
+            int visibleEnd = Math.min(carriageStates.length, trainBarScroll + visible);
+            int barY = HEADER_H + 3;
+            for (int idx = trainBarScroll; idx < visibleEnd; idx++) {
+                int pillX = pillsStartX + (idx - trainBarScroll) * (TRAIN_PILL_W + TRAIN_PILL_GAP);
+                if (idx == activeCarriageIndex) {
+                    gui.fill(pillX + 1, barY + TRAIN_PILL_H - 1, pillX + TRAIN_PILL_W - 1, barY + TRAIN_PILL_H + 1, 0xFF4CA6FF);
+                }
+                if (idx == menu.initialCarriageIndex) {
+                    gui.fill(pillX + TRAIN_PILL_W - 4, barY + 2, pillX + TRAIN_PILL_W - 2, barY + 4, 0xFF5CE08A);
+                }
+            }
+        }
+
         // Active category title bar inside content pane
+        int topH = topAreaH();
         int cx = SIDEBAR_W + 8;
-        int cy = HEADER_H + 8;
+        int cy = topH + 8;
         int cw = imageWidth - SIDEBAR_W - 14;
         int half = (cw - 6) / 2;
         if (activeCategory == null) {
             gui.drawWordWrap(font, Component.translatable("gui.hexie.carriage_board.no_targets"), cx, cy + 8, cw, 0xD8B480);
-            int selectedCount = Integer.bitCount(applyMask & visibleCategoryMask);
-            gui.drawString(font, Component.translatable("gui.hexie.carriage_board.selected_count", selectedCount),
-                    128, imageHeight - FOOTER_H + 10, 0xB8C6D8, false);
+            renderFooterStatus(gui);
             return;
         }
-        int hits = menu.summary.countFor(activeCategory);
+        int hits = currentSummary.countFor(activeCategory);
         Component catHeader = Component.translatable(categoryKey(activeCategory))
                 .append(Component.literal(" · "))
                 .append(Component.translatable("gui.hexie.carriage_board.hits", hits));
         gui.drawString(font, catHeader, cx, cy, hits > 0 ? 0xA8E0B4 : 0xD8B480, false);
 
-        int fy = HEADER_H + 22;
+        int fy = topH + 22;
         int labelCol = 0xCFD8E3;
         switch (activeCategory) {
             case CARRIAGE_TYPE -> {
@@ -1359,23 +1646,23 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                 gui.drawString(font, Component.translatable("gui.hexie.carriage_board.electronic_hint"), cx, fy + 40, 0x90A0B4, false);
             }
             case HEAD_NUMBER -> {
-                if (menu.summary.ss7dHeadCount() > 0) {
-                    int ss7dY = menu.summary.crh2HeadCount() > 0 ? fy + 30 : fy;
+                if (currentSummary.ss7dHeadCount() > 0) {
+                    int ss7dY = currentSummary.crh2HeadCount() > 0 ? fy + 30 : fy;
                     gui.drawString(font, Component.translatable("gui.hexie.ss7d_bureau"), cx, ss7dY + 22, labelCol, false);
                     gui.drawString(font, Component.translatable("gui.hexie.ss7d_depot"), cx + half + 6, ss7dY + 22, labelCol, false);
                 }
             }
             case APPEARANCE -> {
                 int rowY = fy;
-                if (menu.summary.mid25zCount() > 0) {
+                if (currentSummary.mid25zCount() > 0) {
                     gui.drawString(font, Component.translatable("gui.hexie.carriage_board.appearance_25z_mid"), cx, rowY + 2, labelCol, false);
                     rowY += 36;
                 }
-                if (menu.summary.window25zCount() > 0) {
+                if (currentSummary.window25zCount() > 0) {
                     gui.drawString(font, Component.translatable("gui.hexie.carriage_board.appearance_25z_win"), cx, rowY + 2, labelCol, false);
                     rowY += 36;
                 }
-                if (menu.summary.ss7dCarportCount() > 0) {
+                if (currentSummary.ss7dCarportCount() > 0) {
                     gui.drawString(font, Component.translatable("gui.hexie.carriage_board.appearance_ss7d"), cx, rowY + 2, labelCol, false);
                 }
             }
@@ -1405,7 +1692,15 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             }
         }
 
-        // Footer selected count
+        // Footer selected count or transient apply feedback
+        renderFooterStatus(gui);
+    }
+
+    private void renderFooterStatus(GuiGraphics gui) {
+        if (statusFeedback != null && System.currentTimeMillis() < statusFeedbackUntilMs) {
+            gui.drawString(font, statusFeedback, 128, imageHeight - FOOTER_H + 10, 0x7CE89B, false);
+            return;
+        }
         int selectedCount = Integer.bitCount(applyMask & visibleCategoryMask);
         gui.drawString(font, Component.translatable("gui.hexie.carriage_board.selected_count", selectedCount),
                 128, imageHeight - FOOTER_H + 10, 0xB8C6D8, false);
