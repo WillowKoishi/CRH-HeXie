@@ -4,8 +4,11 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import dev.engine_room.flywheel.lib.model.baked.PartialModel;
 import java.util.List;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -23,6 +26,7 @@ import willow.train.hexie.bridge.compat.CreateCarriageBridge.SnapshotCouplerAnim
 import willow.train.hexie.bridge.compat.CreateCarriageBridge.SnapshotCouplerAnimationPartnerPoseView;
 import willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView;
 import willow.train.hexie.core.HexieConstants;
+import willow.train.hexie.core.api.carriage.Carriage25EndFaceMarkings;
 import willow.train.hexie.core.util.BlockRotation;
 
 /**
@@ -104,6 +108,22 @@ public final class Carriage25EndFaceRenderer implements CouplerModelParts {
     @Override public void arm(PoseStack pose, Sink sink) { coupler.arm(pose, sink); }
     @Override public void base(PoseStack pose, Sink sink) { coupler.base(pose, sink); }
     @Override public AABB attachedBounds(BlockState state) { return coupler.attachedBounds(state); }
+
+    @Override public boolean hasOverlay() { return true; }
+
+    @Override public void renderOverlay(BlockState state, BlockEntity blockEntity, float partialTick,
+                                        PoseStack stack, MultiBufferSource buffers, int light, int overlay) {
+        renderOverlay(state, blockEntity, null, partialTick, stack, buffers, light, overlay);
+    }
+
+    @Override public void renderOverlay(BlockState state, BlockEntity blockEntity, CompoundTag blockNbt,
+                                        float partialTick, PoseStack stack, MultiBufferSource buffers, int light, int overlay) {
+        CompoundTag tag = blockEntity instanceof CouplerBlockEntityView couplerBe ? couplerBe.endFaceMarkings() : null;
+        if ((tag == null || tag.isEmpty()) && blockNbt != null && blockNbt.contains(Carriage25EndFaceMarkings.NBT_KEY, Tag.TAG_COMPOUND)) {
+            tag = blockNbt.getCompound(Carriage25EndFaceMarkings.NBT_KEY);
+        }
+        Carriage25EndFaceMarkingsRenderer.render(Carriage25EndFaceMarkings.fromTag(tag), stack, buffers, light);
+    }
 
     @Override public void attached(BlockState state, BlockEntity display, SnapshotCouplerAnimationParametersView parameters,
                                    float partialTick, boolean inWorld, PoseStack pose, Sink sink) {

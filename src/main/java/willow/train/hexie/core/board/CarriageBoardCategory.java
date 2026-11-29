@@ -10,6 +10,7 @@ public enum CarriageBoardCategory {
     PANEL_TEXT,
     ELECTRONIC_NUMBER,
     HEAD_NUMBER,
+    ENDFACE_25G,
     APPEARANCE,
     BOGEY;
 

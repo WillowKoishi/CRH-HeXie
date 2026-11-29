@@ -100,6 +100,8 @@ public interface BlockEntityViews {
         CouplingBridge.CouplerAdapterView removeOuter();
         void saveAdditional(CompoundTag tag, HolderLookup.Provider registries);
         void loadAdditional(CompoundTag tag, HolderLookup.Provider registries);
+        default CompoundTag endFaceMarkings() { return new CompoundTag(); }
+        default void setEndFaceMarkings(CompoundTag tag) {}
         default BlockEntity asBlockEntity() { return (BlockEntity) this; }
     }
 

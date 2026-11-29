@@ -7,8 +7,10 @@ import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
@@ -18,8 +20,10 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.HexieBogeyBlockEntityView;
 import willow.train.hexie.bridge.world.PartBlockBridge.PanelTextView;
+import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.api.display.PassengerDisplayHost;
 import willow.train.hexie.core.api.panel.PanelMarkingStyle;
@@ -31,6 +35,7 @@ import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
 import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
+import willow.train.hexie.core.board.CarriageBoardData.EndFace25gData;
 import willow.train.hexie.core.board.CarriageBoardData.HeadNumberData;
 import willow.train.hexie.core.board.CarriageBoardData.LacqueredBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.ModernMarkingData;
@@ -63,6 +68,8 @@ import willow.train.hexie.world.blocks.signs.TrainPanelBlock;
 public final class CarriageTextApplier {
     private CarriageTextApplier() {}
 
+    private static final ResourceLocation ENDFACE_25G_ID = HexieConstants.asResource("carriage25g_endface_dc600");
+
     private static final Comparator<BlockPos> BOGEY_ORDER = Comparator
             .<BlockPos>comparingInt(BlockPos::getX)
             .thenComparingInt(BlockPos::getZ)
@@ -82,6 +89,7 @@ public final class CarriageTextApplier {
             List<BlockPos> electronicNumbers,
             List<BlockPos> crh2Heads,
             List<BlockPos> ss7dHeads,
+            List<BlockPos> endFace25gBlocks,
             List<BlockPos> mid25zBlocks,
             List<BlockPos> window25zBlocks,
             List<BlockPos> ss7dCarports,
@@ -196,6 +204,19 @@ public final class CarriageTextApplier {
         HeadNumberData headNumber = new HeadNumberData(
                 hasCrh2, crh2Num, hasSs7d, ss7dDigits, ss7dBureau, ss7dDepot, ss7dDepotVisible, ss7dSecondEnd);
 
+        EndFace25gData endFace25g = EndFace25gData.DEFAULT;
+        if (!targets.endFace25gBlocks.isEmpty()) {
+            List<CompoundTag> tags = new ArrayList<>(targets.endFace25gBlocks.size());
+            for (BlockPos pos : targets.endFace25gBlocks) {
+                if (level.getBlockEntity(pos) instanceof CouplerBlockEntityView coupler) {
+                    tags.add(coupler.endFaceMarkings());
+                } else {
+                    tags.add(new CompoundTag());
+                }
+            }
+            endFace25g = EndFace25gData.fromMarkingsTags(tags);
+        }
+
         boolean hasMid25z = !targets.mid25zBlocks.isEmpty();
         int mid25zType = hasMid25z
                 ? level.getBlockState(targets.mid25zBlocks.getFirst()).getValue(MultiType25ZMidBlock.TYPE) : 0;
@@ -212,7 +233,7 @@ public final class CarriageTextApplier {
 
         CarriageBoardData data = new CarriageBoardData(
                 carriageType, lacqueredBoard, carriageNo, trainSpeed,
-                modernMarking, panelText, electronicNumber, headNumber, appearance, bogey);
+                modernMarking, panelText, electronicNumber, headNumber, endFace25g, appearance, bogey);
 
         CarriageBoardSummary summary = new CarriageBoardSummary(
                 false,
@@ -227,6 +248,7 @@ public final class CarriageTextApplier {
                 targets.electronicNumbers.size(),
                 targets.crh2Heads.size(),
                 targets.ss7dHeads.size(),
+                targets.endFace25gBlocks.size(),
                 targets.mid25zBlocks.size(),
                 targets.window25zBlocks.size(),
                 targets.ss7dCarports.size(),
@@ -387,6 +409,20 @@ public final class CarriageTextApplier {
             }
         }
 
+        if (CarriageBoardCategory.ENDFACE_25G.inMask(categoryMask)) {
+            EndFace25gData cfg = data.endFace25g();
+            for (int i = 0; i < targets.endFace25gBlocks.size(); i++) {
+                BlockPos pos = targets.endFace25gBlocks.get(i);
+                if (!canModify(level, player, pos, held)) continue;
+                BlockEntity be = level.getBlockEntity(pos);
+                if (be instanceof CouplerBlockEntityView coupler) {
+                    coupler.setEndFaceMarkings(cfg.toMarkingsTag(i));
+                    syncBlockEntity(level, be);
+                    updated++;
+                }
+            }
+        }
+
         if (CarriageBoardCategory.APPEARANCE.inMask(categoryMask)) {
             AppearanceData cfg = data.appearance();
             if (cfg.applyMid25z()) {
@@ -540,6 +576,7 @@ public final class CarriageTextApplier {
         List<BlockPos> electronicNumbers = new ArrayList<>();
         List<BlockPos> crh2Heads = new ArrayList<>();
         List<BlockPos> ss7dHeads = new ArrayList<>();
+        List<BlockPos> endFace25gBlocks = new ArrayList<>();
         List<BlockPos> mid25zBlocks = new ArrayList<>();
         List<BlockPos> window25zBlocks = new ArrayList<>();
         List<BlockPos> ss7dCarports = new ArrayList<>();
@@ -589,6 +626,9 @@ public final class CarriageTextApplier {
                 crh2Heads.add(rootPos);
             } else if (be instanceof SS7DHeadEntity) {
                 ss7dHeads.add(rootPos);
+            } else if (be instanceof CouplerBlockEntityView
+                    && ENDFACE_25G_ID.equals(BuiltInRegistries.BLOCK.getKey(rootState.getBlock()))) {
+                endFace25gBlocks.add(rootPos);
             }
 
             if (be instanceof VehicleMarkings markings
@@ -618,12 +658,13 @@ public final class CarriageTextApplier {
             markedModernPanels.add(clickedModernRoot);
         }
 
+        endFace25gBlocks.sort(BOGEY_ORDER);
         bogeyPositions.sort(BOGEY_ORDER);
 
         return new CollectedTargets(
                 carriageTypes, lacqueredBoards, carriageNos, trainSpeeds,
                 markedModernPanels, panelTextSlots, electronicNumbers,
-                crh2Heads, ss7dHeads, mid25zBlocks, window25zBlocks, ss7dCarports, bogeyPositions);
+                crh2Heads, ss7dHeads, endFace25gBlocks, mid25zBlocks, window25zBlocks, ss7dCarports, bogeyPositions);
     }
 
     private static BlockPos resolveModernMarkingRoot(ServerLevel level, BlockPos pos) {

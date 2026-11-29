@@ -9,6 +9,7 @@ import dev.engine_room.flywheel.lib.util.RendererReloadCache;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.RenderShape;
@@ -75,6 +76,19 @@ public final class SnapshotCouplerRenderer {
             renderUncoupledAttachedParts(state, stack, buffers, light, overlay);
         }
 
+        /** Whether this coupler has a buffered overlay (text/decals) that must run even when Flywheel instances geometry. */
+        default boolean hasOverlay() { return false; }
+
+        /** Buffered overlay (e.g. surface lettering or decals) drawn in both static world and assembled contraptions. */
+        default void renderOverlay(BlockState state, net.minecraft.world.level.block.entity.BlockEntity blockEntity,
+                float partialTick, PoseStack stack, MultiBufferSource buffers, int light, int overlay) {}
+
+        /** Buffered overlay with optional contraption block NBT fallback when the client BE is not yet instantiated. */
+        default void renderOverlay(BlockState state, net.minecraft.world.level.block.entity.BlockEntity blockEntity,
+                CompoundTag blockNbt, float partialTick, PoseStack stack, MultiBufferSource buffers, int light, int overlay) {
+            renderOverlay(state, blockEntity, partialTick, stack, buffers, light, overlay);
+        }
+
         /** Local block-space bounds, with the block facing already applied; null means no extra bounds. */
         default net.minecraft.world.phys.AABB attachedBounds(BlockState state) { return null; }
     }
@@ -111,6 +125,24 @@ public final class SnapshotCouplerRenderer {
         stack.mulPose(Axis.YP.rotationDegrees(yaw));
         stack.translate(-.5, -.5, -.5);
         renderer.renderUncoupledAttachedParts(state, blockEntity, partialTick, stack, buffers, light, overlay);
+        stack.popPose();
+    }
+
+    /** Renders buffered markings/overlays in both static world blocks and assembled Create contraptions. */
+    public static void renderWorldOverlay(BlockState state,
+            net.minecraft.world.level.block.entity.BlockEntity blockEntity, float partialTick, PoseStack stack,
+            MultiBufferSource buffers, int light, int overlay) {
+        var hook = HexieBridges.couplerBlock().couplerBlock().of(state);
+        var renderer = RENDERERS.get(state.getBlock());
+        if (hook == null || renderer == null) return;
+        stack.pushPose();
+        stack.translate(.5, .5, .5);
+        float yaw = switch (hook.facing(state)) {
+            case EAST -> -90; case SOUTH -> 180; case WEST -> 90; default -> 0;
+        };
+        stack.mulPose(Axis.YP.rotationDegrees(yaw));
+        stack.translate(-.5, -.5, -.5);
+        renderer.renderOverlay(state, blockEntity, partialTick, stack, buffers, light, overlay);
         stack.popPose();
     }
 
@@ -157,15 +189,16 @@ public final class SnapshotCouplerRenderer {
             var renderer = RENDERERS.get(block.state().getBlock());
             var parts = renderer instanceof CouplerModelParts p ? p : null;
             boolean drawRegistered = renderer != null && (instances != null ? parts != null : !instanced || parts == null);
+            boolean drawOverlay = instances == null && renderer != null && renderer.hasOverlay();
             boolean hasMoving = visual != null && visual.moving() != null;
             var movingState = hasMoving ? MOVING_STATES.get(visual.moving()) : null;
             boolean baked = hasMoving && movingState.getRenderShape() == RenderShape.MODEL;
             boolean drawMoving = hasMoving && (instances != null ? baked : !instanced || !baked);
             var attachment = parameters == null ? null : parameters.attachment();
-            if (!drawRegistered && !drawMoving && (instances != null || attachment == null)) continue;
+            if (!drawRegistered && !drawOverlay && !drawMoving && (instances != null || attachment == null)) continue;
             int light = SnapshotBogeyRenderInputs.light(entity, frame, partialTick);
             if (instances != null) instances.light = light;
-            var blockEntity = drawRegistered || attachment != null ? client.getBlockEntity(frame.position()) : null;
+            var blockEntity = drawRegistered || drawOverlay || attachment != null ? client.getBlockEntity(frame.position()) : null;
             if (drawRegistered) {
                 stack.pushPose();
                 // Bellows remain attached to the body's floor. Unlike an independent coupler base,
@@ -174,6 +207,12 @@ public final class SnapshotCouplerRenderer {
                 if (instances != null) parts.attached(block.state(), blockEntity, parameters, partialTick, false, stack, instances);
                 else renderer.renderAttachedParts(block.state(), blockEntity, parameters, partialTick,
                         stack, buffers, light, overlay);
+                stack.popPose();
+            }
+            if (drawOverlay) {
+                stack.pushPose();
+                mount(stack, frame.position(), 0, facing);
+                renderer.renderOverlay(block.state(), blockEntity, block.nbt(), partialTick, stack, buffers, light, overlay);
                 stack.popPose();
             }
             if (drawRegistered && animation.floorOffset() != 0) {

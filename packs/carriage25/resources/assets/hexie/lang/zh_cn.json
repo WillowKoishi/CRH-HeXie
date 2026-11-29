@@ -16,5 +16,21 @@
   "block.hexie.carriage25g_endface_dc600.tooltip.condition1": "使用和谐扳手",
   "block.hexie.carriage25g_endface_dc600.tooltip.behaviour1": "右键在空调端面与无空调端面之间切换。",
   "block.hexie.carriage25g_endface_dc600.tooltip.condition2": "右键端面门",
-  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "打开或关闭端面门。"
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "打开或关闭端面门。",
+  "block.hexie.carriage25g_endface_dc600.tooltip.condition3": "使用带颜色的刷子",
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour3": "右键编辑车厢基本参数、厂修记录及铁路路徽颜色。",
+  "gui.hexie.carriage25g_endface.title": "25G 端面涂装编辑",
+  "gui.hexie.carriage25g_endface.section.params": "车厢基本参数",
+  "gui.hexie.carriage25g_endface.section.repairs": "厂修记录",
+  "gui.hexie.carriage25g_endface.depot": "配属局段",
+  "gui.hexie.carriage25g_endface.capacity": "定员",
+  "gui.hexie.carriage25g_endface.tare": "自重",
+  "gui.hexie.carriage25g_endface.load": "载重",
+  "gui.hexie.carriage25g_endface.total_length": "全长",
+  "gui.hexie.carriage25g_endface.conv_length": "换长",
+  "gui.hexie.carriage25g_endface.end_number": "位端号",
+  "gui.hexie.carriage25g_endface.repair_date": "日期",
+  "gui.hexie.carriage25g_endface.repair_unit": "厂/段",
+  "gui.hexie.carriage25g_endface.emblem_color": "铁路路徽颜色",
+  "gui.hexie.carriage25g_endface.empty_hint": "基本参数/位端留空显示 xxx，厂修记录留空为空白"
 }

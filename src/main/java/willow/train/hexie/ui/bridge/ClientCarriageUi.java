@@ -188,6 +188,11 @@ final class ClientCarriageUi implements ClientCarriageUiBridge {
     }
 
     @Override
+    public boolean consumePostCloseCameraGuard(double horizontal, double vertical) {
+        return TextInputScreen.consumePostCloseCameraGuard(horizontal, vertical);
+    }
+
+    @Override
     public void registerMenuScreens(RegisterMenuScreensEvent event) {
         registerScreens(event);
     }

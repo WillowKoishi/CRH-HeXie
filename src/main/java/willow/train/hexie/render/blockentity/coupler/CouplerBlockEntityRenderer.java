@@ -39,9 +39,12 @@ public final class CouplerBlockEntityRenderer implements BlockEntityRenderer<Blo
         var state = entity.asBlockEntity().getBlockState();
         var level = blockEntity.getLevel();
         if (level instanceof net.minecraft.client.multiplayer.ClientLevel || level instanceof CarriageFlowRegistry.PreviewLevel
-                || ModList.get().isLoaded("create") && level instanceof com.simibubi.create.foundation.virtualWorld.VirtualRenderWorld)
+                || ModList.get().isLoaded("create") && level instanceof com.simibubi.create.foundation.virtualWorld.VirtualRenderWorld) {
             SnapshotCouplerRenderer.renderWorldAttachedParts(
                     state, entity.asBlockEntity(), partialTick, stack, buffers, light, overlay);
+            SnapshotCouplerRenderer.renderWorldOverlay(
+                    state, entity.asBlockEntity(), partialTick, stack, buffers, light, overlay);
+        }
         if (adapter == null || !(state.getBlock() instanceof CouplerBlockView hook)
                 || hook.assembled(state)) return;
         stack.pushPose();

@@ -447,6 +447,8 @@
   "gui.hexie.carriage_board.cat.panel_text": "Panel Text",
   "gui.hexie.carriage_board.cat.electronic_number": "LED Coach",
   "gui.hexie.carriage_board.cat.head_number": "Head Plate",
+  "gui.hexie.carriage_board.cat.endface_25g": "25G End Face",
+  "gui.hexie.carriage_board.endface_25g_end_n": "End No. #%s",
   "gui.hexie.carriage_board.cat.appearance": "Appearance",
   "gui.hexie.carriage_board.random_btn": "Rand",
   "gui.hexie.carriage_board.random_by_code": "By Code",

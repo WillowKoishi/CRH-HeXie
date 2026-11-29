@@ -16,13 +16,14 @@ public record CarriageBoardSummary(
         int electronicNumberCount,
         int crh2HeadCount,
         int ss7dHeadCount,
+        int endFace25gCount,
         int mid25zCount,
         int window25zCount,
         int ss7dCarportCount,
         int bogeyCount) {
 
     public static final CarriageBoardSummary EMPTY = new CarriageBoardSummary(
-            false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     public int headTotal() {
         return crh2HeadCount + ss7dHeadCount;
@@ -35,7 +36,7 @@ public record CarriageBoardSummary(
     public int totalEditableTargets() {
         return carriageTypeCount + lacqueredBoardCount + carriageNoCount + trainSpeedCount
                 + modernMarkingCount + panelTextSlotCount + electronicNumberCount
-                + headTotal() + appearanceTotal() + bogeyCount;
+                + headTotal() + endFace25gCount + appearanceTotal() + bogeyCount;
     }
 
     public int countFor(CarriageBoardCategory category) {
@@ -48,6 +49,7 @@ public record CarriageBoardSummary(
             case PANEL_TEXT -> panelTextSlotCount;
             case ELECTRONIC_NUMBER -> electronicNumberCount;
             case HEAD_NUMBER -> headTotal();
+            case ENDFACE_25G -> endFace25gCount;
             case APPEARANCE -> appearanceTotal();
             case BOGEY -> bogeyCount;
         };
@@ -81,6 +83,7 @@ public record CarriageBoardSummary(
         buf.writeVarInt(electronicNumberCount);
         buf.writeVarInt(crh2HeadCount);
         buf.writeVarInt(ss7dHeadCount);
+        buf.writeVarInt(endFace25gCount);
         buf.writeVarInt(mid25zCount);
         buf.writeVarInt(window25zCount);
         buf.writeVarInt(ss7dCarportCount);
@@ -91,6 +94,7 @@ public record CarriageBoardSummary(
         return new CarriageBoardSummary(
                 buf.readBoolean(),
                 buf.readBoolean(),
+                buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),

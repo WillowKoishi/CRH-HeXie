@@ -9,8 +9,9 @@ import net.minecraft.world.phys.Vec3;
  * to yield assembled-carriage clicks to its own MovingInteractionBehaviour.
  */
 public interface CouplerInteractionFilter {
-    boolean bypassCouplerInteraction(BlockState state, boolean holdingHarmonyWrench, boolean holdingAdapter,
-                                     float coverProgress, Vec3 localFrom, Vec3 localTo, BlockPos pos);
+    boolean bypassCouplerInteraction(BlockState state, boolean holdingHarmonyWrench, boolean holdingBrush,
+                                     boolean holdingAdapter, float coverProgress,
+                                     Vec3 localFrom, Vec3 localTo, BlockPos pos);
 
     default boolean showHarmonyWrenchTooltip() { return false; }
 }

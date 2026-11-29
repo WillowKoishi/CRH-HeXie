@@ -16,5 +16,21 @@
   "block.hexie.carriage25g_endface_dc600.tooltip.condition1": "執和諧扳手",
   "block.hexie.carriage25g_endface_dc600.tooltip.behaviour1": "右鍵切換空調端面與無空調端面。",
   "block.hexie.carriage25g_endface_dc600.tooltip.condition2": "右鍵端面門",
-  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "啟閉端面門。"
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "啟閉端面門。",
+  "block.hexie.carriage25g_endface_dc600.tooltip.condition3": "執彩刷",
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour3": "右鍵編輯車廂基本參數、廠修記錄及鐵路路徽顏色。",
+  "gui.hexie.carriage25g_endface.title": "二五G端面塗裝編輯",
+  "gui.hexie.carriage25g_endface.section.params": "車廂基本參數",
+  "gui.hexie.carriage25g_endface.section.repairs": "廠修記錄",
+  "gui.hexie.carriage25g_endface.depot": "配屬局段",
+  "gui.hexie.carriage25g_endface.capacity": "定員",
+  "gui.hexie.carriage25g_endface.tare": "自重",
+  "gui.hexie.carriage25g_endface.load": "載重",
+  "gui.hexie.carriage25g_endface.total_length": "全長",
+  "gui.hexie.carriage25g_endface.conv_length": "換長",
+  "gui.hexie.carriage25g_endface.end_number": "位端號",
+  "gui.hexie.carriage25g_endface.repair_date": "日期",
+  "gui.hexie.carriage25g_endface.repair_unit": "廠/段",
+  "gui.hexie.carriage25g_endface.emblem_color": "鐵路路徽顏色",
+  "gui.hexie.carriage25g_endface.empty_hint": "基本參數與位端留空代以 xxx，廠修記錄留空則空白"
 }
