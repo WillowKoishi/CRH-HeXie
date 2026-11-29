@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "particle": "hexie:block/carriage25/25g/carriage25g_folding_door"
+  }
+}

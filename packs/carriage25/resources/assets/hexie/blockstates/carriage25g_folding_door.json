@@ -1,0 +1,204 @@
+{
+  "multipart": [
+    {
+      "when": {
+        "half": "upper"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_empty"
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "north",
+        "open": "false",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "north",
+        "open": "false",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_right",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "north",
+        "open": "true",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "north",
+        "open": "true",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open_right",
+        "y": 0
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "east",
+        "open": "false",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "east",
+        "open": "false",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_right",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "east",
+        "open": "true",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "east",
+        "open": "true",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open_right",
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "south",
+        "open": "false",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "south",
+        "open": "false",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_right",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "south",
+        "open": "true",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "south",
+        "open": "true",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open_right",
+        "y": 180
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "west",
+        "open": "false",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "west",
+        "open": "false",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_right",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "west",
+        "open": "true",
+        "hinge": "left"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open",
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "half": "lower",
+        "facing": "west",
+        "open": "true",
+        "hinge": "right"
+      },
+      "apply": {
+        "model": "hexie:block/carriage25/25g/carriage25g_folding_door_open_right",
+        "y": 270
+      }
+    }
+  ]
+}

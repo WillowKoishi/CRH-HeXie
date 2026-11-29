@@ -58,6 +58,12 @@
       "order": 80,
       "legacy_order": 24,
       "creative_order": 174
+    },
+    {
+      "item": "hexie:carriage25g_folding_door",
+      "order": 90,
+      "legacy_order": 25,
+      "creative_order": 175
     }
   ]
 }
