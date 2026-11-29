@@ -17,6 +17,7 @@ import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
@@ -463,8 +464,8 @@ public final class StickerWorldRenderer {
             var gui = event.getGuiGraphics();
             int cx = mc.getWindow().getGuiScaledWidth() / 2;
             int cy = mc.getWindow().getGuiScaledHeight() / 2;
-            String text = String.format("16x16 精細放置 | 上:%d格  下:%d格  左:%d格  右:%d格",
-                    snap.topPx(), snap.bottomPx(), snap.leftPx(), snap.rightPx());
+            String text = Component.translatable("gui.hexie.sticker.precision_hud",
+                    snap.topPx(), snap.bottomPx(), snap.leftPx(), snap.rightPx()).getString();
             int w = mc.font.width(text) + 12;
             gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 32, 0xBB12161E);
             gui.drawCenteredString(mc.font, text, cx, cy + 20, 0xFF8CE6FF);
@@ -476,8 +477,10 @@ public final class StickerWorldRenderer {
             int cx = mc.getWindow().getGuiScaledWidth() / 2;
             int cy = mc.getWindow().getGuiScaledHeight() / 2;
             var d = preview.decal();
-            String text = String.format(Locale.ROOT, "貼花預覽 | %.2f×%.2f 旋轉:%.0f° (滾輪縮放 / Ctrl+滾輪旋轉 / 右鍵上傳)",
-                    d.width(), d.height(), d.rotationDegrees());
+            String text = Component.translatable("gui.hexie.sticker.decal_hud",
+                    String.format(Locale.ROOT, "%.2f", d.width()),
+                    String.format(Locale.ROOT, "%.2f", d.height()),
+                    String.format(Locale.ROOT, "%.0f", d.rotationDegrees())).getString();
             int w = mc.font.width(text) + 12;
             gui.fill(cx - w / 2, cy + 16, cx + w / 2, cy + 32, 0xBB12161E);
             gui.drawCenteredString(mc.font, text, cx, cy + 20, 0xFFA8F0B8);
