@@ -17,6 +17,7 @@ import willow.train.hexie.world.blocks.carriage.Carriage25GFloorBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GPanelBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25GCarportBlock;
 import willow.train.hexie.world.blocks.carriage.Carriage25AirConditionerBlock;
+import willow.train.hexie.world.blocks.carriage.Carriage25GFoldingDoorLadderBlock;
 import willow.train.hexie.core.freeplace.FreePlaceModel;
 import willow.train.hexie.world.blocks.parts.PartDefinitions;
 
@@ -37,6 +38,8 @@ public final class Carriage25Blocks {
             Registries.BLOCK, HexieConstants.asResource("carriage25g_ac_kld29"));
     public static final DeferredHolder<Block, Carriage25AirConditionerBlock> AC_KLD40 = DeferredHolder.create(
             Registries.BLOCK, HexieConstants.asResource("carriage25g_ac_kld40"));
+    public static final DeferredHolder<Block, Carriage25GFoldingDoorLadderBlock> FOLDINGDOOR_LADDER = DeferredHolder.create(
+            Registries.BLOCK, HexieConstants.asResource("carriage25g_foldingdoor_ladder"));
 
     private Carriage25Blocks() {}
 
@@ -60,6 +63,11 @@ public final class Carriage25Blocks {
 
     @SubscribeEvent
     public static void register(RegisterEvent event) {
+        event.register(Registries.BLOCK, helper -> helper.register(FOLDINGDOOR_LADDER.getId(),
+                new Carriage25GFoldingDoorLadderBlock(BlockBehaviour.Properties.of().mapColor(MapColor.METAL)
+                        .strength(2).sound(SoundType.METAL).noOcclusion())));
+        event.register(Registries.ITEM, helper -> helper.register(FOLDINGDOOR_LADDER.getId(),
+                HexieBridges.itemFactory().createPartBlockItem(FOLDINGDOOR_LADDER.get(), new Item.Properties())));
         event.register(Registries.BLOCK, helper -> helper.register(FLOOR_DC600.getId(),
                 new Carriage25GFloorBlock(BlockBehaviour.Properties.of().mapColor(MapColor.METAL)
                         .strength(2).sound(SoundType.METAL).noOcclusion())));

@@ -18,6 +18,7 @@ import willow.train.hexie.bridge.interaction.ToolOpsBridge.FloorSwitcherItemView
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.api.carriage.Carriage25FloorView;
 import willow.train.hexie.core.api.carriage.Carriage25CarportView;
+import willow.train.hexie.core.api.carriage.Carriage25LadderView;
 
 @EventBusSubscriber(modid = HexieConstants.MOD_ID)
 public final class Carriage25CreateCompat {
@@ -37,6 +38,48 @@ public final class Carriage25CreateCompat {
             var roofInteraction = new RoofInteraction();
             MovingInteractionBehaviour.REGISTRY.registerProvider(block ->
                     block instanceof Carriage25CarportView ? roofInteraction : null);
+            var ladderInteraction = new LadderInteraction();
+            MovingInteractionBehaviour.REGISTRY.registerProvider(block ->
+                    block instanceof Carriage25LadderView ? ladderInteraction : null);
+        }
+    }
+
+    private static final class LadderInteraction extends MovingInteractionBehaviour {
+        @Override public boolean handlePlayerInteraction(Player player, InteractionHand hand, BlockPos pos,
+                                                          AbstractContraptionEntity entity) {
+            var contraption = entity.getContraption();
+            if (player.isSpectator() || !player.mayBuild() || player.level() != entity.level()
+                    || contraption == null || !entity.canInteractWithBlock(player, pos, 4)) return false;
+            var info = contraption.getBlocks().get(pos);
+            if (info == null || !(info.state().getBlock() instanceof Carriage25LadderView ladder)) return false;
+            var wrenchHand = hand;
+            var stack = player.getItemInHand(hand);
+            if (stack.isEmpty() && hand == InteractionHand.MAIN_HAND
+                    && player.getOffhandItem().getItem() instanceof FloorSwitcherItemView) {
+                stack = player.getOffhandItem();
+                wrenchHand = InteractionHand.OFF_HAND;
+            }
+            boolean wrench = stack.getItem() instanceof FloorSwitcherItemView;
+            if (!wrench && (hand != InteractionHand.MAIN_HAND || player.isShiftKeyDown())) return false;
+            var frame = entity instanceof SnapshotCarriageView snapshot
+                    ? HexieBridges.createPlayer().frame(snapshot, 1) : null;
+            var eye = player.getEyePosition();
+            var end = eye.add(player.getViewVector(1).scale(player.blockInteractionRange()));
+            var from = frame == null ? entity.toLocalVector(eye, 1) : frame.local(eye);
+            var to = frame == null ? entity.toLocalVector(end, 1) : frame.local(end);
+            var hit = info.state().getShape(contraption.getContraptionWorld(), pos).clip(from, to, pos);
+            if (hit == null) return false;
+            var center = Vec3.atCenterOf(pos);
+            var worldPos = BlockPos.containing(frame == null ? entity.toGlobalVector(center, 1) : frame.world(center));
+            if (!entity.level().mayInteract(player, worldPos)
+                    || !player.mayUseItemAt(worldPos, hit.getDirection(), stack)) return false;
+            if (wrench && player.isShiftKeyDown()) {
+                HexieBridges.toolOps().floorSwitcherItem().switchMode(player, wrenchHand);
+                return true;
+            }
+            var next = wrench ? ladder.mirrorLadder(info.state()) : ladder.toggleCover(info.state());
+            if (!entity.level().isClientSide) entity.setBlock(pos, new StructureBlockInfo(pos, next, info.nbt()));
+            return true;
         }
     }
 

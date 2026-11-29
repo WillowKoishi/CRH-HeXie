@@ -52,6 +52,12 @@
       "item": "hexie:carriage25g_ac_kld40",
       "order": 97,
       "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:carriage25g_foldingdoor_ladder",
+      "order": 80,
+      "legacy_order": 24,
+      "creative_order": 174
     }
   ]
 }

@@ -1,0 +1,68 @@
+{
+  "variants": {
+    "facing=north,open=false,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder",
+      "y": 0
+    },
+    "facing=north,open=false,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_right",
+      "y": 0
+    },
+    "facing=north,open=true,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open",
+      "y": 0
+    },
+    "facing=north,open=true,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open_right",
+      "y": 0
+    },
+    "facing=east,open=false,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder",
+      "y": 90
+    },
+    "facing=east,open=false,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_right",
+      "y": 90
+    },
+    "facing=east,open=true,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open",
+      "y": 90
+    },
+    "facing=east,open=true,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open_right",
+      "y": 90
+    },
+    "facing=south,open=false,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder",
+      "y": 180
+    },
+    "facing=south,open=false,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_right",
+      "y": 180
+    },
+    "facing=south,open=true,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open",
+      "y": 180
+    },
+    "facing=south,open=true,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open_right",
+      "y": 180
+    },
+    "facing=west,open=false,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder",
+      "y": 270
+    },
+    "facing=west,open=false,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_right",
+      "y": 270
+    },
+    "facing=west,open=true,hinge=left": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open",
+      "y": 270
+    },
+    "facing=west,open=true,hinge=right": {
+      "model": "hexie:block/carriage25/25g/carriage25g_foldingdoor_ladder_open_right",
+      "y": 270
+    }
+  }
+}
