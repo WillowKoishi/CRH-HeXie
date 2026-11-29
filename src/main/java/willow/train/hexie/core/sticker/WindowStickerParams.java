@@ -23,7 +23,7 @@ public record WindowStickerParams(
     public static final float MAX_OFFSET = 16f;
 
     public static final WindowStickerParams DEFAULT = new WindowStickerParams(
-            0x2B2F36, 0x8EC5E8, 0.38f, 0.0625f, 0.125f, 0.875f, 0.875f, 0f, 0f);
+            0x999999, 0x000000, 0.380f, 0.095f, 0.185f, 1.185f, 1.185f, -0.063f, -0.188f);
 
     public WindowStickerParams {
         frameColorRgb &= 0x00FFFFFF;
@@ -77,8 +77,8 @@ public record WindowStickerParams(
                 tag.contains("CornerRadius") ? tag.getFloat("CornerRadius") : DEFAULT.cornerRadius,
                 tag.contains("Width") ? tag.getFloat("Width") : DEFAULT.width,
                 tag.contains("Height") ? tag.getFloat("Height") : DEFAULT.height,
-                tag.getFloat("OffsetU"),
-                tag.getFloat("OffsetV"));
+                tag.contains("OffsetU") ? tag.getFloat("OffsetU") : DEFAULT.offsetU,
+                tag.contains("OffsetV") ? tag.getFloat("OffsetV") : DEFAULT.offsetV);
     }
 
     public void writeBuf(FriendlyByteBuf buf) {

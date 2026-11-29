@@ -64,14 +64,14 @@ public final class StickerClientController implements StickerClientBridge {
                 mc.setScreen(new StickerEditorScreen());
                 return true;
             }
-            // Otherwise confirm placement: centered by default, or 16x16 snapped when holding Ctrl!
+            // Otherwise keep the configured position, or use 16x16 snapping when holding Ctrl.
             WindowStickerParams base = StickerToolState.windowParams();
             WindowStickerParams placed;
             if (Screen.hasControlDown()) {
                 var snap = StickerPlaneMath.snap16(pos, facing, hitLocation, base.width(), base.height());
                 placed = base.withOffset(snap.snappedOffsetU(), snap.snappedOffsetV());
             } else {
-                placed = base.withOffset(0f, 0f);
+                placed = base;
             }
             StickerEntry entry = new StickerEntry(
                     UUID.randomUUID(), pos, facing, StickerMode.WINDOW,
@@ -134,7 +134,7 @@ public final class StickerClientController implements StickerClientBridge {
                     ? base.withOffset(
                             StickerPlaneMath.snap16(pos, face, bhr.getLocation(), base.width(), base.height()).snappedOffsetU(),
                             StickerPlaneMath.snap16(pos, face, bhr.getLocation(), base.width(), base.height()).snappedOffsetV())
-                    : base.withOffset(0f, 0f);
+                    : base;
             return new StickerEntry(new UUID(0, 0), pos, face, StickerMode.WINDOW, p, DecalStickerParams.DEFAULT, 0L);
         } else {
             if (!StickerToolState.hasLocalImage()) return null;
