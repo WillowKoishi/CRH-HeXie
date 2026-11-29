@@ -16,5 +16,21 @@
   "block.hexie.carriage25g_endface_dc600.tooltip.condition1": "With Harmony Wrench",
   "block.hexie.carriage25g_endface_dc600.tooltip.behaviour1": "Right-click to toggle between AC End Face and Non-AC End Face.",
   "block.hexie.carriage25g_endface_dc600.tooltip.condition2": "Right-Click End Door",
-  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "Open or close the end-face door."
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour2": "Open or close the end-face door.",
+  "block.hexie.carriage25g_endface_dc600.tooltip.condition3": "With Colored Brush",
+  "block.hexie.carriage25g_endface_dc600.tooltip.behaviour3": "Right-click to edit basic coach parameters, overhaul records, and railway emblem color.",
+  "gui.hexie.carriage25g_endface.title": "25G End Face Markings",
+  "gui.hexie.carriage25g_endface.section.params": "Coach Basic Parameters",
+  "gui.hexie.carriage25g_endface.section.repairs": "Overhaul Record",
+  "gui.hexie.carriage25g_endface.depot": "Depot",
+  "gui.hexie.carriage25g_endface.capacity": "Capacity",
+  "gui.hexie.carriage25g_endface.tare": "Tare Wt",
+  "gui.hexie.carriage25g_endface.load": "Load Wt",
+  "gui.hexie.carriage25g_endface.total_length": "Length",
+  "gui.hexie.carriage25g_endface.conv_length": "Conv. Len",
+  "gui.hexie.carriage25g_endface.end_number": "End No.",
+  "gui.hexie.carriage25g_endface.repair_date": "Date",
+  "gui.hexie.carriage25g_endface.repair_unit": "Plant",
+  "gui.hexie.carriage25g_endface.emblem_color": "Emblem Color",
+  "gui.hexie.carriage25g_endface.empty_hint": "Blank basic params show xxx; blank repair cells stay empty"
 }

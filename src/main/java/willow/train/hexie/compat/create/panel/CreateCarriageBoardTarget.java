@@ -17,6 +17,7 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -54,8 +55,11 @@ import willow.train.hexie.compat.create.interaction.ContraptionInteractionTarget
 import willow.train.hexie.compat.create.interaction.CreateCarriageNumberTarget;
 import willow.train.hexie.compat.create.motion.SnapshotCarriageEntity;
 import willow.train.hexie.compat.create.player.CarriagePlayerSupport;
+import willow.train.hexie.compat.mixins.create.ContraptionUpdateTagsAccessor;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.api.cab.CabControlHost;
+import willow.train.hexie.core.api.carriage.Carriage25EndFaceEditor;
+import willow.train.hexie.core.api.carriage.Carriage25EndFaceMarkings;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.api.display.PassengerDisplayHost;
 import willow.train.hexie.core.api.panel.PanelMarkingStyle;
@@ -69,6 +73,7 @@ import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
 import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
+import willow.train.hexie.core.board.CarriageBoardData.EndFace25gData;
 import willow.train.hexie.core.board.CarriageBoardData.HeadNumberData;
 import willow.train.hexie.core.board.CarriageBoardData.LacqueredBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.ModernMarkingData;
@@ -84,6 +89,8 @@ import willow.train.hexie.core.board.CarriageBoardSummary;
  * one S2C BatchPanelEditPacket (plus Snapshot sync for bogeys) to tracking clients.
  */
 public final class CreateCarriageBoardTarget implements CarriageBoardSessionView {
+    private static final ResourceLocation ENDFACE_25G_ID = HexieConstants.asResource("carriage25g_endface_dc600");
+
     private static final Comparator<BlockPos> POS_ORDER = Comparator
             .<BlockPos>comparingInt(BlockPos::getY)
             .thenComparingInt(BlockPos::getX)
@@ -105,6 +112,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         final List<BlockPos> electronicNumberTargets;
         final List<BlockPos> crh2HeadTargets;
         final List<BlockPos> ss7dHeadTargets;
+        final List<BlockPos> endFace25gTargets;
         final List<BlockPos> mid25zTargets;
         final List<BlockPos> window25zTargets;
         final List<BlockPos> ss7dCarportTargets;
@@ -126,6 +134,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             this.electronicNumberTargets = List.copyOf(scan.electronicNumberTargets);
             this.crh2HeadTargets = List.copyOf(scan.crh2HeadTargets);
             this.ss7dHeadTargets = List.copyOf(scan.ss7dHeadTargets);
+            this.endFace25gTargets = List.copyOf(scan.endFace25gTargets);
             this.mid25zTargets = List.copyOf(scan.mid25zTargets);
             this.window25zTargets = List.copyOf(scan.window25zTargets);
             this.ss7dCarportTargets = List.copyOf(scan.ss7dCarportTargets);
@@ -390,6 +399,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         var electronicNumberTargets = entry.electronicNumberTargets;
         var crh2HeadTargets = entry.crh2HeadTargets;
         var ss7dHeadTargets = entry.ss7dHeadTargets;
+        var endFace25gTargets = entry.endFace25gTargets;
         var mid25zTargets = entry.mid25zTargets;
         var window25zTargets = entry.window25zTargets;
         var ss7dCarportTargets = entry.ss7dCarportTargets;
@@ -579,6 +589,38 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                         updated++;
                     }
                 }
+            }
+        }
+
+        if (CarriageBoardCategory.ENDFACE_25G.inMask(categoryMask)) {
+            var ef = data.endFace25g();
+            var updateTags = ((ContraptionUpdateTagsAccessor) contraption).hexie$getUpdateTags();
+            for (int i = 0; i < endFace25gTargets.size(); i++) {
+                BlockPos pos = endFace25gTargets.get(i);
+                var cur = contraption.getBlocks().get(pos);
+                if (cur == null) continue;
+                CompoundTag nextNbt = cur.nbt() == null ? new CompoundTag() : cur.nbt().copy();
+                if (!nextNbt.contains("id")) nextNbt.putString("id", "hexie:coupler");
+                CompoundTag markingsTag = ef.toMarkingsTag(i);
+                nextNbt.put(Carriage25EndFaceMarkings.NBT_KEY, markingsTag);
+                var nextInfo = new StructureBlockInfo(pos, cur.state(), nextNbt);
+                contraption.getBlocks().put(pos, nextInfo);
+                var actor = IndexedContraptionActors.get(contraption, pos);
+                if (actor != null) {
+                    actor.left = nextInfo;
+                    if (actor.right != null) {
+                        CompoundTag actorData = nextNbt.copy();
+                        if (actor.right.blockEntityData != null) actorData.merge(actor.right.blockEntityData);
+                        actorData.put(Carriage25EndFaceMarkings.NBT_KEY, markingsTag.copy());
+                        actor.right.blockEntityData = actorData;
+                    }
+                }
+                CompoundTag updateTag = nextNbt.copy();
+                if (updateTags.containsKey(pos)) updateTag.merge(updateTags.get(pos));
+                updateTag.put(Carriage25EndFaceMarkings.NBT_KEY, markingsTag.copy());
+                updateTags.put(pos, updateTag);
+                Carriage25EndFaceEditor.broadcastContraptionMarkings(carrier, pos, markingsTag);
+                updated++;
             }
         }
 
@@ -955,6 +997,11 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 }
             }
 
+            // 25G DC600V end face markings
+            if (ENDFACE_25G_ID.equals(BuiltInRegistries.BLOCK.getKey(rootState.getBlock()))) {
+                scan.endFace25gTargets.add(rootPos.immutable());
+            }
+
             // Electronic carriage number display (may live on CRH2PartEntity OR PassengerPanelEntity)
             if (displayPanel.supports(rootState.getBlock())
                     && rootState.hasProperty(displayMount.property())
@@ -979,6 +1026,20 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
+        EndFace25gData endFace25gData = EndFace25gData.DEFAULT;
+        if (!scan.endFace25gTargets.isEmpty()) {
+            List<CompoundTag> efTags = new ArrayList<>(scan.endFace25gTargets.size());
+            for (BlockPos efPos : scan.endFace25gTargets) {
+                var efInfo = contraption.getBlocks().get(efPos);
+                CompoundTag efTag = efInfo != null && efInfo.nbt() != null
+                        && efInfo.nbt().contains(Carriage25EndFaceMarkings.NBT_KEY, Tag.TAG_COMPOUND)
+                        ? efInfo.nbt().getCompound(Carriage25EndFaceMarkings.NBT_KEY)
+                        : new CompoundTag();
+                efTags.add(efTag);
+            }
+            endFace25gData = EndFace25gData.fromMarkingsTags(efTags);
+        }
+
         BogeyData bogeyData = carrier instanceof SnapshotCarriageEntity snapshotEntity
                 ? scanSnapshotBogeys(snapshotEntity, clickedPos, scan.bogeyTargets)
                 : BogeyData.DEFAULT;
@@ -996,6 +1057,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 scan.electronicNumberTargets.size(),
                 scan.crh2HeadTargets.size(),
                 scan.ss7dHeadTargets.size(),
+                scan.endFace25gTargets.size(),
                 scan.mid25zTargets.size(),
                 scan.window25zTargets.size(),
                 scan.ss7dCarportTargets.size(),
@@ -1018,6 +1080,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                         ss7dDepot,
                         ss7dDepotVisible,
                         ss7dSecondEnd),
+                endFace25gData,
                 new AppearanceData(
                         false, mid25zType,
                         false, window25zType,
@@ -1133,6 +1196,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         final List<BlockPos> electronicNumberTargets = new ArrayList<>();
         final List<BlockPos> crh2HeadTargets = new ArrayList<>();
         final List<BlockPos> ss7dHeadTargets = new ArrayList<>();
+        final List<BlockPos> endFace25gTargets = new ArrayList<>();
         final List<BlockPos> mid25zTargets = new ArrayList<>();
         final List<BlockPos> window25zTargets = new ArrayList<>();
         final List<BlockPos> ss7dCarportTargets = new ArrayList<>();

@@ -12,6 +12,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.ColoredBrushView;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.CouplerAdapterItemView;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.FloorSwitcherItemView;
 import willow.train.hexie.bridge.railway.TrackGeometryView.Vector;
@@ -43,6 +44,9 @@ public final class SnapshotCouplerInteraction {
             boolean wrench = stack.getItem() instanceof FloorSwitcherItemView
                     || stack.isEmpty() && hand == InteractionHand.MAIN_HAND
                     && player.getOffhandItem().getItem() instanceof FloorSwitcherItemView;
+            boolean brush = stack.getItem() instanceof ColoredBrushView
+                    || stack.isEmpty() && hand == InteractionHand.MAIN_HAND
+                    && player.getOffhandItem().getItem() instanceof ColoredBrushView;
             boolean adapter = stack.getItem() instanceof CouplerAdapterItemView;
             var frame = HexieBridges.createPlayer().frame(entity, 1);
             Vec3 eye = player.getEyePosition();
@@ -51,7 +55,7 @@ public final class SnapshotCouplerInteraction {
             Vec3 to = frame == null ? entity.toLocalVector(end, 1) : frame.local(end);
             float progress = info.state().getOptionalValue(
                     net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN).orElse(false) ? 1f : 0f;
-            if (filter.bypassCouplerInteraction(info.state(), wrench, adapter, progress, from, to, position))
+            if (filter.bypassCouplerInteraction(info.state(), wrench, brush, adapter, progress, from, to, position))
                 return false;
         }
         if (entity.level().isClientSide) return true;

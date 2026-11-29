@@ -1,5 +1,6 @@
 package willow.train.hexie.ui.screens.board;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
@@ -9,10 +10,12 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.board.CarriageBoardAction;
 import willow.train.hexie.core.board.CarriageBoardCarriage;
@@ -24,6 +27,7 @@ import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
 import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
 import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
+import willow.train.hexie.core.board.CarriageBoardData.EndFace25gData;
 import willow.train.hexie.core.board.CarriageBoardData.HeadNumberData;
 import willow.train.hexie.core.board.CarriageBoardData.LacqueredBoardData;
 import willow.train.hexie.core.board.CarriageBoardData.ModernMarkingData;
@@ -59,6 +63,17 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private static final int BG_SIDEBAR = 0xD8141820;
     private static final int BORDER_OUTER = 0xFF5A687D;
     private static final int BORDER_INNER = 0xFF333D4D;
+    private static final ResourceLocation EMBLEM_25G_TEXTURE =
+            HexieConstants.asResource("textures/block/carriage25/25g/endface/railway_emblem.png");
+    private static final int[] ENDFACE_25G_COLOR_PRESETS = {
+            EndFace25gData.DEFAULT_RED,
+            0xE83008,
+            0xFFFF01,
+            0xF5F5F5,
+            0x0056CC,
+            0x181818
+    };
+    private static final String[] ENDFACE_25G_REPAIR_ROWS = { "A1", "A2", "A3", "A4", "A5" };
 
     private static final class CarriageDraftState {
         final CarriageBoardCarriage.Role role;
@@ -116,9 +131,11 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private PanelTextData panelText;
     private ElectronicNumberData electronicNumber;
     private HeadNumberData headNumber;
+    private EndFace25gData endFace25g;
     private AppearanceData appearance;
     private BogeyData bogey;
 
+    private int endFaceSubTab = 0;
     private int randomCodeIndex = 0;
     private String randomMinStr = "300000";
     private String randomMaxStr = "399999";
@@ -132,6 +149,10 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
     private EditBox ptText, ptSize, ptSpacing;
     private EditBox enNumber;
     private EditBox hdCrh2, hdSs7dDigits, hdSs7dBureau, hdSs7dDepot;
+    private EditBox efDepot, efCapacity, efTare, efLoad, efTotalLen, efConvLen, efColor;
+    private final List<EditBox> efEndNumbers = new ArrayList<>();
+    private final EditBox[] efRepairDates = new EditBox[EndFace25gData.REPAIR_ROWS];
+    private final EditBox[] efRepairUnits = new EditBox[EndFace25gData.REPAIR_ROWS];
     private @Nullable Button bogeyCheckBtn;
     private @Nullable Button applyBtn;
 
@@ -206,6 +227,11 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         this.panelText = clean.panelText();
         this.electronicNumber = clean.electronicNumber();
         this.headNumber = clean.headNumber();
+        if (preserveCurrentBogeySlots && this.endFace25g != null) {
+            this.endFace25g = this.endFace25g.mergeTemplateOntoCurrent(clean.endFace25g());
+        } else {
+            this.endFace25g = clean.endFace25g();
+        }
         this.appearance = clean.appearance();
         if (preserveCurrentBogeySlots && this.bogey != null) {
             this.bogey = this.bogey.mergeTemplateOntoCurrent(clean.bogey());
@@ -218,7 +244,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         flushActiveTab();
         return new CarriageBoardData(
                 carriageType, lacqueredBoard, carriageNo, trainSpeed,
-                modernMarking, panelText, electronicNumber, headNumber, appearance, bogey).sanitized();
+                modernMarking, panelText, electronicNumber, headNumber, endFace25g, appearance, bogey).sanitized();
     }
 
     @Override
@@ -598,6 +624,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             case PANEL_TEXT -> buildPanelText(x, y, w);
             case ELECTRONIC_NUMBER -> buildElectronicNumber(x, y, w);
             case HEAD_NUMBER -> buildHeadNumber(x, y, w, half);
+            case ENDFACE_25G -> buildEndFace25g(x, y, w, half);
             case APPEARANCE -> buildAppearance(x, y, w);
             case BOGEY -> buildBogey(x, y, w);
         }
@@ -1022,6 +1049,79 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         }
     }
 
+    private void buildEndFace25g(int x, int y, int w, int half) {
+        Button paramsTab = Button.builder(
+                Component.translatable("gui.hexie.carriage25g_endface.section.params"),
+                b -> {
+                    if (endFaceSubTab != 0) {
+                        flushActiveTab();
+                        endFaceSubTab = 0;
+                        rebuildAllWidgets();
+                    }
+                }).bounds(x, y, half, 16).build();
+        paramsTab.active = endFaceSubTab != 0;
+        addRenderableWidget(paramsTab);
+
+        Button repairsTab = Button.builder(
+                Component.translatable("gui.hexie.carriage25g_endface.section.repairs"),
+                b -> {
+                    if (endFaceSubTab != 1) {
+                        flushActiveTab();
+                        endFaceSubTab = 1;
+                        rebuildAllWidgets();
+                    }
+                }).bounds(x + half + 6, y, half, 16).build();
+        repairsTab.active = endFaceSubTab != 1;
+        addRenderableWidget(repairsTab);
+
+        if (endFaceSubTab == 0) {
+            efDepot = addHintBox(x, y + 30, half, 15, endFace25g.depot(), EndFace25gData.MAX_FIELD_LEN, "xxx");
+            efCapacity = addHintBox(x + half + 6, y + 30, half, 15, endFace25g.capacity(), EndFace25gData.MAX_FIELD_LEN, "xxx");
+            efTare = addHintBox(x, y + 57, half, 15, endFace25g.tareWeight(), EndFace25gData.MAX_FIELD_LEN, "xxx");
+            efLoad = addHintBox(x + half + 6, y + 57, half, 15, endFace25g.loadWeight(), EndFace25gData.MAX_FIELD_LEN, "xxx");
+            efTotalLen = addHintBox(x, y + 84, half, 15, endFace25g.totalLength(), EndFace25gData.MAX_FIELD_LEN, "xxx");
+            efConvLen = addHintBox(x + half + 6, y + 84, half, 15, endFace25g.conversionLength(), EndFace25gData.MAX_FIELD_LEN, "xxx");
+
+            int endCount = visibleEndFace25gCount();
+            int gap = 6;
+            int endBoxW = endCount == 1 ? half : Math.max(36, (w - gap * (endCount - 1)) / endCount);
+            for (int i = 0; i < endCount; i++) {
+                efEndNumbers.add(addHintBox(x + i * (endBoxW + gap), y + 111, endBoxW, 15,
+                        endFace25g.endNumberFor(i), EndFace25gData.MAX_FIELD_LEN, "xxx"));
+            }
+
+            efColor = addBox(x, y + 140, 68, 16, CarriageBoardPresets.formatHexColor(endFace25g.emblemColor()), 12);
+            int presetStart = x + 74;
+            for (int i = 0; i < ENDFACE_25G_COLOR_PRESETS.length; i++) {
+                final int preset = ENDFACE_25G_COLOR_PRESETS[i];
+                addRenderableWidget(Button.builder(Component.empty(), b -> {
+                    if (efColor != null) {
+                        efColor.setValue(CarriageBoardPresets.formatHexColor(preset));
+                    }
+                    flushActiveTab();
+                    endFace25g = new EndFace25gData(
+                            endFace25g.depot(), endFace25g.capacity(), endFace25g.tareWeight(),
+                            endFace25g.loadWeight(), endFace25g.totalLength(), endFace25g.conversionLength(),
+                            endFace25g.repairDates(), endFace25g.repairUnits(), preset, endFace25g.endNumbers());
+                }).bounds(presetStart + i * 19, y + 140, 16, 16).build());
+            }
+        } else {
+            int dateW = Math.max(70, (w - 28) * 3 / 5);
+            int unitW = Math.max(50, w - 28 - dateW);
+            for (int i = 0; i < EndFace25gData.REPAIR_ROWS; i++) {
+                int rowY = y + 34 + i * 21;
+                efRepairDates[i] = addBox(x + 22, rowY, dateW, 16,
+                        endFace25g.repairDates().get(i), EndFace25gData.MAX_FIELD_LEN);
+                efRepairUnits[i] = addBox(x + 28 + dateW, rowY, unitW, 16,
+                        endFace25g.repairUnits().get(i), EndFace25gData.MAX_FIELD_LEN);
+            }
+        }
+    }
+
+    private int visibleEndFace25gCount() {
+        return Math.max(1, Math.min(4, Math.max(currentSummary.endFace25gCount(), endFace25g.endNumbers().size())));
+    }
+
     private void buildAppearance(int x, int y, int w) {
         int rowY = y;
         // 25Z Mid Panel (type 0..2)
@@ -1283,6 +1383,14 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         return box;
     }
 
+    private EditBox addHintBox(int x, int y, int w, int h, String value, int maxLen, String hint) {
+        EditBox box = addBox(x, y, w, h, value, maxLen);
+        if (hint != null && !hint.isEmpty()) {
+            box.setHint(Component.literal(hint));
+        }
+        return box;
+    }
+
     private void clearActiveWidgetRefs() {
         ctChs = ctPinyin = ctAbbr = ctSub = ctNum = ctColor = ctRandMin = ctRandMax = null;
         lbLeftChs = lbRightChs = lbLeftPy = lbRightPy = lbType = lbNo = lbBeltCol = lbTextCol = lbPyCol = lbXOff = null;
@@ -1292,6 +1400,10 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         ptText = ptSize = ptSpacing = null;
         enNumber = null;
         hdCrh2 = hdSs7dDigits = hdSs7dBureau = hdSs7dDepot = null;
+        efDepot = efCapacity = efTare = efLoad = efTotalLen = efConvLen = efColor = null;
+        efEndNumbers.clear();
+        java.util.Arrays.fill(efRepairDates, null);
+        java.util.Arrays.fill(efRepairUnits, null);
         bogeyCheckBtn = null;
         applyBtn = null;
     }
@@ -1382,6 +1494,42 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                         headNumber.applySs7d(), ss7dDig, ss7dBur, ss7dDep,
                         headNumber.ss7dDepotVisible(), headNumber.ss7dSecondEnd());
             }
+            case ENDFACE_25G -> {
+                if (endFaceSubTab == 0 && efDepot != null) {
+                    int totalSlots = Math.max(efEndNumbers.size(), endFace25g.endNumbers().size());
+                    List<String> updatedEnds = new ArrayList<>(totalSlots);
+                    for (int i = 0; i < totalSlots; i++) {
+                        updatedEnds.add(i < efEndNumbers.size()
+                                ? efEndNumbers.get(i).getValue()
+                                : endFace25g.endNumberFor(i));
+                    }
+                    int col = efColor != null
+                            ? CarriageBoardPresets.parseColor(efColor.getValue(), endFace25g.emblemColor())
+                            : endFace25g.emblemColor();
+                    endFace25g = new EndFace25gData(
+                            efDepot.getValue(),
+                            efCapacity.getValue(),
+                            efTare.getValue(),
+                            efLoad.getValue(),
+                            efTotalLen.getValue(),
+                            efConvLen.getValue(),
+                            endFace25g.repairDates(),
+                            endFace25g.repairUnits(),
+                            col,
+                            updatedEnds);
+                } else if (endFaceSubTab == 1 && efRepairDates[0] != null) {
+                    List<String> dates = new ArrayList<>(EndFace25gData.REPAIR_ROWS);
+                    List<String> units = new ArrayList<>(EndFace25gData.REPAIR_ROWS);
+                    for (int i = 0; i < EndFace25gData.REPAIR_ROWS; i++) {
+                        dates.add(efRepairDates[i] != null ? efRepairDates[i].getValue() : endFace25g.repairDates().get(i));
+                        units.add(efRepairUnits[i] != null ? efRepairUnits[i].getValue() : endFace25g.repairUnits().get(i));
+                    }
+                    endFace25g = new EndFace25gData(
+                            endFace25g.depot(), endFace25g.capacity(), endFace25g.tareWeight(),
+                            endFace25g.loadWeight(), endFace25g.totalLength(), endFace25g.conversionLength(),
+                            dates, units, endFace25g.emblemColor(), endFace25g.endNumbers());
+                }
+            }
             case APPEARANCE, BOGEY -> {
                 // Updated immediately on slider/button interactions.
             }
@@ -1440,6 +1588,47 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
         // Bogey section divider, per-bogey cards, and optional scrollbar
         if (activeCategory == CarriageBoardCategory.BOGEY) {
             renderBogeyCardsBg(gui);
+        }
+    }
+
+    @Override
+    public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        super.render(gui, mouseX, mouseY, partialTick);
+        if (activeCategory == CarriageBoardCategory.ENDFACE_25G) {
+            int cx = leftPos + SIDEBAR_W + 8;
+            int cy = topPos + topAreaH() + 22;
+            int cw = imageWidth - SIDEBAR_W - 14;
+            int half = (cw - 6) / 2;
+            int activeTabX = endFaceSubTab == 0 ? cx : cx + half + 6;
+            gui.fill(activeTabX + 1, cy + 15, activeTabX + half - 1, cy + 17, 0xFF4CA6FF);
+
+            if (endFaceSubTab == 0) {
+                int currentCol = efColor != null
+                        ? CarriageBoardPresets.parseColor(efColor.getValue(), endFace25g.emblemColor())
+                        : endFace25g.emblemColor();
+                int presetStart = cx + 74;
+                for (int i = 0; i < ENDFACE_25G_COLOR_PRESETS.length; i++) {
+                    int sx = presetStart + i * 19;
+                    int sy = cy + 140;
+                    gui.fill(sx + 2, sy + 2, sx + 14, sy + 14, 0xFF000000 | ENDFACE_25G_COLOR_PRESETS[i]);
+                    if (currentCol == ENDFACE_25G_COLOR_PRESETS[i]) {
+                        gui.renderOutline(sx - 1, sy - 1, 18, 18, 0xFFFFFFFF);
+                    }
+                }
+                // Live tinted railway emblem preview
+                int ex = cx + cw - 24;
+                int ey = cy + 134;
+                gui.fill(ex - 2, ey - 2, ex + 22, ey + 25, 0xFF282E3A);
+                gui.renderOutline(ex - 2, ey - 2, 24, 27, 0xFF6B707B);
+                float r = ((currentCol >> 16) & 0xFF) / 255f;
+                float g = ((currentCol >> 8) & 0xFF) / 255f;
+                float b = (currentCol & 0xFF) / 255f;
+                RenderSystem.enableBlend();
+                RenderSystem.setShaderColor(r, g, b, 1f);
+                gui.blit(EMBLEM_25G_TEXTURE, ex, ey, 0f, 0f, 20, 23, 20, 23);
+                RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+                RenderSystem.disableBlend();
+            }
         }
     }
 
@@ -1695,6 +1884,35 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
                     gui.drawString(font, Component.translatable("gui.hexie.ss7d_depot"), cx + half + 6, ss7dY + 22, labelCol, false);
                 }
             }
+            case ENDFACE_25G -> {
+                if (endFaceSubTab == 0) {
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.depot"), cx, fy + 20, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.capacity"), cx + half + 6, fy + 20, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.tare"), cx, fy + 47, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.load"), cx + half + 6, fy + 47, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.total_length"), cx, fy + 74, labelCol, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.conv_length"), cx + half + 6, fy + 74, labelCol, false);
+
+                    int endCount = visibleEndFace25gCount();
+                    int gap = 6;
+                    int endBoxW = endCount == 1 ? half : Math.max(36, (cw - gap * (endCount - 1)) / endCount);
+                    for (int i = 0; i < endCount; i++) {
+                        Component endLabel = endCount == 1
+                                ? Component.translatable("gui.hexie.carriage25g_endface.end_number")
+                                : Component.translatable("gui.hexie.carriage_board.endface_25g_end_n", i + 1);
+                        gui.drawString(font, endLabel, cx + i * (endBoxW + gap), fy + 101, labelCol, false);
+                    }
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.emblem_color"), cx, fy + 130, labelCol, false);
+                } else {
+                    int dateW = Math.max(70, (cw - 28) * 3 / 5);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.repair_date"), cx + 22, fy + 23, 0xFFAEB4C0, false);
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.repair_unit"), cx + 28 + dateW, fy + 23, 0xFFAEB4C0, false);
+                    for (int i = 0; i < EndFace25gData.REPAIR_ROWS; i++) {
+                        gui.drawString(font, ENDFACE_25G_REPAIR_ROWS[i], cx + 2, fy + 38 + i * 21, 0xFFE86A60, false);
+                    }
+                    gui.drawString(font, Component.translatable("gui.hexie.carriage25g_endface.empty_hint"), cx, fy + 144, 0x90A0B4, false);
+                }
+            }
             case APPEARANCE -> {
                 int rowY = fy;
                 if (currentSummary.mid25zCount() > 0) {
@@ -1764,6 +1982,7 @@ public final class CarriageBoardScreen extends TextInputScreen<CarriageBoardMenu
             case PANEL_TEXT -> "gui.hexie.carriage_board.cat.panel_text";
             case ELECTRONIC_NUMBER -> "gui.hexie.carriage_board.cat.electronic_number";
             case HEAD_NUMBER -> "gui.hexie.carriage_board.cat.head_number";
+            case ENDFACE_25G -> "gui.hexie.carriage_board.cat.endface_25g";
             case APPEARANCE -> "gui.hexie.carriage_board.cat.appearance";
             case BOGEY -> "gui.hexie.carriage_board.cat.bogey";
         };

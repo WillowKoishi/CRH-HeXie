@@ -21,6 +21,7 @@ public abstract class CouplerBlockEntityBase extends BlockEntity implements Bloc
     private CouplingBridge.CouplerAdapterView adapter;
     private float previousCoverProgress, coverProgress;
     private CompoundTag rescueKnuckle = new CompoundTag();
+    private CompoundTag endFaceMarkings = new CompoundTag();
     private float previousRescueProgress = 1, rescueProgress = 1;
     private boolean rescueAnimationInitialized, rescueTargetOpen = true;
     private CouplingBridge.CouplerAdapterView rescueAnimationAdapter;
@@ -157,10 +158,20 @@ public abstract class CouplerBlockEntityBase extends BlockEntity implements Bloc
         return level != null && !level.isClientSide && level.getBlockEntity(worldPosition) == this;
     }
 
+    @Override public CompoundTag endFaceMarkings() {
+        return endFaceMarkings.copy();
+    }
+
+    @Override public void setEndFaceMarkings(CompoundTag tag) {
+        endFaceMarkings = tag == null ? new CompoundTag() : tag.copy();
+        sync();
+    }
+
     @Override public void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         HexieBridges.couplerBlock().couplerAdapterData().write(tag, adapter);
         HexieBridges.couplerBlock().rescueCouplerState().copyState(rescueKnuckle, tag);
+        if (!endFaceMarkings.isEmpty()) tag.put("EndFaceMarkings", endFaceMarkings.copy());
     }
 
     @Override public void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
@@ -169,6 +180,8 @@ public abstract class CouplerBlockEntityBase extends BlockEntity implements Bloc
         adapter = loaded != null && getBlockState().getBlock() instanceof CouplerBlockView coupler
                 && loaded.otherModel(coupler.model()) != null ? loaded : null;
         rescueKnuckle = HexieBridges.couplerBlock().rescueCouplerState().copyState(tag);
+        endFaceMarkings = tag.contains("EndFaceMarkings", net.minecraft.nbt.Tag.TAG_COMPOUND)
+                ? tag.getCompound("EndFaceMarkings").copy() : new CompoundTag();
         readRescueAnimationTarget();
     }
 

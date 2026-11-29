@@ -8,6 +8,7 @@ import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
@@ -39,10 +40,14 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.ColoredBrushView;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.CouplerAdapterItemView;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.FloorSwitcherItemView;
 import willow.train.hexie.bridge.vehicle.CouplingBridge;
 import willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView;
+import willow.train.hexie.core.api.carriage.Carriage25EndFaceEditor;
+import willow.train.hexie.core.api.carriage.Carriage25EndFaceMarkings;
 import willow.train.hexie.core.api.carriage.Carriage25EndFaceView;
 import willow.train.hexie.core.api.interaction.BlockControlContext;
 import willow.train.hexie.core.api.interaction.BlockControlHit;
@@ -104,7 +109,9 @@ public final class Carriage25GEndFaceBlock extends AbstractCouplerBlock
     private static final AABB FLOOR_BOX_NORTH = new AABB(0, 0.6875, 0, 1, 1, 1);
     private static final AABB COUPLER_BOX_NORTH = new AABB(0.28, 0.48, -0.72, 0.72, 0.78, 0.14);
     private static final AABB DOOR_LEAF_NORTH = new AABB(0.05, 1.0, -0.1640625, 0.95, 3.0, -0.0390625);
-    private static final AABB CONTROL_BOUNDS_NORTH = new AABB(0, 0.45, -1.10, 1.0, 3.05, 1.0);
+    private static final AABB WALL_LEFT_NORTH = new AABB(0.95, 0.60, -0.18, 2.0525, 3.685, 0.072);
+    private static final AABB WALL_RIGHT_NORTH = new AABB(-1.0525, 0.60, -0.10, 0.05, 3.685, 0.072);
+    private static final AABB CONTROL_BOUNDS_NORTH = new AABB(-1.06, 0.45, -1.10, 2.06, 3.70, 1.0);
     private static final AABB RENDER_BOUNDS_NORTH = new AABB(-1.10, -0.10, -1.10, 2.10, 4.18, 1.05);
 
     private static final Map<Direction, List<AABB>> SHELL_CLOSED_AC = buildPlayerBoxes(false, true);
@@ -214,14 +221,17 @@ public final class Carriage25GEndFaceBlock extends AbstractCouplerBlock
     }
 
     @Override public boolean bypassCouplerInteraction(BlockState state, boolean holdingHarmonyWrench,
-                                                      boolean holdingAdapter, float coverProgress,
+                                                      boolean holdingBrush, boolean holdingAdapter, float coverProgress,
                                                       Vec3 localFrom, Vec3 localTo, BlockPos pos) {
-        if (holdingHarmonyWrench) return true;
+        if (holdingHarmonyWrench || holdingBrush) return true;
         if (holdingAdapter) return false;
-        return isDoorHit(state, coverProgress, localFrom, localTo, pos);
+        if (isDoorHit(state, coverProgress, localFrom, localTo, pos)) return true;
+        Vec3 relFrom = localFrom.subtract(pos.getX(), pos.getY(), pos.getZ());
+        Vec3 relTo = localTo.subtract(pos.getX(), pos.getY(), pos.getZ());
+        return clipCouplerOrFloorLocal(state.getValue(FACING), relFrom, relTo) == null;
     }
 
-    // --- BlockControlHost / NativeControlSurfaceView overrides for extended door & coupler picking ---
+    // --- BlockControlHost / NativeControlSurfaceView overrides for extended door, wall & coupler picking ---
 
     @Override public AABB controlBounds(BlockState state) {
         return BlockRotation.rotate(CONTROL_BOUNDS_NORTH, state.getValue(FACING));
@@ -239,32 +249,65 @@ public final class Carriage25GEndFaceBlock extends AbstractCouplerBlock
 
         LocalHit doorHit = clipDoorLocal(facing, progress, relFrom, relTo);
         LocalHit couplerHit = clipCouplerOrFloorLocal(facing, relFrom, relTo);
+        LocalHit wallHit = clipWallLocal(facing, relFrom, relTo);
 
-        if (doorHit != null && (couplerHit == null || relFrom.distanceToSqr(doorHit.point) <= relFrom.distanceToSqr(couplerHit.point))) {
-            Vec3 worldPoint = doorHit.point.add(pos.getX(), pos.getY(), pos.getZ());
-            return new BlockControlHit(HexieBridges.interaction().nativeControlSurfaceControl().door(),
-                    new BlockHitResult(worldPoint, doorHit.face, pos, false));
+        LocalHit best = null;
+        var control = HexieBridges.interaction().nativeControlSurfaceControl().couplerHead();
+        double bestDist = Double.POSITIVE_INFINITY;
+        if (doorHit != null) {
+            best = doorHit;
+            bestDist = relFrom.distanceToSqr(doorHit.point);
+            control = HexieBridges.interaction().nativeControlSurfaceControl().door();
         }
-        if (couplerHit != null) {
-            Vec3 worldPoint = couplerHit.point.add(pos.getX(), pos.getY(), pos.getZ());
-            return new BlockControlHit(HexieBridges.interaction().nativeControlSurfaceControl().couplerHead(),
-                    new BlockHitResult(worldPoint, couplerHit.face, pos, false));
+        if (couplerHit != null && relFrom.distanceToSqr(couplerHit.point) < bestDist) {
+            best = couplerHit;
+            bestDist = relFrom.distanceToSqr(couplerHit.point);
+            control = HexieBridges.interaction().nativeControlSurfaceControl().couplerHead();
         }
-        return null;
+        if (wallHit != null && relFrom.distanceToSqr(wallHit.point) < bestDist) {
+            best = wallHit;
+            control = HexieBridges.interaction().nativeControlSurfaceControl().couplerBody();
+        }
+        if (best == null) return null;
+        Vec3 worldPoint = best.point.add(pos.getX(), pos.getY(), pos.getZ());
+        return new BlockControlHit(control, new BlockHitResult(worldPoint, best.face, pos, false));
     }
 
     // --- World Interaction ---
 
     @Override protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level,
                                                         BlockPos pos, Player player, InteractionHand hand, BlockHitResult hit) {
-        ItemStack wrench = stack;
-        if (stack.isEmpty() && hand == InteractionHand.MAIN_HAND) wrench = player.getOffhandItem();
-        if (wrench.getItem() instanceof FloorSwitcherItemView && !player.isShiftKeyDown()) {
-            if (!canEdit(player, level, pos, hit, wrench)) return ItemInteractionResult.FAIL;
+        if (stack.getItem() instanceof CarriageBoardItemView) {
+            return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
+        }
+        ItemStack tool = stack;
+        if (stack.isEmpty() && hand == InteractionHand.MAIN_HAND) tool = player.getOffhandItem();
+        if (tool.getItem() instanceof FloorSwitcherItemView && !player.isShiftKeyDown()) {
+            if (!canEdit(player, level, pos, hit, tool)) return ItemInteractionResult.FAIL;
             BlockState next = toggleVariant(state);
             if (!level.isClientSide) {
                 if (!level.setBlock(pos, next, Block.UPDATE_ALL)) return ItemInteractionResult.FAIL;
                 showVariant(player, next);
+            }
+            return ItemInteractionResult.sidedSuccess(level.isClientSide);
+        }
+        if (tool.getItem() instanceof ColoredBrushView && !player.isShiftKeyDown()) {
+            if (!canEdit(player, level, pos, hit, tool)) return ItemInteractionResult.FAIL;
+            if (!level.isClientSide && player instanceof ServerPlayer serverPlayer) {
+                Carriage25EndFaceMarkings initial = level.getBlockEntity(pos) instanceof CouplerBlockEntityView coupler
+                        ? Carriage25EndFaceMarkings.fromTag(coupler.endFaceMarkings())
+                        : Carriage25EndFaceMarkings.DEFAULT;
+                Carriage25EndFaceEditor.open(
+                        serverPlayer,
+                        initial,
+                        p -> !p.isSpectator() && p.mayBuild() && p.level() == level
+                                && level.getBlockState(pos).is(this)
+                                && pos.distToCenterSqr(p.position()) <= 64.0,
+                        (sp, updated) -> {
+                            if (level.getBlockEntity(pos) instanceof CouplerBlockEntityView coupler) {
+                                coupler.setEndFaceMarkings(updated.toTag());
+                            }
+                        });
             }
             return ItemInteractionResult.sidedSuccess(level.isClientSide);
         }
@@ -281,7 +324,9 @@ public final class Carriage25GEndFaceBlock extends AbstractCouplerBlock
 
     @Override protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                          Player player, BlockHitResult hit) {
-        if (player.isShiftKeyDown() || player.getOffhandItem().getItem() instanceof FloorSwitcherItemView) {
+        if (player.isShiftKeyDown()
+                || player.getOffhandItem().getItem() instanceof FloorSwitcherItemView
+                || player.getOffhandItem().getItem() instanceof ColoredBrushView) {
             return super.useWithoutItem(state, level, pos, player, hit);
         }
         if (!canEdit(player, level, pos, hit, ItemStack.EMPTY)) return InteractionResult.FAIL;
@@ -356,6 +401,15 @@ public final class Carriage25GEndFaceBlock extends AbstractCouplerBlock
         Vec3 northFrom = BlockRotation.rotate(relFrom, inv);
         Vec3 northTo = BlockRotation.rotate(relTo, inv);
         BlockHitResult hit = AABB.clip(List.of(FLOOR_BOX_NORTH, COUPLER_BOX_NORTH), northFrom, northTo, BlockPos.ZERO);
+        if (hit == null) return null;
+        return new LocalHit(BlockRotation.rotate(hit.getLocation(), facing), rotateFace(hit.getDirection(), facing));
+    }
+
+    private static LocalHit clipWallLocal(Direction facing, Vec3 relFrom, Vec3 relTo) {
+        Direction inv = inverseFacing(facing);
+        Vec3 northFrom = BlockRotation.rotate(relFrom, inv);
+        Vec3 northTo = BlockRotation.rotate(relTo, inv);
+        BlockHitResult hit = AABB.clip(List.of(WALL_LEFT_NORTH, WALL_RIGHT_NORTH), northFrom, northTo, BlockPos.ZERO);
         if (hit == null) return null;
         return new LocalHit(BlockRotation.rotate(hit.getLocation(), facing), rotateFace(hit.getDirection(), facing));
     }

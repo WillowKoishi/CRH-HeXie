@@ -23,6 +23,9 @@ public interface ClientCarriageUiBridge {
 
     boolean isTextInputScreen(Screen screen);
 
+    /** Suppresses residual GLFW cursor-warp camera jumps immediately after closing a TextInputScreen. */
+    boolean consumePostCloseCameraGuard(double horizontal, double vertical);
+
     void registerInventoryEvents(IEventBus gameBus);
     void registerStandingEvents(IEventBus gameBus);
 

@@ -417,6 +417,8 @@
   "gui.hexie.carriage_board.cat.panel_text": "贴纸文字",
   "gui.hexie.carriage_board.cat.electronic_number": "电子厢号",
   "gui.hexie.carriage_board.cat.head_number": "头车车号",
+  "gui.hexie.carriage_board.cat.endface_25g": "25G端面",
+  "gui.hexie.carriage_board.endface_25g_end_n": "位端号 #%s",
   "gui.hexie.carriage_board.cat.appearance": "样式变体",
   "gui.hexie.carriage_board.random_btn": "随机",
   "gui.hexie.carriage_board.random_by_code": "按车型",
