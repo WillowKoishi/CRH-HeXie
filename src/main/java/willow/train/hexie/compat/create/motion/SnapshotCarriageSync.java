@@ -43,6 +43,12 @@ public final class SnapshotCarriageSync {
 
     public Carriage compatibilityCarriage;
     private boolean compatibilitySyncPending;
+    private boolean poseSnapPending;
+    private int poseSnapSequence;
+
+    public void requestPoseSnap() {
+        poseSnapPending = true;
+    }
 
     /** The compatibility record points at this same entity and inventory; it never owns another body. */
     public void bindCompatibility(Carriage carriage, int index) {
@@ -114,12 +120,18 @@ public final class SnapshotCarriageSync {
     public void syncCarriage() {
         if (carriageEntity.level().isClientSide) return;
         long now = carriageEntity.level().getGameTime();
-        if (carriageEntity.motionFrameTick == Long.MIN_VALUE || now - carriageEntity.motionFrameTick >= Math.max(1, carriageEntity.getType().updateInterval())) {
+        boolean snapNow = poseSnapPending;
+        if (snapNow || carriageEntity.motionFrameTick == Long.MIN_VALUE || now - carriageEntity.motionFrameTick >= Math.max(1, carriageEntity.getType().updateInterval())) {
             // Native lifecycle alignment changes the body before calling this method.
             // Refresh every animated part from that same authoritative solution first.
             var owner = carriageEntity.motion();
             if (owner != null) owner.applyCurrent(carriageEntity);
             var frame = new CompoundTag();
+            if (snapNow) {
+                frame.putBoolean("Snap", true);
+                frame.putInt("SnapSeq", ++poseSnapSequence);
+                poseSnapPending = false;
+            }
             // Boarding history can reuse a stopped pose's stamp. SampleTick below is
             // the real sampling time, and advances only when a changed frame is sent.
             frame.putLong("PoseTick", carriageEntity.boarding.boardingHistory.record(now,
@@ -233,12 +245,14 @@ public final class SnapshotCarriageSync {
             var frame = carriageEntity.getEntityData().get(MOTION_FRAME);
             if (!frame.contains("X")) return;
             boolean initial = !carriageEntity.playback.poseInterpolation.initialized();
+            boolean snap = frame.getBoolean("Snap");
             if (!carriageEntity.queueClientPose(frame)) return;
-            if (initial) {
+            if (initial || snap) {
                 carriageEntity.applyClientMotionFrame(frame);
                 carriageEntity.applyClientPose();
                 carriageEntity.xo = carriageEntity.getX(); carriageEntity.yo = carriageEntity.getY(); carriageEntity.zo = carriageEntity.getZ();
                 carriageEntity.prevYaw = carriageEntity.yaw; carriageEntity.prevPitch = carriageEntity.pitch; carriageEntity.prevRoll = carriageEntity.roll;
+                carriageEntity.playback.pendingClientMotionFrame = null;
             } else carriageEntity.playback.pendingClientMotionFrame = frame.copy();
         }
         if (key.equals(COMPATIBILITY_TRAIN) && carriageEntity.level().isClientSide) carriageEntity.bindClientPoseTimeline();

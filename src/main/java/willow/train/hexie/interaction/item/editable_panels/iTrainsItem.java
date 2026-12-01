@@ -12,17 +12,17 @@ import net.minecraft.world.item.context.UseOnContext;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.HexieBridges;
-import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView;
-import willow.train.hexie.core.board.CarriageBoardData;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.iTrainsItemView;
+import willow.train.hexie.core.itrains.iTrainsData;
 
 /**
  * Handheld Carriage Management Board (车厢管理板 / 写字板).
  * Right-clicking a static carriage opens the single-carriage editor; Create contraption clicks
- * are intercepted client-side by CreateCarriageBoardClient.
+ * are intercepted client-side by CreateiTrainsClient.
  */
-public class CarriageBoardItem extends Item implements CarriageBoardItemView {
+public class iTrainsItem extends Item implements iTrainsItemView {
 
-    public CarriageBoardItem(Properties properties) {
+    public iTrainsItem(Properties properties) {
         super(properties);
     }
 
@@ -32,12 +32,12 @@ public class CarriageBoardItem extends Item implements CarriageBoardItemView {
             @Nullable TooltipContext context,
             List<Component> tooltips,
             TooltipFlag flag) {
-        tooltips.add(Component.translatable("item.hexie.carriage_board.tooltip_1")
+        tooltips.add(Component.translatable("item.hexie.itrains.tooltip_1")
                 .withStyle(ChatFormatting.AQUA));
-        tooltips.add(Component.translatable("item.hexie.carriage_board.tooltip_2")
+        tooltips.add(Component.translatable("item.hexie.itrains.tooltip_2")
                 .withStyle(ChatFormatting.GRAY));
-        if (CarriageBoardData.hasItemTemplate(stack)) {
-            tooltips.add(Component.translatable("item.hexie.carriage_board.tooltip_template")
+        if (iTrainsData.hasItemTemplate(stack)) {
+            tooltips.add(Component.translatable("item.hexie.itrains.tooltip_template")
                     .withStyle(ChatFormatting.GREEN));
         }
         super.appendHoverText(stack, context, tooltips, flag);
@@ -54,7 +54,7 @@ public class CarriageBoardItem extends Item implements CarriageBoardItemView {
             return InteractionResult.SUCCESS;
         }
         if (player instanceof ServerPlayer serverPlayer) {
-            boolean opened = HexieBridges.worldRegistry().carriageBoardStatic()
+            boolean opened = HexieBridges.worldRegistry().itrainsStatic()
                     .open(serverPlayer, context.getHand(), context.getClickedPos());
             return opened ? InteractionResult.CONSUME : InteractionResult.FAIL;
         }

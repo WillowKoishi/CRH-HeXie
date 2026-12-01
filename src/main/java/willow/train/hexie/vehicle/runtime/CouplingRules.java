@@ -12,6 +12,9 @@ public final class CouplingRules {
         CouplerAdapter.requireIdentifier(model, "coupling model");
         DIRECT_ONLY.add(model);
     }
+    public static boolean isDirectOnly(String model) {
+        return model != null && DIRECT_ONLY.contains(model);
+    }
     public static boolean compatible(CouplingEndpointView first, CouplingEndpointView second) {
         if (DIRECT_ONLY.contains(first.model()) || DIRECT_ONLY.contains(second.model())
                 || DIRECT_ONLY.contains(first.effectiveModel()) || DIRECT_ONLY.contains(second.effectiveModel()))

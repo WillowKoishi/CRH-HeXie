@@ -117,7 +117,7 @@ public interface ToolOpsBridge {
         default Item asItem() { return (Item) this; }
     }
 
-    interface CarriageBoardItemView {
+    interface iTrainsItemView {
         default Item asItem() { return (Item) this; }
     }
 

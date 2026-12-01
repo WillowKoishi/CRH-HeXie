@@ -24,7 +24,7 @@ import willow.train.hexie.ui.flow.CarriageFlowClient;
 import willow.train.hexie.ui.hud.HudFonts;
 import willow.train.hexie.ui.menu.MenuInit;
 import willow.train.hexie.ui.screens.base.TextInputScreen;
-import willow.train.hexie.ui.screens.board.CarriageBoardScreen;
+import willow.train.hexie.ui.screens.itrains.iTrainsScreen;
 import willow.train.hexie.ui.screens.carriage.CarriageMarkingScreen;
 import willow.train.hexie.ui.screens.carriage.CarriageNumberScreen;
 import willow.train.hexie.ui.screens.carriage.HeadNumberScreen;
@@ -217,6 +217,6 @@ final class ClientCarriageUi implements ClientCarriageUiBridge {
         event.register(MenuInit.TRAIN_SPEED_SIGN_EDIT_MENU.get(), TrainSpeedSignEditScreen::new);
         event.register(MenuInit.TICKET_VENDOR_MENU.get(), TicketVendorScreen::new);
         event.register(MenuInit.STANDARD_TRACK_PAVING_MENU.get(), StandardTrackPavingScreen::new);
-        event.register(MenuInit.CARRIAGE_BOARD_MENU.get(), CarriageBoardScreen::new);
+        event.register(MenuInit.ITRAINS_MENU.get(), iTrainsScreen::new);
     }
 }

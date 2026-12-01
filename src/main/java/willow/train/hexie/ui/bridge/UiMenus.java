@@ -15,7 +15,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import willow.train.hexie.bridge.ui.MenuBridge;
 import willow.train.hexie.bridge.world.BlockEntityViews;
 import willow.train.hexie.bridge.world.WorldBlockBridge.CRH2HeadEntityOperations;
-import willow.train.hexie.ui.menu.CarriageBoardMenu;
+import willow.train.hexie.ui.menu.iTrainsMenu;
 import willow.train.hexie.ui.menu.CarriageMarkingMenu;
 import willow.train.hexie.ui.menu.CarriageNoSignEditMenu;
 import willow.train.hexie.ui.menu.CarriageNumberMenu;
@@ -241,18 +241,18 @@ final class UiMenus implements MenuBridge {
         }
 
         @Override
-        public MenuType<?> carriageBoardMenu() {
-            return MenuInit.CARRIAGE_BOARD_MENU.get();
+        public MenuType<?> itrainsMenu() {
+            return MenuInit.ITRAINS_MENU.get();
         }
     };
 
     @Override
     public MenuInitOperations menuInit() { return menuInit; }
 
-    private static final CarriageBoardMenuOperations carriageBoardMenu = CarriageBoardMenu::open;
+    private static final iTrainsMenuOperations itrainsMenu = iTrainsMenu::open;
 
     @Override
-    public CarriageBoardMenuOperations carriageBoardMenu() { return carriageBoardMenu; }
+    public iTrainsMenuOperations itrainsMenu() { return itrainsMenu; }
 
     private static final PanelTextMenuOperations panelTextMenu = new PanelTextMenuOperations() {
         @Override

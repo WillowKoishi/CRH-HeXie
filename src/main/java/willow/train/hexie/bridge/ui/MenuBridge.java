@@ -15,10 +15,13 @@ import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import willow.train.hexie.bridge.world.BlockEntityViews;
 import willow.train.hexie.bridge.world.PartBlockBridge;
-import willow.train.hexie.core.board.CarriageBoardAction;
-import willow.train.hexie.core.board.CarriageBoardCarriage;
-import willow.train.hexie.core.board.CarriageBoardData;
-import willow.train.hexie.core.board.CarriageBoardSummary;
+import willow.train.hexie.core.itrains.iTrainsAction;
+import willow.train.hexie.core.itrains.iTrainsCarriage;
+import willow.train.hexie.core.itrains.iTrainsConsistAction;
+import willow.train.hexie.core.itrains.iTrainsConsistResult;
+import willow.train.hexie.core.itrains.iTrainsCouplerEnd;
+import willow.train.hexie.core.itrains.iTrainsData;
+import willow.train.hexie.core.itrains.iTrainsSummary;
 
 /** Menu providers and registered types shared by world, interaction and network code. */
 public interface MenuBridge {
@@ -98,13 +101,13 @@ public interface MenuBridge {
         MenuType<?> trainSpeedSignEditMenu();
         MenuType<?> ticketVendorMenu();
         MenuType<?> standardTrackPavingMenu();
-        MenuType<?> carriageBoardMenu();
+        MenuType<?> itrainsMenu();
     }
 
-    CarriageBoardMenuOperations carriageBoardMenu();
+    iTrainsMenuOperations itrainsMenu();
 
-    interface CarriageBoardMenuOperations {
-        boolean open(ServerPlayer player, InteractionHand hand, CarriageBoardSessionView session);
+    interface iTrainsMenuOperations {
+        boolean open(ServerPlayer player, InteractionHand hand, iTrainsSessionView session);
     }
 
     PanelTextMenuOperations panelTextMenu();
@@ -204,23 +207,56 @@ public interface MenuBridge {
         default AbstractContainerMenu asMenu() { return (AbstractContainerMenu) this; }
     }
 
-    interface CarriageBoardMenuView {
-        boolean handleAction(ServerPlayer player, int carriageIndex, CarriageBoardAction action,
-                CarriageBoardData data, int categoryMask);
+    interface iTrainsMenuView {
+        boolean handleAction(ServerPlayer player, int carriageIndex, iTrainsAction action,
+                iTrainsData data, int categoryMask);
+        default boolean handleConsistAction(ServerPlayer player, iTrainsConsistAction action,
+                int fromIndex, int toIndex) {
+            return false;
+        }
+        default void applyConsistResult(iTrainsConsistResult result) {}
         default AbstractContainerMenu asMenu() { return (AbstractContainerMenu) this; }
     }
 
-    interface CarriageBoardSessionView {
-        CarriageBoardData initialData();
-        CarriageBoardSummary summary();
-        default List<CarriageBoardCarriage> carriages() {
-            return List.of(new CarriageBoardCarriage(0, summary(), initialData()));
+    interface iTrainsSessionView {
+        iTrainsData initialData();
+        iTrainsSummary summary();
+        default List<iTrainsCarriage> carriages() {
+            return List.of(new iTrainsCarriage(0, summary(), initialData()));
         }
         default int initialCarriageIndex() {
             return 0;
         }
+        default boolean supportsConsistEdit() {
+            return false;
+        }
+        default boolean trainStopped() {
+            return true;
+        }
+        default boolean hasBoundaryBeforeFirst() {
+            return false;
+        }
+        default iTrainsCouplerEnd boundaryBeforeFirst() {
+            return iTrainsCouplerEnd.NONE;
+        }
+        default boolean hasBoundaryAfterLast() {
+            return false;
+        }
+        default iTrainsCouplerEnd boundaryAfterLast() {
+            return iTrainsCouplerEnd.NONE;
+        }
+        default iTrainsConsistResult reorderCarriage(ServerPlayer player, int fromIndex, int toIndex) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.REORDER, fromIndex, toIndex, fromIndex, true,
+                    net.minecraft.network.chat.Component.translatable("gui.hexie.itrains.consist_unsupported"));
+        }
+        default iTrainsConsistResult flipCarriage180(ServerPlayer player, int carriageIndex) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.FLIP_180, carriageIndex, carriageIndex, carriageIndex, true,
+                    net.minecraft.network.chat.Component.translatable("gui.hexie.itrains.consist_unsupported"));
+        }
         boolean stillValid(Player player);
         /** Applies enabled categories to the selected carriage; returns updated target count, or -1 if invalid. */
-        int apply(ServerPlayer player, int carriageIndex, CarriageBoardData data, int categoryMask);
+        int apply(ServerPlayer player, int carriageIndex, iTrainsData data, int categoryMask);
     }
 }

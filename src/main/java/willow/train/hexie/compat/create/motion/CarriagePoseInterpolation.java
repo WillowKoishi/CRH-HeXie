@@ -52,6 +52,14 @@ public final class CarriagePoseInterpolation<T> {
             cursor = previousCursor = sampleTick;
         }
 
+        private void snapTo(long sampleTick) {
+            initialized = true;
+            cursor = previousCursor = sampleTick;
+            started = false;
+            waitingTicks = 0;
+            playbackRate = 1;
+        }
+
         private void inherit(Timeline old) {
             cursor = old.cursor;
             previousCursor = old.previousCursor;
@@ -147,6 +155,16 @@ public final class CarriagePoseInterpolation<T> {
         // Dropping detail must not compress the remaining distance into three ticks.
         while (samples.size() > MAX_SAMPLES) samples.remove(1);
         return true;
+    }
+
+    /** Instantly snaps to a discontinuous pose (e.g. consist reorder or 180-degree flip) without slerping through other cars. */
+    public void snap(Vec3 position, Vec3 velocity, Quaternionfc rotation, long sampleTick, T payload) {
+        var next = new Sample<T>(sampleTick, position, velocity, new Quaternionf(rotation), payload);
+        samples.clear();
+        samples.add(next);
+        rendered = List.of(next);
+        idleRebase = Long.MIN_VALUE;
+        timeline.snapTo(sampleTick);
     }
 
     public void tick() { timeline.advance(); }

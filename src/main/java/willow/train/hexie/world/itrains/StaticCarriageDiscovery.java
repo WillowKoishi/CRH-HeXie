@@ -1,4 +1,4 @@
-package willow.train.hexie.world.board;
+package willow.train.hexie.world.itrains;
 
 import java.util.ArrayDeque;
 import java.util.LinkedHashSet;

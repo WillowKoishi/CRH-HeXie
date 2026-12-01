@@ -1,7 +1,7 @@
-package willow.train.hexie.core.board;
+package willow.train.hexie.core.itrains;
 
-/** Logical editing groups exposed by the Carriage Management Board (车厢管理板). */
-public enum CarriageBoardCategory {
+/** Logical editing groups exposed by the iTrains (车厢管理板). */
+public enum iTrainsCategory {
     CARRIAGE_TYPE,
     LACQUERED_BOARD,
     CARRIAGE_NO,

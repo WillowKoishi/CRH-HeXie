@@ -56,5 +56,6 @@ public interface VehicleRuntimeView {
     VehicleRuntimeView rebase(TrackPathView target, Map<UUID, Double> carriageDistances, boolean stop);
     VehicleRuntimeView subset(Set<UUID> carriageIds);
     VehicleRuntimeView subsetPreservingPlacement(Set<UUID> carriageIds);
+    VehicleRuntimeView rearrangeConsist(List<UUID> orderedHighToLow, Set<UUID> flippedCarriages);
     void tick(double seconds, Set<UUID> heldCarriages, Set<UUID> pausedCarriages);
 }

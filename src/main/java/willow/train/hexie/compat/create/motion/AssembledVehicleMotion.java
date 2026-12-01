@@ -43,6 +43,7 @@ public final class AssembledVehicleMotion implements AssembledVehicleMotionView 
     private final AssembledVehicleControlInput controlInput = new AssembledVehicleControlInput(this);
     public final AssembledVehicleCabControl cabControl = new AssembledVehicleCabControl(this);
     private final AssembledVehicleCoupling coupling = new AssembledVehicleCoupling(this);
+    private final AssembledVehicleConsistOps consistOps = new AssembledVehicleConsistOps(this);
     private final AssembledVehicleMotionPersistence motionPersistence = new AssembledVehicleMotionPersistence(this);
 
     public static boolean recoverPendingRelocation(ServerLevel level, CompoundTag saved,
@@ -318,6 +319,10 @@ public final class AssembledVehicleMotion implements AssembledVehicleMotionView 
         coupling.applyCouplingControlResets();
     }
 
+    public void rearrangeConsist(List<UUID> orderedHighToLow, Set<UUID> flippedCarriages) {
+        consistOps.rearrangeConsist(orderedHighToLow, flippedCarriages);
+    }
+
     public void importCabModules(CarriageSnapshotView snapshot) {
         motionPersistence.importCabModules(snapshot);
     }
@@ -387,7 +392,7 @@ public final class AssembledVehicleMotion implements AssembledVehicleMotionView 
         // transfer remain in the independent runtime; do not also resolve body contacts here.
         runtime.collisionEnabled(false);
         this.carriages = runtime.definitions().stream().map(car -> car.id()).toArray(UUID[]::new);
-        this.sources = Map.copyOf(sources);
+        this.sources = new java.util.LinkedHashMap<>(sources);
         if (!this.sources.keySet().equals(Set.of(carriages)))
             throw new IllegalArgumentException("Motion sources do not match its carriages");
         this.runtime.couplingAvailability(this::couplerAvailable);

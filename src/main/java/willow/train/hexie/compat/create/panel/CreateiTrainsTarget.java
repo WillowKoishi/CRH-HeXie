@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -33,11 +34,11 @@ import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.compat.CreatePanelBridge.CreatePanelEditTargetContentType;
-import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.iTrainsItemView;
 import willow.train.hexie.bridge.sync.SyncBridge.BatchBlockStateEdit;
 import willow.train.hexie.bridge.sync.SyncBridge.BatchElectronicNumberEdit;
 import willow.train.hexie.bridge.sync.SyncBridge.BatchPanelContentEdit;
-import willow.train.hexie.bridge.ui.MenuBridge.CarriageBoardSessionView;
+import willow.train.hexie.bridge.ui.MenuBridge.iTrainsSessionView;
 import willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.CarriageNoSignEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.CarriageTypeSignEntityView;
@@ -50,9 +51,13 @@ import willow.train.hexie.bridge.world.CarriageBlockBridge.SS7DHeadBlockView;
 import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingSurfaceView;
 import willow.train.hexie.bridge.world.PartBlockBridge.VehicleMarkingsView;
 import willow.train.hexie.bridge.world.WorldBlockBridge.SS7DHeadEntityOperations;
+import willow.train.hexie.bridge.vehicle.CouplingBridge.CouplingEndpointFacing;
+import willow.train.hexie.bridge.vehicle.CouplingBridge.CouplingEndpointKind;
+import willow.train.hexie.bridge.vehicle.CouplingEndpointView;
 import willow.train.hexie.compat.create.assembly.IndexedContraptionActors;
 import willow.train.hexie.compat.create.interaction.ContraptionInteractionTargets;
 import willow.train.hexie.compat.create.interaction.CreateCarriageNumberTarget;
+import willow.train.hexie.compat.create.motion.AssembledVehicleMotion;
 import willow.train.hexie.compat.create.motion.SnapshotCarriageEntity;
 import willow.train.hexie.compat.create.player.CarriagePlayerSupport;
 import willow.train.hexie.compat.mixins.create.ContraptionUpdateTagsAccessor;
@@ -63,24 +68,28 @@ import willow.train.hexie.core.api.carriage.Carriage25EndFaceMarkings;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.api.display.PassengerDisplayHost;
 import willow.train.hexie.core.api.panel.PanelMarkingStyle;
-import willow.train.hexie.core.board.CarriageBoardCarriage;
-import willow.train.hexie.core.board.CarriageBoardCarriage.Role;
-import willow.train.hexie.core.board.CarriageBoardCategory;
-import willow.train.hexie.core.board.CarriageBoardData;
-import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
-import willow.train.hexie.core.board.CarriageBoardData.BogeyData;
-import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
-import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
-import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
-import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
-import willow.train.hexie.core.board.CarriageBoardData.EndFace25gData;
-import willow.train.hexie.core.board.CarriageBoardData.HeadNumberData;
-import willow.train.hexie.core.board.CarriageBoardData.LacqueredBoardData;
-import willow.train.hexie.core.board.CarriageBoardData.ModernMarkingData;
-import willow.train.hexie.core.board.CarriageBoardData.PanelTextData;
-import willow.train.hexie.core.board.CarriageBoardData.TrainSpeedData;
-import willow.train.hexie.core.board.CarriageBoardPresets;
-import willow.train.hexie.core.board.CarriageBoardSummary;
+import willow.train.hexie.core.itrains.iTrainsCarriage;
+import willow.train.hexie.core.itrains.iTrainsCarriage.Role;
+import willow.train.hexie.core.itrains.iTrainsCategory;
+import willow.train.hexie.core.itrains.iTrainsConsistAction;
+import willow.train.hexie.core.itrains.iTrainsConsistResult;
+import willow.train.hexie.core.itrains.iTrainsConsistResult.CouplerPair;
+import willow.train.hexie.core.itrains.iTrainsCouplerEnd;
+import willow.train.hexie.core.itrains.iTrainsData;
+import willow.train.hexie.core.itrains.iTrainsData.AppearanceData;
+import willow.train.hexie.core.itrains.iTrainsData.BogeyData;
+import willow.train.hexie.core.itrains.iTrainsData.BogeyEntryData;
+import willow.train.hexie.core.itrains.iTrainsData.CarriageNoData;
+import willow.train.hexie.core.itrains.iTrainsData.CarriageTypeData;
+import willow.train.hexie.core.itrains.iTrainsData.ElectronicNumberData;
+import willow.train.hexie.core.itrains.iTrainsData.EndFace25gData;
+import willow.train.hexie.core.itrains.iTrainsData.HeadNumberData;
+import willow.train.hexie.core.itrains.iTrainsData.LacqueredBoardData;
+import willow.train.hexie.core.itrains.iTrainsData.ModernMarkingData;
+import willow.train.hexie.core.itrains.iTrainsData.PanelTextData;
+import willow.train.hexie.core.itrains.iTrainsData.TrainSpeedData;
+import willow.train.hexie.core.itrains.iTrainsPresets;
+import willow.train.hexie.core.itrains.iTrainsSummary;
 
 /**
  * Train-wide Management Board session for an assembled Create or Snapshot contraption.
@@ -88,7 +97,7 @@ import willow.train.hexie.core.board.CarriageBoardSummary;
  * updates all three Create persisted representations without rebuilding colliders and sends
  * one S2C BatchPanelEditPacket (plus Snapshot sync for bogeys) to tracking clients.
  */
-public final class CreateCarriageBoardTarget implements CarriageBoardSessionView {
+public final class CreateiTrainsTarget implements iTrainsSessionView {
     private static final ResourceLocation ENDFACE_25G_ID = HexieConstants.asResource("carriage25g_endface_dc600");
 
     private static final Comparator<BlockPos> POS_ORDER = Comparator
@@ -117,8 +126,8 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         final List<BlockPos> window25zTargets;
         final List<BlockPos> ss7dCarportTargets;
         final List<BlockPos> bogeyTargets;
-        final CarriageBoardSummary summary;
-        final CarriageBoardData initialData;
+        final iTrainsSummary summary;
+        final iTrainsData initialData;
 
         CarriageEntry(AbstractContraptionEntity carrier, BlockPos anchorLocalPos, Role role, ScanResult scan) {
             this.carrier = carrier;
@@ -144,35 +153,58 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         }
     }
 
+    private static final double MAX_STOPPED_SPEED_MPS = 0.05;
+    private static final double REANCHOR_MAX_DIST_SQR = 256.0;
+
     private final ServerPlayer owner;
     private final InteractionHand hand;
-    private final AbstractContraptionEntity anchorCarrier;
-    private final Contraption anchorContraption;
-    private final BlockPos anchorClickedPos;
+    private AbstractContraptionEntity anchorCarrier;
+    private Contraption anchorContraption;
+    private BlockPos anchorClickedPos;
     private final List<CarriageEntry> entries;
-    private final List<CarriageBoardCarriage> carriages;
+    private List<iTrainsCarriage> carriages;
     private final int initialCarriageIndex;
+    private final boolean snapshotConsist;
+    private final boolean uiOrderReversed;
+    private final List<UUID> fullConsistUiOrder;
+    private final int windowStart;
 
-    private CreateCarriageBoardTarget(
+    private CreateiTrainsTarget(
             ServerPlayer owner,
             InteractionHand hand,
             AbstractContraptionEntity anchorCarrier,
             BlockPos anchorClickedPos,
             List<CarriageEntry> entries,
-            int initialCarriageIndex) {
+            int initialCarriageIndex,
+            boolean snapshotConsist,
+            boolean uiOrderReversed,
+            List<UUID> fullConsistUiOrder,
+            int windowStart) {
         this.owner = owner;
         this.hand = hand;
         this.anchorCarrier = anchorCarrier;
         this.anchorContraption = anchorCarrier.getContraption();
         this.anchorClickedPos = anchorClickedPos.immutable();
-        this.entries = List.copyOf(entries);
+        this.entries = new ArrayList<>(entries);
         this.initialCarriageIndex = Math.max(0, Math.min(entries.size() - 1, initialCarriageIndex));
-        List<CarriageBoardCarriage> snapshots = new ArrayList<>(entries.size());
+        this.snapshotConsist = snapshotConsist;
+        this.uiOrderReversed = uiOrderReversed;
+        this.fullConsistUiOrder = new ArrayList<>(fullConsistUiOrder);
+        this.windowStart = Math.max(0, windowStart);
+        this.carriages = buildCarriageSnapshots();
+    }
+
+    private List<iTrainsCarriage> buildCarriageSnapshots() {
+        AssembledVehicleMotion motion = snapshotConsist ? activeMotion() : null;
+        List<iTrainsCarriage> snapshots = new ArrayList<>(entries.size());
         for (int i = 0; i < entries.size(); i++) {
             CarriageEntry e = entries.get(i);
-            snapshots.add(new CarriageBoardCarriage(i, e.role, e.summary, e.initialData));
+            CouplerPair pair = motion != null
+                    ? readCouplerPair(e.carrier.getUUID(), motion, uiOrderReversed)
+                    : new CouplerPair(iTrainsCouplerEnd.NONE, iTrainsCouplerEnd.NONE);
+            snapshots.add(new iTrainsCarriage(i, e.role, e.summary, e.initialData, pair.leftEnd(), pair.rightEnd()));
         }
-        this.carriages = List.copyOf(snapshots);
+        return List.copyOf(snapshots);
     }
 
     public static boolean open(ServerPlayer player, AbstractContraptionEntity carrier,
@@ -180,7 +212,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         if (player == null || carrier == null || clickedPos == null || hand == null) return false;
         if (player.isSpectator() || !player.mayBuild() || carrier.isRemoved()
                 || carrier.level() != player.level() || carrier.getContraption() == null) return false;
-        if (!(player.getItemInHand(hand).getItem() instanceof CarriageBoardItemView)) return false;
+        if (!(player.getItemInHand(hand).getItem() instanceof iTrainsItemView)) return false;
         if (!carrier.getContraption().getBlocks().containsKey(clickedPos)
                 || !carrier.canInteractWithBlock(player, clickedPos, 4)) return false;
         if (!canInteractWorldAt(player, carrier, clickedPos)) return false;
@@ -189,21 +221,31 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         if (!consistCarriers.contains(carrier)) {
             consistCarriers = new ArrayList<>(List.of(carrier));
         }
-        // If only the trailing end of the consist has a locomotive/head/cab, orient that end as Car #1.
+        // Only orient lead/locomotive end as Car #1 when opening the board;
+        // manual drag-reordering inside an open session preserves the user's chosen visual order.
+        boolean reversed = false;
         if (consistCarriers.size() >= 2) {
             boolean firstLead = detectCarriageRole(consistCarriers.getFirst()).isLeadCapable();
             boolean lastLead = detectCarriageRole(consistCarriers.getLast()).isLeadCapable();
             if (!firstLead && lastLead) {
                 Collections.reverse(consistCarriers);
+                reversed = true;
             }
         }
+        List<UUID> fullOrder = new ArrayList<>(consistCarriers.size());
+        for (AbstractContraptionEntity member : consistCarriers) {
+            fullOrder.add(member.getUUID());
+        }
         int clickedIndex = consistCarriers.indexOf(carrier);
-        if (consistCarriers.size() > CarriageBoardCarriage.MAX_CARRIAGES) {
-            int max = CarriageBoardCarriage.MAX_CARRIAGES;
-            int start = Math.max(0, Math.min(consistCarriers.size() - max, clickedIndex - max / 2));
-            consistCarriers = new ArrayList<>(consistCarriers.subList(start, start + max));
+        int windowStart = 0;
+        if (consistCarriers.size() > iTrainsCarriage.MAX_CARRIAGES) {
+            int max = iTrainsCarriage.MAX_CARRIAGES;
+            windowStart = Math.max(0, Math.min(consistCarriers.size() - max, clickedIndex - max / 2));
+            consistCarriers = new ArrayList<>(consistCarriers.subList(windowStart, windowStart + max));
             clickedIndex = consistCarriers.indexOf(carrier);
         }
+
+        boolean isSnapshotConsist = isCompleteSnapshotConsist(consistCarriers, fullOrder);
 
         List<CarriageEntry> entries = new ArrayList<>(consistCarriers.size());
         for (int i = 0; i < consistCarriers.size(); i++) {
@@ -216,8 +258,25 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             entries.add(new CarriageEntry(member, anchorLocal, role, scan));
         }
 
-        var target = new CreateCarriageBoardTarget(player, hand, carrier, clickedPos, entries, clickedIndex);
-        return HexieBridges.menu().carriageBoardMenu().open(player, hand, target);
+        var target = new CreateiTrainsTarget(
+                player, hand, carrier, clickedPos, entries, clickedIndex,
+                isSnapshotConsist, reversed, fullOrder, windowStart);
+        return HexieBridges.menu().itrainsMenu().open(player, hand, target);
+    }
+
+    private static boolean isCompleteSnapshotConsist(List<AbstractContraptionEntity> visible, List<UUID> fullOrder) {
+        if (visible.isEmpty() || !(visible.getFirst() instanceof SnapshotCarriageEntity firstSnap)) return false;
+        AssembledVehicleMotion motion = firstSnap.motion();
+        if (motion == null) return false;
+        for (AbstractContraptionEntity entity : visible) {
+            if (!(entity instanceof SnapshotCarriageEntity snap) || snap.motion() != motion) return false;
+        }
+        try {
+            List<UUID> runtimeConsist = motion.runtime().state(firstSnap.getUUID()).consist();
+            return runtimeConsist != null && new HashSet<>(runtimeConsist).equals(new HashSet<>(fullOrder));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     private static Role detectCarriageRole(AbstractContraptionEntity entity) {
@@ -312,17 +371,17 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
     }
 
     @Override
-    public CarriageBoardData initialData() {
+    public iTrainsData initialData() {
         return entries.get(initialCarriageIndex).initialData;
     }
 
     @Override
-    public CarriageBoardSummary summary() {
+    public iTrainsSummary summary() {
         return entries.get(initialCarriageIndex).summary;
     }
 
     @Override
-    public List<CarriageBoardCarriage> carriages() {
+    public List<iTrainsCarriage> carriages() {
         return carriages;
     }
 
@@ -332,15 +391,380 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
     }
 
     @Override
-    public boolean stillValid(Player player) {
-        if (player != owner || anchorCarrier.isRemoved() || anchorCarrier.level().isClientSide
-                || anchorCarrier.level() != player.level() || anchorCarrier.getContraption() != anchorContraption
-                || player.isSpectator() || !player.mayBuild()
-                || !(player.getItemInHand(hand).getItem() instanceof CarriageBoardItemView)
-                || !anchorCarrier.canInteractWithBlock(player, anchorClickedPos, 4)) {
+    public boolean supportsConsistEdit() {
+        return snapshotConsist && activeMotion() != null;
+    }
+
+    @Override
+    public boolean trainStopped() {
+        AssembledVehicleMotion motion = activeMotion();
+        return motion == null || isConsistStopped(motion);
+    }
+
+    @Override
+    public boolean hasBoundaryBeforeFirst() {
+        return snapshotConsist && windowStart > 0;
+    }
+
+    @Override
+    public iTrainsCouplerEnd boundaryBeforeFirst() {
+        if (!hasBoundaryBeforeFirst()) return iTrainsCouplerEnd.NONE;
+        AssembledVehicleMotion motion = activeMotion();
+        if (motion == null) return iTrainsCouplerEnd.NONE;
+        UUID neighbor = fullConsistUiOrder.get(windowStart - 1);
+        return readCouplerPair(neighbor, motion, uiOrderReversed).rightEnd();
+    }
+
+    @Override
+    public boolean hasBoundaryAfterLast() {
+        return snapshotConsist && windowStart + entries.size() < fullConsistUiOrder.size();
+    }
+
+    @Override
+    public iTrainsCouplerEnd boundaryAfterLast() {
+        if (!hasBoundaryAfterLast()) return iTrainsCouplerEnd.NONE;
+        AssembledVehicleMotion motion = activeMotion();
+        if (motion == null) return iTrainsCouplerEnd.NONE;
+        UUID neighbor = fullConsistUiOrder.get(windowStart + entries.size());
+        return readCouplerPair(neighbor, motion, uiOrderReversed).leftEnd();
+    }
+
+    private @Nullable AssembledVehicleMotion activeMotion() {
+        if (!snapshotConsist) return null;
+        if (anchorCarrier instanceof SnapshotCarriageEntity snap && !snap.isRemoved()) {
+            AssembledVehicleMotion m = snap.motion();
+            if (m != null) return m;
+        }
+        for (CarriageEntry entry : entries) {
+            if (entry.carrier instanceof SnapshotCarriageEntity snap && !snap.isRemoved()) {
+                AssembledVehicleMotion m = snap.motion();
+                if (m != null) return m;
+            }
+        }
+        return null;
+    }
+
+    private boolean isConsistStopped(AssembledVehicleMotion motion) {
+        try {
+            if (fullConsistUiOrder.isEmpty()) return true;
+            double speed = motion.runtime().speed(fullConsistUiOrder.getFirst());
+            return Math.abs(speed) <= MAX_STOPPED_SPEED_MPS;
+        } catch (RuntimeException ignored) {
             return false;
         }
-        return canInteractWorldAt(player, anchorCarrier, anchorClickedPos);
+    }
+
+    private static CouplerPair readCouplerPair(UUID carriageId, AssembledVehicleMotion motion, boolean uiOrderReversed) {
+        iTrainsCouplerEnd north = readCouplerEnd(carriageId, motion, CouplingEndpointFacing.NORTH);
+        iTrainsCouplerEnd south = readCouplerEnd(carriageId, motion, CouplingEndpointFacing.SOUTH);
+        return uiOrderReversed ? new CouplerPair(south, north) : new CouplerPair(north, south);
+    }
+
+    private static iTrainsCouplerEnd readCouplerEnd(
+            UUID carriageId, AssembledVehicleMotion motion, CouplingEndpointFacing facing) {
+        try {
+            var runtime = motion.runtime();
+            var def = runtime.definition(carriageId);
+            if (def == null) return iTrainsCouplerEnd.NONE;
+            CouplingEndpointView chosen = null;
+            boolean chosenCoupled = false;
+            double chosenScore = Double.NEGATIVE_INFINITY;
+            for (CouplingEndpointView endpoint : def.couplings()) {
+                if (endpoint.facing() != facing) continue;
+                boolean coupled = runtime.couplingPartner(endpoint.id()) != null;
+                double z = endpoint.blockCenter().z();
+                double outward = facing == CouplingEndpointFacing.NORTH ? -z : z;
+                if (chosen == null
+                        || (coupled && !chosenCoupled)
+                        || (coupled == chosenCoupled && outward > chosenScore)) {
+                    chosen = endpoint;
+                    chosenCoupled = coupled;
+                    chosenScore = outward;
+                }
+            }
+            if (chosen == null) return iTrainsCouplerEnd.NONE;
+            boolean rigid = chosen.kind() == CouplingEndpointKind.RIGID;
+            boolean available = motion.couplerAvailable(chosen);
+            var rules = HexieBridges.coupling().couplingRules();
+            boolean directOnly = rules.isDirectOnly(chosen.model()) || rules.isDirectOnly(chosen.effectiveModel());
+            boolean hasAdapter = chosen.adapter() != null;
+            return new iTrainsCouplerEnd(
+                    true, rigid, available, directOnly, hasAdapter, chosen.model(), chosen.effectiveModel());
+        } catch (RuntimeException ignored) {
+            return iTrainsCouplerEnd.NONE;
+        }
+    }
+
+    private List<CouplerPair> currentCouplerPairs(@Nullable AssembledVehicleMotion motion) {
+        List<CouplerPair> pairs = new ArrayList<>(entries.size());
+        for (CarriageEntry entry : entries) {
+            pairs.add(motion != null
+                    ? readCouplerPair(entry.carrier.getUUID(), motion, uiOrderReversed)
+                    : new CouplerPair(iTrainsCouplerEnd.NONE, iTrainsCouplerEnd.NONE));
+        }
+        return List.copyOf(pairs);
+    }
+
+    @Override
+    public iTrainsConsistResult reorderCarriage(ServerPlayer player, int fromIndex, int toIndex) {
+        if (!supportsConsistEdit() || !stillValid(player)) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.REORDER, fromIndex, toIndex, fromIndex, trainStopped(),
+                    Component.translatable("gui.hexie.itrains.consist_unsupported"));
+        }
+        if (fromIndex < 0 || fromIndex >= entries.size()
+                || toIndex < 0 || toIndex >= entries.size()
+                || fromIndex == toIndex) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.REORDER, Math.max(0, fromIndex), Math.max(0, toIndex),
+                    Math.max(0, fromIndex), trainStopped(),
+                    Component.translatable("gui.hexie.itrains.consist_invalid_index"));
+        }
+        AssembledVehicleMotion motion = activeMotion();
+        if (motion == null) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.REORDER, fromIndex, toIndex, fromIndex, true,
+                    Component.translatable("gui.hexie.itrains.consist_unsupported"));
+        }
+        boolean stopped = isConsistStopped(motion);
+        if (!stopped) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.REORDER, fromIndex, toIndex, fromIndex, false,
+                    Component.translatable("gui.hexie.itrains.consist_err_moving"),
+                    currentCouplerPairs(motion));
+        }
+        if (!verifyLiveMembership(player, motion)) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.REORDER, fromIndex, toIndex, fromIndex, isConsistStopped(motion),
+                    Component.translatable("gui.hexie.itrains.consist_err_changed"),
+                    currentCouplerPairs(motion));
+        }
+
+        List<UUID> nextUiOrder = new ArrayList<>(fullConsistUiOrder);
+        UUID movedId = nextUiOrder.remove(windowStart + fromIndex);
+        nextUiOrder.add(windowStart + toIndex, movedId);
+        List<UUID> orderedHighToLow = uiOrderReversed ? List.copyOf(nextUiOrder.reversed()) : List.copyOf(nextUiOrder);
+
+        try {
+            motion.rearrangeConsist(orderedHighToLow, Set.of());
+        } catch (RuntimeException failure) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.REORDER, fromIndex, toIndex, fromIndex, isConsistStopped(motion),
+                    translateConsistError(failure, nextUiOrder.size()),
+                    currentCouplerPairs(motion));
+        }
+
+        CarriageEntry movedEntry = entries.remove(fromIndex);
+        entries.add(toIndex, movedEntry);
+        fullConsistUiOrder.clear();
+        fullConsistUiOrder.addAll(nextUiOrder);
+        reanchorIfNeeded(player);
+        this.carriages = buildCarriageSnapshots();
+        return new iTrainsConsistResult(
+                true,
+                iTrainsConsistAction.REORDER,
+                fromIndex,
+                toIndex,
+                toIndex,
+                isConsistStopped(motion),
+                Component.translatable("gui.hexie.itrains.reordered_toast", fromIndex + 1, toIndex + 1),
+                currentCouplerPairs(motion));
+    }
+
+    @Override
+    public iTrainsConsistResult flipCarriage180(ServerPlayer player, int carriageIndex) {
+        if (!supportsConsistEdit() || !stillValid(player)) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.FLIP_180, carriageIndex, carriageIndex, carriageIndex, trainStopped(),
+                    Component.translatable("gui.hexie.itrains.consist_unsupported"));
+        }
+        if (carriageIndex < 0 || carriageIndex >= entries.size()) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.FLIP_180, Math.max(0, carriageIndex), Math.max(0, carriageIndex),
+                    0, trainStopped(),
+                    Component.translatable("gui.hexie.itrains.consist_invalid_index"));
+        }
+        AssembledVehicleMotion motion = activeMotion();
+        if (motion == null) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.FLIP_180, carriageIndex, carriageIndex, carriageIndex, true,
+                    Component.translatable("gui.hexie.itrains.consist_unsupported"));
+        }
+        boolean stopped = isConsistStopped(motion);
+        if (!stopped) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.FLIP_180, carriageIndex, carriageIndex, carriageIndex, false,
+                    Component.translatable("gui.hexie.itrains.consist_err_moving"),
+                    currentCouplerPairs(motion));
+        }
+        if (!verifyLiveMembership(player, motion)) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.FLIP_180, carriageIndex, carriageIndex, carriageIndex, isConsistStopped(motion),
+                    Component.translatable("gui.hexie.itrains.consist_err_changed"),
+                    currentCouplerPairs(motion));
+        }
+
+        UUID targetId = fullConsistUiOrder.get(windowStart + carriageIndex);
+        List<UUID> orderedHighToLow = uiOrderReversed
+                ? List.copyOf(fullConsistUiOrder.reversed())
+                : List.copyOf(fullConsistUiOrder);
+
+        try {
+            motion.rearrangeConsist(orderedHighToLow, Set.of(targetId));
+        } catch (RuntimeException failure) {
+            return iTrainsConsistResult.failure(
+                    iTrainsConsistAction.FLIP_180, carriageIndex, carriageIndex, carriageIndex,
+                    isConsistStopped(motion),
+                    translateConsistError(failure, fullConsistUiOrder.size()),
+                    currentCouplerPairs(motion));
+        }
+
+        reanchorIfNeeded(player);
+        this.carriages = buildCarriageSnapshots();
+        return new iTrainsConsistResult(
+                true,
+                iTrainsConsistAction.FLIP_180,
+                carriageIndex,
+                carriageIndex,
+                carriageIndex,
+                isConsistStopped(motion),
+                Component.translatable("gui.hexie.itrains.flipped_toast", carriageIndex + 1),
+                currentCouplerPairs(motion));
+    }
+
+    private boolean verifyLiveMembership(ServerPlayer player, AssembledVehicleMotion motion) {
+        if (fullConsistUiOrder.isEmpty()) return false;
+        try {
+            List<UUID> live = motion.runtime().state(fullConsistUiOrder.getFirst()).consist();
+            if (live == null || !new HashSet<>(live).equals(new HashSet<>(fullConsistUiOrder))) {
+                return false;
+            }
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+        for (CarriageEntry entry : entries) {
+            if (!isTargetCarriageValid(player, entry)) return false;
+        }
+        return true;
+    }
+
+    private Component translateConsistError(RuntimeException failure, int fullSize) {
+        String raw = failure.getMessage() == null ? "" : failure.getMessage();
+        String[] parts = raw.split("\\|", 4);
+        String code = parts[0];
+        return switch (code) {
+            case "TRAIN_MOVING" -> Component.translatable("gui.hexie.itrains.consist_err_moving");
+            case "ACTIVE_APPROACH" -> Component.translatable("gui.hexie.itrains.consist_err_approach");
+            case "TRAIN_DERAILED" -> Component.translatable("gui.hexie.itrains.consist_err_derailed");
+            case "ROUTE_INVALID" -> Component.translatable("gui.hexie.itrains.consist_err_route");
+            case "CARRIAGE_UNLOADED" -> Component.translatable("gui.hexie.itrains.consist_err_unloaded");
+            case "OUT_OF_ROUTE" -> Component.translatable("gui.hexie.itrains.consist_err_out_of_route");
+            case "CONSIST_OVERLAP" -> Component.translatable("gui.hexie.itrains.consist_err_overlap");
+            case "COUPLER_OVERREACH" -> Component.translatable("gui.hexie.itrains.consist_err_overreach");
+            case "MISSING_HIGH_COUPLER", "MISSING_LOW_COUPLER" -> {
+                int[] uiPair = junctionToUiCars(parts.length > 1 ? parseJunction(parts[1]) : 0, fullSize);
+                yield Component.translatable("gui.hexie.itrains.consist_err_missing_coupler", uiPair[0], uiPair[1]);
+            }
+            case "NON_RIGID" -> {
+                int[] uiPair = junctionToUiCars(parts.length > 1 ? parseJunction(parts[1]) : 0, fullSize);
+                yield Component.translatable("gui.hexie.itrains.consist_err_non_rigid", uiPair[0], uiPair[1]);
+            }
+            case "NOT_READY" -> {
+                int[] uiPair = junctionToUiCars(parts.length > 1 ? parseJunction(parts[1]) : 0, fullSize);
+                yield Component.translatable("gui.hexie.itrains.consist_err_not_ready", uiPair[0], uiPair[1]);
+            }
+            case "DIRECT_ONLY_ADAPTER" -> {
+                int[] uiPair = junctionToUiCars(parts.length > 1 ? parseJunction(parts[1]) : 0, fullSize);
+                yield Component.translatable("gui.hexie.itrains.consist_err_direct_only", uiPair[0], uiPair[1]);
+            }
+            case "MODEL_MISMATCH" -> {
+                int[] uiPair = junctionToUiCars(parts.length > 1 ? parseJunction(parts[1]) : 0, fullSize);
+                String m1 = parts.length > 2 ? parts[2] : "?";
+                String m2 = parts.length > 3 ? parts[3] : "?";
+                yield Component.translatable("gui.hexie.itrains.consist_err_mismatch", uiPair[0], uiPair[1], m1, m2);
+            }
+            case "SOLVER_FAILED" -> Component.translatable("gui.hexie.itrains.consist_err_solver");
+            default -> Component.translatable("gui.hexie.itrains.consist_err_generic");
+        };
+    }
+
+    private int[] junctionToUiCars(int physicalJunction, int fullSize) {
+        int fullLeftIdx;
+        int fullRightIdx;
+        if (!uiOrderReversed) {
+            fullLeftIdx = physicalJunction;
+            fullRightIdx = physicalJunction + 1;
+        } else {
+            fullLeftIdx = fullSize - 2 - physicalJunction;
+            fullRightIdx = fullSize - 1 - physicalJunction;
+        }
+        int uiLeft = fullLeftIdx - windowStart + 1;
+        int uiRight = fullRightIdx - windowStart + 1;
+        return new int[] { Math.max(1, uiLeft), Math.max(1, uiRight) };
+    }
+
+    private static int parseJunction(String raw) {
+        try {
+            return Math.max(0, Integer.parseInt(raw));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private void reanchorIfNeeded(Player player) {
+        if (!anchorCarrier.isRemoved()
+                && anchorCarrier.getContraption() == anchorContraption
+                && anchorCarrier.canInteractWithBlock(player, anchorClickedPos, 4)) {
+            return;
+        }
+        CarriageEntry nearest = null;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (CarriageEntry entry : entries) {
+            if (entry.carrier.isRemoved() || entry.carrier.getContraption() != entry.contraption) continue;
+            double d = player.distanceToSqr(entry.carrier);
+            if (d < bestDist) {
+                bestDist = d;
+                nearest = entry;
+            }
+        }
+        if (nearest != null) {
+            this.anchorCarrier = nearest.carrier;
+            this.anchorContraption = nearest.contraption;
+            this.anchorClickedPos = nearest.anchorLocalPos;
+        }
+    }
+
+    @Override
+    public boolean stillValid(Player player) {
+        if (player != owner || player.isSpectator() || !player.mayBuild()
+                || !(player.getItemInHand(hand).getItem() instanceof iTrainsItemView)) {
+            return false;
+        }
+        if (!anchorCarrier.isRemoved() && !anchorCarrier.level().isClientSide
+                && anchorCarrier.level() == player.level()
+                && anchorCarrier.getContraption() == anchorContraption
+                && anchorCarrier.canInteractWithBlock(player, anchorClickedPos, 4)
+                && canInteractWorldAt(player, anchorCarrier, anchorClickedPos)) {
+            return true;
+        }
+        if (snapshotConsist) {
+            for (CarriageEntry entry : entries) {
+                if (entry.carrier.isRemoved() || entry.carrier.level().isClientSide
+                        || entry.carrier.level() != player.level()
+                        || entry.carrier.getContraption() != entry.contraption) {
+                    continue;
+                }
+                if ((entry.carrier.canInteractWithBlock(player, entry.anchorLocalPos, 4)
+                        || player.distanceToSqr(entry.carrier) <= REANCHOR_MAX_DIST_SQR)
+                        && canInteractWorldAt(player, entry.carrier, entry.anchorLocalPos)) {
+                    this.anchorCarrier = entry.carrier;
+                    this.anchorContraption = entry.contraption;
+                    this.anchorClickedPos = entry.anchorLocalPos;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private boolean isTargetCarriageValid(ServerPlayer player, CarriageEntry entry) {
@@ -375,7 +799,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
     }
 
     @Override
-    public int apply(ServerPlayer player, int carriageIndex, CarriageBoardData rawData, int categoryMask) {
+    public int apply(ServerPlayer player, int carriageIndex, iTrainsData rawData, int categoryMask) {
         if (!stillValid(player) || rawData == null
                 || carriageIndex < 0 || carriageIndex >= entries.size()) {
             return -1;
@@ -387,7 +811,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         return applyToEntry(player, entry, rawData, categoryMask);
     }
 
-    private int applyToEntry(ServerPlayer player, CarriageEntry entry, CarriageBoardData rawData, int categoryMask) {
+    private int applyToEntry(ServerPlayer player, CarriageEntry entry, iTrainsData rawData, int categoryMask) {
         var carrier = entry.carrier;
         var contraption = entry.contraption;
         var carriageTypeTargets = entry.carriageTypeTargets;
@@ -405,9 +829,9 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         var ss7dCarportTargets = entry.ss7dCarportTargets;
         var bogeyTargets = entry.bogeyTargets;
 
-        CarriageBoardData data = rawData.sanitized();
+        iTrainsData data = rawData.sanitized();
         var registries = player.registryAccess();
-        var staticBoard = HexieBridges.worldRegistry().carriageBoardStatic();
+        var staticBoard = HexieBridges.worldRegistry().itrainsStatic();
         var blocks = HexieBridges.worldRegistry().blockInit();
 
         var contentEdits = new ArrayList<BatchPanelContentEdit>();
@@ -415,7 +839,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         var stateEdits = new ArrayList<BatchBlockStateEdit>();
         int updated = 0;
 
-        if (CarriageBoardCategory.CARRIAGE_TYPE.inMask(categoryMask)) {
+        if (iTrainsCategory.CARRIAGE_TYPE.inMask(categoryMask)) {
             var ct = data.carriageType();
             String[] msgs = ct.toMessages();
             for (BlockPos pos : carriageTypeTargets) {
@@ -447,7 +871,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.LACQUERED_BOARD.inMask(categoryMask)) {
+        if (iTrainsCategory.LACQUERED_BOARD.inMask(categoryMask)) {
             var lb = data.lacqueredBoard();
             String[] msgs = lb.toMessages();
             for (BlockPos pos : lacqueredBoardTargets) {
@@ -473,7 +897,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.CARRIAGE_NO.inMask(categoryMask)) {
+        if (iTrainsCategory.CARRIAGE_NO.inMask(categoryMask)) {
             var cn = data.carriageNo();
             for (BlockPos pos : carriageNoTargets) {
                 var payload = new CompoundTag();
@@ -488,7 +912,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.TRAIN_SPEED.inMask(categoryMask)) {
+        if (iTrainsCategory.TRAIN_SPEED.inMask(categoryMask)) {
             var ts = data.trainSpeed();
             for (BlockPos pos : trainSpeedTargets) {
                 var payload = new CompoundTag();
@@ -503,7 +927,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.MODERN_MARKING.inMask(categoryMask)) {
+        if (iTrainsCategory.MODERN_MARKING.inMask(categoryMask)) {
             var mm = data.modernMarking();
             for (BlockPos pos : modernMarkingTargets) {
                 CompoundTag payload = buildModernMarkingPayload(mm);
@@ -516,7 +940,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.PANEL_TEXT.inMask(categoryMask)) {
+        if (iTrainsCategory.PANEL_TEXT.inMask(categoryMask)) {
             var pt = data.panelText();
             if (!pt.text().isBlank()) {
                 for (TextSlotRef ref : panelTextTargets) {
@@ -537,7 +961,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.ELECTRONIC_NUMBER.inMask(categoryMask)) {
+        if (iTrainsCategory.ELECTRONIC_NUMBER.inMask(categoryMask)) {
             String number = data.electronicNumber().carriageNumber();
             if (PassengerCarriageNumber.valid(number)) {
                 for (BlockPos pos : electronicNumberTargets) {
@@ -557,7 +981,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.HEAD_NUMBER.inMask(categoryMask)) {
+        if (iTrainsCategory.HEAD_NUMBER.inMask(categoryMask)) {
             var hn = data.headNumber();
             if (hn.applyCrh2()) {
                 for (BlockPos pos : crh2HeadTargets) {
@@ -572,9 +996,9 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 }
             }
             if (hn.applySs7d()
-                    && CarriageBoardPresets.validSs7dDigits(hn.ss7dDigits())
-                    && CarriageBoardPresets.validSs7dUnit(hn.ss7dBureau())
-                    && CarriageBoardPresets.validSs7dUnit(hn.ss7dDepot())) {
+                    && iTrainsPresets.validSs7dDigits(hn.ss7dDigits())
+                    && iTrainsPresets.validSs7dUnit(hn.ss7dBureau())
+                    && iTrainsPresets.validSs7dUnit(hn.ss7dDepot())) {
                 for (BlockPos pos : ss7dHeadTargets) {
                     var payload = new CompoundTag();
                     payload.putString(SS7DHeadEntityOperations.NUMBER_TAG, hn.ss7dDigits());
@@ -592,7 +1016,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.ENDFACE_25G.inMask(categoryMask)) {
+        if (iTrainsCategory.ENDFACE_25G.inMask(categoryMask)) {
             var ef = data.endFace25g();
             var updateTags = ((ContraptionUpdateTagsAccessor) contraption).hexie$getUpdateTags();
             for (int i = 0; i < endFace25gTargets.size(); i++) {
@@ -624,7 +1048,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.APPEARANCE.inMask(categoryMask)) {
+        if (iTrainsCategory.APPEARANCE.inMask(categoryMask)) {
             var app = data.appearance();
             if (app.applyMid25z()) {
                 for (BlockPos pos : mid25zTargets) {
@@ -662,7 +1086,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
             }
         }
 
-        if (CarriageBoardCategory.BOGEY.inMask(categoryMask)
+        if (iTrainsCategory.BOGEY.inMask(categoryMask)
                 && carrier instanceof SnapshotCarriageEntity snapshotEntity
                 && !bogeyTargets.isEmpty()) {
             updated += applySnapshotBogeys(player, snapshotEntity, contraption, bogeyTargets, data.bogey());
@@ -835,7 +1259,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         var contraption = carrier.getContraption();
         var view = new CreatePanelInteractionTarget.CapturedView(carrier);
         var blocks = HexieBridges.worldRegistry().blockInit();
-        var staticBoard = HexieBridges.worldRegistry().carriageBoardStatic();
+        var staticBoard = HexieBridges.worldRegistry().itrainsStatic();
         var displayPanel = HexieBridges.signBlock().passengerDisplayPanel();
         var displayMount = HexieBridges.signBlock().panelDisplayMount();
 
@@ -1044,7 +1468,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 ? scanSnapshotBogeys(snapshotEntity, clickedPos, scan.bogeyTargets)
                 : BogeyData.DEFAULT;
 
-        scan.summary = new CarriageBoardSummary(
+        scan.summary = new iTrainsSummary(
                 true,
                 false,
                 contraption.getBlocks().size(),
@@ -1063,7 +1487,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
                 scan.ss7dCarportTargets.size(),
                 scan.bogeyTargets.size());
 
-        scan.initialData = new CarriageBoardData(
+        scan.initialData = new iTrainsData(
                 carriageTypeData != null ? carriageTypeData : CarriageTypeData.DEFAULT,
                 lacqueredBoardData != null ? lacqueredBoardData : LacqueredBoardData.DEFAULT,
                 carriageNoData != null ? carriageNoData : CarriageNoData.DEFAULT,
@@ -1201,7 +1625,7 @@ public final class CreateCarriageBoardTarget implements CarriageBoardSessionView
         final List<BlockPos> window25zTargets = new ArrayList<>();
         final List<BlockPos> ss7dCarportTargets = new ArrayList<>();
         final List<BlockPos> bogeyTargets = new ArrayList<>();
-        CarriageBoardSummary summary = CarriageBoardSummary.EMPTY;
-        CarriageBoardData initialData = CarriageBoardData.DEFAULT;
+        iTrainsSummary summary = iTrainsSummary.EMPTY;
+        iTrainsData initialData = iTrainsData.DEFAULT;
     }
 }

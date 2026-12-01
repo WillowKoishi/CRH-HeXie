@@ -17,7 +17,7 @@ import net.neoforged.neoforge.registries.RegisterEvent;
 import willow.train.hexie.compat.create.interaction.CreateControlInputClient;
 import willow.train.hexie.compat.create.interaction.CreatePassengerDisplaySync;
 import willow.train.hexie.compat.create.motion.CompatibilityTrain;
-import willow.train.hexie.compat.create.panel.CreateCarriageBoardClient;
+import willow.train.hexie.compat.create.panel.CreateiTrainsClient;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboard;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboardClient;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboardCopyPacket;
@@ -105,7 +105,7 @@ public final class CreateBootstrap {
             modBus.register(CreateControlInputClient.class);
             NeoForge.EVENT_BUS.register(CreatePanelClipboardClient.class);
             NeoForge.EVENT_BUS.register(CreatePanelEditorClient.class);
-            NeoForge.EVENT_BUS.register(CreateCarriageBoardClient.class);
+            NeoForge.EVENT_BUS.register(CreateiTrainsClient.class);
             if (ModList.get().isLoaded("railx")) modBus.register(RailxBallastModels.class);
         }
     }

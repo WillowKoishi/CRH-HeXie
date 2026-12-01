@@ -19,8 +19,10 @@ import willow.train.hexie.bridge.world.PartBlockBridge;
 import willow.train.hexie.core.api.display.PassengerDisplayState;
 import willow.train.hexie.core.api.interaction.ControlInput;
 import willow.train.hexie.core.api.panel.PanelMarkingStyle;
-import willow.train.hexie.core.board.CarriageBoardAction;
-import willow.train.hexie.core.board.CarriageBoardData;
+import willow.train.hexie.core.itrains.iTrainsAction;
+import willow.train.hexie.core.itrains.iTrainsConsistAction;
+import willow.train.hexie.core.itrains.iTrainsConsistResult;
+import willow.train.hexie.core.itrains.iTrainsData;
 import willow.train.hexie.sync.c2s.BlockControlPacket;
 import willow.train.hexie.sync.c2s.CabControlPacket;
 import willow.train.hexie.sync.c2s.CabKeyboardPacket;
@@ -31,7 +33,8 @@ import willow.train.hexie.sync.c2s.DrivingConsoleExitPacket;
 import willow.train.hexie.sync.c2s.ExtendedBlockInteractPacket;
 import willow.train.hexie.sync.c2s.FloorHeightPacket;
 import willow.train.hexie.sync.c2s.ReleaseNativeControlsPacket;
-import willow.train.hexie.sync.c2s.signs.CarriageBoardUpdatePacket;
+import willow.train.hexie.sync.c2s.signs.iTrainsConsistPacket;
+import willow.train.hexie.sync.c2s.signs.iTrainsUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageMarkingUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageNoSignUpdatePacket;
 import willow.train.hexie.sync.c2s.signs.CarriageNumberUpdatePacket;
@@ -47,6 +50,7 @@ import willow.train.hexie.sync.channel.HexieNetworkHandler;
 import willow.train.hexie.sync.channel.ServerHeldItemSync;
 import willow.train.hexie.sync.s2c.BatchPanelEditPacket;
 import willow.train.hexie.sync.s2c.CRH1HeadAnimationPacket;
+import willow.train.hexie.sync.s2c.iTrainsConsistResultPacket;
 import willow.train.hexie.sync.s2c.CarriageNumberPacket;
 import willow.train.hexie.sync.s2c.CarriagePlayerStatePacket;
 import willow.train.hexie.sync.s2c.ContraptionSeatPositionPacket;
@@ -202,9 +206,20 @@ final class PacketDispatch implements SyncBridge {
     }
 
     @Override
-    public void sendCarriageBoardUpdate(int menuId, int carriageIndex, CarriageBoardAction action,
-            CarriageBoardData data, int categoryMask) {
-        HexieNetworkHandler.sendToServer(new CarriageBoardUpdatePacket(menuId, carriageIndex, action, data, categoryMask));
+    public void sendiTrainsUpdate(int menuId, int carriageIndex, iTrainsAction action,
+            iTrainsData data, int categoryMask) {
+        HexieNetworkHandler.sendToServer(new iTrainsUpdatePacket(menuId, carriageIndex, action, data, categoryMask));
+    }
+
+    @Override
+    public void sendiTrainsConsistOp(int menuId, iTrainsConsistAction action, int fromIndex, int toIndex) {
+        HexieNetworkHandler.sendToServer(new iTrainsConsistPacket(menuId, action, fromIndex, toIndex));
+    }
+
+    @Override
+    public void sendiTrainsConsistResultToPlayer(ServerPlayer recipient, int menuId,
+            iTrainsConsistResult result) {
+        PacketDistributor.sendToPlayer(recipient, new iTrainsConsistResultPacket(menuId, result));
     }
 
     @Override

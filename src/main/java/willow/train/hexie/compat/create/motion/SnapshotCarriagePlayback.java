@@ -77,6 +77,11 @@ public final class SnapshotCarriagePlayback {
         var animation = new ClientAnimation(frame.getLong("PoseTick"),
                 SnapshotBogeyAnimation.decode(frame.getCompound("Bogeys")),
                 SnapshotCouplerAnimationNbt.decode(frame.getCompound("Couplers")));
+        if (frame.getBoolean("Snap")) {
+            poseInterpolation.snap(new Vec3(frame.getDouble("X"), frame.getDouble("Y"), frame.getDouble("Z")),
+                    new Vec3(frame.getDouble("Vx"), frame.getDouble("Vy"), frame.getDouble("Vz")), rotation, tick, animation);
+            return true;
+        }
         return poseInterpolation.accept(new Vec3(frame.getDouble("X"), frame.getDouble("Y"), frame.getDouble("Z")),
                 new Vec3(frame.getDouble("Vx"), frame.getDouble("Vy"), frame.getDouble("Vz")), rotation, tick, animation);
     }

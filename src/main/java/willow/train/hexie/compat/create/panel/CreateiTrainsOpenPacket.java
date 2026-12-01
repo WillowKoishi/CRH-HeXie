@@ -12,23 +12,23 @@ import net.neoforged.neoforge.network.handling.IPayloadContext;
 import willow.train.hexie.core.HexieConstants;
 
 /** C2S request to open the Carriage Management Board for the clicked single Create contraption carriage. */
-public record CreateCarriageBoardOpenPacket(
+public record CreateiTrainsOpenPacket(
         int entityId,
         UUID entityUuid,
         InteractionHand hand,
         BlockPos clickedPos) implements CustomPacketPayload {
 
-    public static final Type<CreateCarriageBoardOpenPacket> TYPE =
-            new Type<>(HexieConstants.asResource("open_carriage_board"));
+    public static final Type<CreateiTrainsOpenPacket> TYPE =
+            new Type<>(HexieConstants.asResource("open_itrains"));
 
-    public static final StreamCodec<RegistryFriendlyByteBuf, CreateCarriageBoardOpenPacket> CODEC = StreamCodec.of(
+    public static final StreamCodec<RegistryFriendlyByteBuf, CreateiTrainsOpenPacket> CODEC = StreamCodec.of(
             (buf, value) -> {
                 buf.writeVarInt(value.entityId);
                 buf.writeUUID(value.entityUuid);
                 buf.writeEnum(value.hand);
                 buf.writeBlockPos(value.clickedPos);
             },
-            buf -> new CreateCarriageBoardOpenPacket(
+            buf -> new CreateiTrainsOpenPacket(
                     buf.readVarInt(),
                     buf.readUUID(),
                     buf.readEnum(InteractionHand.class),
@@ -44,7 +44,7 @@ public record CreateCarriageBoardOpenPacket(
             if (!(context.player() instanceof ServerPlayer player)) return;
             if (player.level().getEntity(entityId) instanceof AbstractContraptionEntity carrier
                     && carrier.getUUID().equals(entityUuid)) {
-                CreateCarriageBoardTarget.open(player, carrier, hand, clickedPos);
+                CreateiTrainsTarget.open(player, carrier, hand, clickedPos);
             }
         });
     }

@@ -1,4 +1,4 @@
-package willow.train.hexie.core.board;
+package willow.train.hexie.core.itrains;
 
 import java.util.List;
 import java.util.Locale;
@@ -6,7 +6,7 @@ import java.util.Random;
 import net.minecraft.resources.ResourceLocation;
 
 /** Pure L0 color presets, font list, text sanitization, and random carriage number generation. */
-public final class CarriageBoardPresets {
+public final class iTrainsPresets {
     public static final int YELLOW = 16776961;
     public static final int YELLOW2 = 16776960;
     public static final int RED = 15216648;
@@ -47,7 +47,7 @@ public final class CarriageBoardPresets {
     public static final int MAX_HEAD_NUMBER = 32;
     public static final int MAX_SS7D_UNIT = 12;
 
-    private CarriageBoardPresets() {}
+    private iTrainsPresets() {}
 
     public static String clean(String value, int maxCodePoints) {
         if (value == null || value.isEmpty() || maxCodePoints <= 0) return "";

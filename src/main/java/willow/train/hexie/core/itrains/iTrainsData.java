@@ -1,4 +1,4 @@
-package willow.train.hexie.core.board;
+package willow.train.hexie.core.itrains;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -15,9 +15,9 @@ import willow.train.hexie.core.util.general.ItemData;
 
 /**
  * Pure L0 snapshot of all carriage lettering, color, electronic number, head plate,
- * and brush-toggleable appearance settings managed by the Carriage Management Board.
+ * and brush-toggleable appearance settings managed by the iTrains.
  */
-public record CarriageBoardData(
+public record iTrainsData(
         CarriageTypeData carriageType,
         LacqueredBoardData lacqueredBoard,
         CarriageNoData carriageNo,
@@ -30,9 +30,10 @@ public record CarriageBoardData(
         AppearanceData appearance,
         BogeyData bogey) {
 
-    public static final String ITEM_TEMPLATE_KEY = "HexieCarriageBoardTemplate";
+    public static final String ITEM_TEMPLATE_KEY = "HexieiTrainsTemplate";
+    public static final String LEGACY_ITEM_TEMPLATE_KEY = "HexieCarriageBoardTemplate";
 
-    public static final CarriageBoardData DEFAULT = new CarriageBoardData(
+    public static final iTrainsData DEFAULT = new iTrainsData(
             CarriageTypeData.DEFAULT,
             LacqueredBoardData.DEFAULT,
             CarriageNoData.DEFAULT,
@@ -45,7 +46,7 @@ public record CarriageBoardData(
             AppearanceData.DEFAULT,
             BogeyData.DEFAULT);
 
-    public CarriageBoardData {
+    public iTrainsData {
         carriageType = carriageType == null ? CarriageTypeData.DEFAULT : carriageType.sanitized();
         lacqueredBoard = lacqueredBoard == null ? LacqueredBoardData.DEFAULT : lacqueredBoard.sanitized();
         carriageNo = carriageNo == null ? CarriageNoData.DEFAULT : carriageNo.sanitized();
@@ -59,8 +60,8 @@ public record CarriageBoardData(
         bogey = bogey == null ? BogeyData.DEFAULT : bogey.sanitized();
     }
 
-    public CarriageBoardData sanitized() {
-        return new CarriageBoardData(
+    public iTrainsData sanitized() {
+        return new iTrainsData(
                 carriageType.sanitized(),
                 lacqueredBoard.sanitized(),
                 carriageNo.sanitized(),
@@ -90,9 +91,9 @@ public record CarriageBoardData(
         return tag;
     }
 
-    public static CarriageBoardData readNbt(CompoundTag tag) {
+    public static iTrainsData readNbt(CompoundTag tag) {
         if (tag == null || tag.isEmpty()) return DEFAULT;
-        return new CarriageBoardData(
+        return new iTrainsData(
                 tag.contains("CarriageType", Tag.TAG_COMPOUND) ? CarriageTypeData.readNbt(tag.getCompound("CarriageType")) : CarriageTypeData.DEFAULT,
                 tag.contains("LacqueredBoard", Tag.TAG_COMPOUND) ? LacqueredBoardData.readNbt(tag.getCompound("LacqueredBoard")) : LacqueredBoardData.DEFAULT,
                 tag.contains("CarriageNo", Tag.TAG_COMPOUND) ? CarriageNoData.readNbt(tag.getCompound("CarriageNo")) : CarriageNoData.DEFAULT,
@@ -120,8 +121,8 @@ public record CarriageBoardData(
         bogey.writeBuf(buf);
     }
 
-    public static CarriageBoardData readBuf(FriendlyByteBuf buf) {
-        return new CarriageBoardData(
+    public static iTrainsData readBuf(FriendlyByteBuf buf) {
+        return new iTrainsData(
                 CarriageTypeData.readBuf(buf),
                 LacqueredBoardData.readBuf(buf),
                 CarriageNoData.readBuf(buf),
@@ -136,16 +137,21 @@ public record CarriageBoardData(
     }
 
     public static boolean hasItemTemplate(ItemStack stack) {
-        return stack != null && !stack.isEmpty() && ItemData.getTagElement(stack, ITEM_TEMPLATE_KEY) != null;
+        return stack != null && !stack.isEmpty()
+                && (ItemData.getTagElement(stack, ITEM_TEMPLATE_KEY) != null
+                        || ItemData.getTagElement(stack, LEGACY_ITEM_TEMPLATE_KEY) != null);
     }
 
-    public static @Nullable CarriageBoardData readItemTemplate(ItemStack stack) {
+    public static @Nullable iTrainsData readItemTemplate(ItemStack stack) {
         if (stack == null || stack.isEmpty()) return null;
         CompoundTag tag = ItemData.getTagElement(stack, ITEM_TEMPLATE_KEY);
+        if (tag == null) {
+            tag = ItemData.getTagElement(stack, LEGACY_ITEM_TEMPLATE_KEY);
+        }
         return tag == null ? null : readNbt(tag);
     }
 
-    public static void writeItemTemplate(ItemStack stack, CarriageBoardData data) {
+    public static void writeItemTemplate(ItemStack stack, iTrainsData data) {
         if (stack == null || stack.isEmpty() || data == null) return;
         ItemData.setTagElement(stack, ITEM_TEMPLATE_KEY, data.sanitized().writeNbt());
     }
@@ -161,15 +167,15 @@ public record CarriageBoardData(
             boolean mirror) {
 
         public static final CarriageTypeData DEFAULT = new CarriageTypeData(
-                "", "", "", "", "", CarriageBoardPresets.YELLOW, false, false);
+                "", "", "", "", "", iTrainsPresets.YELLOW, false, false);
 
         public CarriageTypeData sanitized() {
             return new CarriageTypeData(
-                    CarriageBoardPresets.clean(typeChs, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(typePinyin, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(typeAbbr, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(subType, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(number, CarriageBoardPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(typeChs, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(typePinyin, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(typeAbbr, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(subType, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(number, iTrainsPresets.MAX_SIGN_TEXT),
                     color & 0xFFFFFF,
                     applyMirror,
                     mirror);
@@ -199,17 +205,17 @@ public record CarriageBoardData(
                     tag.getString("c"),
                     tag.getString("d"),
                     tag.getString("e"),
-                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : CarriageBoardPresets.YELLOW,
+                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : iTrainsPresets.YELLOW,
                     tag.getBoolean("ApplyMirror"),
                     tag.getBoolean("Mirror"));
         }
 
         public void writeBuf(FriendlyByteBuf buf) {
-            buf.writeUtf(typeChs, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(typePinyin, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(typeAbbr, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(subType, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(number, CarriageBoardPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(typeChs, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(typePinyin, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(typeAbbr, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(subType, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(number, iTrainsPresets.MAX_SIGN_TEXT);
             buf.writeInt(color);
             buf.writeBoolean(applyMirror);
             buf.writeBoolean(mirror);
@@ -217,11 +223,11 @@ public record CarriageBoardData(
 
         public static CarriageTypeData readBuf(FriendlyByteBuf buf) {
             return new CarriageTypeData(
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
                     buf.readInt(),
                     buf.readBoolean(),
                     buf.readBoolean());
@@ -242,17 +248,17 @@ public record CarriageBoardData(
             double xOffset) {
 
         public static final LacqueredBoardData DEFAULT = new LacqueredBoardData(
-                "", "", "", "", "", "", CarriageBoardPresets.RED, 0x000000, 0xFFFFFF, false, 0.0);
+                "", "", "", "", "", "", iTrainsPresets.RED, 0x000000, 0xFFFFFF, false, 0.0);
 
         public LacqueredBoardData sanitized() {
             double safeOffset = Double.isFinite(xOffset) ? Math.max(-4.0, Math.min(4.0, xOffset)) : 0.0;
             return new LacqueredBoardData(
-                    CarriageBoardPresets.clean(leftChs, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(rightChs, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(leftPinyin, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(rightPinyin, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(trainType, CarriageBoardPresets.MAX_SIGN_TEXT),
-                    CarriageBoardPresets.clean(trainNo, CarriageBoardPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(leftChs, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(rightChs, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(leftPinyin, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(rightPinyin, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(trainType, iTrainsPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(trainNo, iTrainsPresets.MAX_SIGN_TEXT),
                     beltColor & 0xFFFFFF,
                     textColor & 0xFFFFFF,
                     pinyinColor & 0xFFFFFF,
@@ -288,7 +294,7 @@ public record CarriageBoardData(
                     tag.getString("RightPinyin"),
                     tag.getString("TrainType"),
                     tag.getString("TrainNo"),
-                    tag.contains("BeltColor", Tag.TAG_ANY_NUMERIC) ? tag.getInt("BeltColor") : CarriageBoardPresets.RED,
+                    tag.contains("BeltColor", Tag.TAG_ANY_NUMERIC) ? tag.getInt("BeltColor") : iTrainsPresets.RED,
                     tag.contains("TextColor", Tag.TAG_ANY_NUMERIC) ? tag.getInt("TextColor") : 0x000000,
                     tag.contains("PinyinColor", Tag.TAG_ANY_NUMERIC) ? tag.getInt("PinyinColor") : 0xFFFFFF,
                     tag.getBoolean("ApplyXOffset"),
@@ -296,12 +302,12 @@ public record CarriageBoardData(
         }
 
         public void writeBuf(FriendlyByteBuf buf) {
-            buf.writeUtf(leftChs, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(rightChs, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(leftPinyin, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(rightPinyin, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(trainType, CarriageBoardPresets.MAX_SIGN_TEXT);
-            buf.writeUtf(trainNo, CarriageBoardPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(leftChs, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(rightChs, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(leftPinyin, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(rightPinyin, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(trainType, iTrainsPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(trainNo, iTrainsPresets.MAX_SIGN_TEXT);
             buf.writeInt(beltColor);
             buf.writeInt(textColor);
             buf.writeInt(pinyinColor);
@@ -311,12 +317,12 @@ public record CarriageBoardData(
 
         public static LacqueredBoardData readBuf(FriendlyByteBuf buf) {
             return new LacqueredBoardData(
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
                     buf.readInt(),
                     buf.readInt(),
                     buf.readInt(),
@@ -326,11 +332,11 @@ public record CarriageBoardData(
     }
 
     public record CarriageNoData(String message, int color, boolean applySide, boolean leftSide) {
-        public static final CarriageNoData DEFAULT = new CarriageNoData("0", CarriageBoardPresets.RED, false, true);
+        public static final CarriageNoData DEFAULT = new CarriageNoData("0", iTrainsPresets.RED, false, true);
 
         public CarriageNoData sanitized() {
             return new CarriageNoData(
-                    CarriageBoardPresets.clean(message, CarriageBoardPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(message, iTrainsPresets.MAX_SIGN_TEXT),
                     color & 0xFFFFFF,
                     applySide,
                     leftSide);
@@ -348,13 +354,13 @@ public record CarriageBoardData(
         public static CarriageNoData readNbt(CompoundTag tag) {
             return new CarriageNoData(
                     tag.contains("Message", Tag.TAG_STRING) ? tag.getString("Message") : "0",
-                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : CarriageBoardPresets.RED,
+                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : iTrainsPresets.RED,
                     tag.getBoolean("ApplySide"),
                     !tag.contains("LeftSide", Tag.TAG_BYTE) || tag.getBoolean("LeftSide"));
         }
 
         public void writeBuf(FriendlyByteBuf buf) {
-            buf.writeUtf(message, CarriageBoardPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(message, iTrainsPresets.MAX_SIGN_TEXT);
             buf.writeInt(color);
             buf.writeBoolean(applySide);
             buf.writeBoolean(leftSide);
@@ -362,7 +368,7 @@ public record CarriageBoardData(
 
         public static CarriageNoData readBuf(FriendlyByteBuf buf) {
             return new CarriageNoData(
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
                     buf.readInt(),
                     buf.readBoolean(),
                     buf.readBoolean());
@@ -379,13 +385,13 @@ public record CarriageBoardData(
             boolean yRevert) {
 
         public static final TrainSpeedData DEFAULT = new TrainSpeedData(
-                "120 km/h", CarriageBoardPresets.RED, false, 0.0f, 0.0f, false, false);
+                "120 km/h", iTrainsPresets.RED, false, 0.0f, 0.0f, false, false);
 
         public TrainSpeedData sanitized() {
             float sx = Float.isFinite(xOffset) ? Math.max(-4.0f, Math.min(4.0f, xOffset)) : 0.0f;
             float sy = Float.isFinite(yOffset) ? Math.max(-4.0f, Math.min(4.0f, yOffset)) : 0.0f;
             return new TrainSpeedData(
-                    CarriageBoardPresets.clean(content, CarriageBoardPresets.MAX_SIGN_TEXT),
+                    iTrainsPresets.clean(content, iTrainsPresets.MAX_SIGN_TEXT),
                     color & 0xFFFFFF,
                     applyLayout,
                     sx,
@@ -409,7 +415,7 @@ public record CarriageBoardData(
         public static TrainSpeedData readNbt(CompoundTag tag) {
             return new TrainSpeedData(
                     tag.contains("Content", Tag.TAG_STRING) ? tag.getString("Content") : "120 km/h",
-                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : CarriageBoardPresets.RED,
+                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : iTrainsPresets.RED,
                     tag.getBoolean("ApplyLayout"),
                     tag.contains("XOffset", Tag.TAG_ANY_NUMERIC) ? tag.getFloat("XOffset") : 0.0f,
                     tag.contains("YOffset", Tag.TAG_ANY_NUMERIC) ? tag.getFloat("YOffset") : 0.0f,
@@ -418,7 +424,7 @@ public record CarriageBoardData(
         }
 
         public void writeBuf(FriendlyByteBuf buf) {
-            buf.writeUtf(content, CarriageBoardPresets.MAX_SIGN_TEXT);
+            buf.writeUtf(content, iTrainsPresets.MAX_SIGN_TEXT);
             buf.writeInt(color);
             buf.writeBoolean(applyLayout);
             buf.writeFloat(xOffset);
@@ -429,7 +435,7 @@ public record CarriageBoardData(
 
         public static TrainSpeedData readBuf(FriendlyByteBuf buf) {
             return new TrainSpeedData(
-                    buf.readUtf(CarriageBoardPresets.MAX_SIGN_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_SIGN_TEXT),
                     buf.readInt(),
                     buf.readBoolean(),
                     buf.readFloat(),
@@ -457,19 +463,19 @@ public record CarriageBoardData(
             boolean descriptionLeft) {
 
         public static final ModernMarkingData DEFAULT = new ModernMarkingData(
-                true, "", "", "", "", "", "", "", "", CarriageBoardPresets.RED, false);
+                true, "", "", "", "", "", "", "", "", iTrainsPresets.RED, false);
 
         public ModernMarkingData sanitized() {
             return new ModernMarkingData(
                     type25zMode,
-                    CarriageBoardPresets.clean(typeChs, CarriageBoardPresets.MAX_MARKING_TEXT),
-                    CarriageBoardPresets.clean(typePinyin, CarriageBoardPresets.MAX_MARKING_TEXT),
-                    CarriageBoardPresets.clean(typeAbbr, CarriageBoardPresets.MAX_MARKING_TEXT),
-                    CarriageBoardPresets.clean(subType, CarriageBoardPresets.MAX_MARKING_TEXT),
-                    CarriageBoardPresets.clean(number, CarriageBoardPresets.MAX_MARKING_TEXT),
-                    CarriageBoardPresets.clean(legacyNumber, CarriageBoardPresets.MAX_MARKING_TEXT),
-                    CarriageBoardPresets.clean(legacyChinese, CarriageBoardPresets.MAX_MARKING_TEXT),
-                    CarriageBoardPresets.clean(legacyEnglish, CarriageBoardPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(typeChs, iTrainsPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(typePinyin, iTrainsPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(typeAbbr, iTrainsPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(subType, iTrainsPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(number, iTrainsPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(legacyNumber, iTrainsPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(legacyChinese, iTrainsPresets.MAX_MARKING_TEXT),
+                    iTrainsPresets.clean(legacyEnglish, iTrainsPresets.MAX_MARKING_TEXT),
                     color & 0xFFFFFF,
                     descriptionLeft);
         }
@@ -509,20 +515,20 @@ public record CarriageBoardData(
                     tag.getString("LegacyNumber"),
                     tag.getString("LegacyChinese"),
                     tag.getString("LegacyEnglish"),
-                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : CarriageBoardPresets.RED,
+                    tag.contains("Color", Tag.TAG_ANY_NUMERIC) ? tag.getInt("Color") : iTrainsPresets.RED,
                     tag.getBoolean("DescriptionLeft"));
         }
 
         public void writeBuf(FriendlyByteBuf buf) {
             buf.writeBoolean(type25zMode);
-            buf.writeUtf(typeChs, CarriageBoardPresets.MAX_MARKING_TEXT);
-            buf.writeUtf(typePinyin, CarriageBoardPresets.MAX_MARKING_TEXT);
-            buf.writeUtf(typeAbbr, CarriageBoardPresets.MAX_MARKING_TEXT);
-            buf.writeUtf(subType, CarriageBoardPresets.MAX_MARKING_TEXT);
-            buf.writeUtf(number, CarriageBoardPresets.MAX_MARKING_TEXT);
-            buf.writeUtf(legacyNumber, CarriageBoardPresets.MAX_MARKING_TEXT);
-            buf.writeUtf(legacyChinese, CarriageBoardPresets.MAX_MARKING_TEXT);
-            buf.writeUtf(legacyEnglish, CarriageBoardPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(typeChs, iTrainsPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(typePinyin, iTrainsPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(typeAbbr, iTrainsPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(subType, iTrainsPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(number, iTrainsPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(legacyNumber, iTrainsPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(legacyChinese, iTrainsPresets.MAX_MARKING_TEXT);
+            buf.writeUtf(legacyEnglish, iTrainsPresets.MAX_MARKING_TEXT);
             buf.writeInt(color);
             buf.writeBoolean(descriptionLeft);
         }
@@ -530,14 +536,14 @@ public record CarriageBoardData(
         public static ModernMarkingData readBuf(FriendlyByteBuf buf) {
             return new ModernMarkingData(
                     buf.readBoolean(),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
-                    buf.readUtf(CarriageBoardPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
+                    buf.readUtf(iTrainsPresets.MAX_MARKING_TEXT),
                     buf.readInt(),
                     buf.readBoolean());
         }
@@ -545,15 +551,15 @@ public record CarriageBoardData(
 
     public record PanelTextData(String text, float fontSize, String font, int spacing) {
         public static final PanelTextData DEFAULT = new PanelTextData(
-                "", 4.0f, CarriageBoardPresets.PANEL_TEXT_FONTS.getFirst(), 0);
+                "", 4.0f, iTrainsPresets.PANEL_TEXT_FONTS.getFirst(), 0);
 
         public PanelTextData sanitized() {
             float safeSize = Float.isFinite(fontSize) && fontSize > 0.0f ? Math.min(fontSize, 64.0f) : 4.0f;
             int safeSpacing = Math.max(-50, Math.min(200, spacing));
             return new PanelTextData(
-                    CarriageBoardPresets.clean(text, 64),
+                    iTrainsPresets.clean(text, 64),
                     safeSize,
-                    CarriageBoardPresets.cleanFont(font),
+                    iTrainsPresets.cleanFont(font),
                     safeSpacing);
         }
 
@@ -630,12 +636,12 @@ public record CarriageBoardData(
                 true, "", true, "0001", "", "", true, false);
 
         public HeadNumberData sanitized() {
-            String digits = CarriageBoardPresets.validSs7dDigits(ss7dDigits) ? ss7dDigits : "0001";
-            String bureau = CarriageBoardPresets.clean(ss7dBureau, CarriageBoardPresets.MAX_SS7D_UNIT).strip();
-            String depot = CarriageBoardPresets.clean(ss7dDepot, CarriageBoardPresets.MAX_SS7D_UNIT).strip();
+            String digits = iTrainsPresets.validSs7dDigits(ss7dDigits) ? ss7dDigits : "0001";
+            String bureau = iTrainsPresets.clean(ss7dBureau, iTrainsPresets.MAX_SS7D_UNIT).strip();
+            String depot = iTrainsPresets.clean(ss7dDepot, iTrainsPresets.MAX_SS7D_UNIT).strip();
             return new HeadNumberData(
                     applyCrh2,
-                    CarriageBoardPresets.clean(crh2Number, CarriageBoardPresets.MAX_HEAD_NUMBER),
+                    iTrainsPresets.clean(crh2Number, iTrainsPresets.MAX_HEAD_NUMBER),
                     applySs7d,
                     digits,
                     bureau,
@@ -671,11 +677,11 @@ public record CarriageBoardData(
 
         public void writeBuf(FriendlyByteBuf buf) {
             buf.writeBoolean(applyCrh2);
-            buf.writeUtf(crh2Number, CarriageBoardPresets.MAX_HEAD_NUMBER);
+            buf.writeUtf(crh2Number, iTrainsPresets.MAX_HEAD_NUMBER);
             buf.writeBoolean(applySs7d);
             buf.writeUtf(ss7dDigits, 4);
-            buf.writeUtf(ss7dBureau, CarriageBoardPresets.MAX_SS7D_UNIT);
-            buf.writeUtf(ss7dDepot, CarriageBoardPresets.MAX_SS7D_UNIT);
+            buf.writeUtf(ss7dBureau, iTrainsPresets.MAX_SS7D_UNIT);
+            buf.writeUtf(ss7dDepot, iTrainsPresets.MAX_SS7D_UNIT);
             buf.writeBoolean(ss7dDepotVisible);
             buf.writeBoolean(ss7dSecondEnd);
         }
@@ -683,11 +689,11 @@ public record CarriageBoardData(
         public static HeadNumberData readBuf(FriendlyByteBuf buf) {
             return new HeadNumberData(
                     buf.readBoolean(),
-                    buf.readUtf(CarriageBoardPresets.MAX_HEAD_NUMBER),
+                    buf.readUtf(iTrainsPresets.MAX_HEAD_NUMBER),
                     buf.readBoolean(),
                     buf.readUtf(4),
-                    buf.readUtf(CarriageBoardPresets.MAX_SS7D_UNIT),
-                    buf.readUtf(CarriageBoardPresets.MAX_SS7D_UNIT),
+                    buf.readUtf(iTrainsPresets.MAX_SS7D_UNIT),
+                    buf.readUtf(iTrainsPresets.MAX_SS7D_UNIT),
                     buf.readBoolean(),
                     buf.readBoolean());
         }
@@ -981,7 +987,7 @@ public record CarriageBoardData(
 
         private static String cleanField(String raw) {
             if (raw == null) return "";
-            String cleaned = CarriageBoardPresets.clean(raw, MAX_FIELD_LEN).trim();
+            String cleaned = iTrainsPresets.clean(raw, MAX_FIELD_LEN).trim();
             return cleaned.length() > MAX_FIELD_LEN ? cleaned.substring(0, MAX_FIELD_LEN) : cleaned;
         }
 

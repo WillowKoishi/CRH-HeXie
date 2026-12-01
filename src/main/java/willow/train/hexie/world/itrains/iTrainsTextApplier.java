@@ -1,4 +1,4 @@
-package willow.train.hexie.world.board;
+package willow.train.hexie.world.itrains;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -27,21 +27,21 @@ import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.api.display.PassengerCarriageNumber;
 import willow.train.hexie.core.api.display.PassengerDisplayHost;
 import willow.train.hexie.core.api.panel.PanelMarkingStyle;
-import willow.train.hexie.core.board.CarriageBoardCategory;
-import willow.train.hexie.core.board.CarriageBoardData;
-import willow.train.hexie.core.board.CarriageBoardData.AppearanceData;
-import willow.train.hexie.core.board.CarriageBoardData.BogeyData;
-import willow.train.hexie.core.board.CarriageBoardData.BogeyEntryData;
-import willow.train.hexie.core.board.CarriageBoardData.CarriageNoData;
-import willow.train.hexie.core.board.CarriageBoardData.CarriageTypeData;
-import willow.train.hexie.core.board.CarriageBoardData.ElectronicNumberData;
-import willow.train.hexie.core.board.CarriageBoardData.EndFace25gData;
-import willow.train.hexie.core.board.CarriageBoardData.HeadNumberData;
-import willow.train.hexie.core.board.CarriageBoardData.LacqueredBoardData;
-import willow.train.hexie.core.board.CarriageBoardData.ModernMarkingData;
-import willow.train.hexie.core.board.CarriageBoardData.PanelTextData;
-import willow.train.hexie.core.board.CarriageBoardData.TrainSpeedData;
-import willow.train.hexie.core.board.CarriageBoardSummary;
+import willow.train.hexie.core.itrains.iTrainsCategory;
+import willow.train.hexie.core.itrains.iTrainsData;
+import willow.train.hexie.core.itrains.iTrainsData.AppearanceData;
+import willow.train.hexie.core.itrains.iTrainsData.BogeyData;
+import willow.train.hexie.core.itrains.iTrainsData.BogeyEntryData;
+import willow.train.hexie.core.itrains.iTrainsData.CarriageNoData;
+import willow.train.hexie.core.itrains.iTrainsData.CarriageTypeData;
+import willow.train.hexie.core.itrains.iTrainsData.ElectronicNumberData;
+import willow.train.hexie.core.itrains.iTrainsData.EndFace25gData;
+import willow.train.hexie.core.itrains.iTrainsData.HeadNumberData;
+import willow.train.hexie.core.itrains.iTrainsData.LacqueredBoardData;
+import willow.train.hexie.core.itrains.iTrainsData.ModernMarkingData;
+import willow.train.hexie.core.itrains.iTrainsData.PanelTextData;
+import willow.train.hexie.core.itrains.iTrainsData.TrainSpeedData;
+import willow.train.hexie.core.itrains.iTrainsSummary;
 import willow.train.hexie.world.blockentity.head.CRH2HeadEntity;
 import willow.train.hexie.world.blockentity.sign.CarriageNoSignEntity;
 import willow.train.hexie.world.blockentity.sign.CarriageTypeSignEntity;
@@ -62,11 +62,11 @@ import willow.train.hexie.world.blocks.signs.TrainPanelBlock;
 
 /**
  * Scans a discovered static single carriage for all existing text block entities and
- * brush-toggleable appearance blocks, and applies selected CarriageBoardData categories.
+ * brush-toggleable appearance blocks, and applies selected iTrainsData categories.
  * Never auto-converts unconverted legacy OrdinaryTrainPanelBlock/UpperPanel/Slab blocks.
  */
-public final class CarriageTextApplier {
-    private CarriageTextApplier() {}
+public final class iTrainsTextApplier {
+    private iTrainsTextApplier() {}
 
     private static final ResourceLocation ENDFACE_25G_ID = HexieConstants.asResource("carriage25g_endface_dc600");
 
@@ -75,7 +75,7 @@ public final class CarriageTextApplier {
             .thenComparingInt(BlockPos::getZ)
             .thenComparingInt(BlockPos::getY);
 
-    public record ScanResult(CarriageBoardData initialData, CarriageBoardSummary summary, List<BlockPos> bogeyPositions) {}
+    public record ScanResult(iTrainsData initialData, iTrainsSummary summary, List<BlockPos> bogeyPositions) {}
 
     private record TextSlotRef(BlockPos rootPos, int slot) {}
 
@@ -231,11 +231,11 @@ public final class CarriageTextApplier {
 
         BogeyData bogey = scanBogeys(level, clickedPos, targets.bogeyPositions);
 
-        CarriageBoardData data = new CarriageBoardData(
+        iTrainsData data = new iTrainsData(
                 carriageType, lacqueredBoard, carriageNo, trainSpeed,
                 modernMarking, panelText, electronicNumber, headNumber, endFace25g, appearance, bogey);
 
-        CarriageBoardSummary summary = new CarriageBoardSummary(
+        iTrainsSummary summary = new iTrainsSummary(
                 false,
                 discovered.usedSuperGlue(),
                 discovered.blocks().size(),
@@ -259,12 +259,12 @@ public final class CarriageTextApplier {
 
     public static int apply(ServerLevel level, ServerPlayer player, InteractionHand hand,
             BlockPos clickedPos, Set<BlockPos> carriageBlocks, List<BlockPos> bogeyPositions,
-            CarriageBoardData data, int categoryMask) {
+            iTrainsData data, int categoryMask) {
         CollectedTargets targets = collect(level, clickedPos, carriageBlocks);
         ItemStack held = player.getItemInHand(hand);
         int updated = 0;
 
-        if (CarriageBoardCategory.CARRIAGE_TYPE.inMask(categoryMask)) {
+        if (iTrainsCategory.CARRIAGE_TYPE.inMask(categoryMask)) {
             CarriageTypeData cfg = data.carriageType();
             String[] messages = cfg.toMessages();
             for (BlockPos pos : targets.carriageTypes) {
@@ -283,7 +283,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.LACQUERED_BOARD.inMask(categoryMask)) {
+        if (iTrainsCategory.LACQUERED_BOARD.inMask(categoryMask)) {
             LacqueredBoardData cfg = data.lacqueredBoard();
             String[] messages = cfg.toMessages();
             for (BlockPos pos : targets.lacqueredBoards) {
@@ -300,7 +300,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.CARRIAGE_NO.inMask(categoryMask)) {
+        if (iTrainsCategory.CARRIAGE_NO.inMask(categoryMask)) {
             CarriageNoData cfg = data.carriageNo();
             for (BlockPos pos : targets.carriageNos) {
                 if (!canModify(level, player, pos, held)) continue;
@@ -316,7 +316,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.TRAIN_SPEED.inMask(categoryMask)) {
+        if (iTrainsCategory.TRAIN_SPEED.inMask(categoryMask)) {
             TrainSpeedData cfg = data.trainSpeed();
             for (BlockPos pos : targets.trainSpeeds) {
                 if (!canModify(level, player, pos, held)) continue;
@@ -335,7 +335,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.MODERN_MARKING.inMask(categoryMask)) {
+        if (iTrainsCategory.MODERN_MARKING.inMask(categoryMask)) {
             ModernMarkingData cfg = data.modernMarking();
             for (BlockPos pos : targets.modernMarkings) {
                 if (!canModify(level, player, pos, held)) continue;
@@ -348,7 +348,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.PANEL_TEXT.inMask(categoryMask)) {
+        if (iTrainsCategory.PANEL_TEXT.inMask(categoryMask)) {
             PanelTextData cfg = data.panelText();
             if (!cfg.text().isBlank()) {
                 for (TextSlotRef ref : targets.panelTextSlots) {
@@ -366,7 +366,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.ELECTRONIC_NUMBER.inMask(categoryMask)) {
+        if (iTrainsCategory.ELECTRONIC_NUMBER.inMask(categoryMask)) {
             String number = data.electronicNumber().carriageNumber();
             if (PassengerCarriageNumber.valid(number)) {
                 for (BlockPos pos : targets.electronicNumbers) {
@@ -381,7 +381,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.HEAD_NUMBER.inMask(categoryMask)) {
+        if (iTrainsCategory.HEAD_NUMBER.inMask(categoryMask)) {
             HeadNumberData cfg = data.headNumber();
             if (cfg.applyCrh2()) {
                 for (BlockPos pos : targets.crh2Heads) {
@@ -409,7 +409,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.ENDFACE_25G.inMask(categoryMask)) {
+        if (iTrainsCategory.ENDFACE_25G.inMask(categoryMask)) {
             EndFace25gData cfg = data.endFace25g();
             for (int i = 0; i < targets.endFace25gBlocks.size(); i++) {
                 BlockPos pos = targets.endFace25gBlocks.get(i);
@@ -423,7 +423,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.APPEARANCE.inMask(categoryMask)) {
+        if (iTrainsCategory.APPEARANCE.inMask(categoryMask)) {
             AppearanceData cfg = data.appearance();
             if (cfg.applyMid25z()) {
                 for (BlockPos pos : targets.mid25zBlocks) {
@@ -466,7 +466,7 @@ public final class CarriageTextApplier {
             }
         }
 
-        if (CarriageBoardCategory.BOGEY.inMask(categoryMask) && !bogeyPositions.isEmpty()) {
+        if (iTrainsCategory.BOGEY.inMask(categoryMask) && !bogeyPositions.isEmpty()) {
             BogeyData cfg = data.bogey();
             int targetHeight = cfg.floorHeight();
             var resolver = HexieBridges.vehicle().assemblyBogeySupport();

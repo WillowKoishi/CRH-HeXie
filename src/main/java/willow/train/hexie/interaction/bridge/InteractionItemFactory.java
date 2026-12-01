@@ -8,7 +8,7 @@ import willow.train.hexie.bridge.interaction.ItemFactoryBridge;
 import willow.train.hexie.bridge.world.CarriageBlockBridge;
 import willow.train.hexie.interaction.item.editable_panels.Brush;
 import willow.train.hexie.interaction.item.editable_panels.CRHLogoItem;
-import willow.train.hexie.interaction.item.editable_panels.CarriageBoardItem;
+import willow.train.hexie.interaction.item.editable_panels.iTrainsItem;
 import willow.train.hexie.interaction.item.editable_panels.ColoredBrush;
 import willow.train.hexie.interaction.item.editable_panels.GreenBrush;
 import willow.train.hexie.interaction.item.editable_panels.LacqueredBoardItem;
@@ -160,8 +160,8 @@ final class InteractionItemFactory implements ItemFactoryBridge {
     }
 
     @Override
-    public Item createCarriageBoardItem(Item.Properties properties) {
-        return new CarriageBoardItem(properties);
+    public Item createiTrainsItem(Item.Properties properties) {
+        return new iTrainsItem(properties);
     }
 
 }

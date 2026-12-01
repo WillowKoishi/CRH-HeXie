@@ -17,8 +17,10 @@ import willow.train.hexie.bridge.compat.CreatePanelBridge;
 import willow.train.hexie.bridge.world.PartBlockBridge;
 import willow.train.hexie.core.api.display.PassengerDisplayState;
 import willow.train.hexie.core.api.interaction.ControlInput;
-import willow.train.hexie.core.board.CarriageBoardAction;
-import willow.train.hexie.core.board.CarriageBoardData;
+import willow.train.hexie.core.itrains.iTrainsAction;
+import willow.train.hexie.core.itrains.iTrainsConsistAction;
+import willow.train.hexie.core.itrains.iTrainsConsistResult;
+import willow.train.hexie.core.itrains.iTrainsData;
 
 /** Dispatches the existing payloads. Each S2C method names its audience. */
 public interface SyncBridge {
@@ -99,8 +101,12 @@ public interface SyncBridge {
     void sendPanelEditToTracking(Entity trackedEntity, int entityId, UUID entityUuid, BlockPos rootPos,
             CreatePanelBridge.CreatePanelEditTargetContentType contentType, int slot, CompoundTag content);
 
-    void sendCarriageBoardUpdate(int menuId, int carriageIndex, CarriageBoardAction action,
-            CarriageBoardData data, int categoryMask);
+    void sendiTrainsUpdate(int menuId, int carriageIndex, iTrainsAction action,
+            iTrainsData data, int categoryMask);
+
+    void sendiTrainsConsistOp(int menuId, iTrainsConsistAction action, int fromIndex, int toIndex);
+
+    void sendiTrainsConsistResultToPlayer(ServerPlayer recipient, int menuId, iTrainsConsistResult result);
 
     void sendBatchPanelEditToTracking(Entity trackedEntity, int entityId, UUID entityUuid,
             List<BatchPanelContentEdit> contentEdits,

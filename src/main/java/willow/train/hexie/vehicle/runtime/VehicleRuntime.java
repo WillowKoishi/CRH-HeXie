@@ -37,6 +37,7 @@ public final class VehicleRuntime implements VehicleRuntimeView {
     private final VehicleRouteTransfers transfers = new VehicleRouteTransfers(this);
     private final VehicleRuntimeCheckpoints checkpoints = new VehicleRuntimeCheckpoints(this);
     private final VehicleRuntimeCouplings couplings = new VehicleRuntimeCouplings(this);
+    private final VehicleRuntimeConsistOps consistOps = new VehicleRuntimeConsistOps(this);
     final VehicleRuntimeDynamics dynamics = new VehicleRuntimeDynamics(this);
     static final double EPSILON = 1e-8;
     static final double PLACEMENT_TOLERANCE = 1e-5;
@@ -517,6 +518,12 @@ public final class VehicleRuntime implements VehicleRuntimeView {
      */
     public VehicleRuntime subsetPreservingPlacement(Set<UUID> carriageIds) {
         return transfers.subsetPreservingPlacement(carriageIds);
+    }
+
+    /** Atomically reorder and/or flip carriages in one stopped connected consist. */
+    @Override
+    public VehicleRuntime rearrangeConsist(List<UUID> orderedHighToLow, Set<UUID> flippedCarriages) {
+        return consistOps.rearrangeConsist(orderedHighToLow, flippedCarriages);
     }
 
     /** Select saved complete consists without resolving or resampling their previous route. */

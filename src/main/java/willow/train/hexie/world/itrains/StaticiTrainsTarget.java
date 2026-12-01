@@ -1,4 +1,4 @@
-package willow.train.hexie.world.board;
+package willow.train.hexie.world.itrains;
 
 import java.util.List;
 import java.util.Set;
@@ -12,19 +12,19 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.bridge.HexieBridges;
-import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView;
-import willow.train.hexie.bridge.ui.MenuBridge.CarriageBoardSessionView;
-import willow.train.hexie.core.board.CarriageBoardData;
-import willow.train.hexie.core.board.CarriageBoardSummary;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.iTrainsItemView;
+import willow.train.hexie.bridge.ui.MenuBridge.iTrainsSessionView;
+import willow.train.hexie.core.itrains.iTrainsData;
+import willow.train.hexie.core.itrains.iTrainsSummary;
 import willow.train.hexie.world.blocks.carriage.MultiType25ZMidBlock;
 import willow.train.hexie.world.blocks.carriage.Window25ZLevel;
 import willow.train.hexie.world.blocks.signs.TrainPanelBlock;
 
 /**
  * Static-world server session for the Carriage Management Board, plus block-state property
- * helpers exposed to compat/ through WorldRegistryBridge.CarriageBoardStaticOperations.
+ * helpers exposed to compat/ through WorldRegistryBridge.iTrainsStaticOperations.
  */
-public final class StaticCarriageBoardTarget implements CarriageBoardSessionView {
+public final class StaticiTrainsTarget implements iTrainsSessionView {
     private static final double MAX_SESSION_DIST_SQR = 144.0;
 
     private final ServerPlayer owner;
@@ -33,12 +33,12 @@ public final class StaticCarriageBoardTarget implements CarriageBoardSessionView
     private final BlockPos anchorPos;
     private final Set<BlockPos> blocks;
     private final List<BlockPos> bogeyPositions;
-    private final CarriageBoardData initialData;
-    private final CarriageBoardSummary summary;
+    private final iTrainsData initialData;
+    private final iTrainsSummary summary;
 
-    private StaticCarriageBoardTarget(ServerPlayer owner, ServerLevel level, InteractionHand hand,
+    private StaticiTrainsTarget(ServerPlayer owner, ServerLevel level, InteractionHand hand,
             BlockPos anchorPos, Set<BlockPos> blocks, List<BlockPos> bogeyPositions,
-            CarriageBoardData initialData, CarriageBoardSummary summary) {
+            iTrainsData initialData, iTrainsSummary summary) {
         this.owner = owner;
         this.level = level;
         this.hand = hand;
@@ -52,32 +52,32 @@ public final class StaticCarriageBoardTarget implements CarriageBoardSessionView
     public static boolean open(ServerPlayer player, InteractionHand hand, BlockPos clickedPos) {
         if (player == null || player.isSpectator() || !player.mayBuild()) return false;
         if (!(player.level() instanceof ServerLevel level) || !level.isLoaded(clickedPos)) return false;
-        if (!(player.getItemInHand(hand).getItem() instanceof CarriageBoardItemView)) return false;
+        if (!(player.getItemInHand(hand).getItem() instanceof iTrainsItemView)) return false;
         if (!player.canInteractWithBlock(clickedPos, 2.0)) return false;
 
         StaticCarriageDiscovery.Result discovered = StaticCarriageDiscovery.discover(level, clickedPos);
         if (discovered.blocks().isEmpty()) {
             player.displayClientMessage(
-                    Component.translatable("gui.hexie.carriage_board.not_a_carriage")
+                    Component.translatable("gui.hexie.itrains.not_a_carriage")
                             .withStyle(ChatFormatting.YELLOW),
                     true);
             return false;
         }
 
-        CarriageTextApplier.ScanResult scan = CarriageTextApplier.scan(level, clickedPos, discovered);
-        StaticCarriageBoardTarget session = new StaticCarriageBoardTarget(
+        iTrainsTextApplier.ScanResult scan = iTrainsTextApplier.scan(level, clickedPos, discovered);
+        StaticiTrainsTarget session = new StaticiTrainsTarget(
                 player, level, hand, clickedPos, discovered.blocks(), scan.bogeyPositions(),
                 scan.initialData(), scan.summary());
-        return HexieBridges.menu().carriageBoardMenu().open(player, hand, session);
+        return HexieBridges.menu().itrainsMenu().open(player, hand, session);
     }
 
     @Override
-    public CarriageBoardData initialData() {
+    public iTrainsData initialData() {
         return initialData;
     }
 
     @Override
-    public CarriageBoardSummary summary() {
+    public iTrainsSummary summary() {
         return summary;
     }
 
@@ -89,16 +89,16 @@ public final class StaticCarriageBoardTarget implements CarriageBoardSessionView
                 && player.level() == level
                 && level.isLoaded(anchorPos)
                 && player.distanceToSqr(Vec3.atCenterOf(anchorPos)) <= MAX_SESSION_DIST_SQR
-                && player.getItemInHand(hand).getItem() instanceof CarriageBoardItemView;
+                && player.getItemInHand(hand).getItem() instanceof iTrainsItemView;
     }
 
     @Override
-    public int apply(ServerPlayer player, int carriageIndex, CarriageBoardData data, int categoryMask) {
+    public int apply(ServerPlayer player, int carriageIndex, iTrainsData data, int categoryMask) {
         if (carriageIndex != 0 || !stillValid(player) || data == null) return -1;
-        return CarriageTextApplier.apply(level, player, hand, anchorPos, blocks, bogeyPositions, data.sanitized(), categoryMask);
+        return iTrainsTextApplier.apply(level, player, hand, anchorPos, blocks, bogeyPositions, data.sanitized(), categoryMask);
     }
 
-    // ---- BlockState property helpers exposed via WorldRegistryBridge.CarriageBoardStaticOperations ----
+    // ---- BlockState property helpers exposed via WorldRegistryBridge.iTrainsStaticOperations ----
 
     public static int mid25zType(BlockState state) {
         return state != null && state.getBlock() instanceof MultiType25ZMidBlock

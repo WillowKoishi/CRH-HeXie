@@ -67,6 +67,6 @@ public interface ItemFactoryBridge {
 
     BlockItem createFreePlaceItem(Block block, Item.Properties properties, FreePlaceModel model);
 
-    Item createCarriageBoardItem(Item.Properties properties);
+    Item createiTrainsItem(Item.Properties properties);
 
 }

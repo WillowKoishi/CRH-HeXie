@@ -39,8 +39,8 @@ public class EditablePanelItemInit {
                     "window_sticker",
                     () -> HexieBridges.itemFactory().createCustomStickerItem(new Item.Properties().stacksTo(1), StickerMode.WINDOW));
 
-    public static final DeferredHolder<Item, Item> CARRIAGE_BOARD =
+    public static final DeferredHolder<Item, Item> ITRAINS =
             AllItemsInit.register(
-                    "carriage_board",
-                    () -> HexieBridges.itemFactory().createCarriageBoardItem(new Item.Properties().stacksTo(1)));
+                    "itrains",
+                    () -> HexieBridges.itemFactory().createiTrainsItem(new Item.Properties().stacksTo(1)));
 }

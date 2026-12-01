@@ -40,7 +40,7 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.bridge.HexieBridges;
-import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.iTrainsItemView;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.ColoredBrushView;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.CouplerAdapterItemView;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.FloorSwitcherItemView;
@@ -277,7 +277,7 @@ public final class Carriage25GEndFaceBlock extends AbstractCouplerBlock
 
     @Override protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level,
                                                         BlockPos pos, Player player, InteractionHand hand, BlockHitResult hit) {
-        if (stack.getItem() instanceof CarriageBoardItemView) {
+        if (stack.getItem() instanceof iTrainsItemView) {
             return ItemInteractionResult.SKIP_DEFAULT_BLOCK_INTERACTION;
         }
         ItemStack tool = stack;

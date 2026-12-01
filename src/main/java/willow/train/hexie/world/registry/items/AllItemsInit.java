@@ -42,6 +42,7 @@ public class AllItemsInit {
     public static void registerAllItems(IEventBus bus) {
         fireAllInit();
         ITEMS.addAlias(HexieConstants.asResource("floor_switcher"), HARMONY_WRENCH.getId());
+        ITEMS.addAlias(HexieConstants.asResource("carriage_board"), EditablePanelItemInit.ITRAINS.getId());
         ITEMS.register(bus);
     }
 

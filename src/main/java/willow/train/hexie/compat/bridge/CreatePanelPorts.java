@@ -12,7 +12,7 @@ import net.minecraft.world.entity.Entity;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.compat.CreatePanelBridge;
-import willow.train.hexie.compat.create.panel.CreateCarriageBoardOpenPacket;
+import willow.train.hexie.compat.create.panel.CreateiTrainsOpenPacket;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboard;
 import willow.train.hexie.compat.create.panel.CreatePanelEditTarget;
 import willow.train.hexie.compat.create.panel.CreatePanelEditorOpenPacket;
@@ -53,7 +53,7 @@ final class CreatePanelPorts implements CreatePanelBridge {
 
     @Override public void registerPanelPayloads(PayloadRegistrar registrar) {
         registrar.playToServer(CreatePanelEditorOpenPacket.TYPE, CreatePanelEditorOpenPacket.CODEC, CreatePanelEditorOpenPacket::handle);
-        registrar.playToServer(CreateCarriageBoardOpenPacket.TYPE, CreateCarriageBoardOpenPacket.CODEC, CreateCarriageBoardOpenPacket::handle);
+        registrar.playToServer(CreateiTrainsOpenPacket.TYPE, CreateiTrainsOpenPacket.CODEC, CreateiTrainsOpenPacket::handle);
     }
 
     @Override public @Nullable Set<BlockPos> discoverStaticSuperGlueCarriage(ServerLevel level, BlockPos seedPos, int maxBlocks) {

@@ -59,6 +59,7 @@ public interface CouplingBridge {
 
     interface CouplingRulesOperations {
         void directOnly(String model);
+        boolean isDirectOnly(String model);
     }
 
     VehicleCouplingCatalogOperations vehicleCouplingCatalog();

@@ -89,7 +89,7 @@ public final class PanelEditUpdates {
         var previous = contraption.getBlocks().get(pos);
         if (previous == null || nextState == null || !previous.state().is(nextState.getBlock())) return false;
         var blocks = HexieBridges.worldRegistry().blockInit();
-        var staticBoard = HexieBridges.worldRegistry().carriageBoardStatic();
+        var staticBoard = HexieBridges.worldRegistry().itrainsStatic();
         boolean allowed = previous.state().is(blocks.panel25zOriginalMid())
                 || previous.state().is(blocks.window25zLevel())
                 || previous.state().is(blocks.ss7dSideCarport())

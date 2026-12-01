@@ -7,11 +7,11 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
-import willow.train.hexie.bridge.interaction.ToolOpsBridge.CarriageBoardItemView;
+import willow.train.hexie.bridge.interaction.ToolOpsBridge.iTrainsItemView;
 
 /** Intercepts right-clicks with the Carriage Management Board on assembled Create contraptions. */
-public final class CreateCarriageBoardClient {
-    private CreateCarriageBoardClient() {}
+public final class CreateiTrainsClient {
+    private CreateiTrainsClient() {}
 
     @SubscribeEvent(priority = EventPriority.HIGH)
     public static void click(InputEvent.InteractionKeyMappingTriggered event) {
@@ -25,14 +25,14 @@ public final class CreateCarriageBoardClient {
         if (picked == null) return;
         event.setCanceled(true);
         event.setSwingHand(false);
-        PacketDistributor.sendToServer(new CreateCarriageBoardOpenPacket(
+        PacketDistributor.sendToServer(new CreateiTrainsOpenPacket(
                 picked.carrier().getId(), picked.carrier().getUUID(), hand, picked.hit().getBlockPos()));
     }
 
     public static InteractionHand boardHand(Player player, InteractionHand requested) {
-        if (player.getItemInHand(requested).getItem() instanceof CarriageBoardItemView) return requested;
+        if (player.getItemInHand(requested).getItem() instanceof iTrainsItemView) return requested;
         if (requested == InteractionHand.MAIN_HAND && player.getMainHandItem().isEmpty()
-                && player.getOffhandItem().getItem() instanceof CarriageBoardItemView) {
+                && player.getOffhandItem().getItem() instanceof iTrainsItemView) {
             return InteractionHand.OFF_HAND;
         }
         return null;

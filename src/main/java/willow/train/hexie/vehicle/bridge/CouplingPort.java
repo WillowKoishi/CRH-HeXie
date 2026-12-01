@@ -133,9 +133,21 @@ final class CouplingPort implements CouplingBridge {
         return new CouplingEndpoint.Visual(facing, (CouplingEndpoint.RenderState) fixed, (CouplingEndpoint.RenderState) shiftedFixed, (CouplingEndpoint.RenderState) moving, origin, movingOffset);
     }
 
+    private final CouplingRulesOperations couplingRules = new CouplingRulesOperations() {
+        @Override
+        public void directOnly(String model) {
+            CouplingRules.directOnly(model);
+        }
+
+        @Override
+        public boolean isDirectOnly(String model) {
+            return CouplingRules.isDirectOnly(model);
+        }
+    };
+
     @Override
     public CouplingRulesOperations couplingRules() {
-        return CouplingRules::directOnly;
+        return couplingRules;
     }
 
     @Override

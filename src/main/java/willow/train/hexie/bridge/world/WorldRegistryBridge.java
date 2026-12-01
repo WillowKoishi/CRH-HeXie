@@ -76,7 +76,7 @@ public interface WorldRegistryBridge {
     interface EditablePanelItemInitOperations {
         Item brush();
         Item coloredBrush();
-        Item carriageBoard();
+        Item itrains();
     }
 
     EntityInitOperations entityInit();
@@ -95,9 +95,9 @@ public interface WorldRegistryBridge {
 
     MenuBridge.SS7DNumberMenuOperations ss7dNumberEditor();
 
-    CarriageBoardStaticOperations carriageBoardStatic();
+    iTrainsStaticOperations itrainsStatic();
 
-    interface CarriageBoardStaticOperations {
+    interface iTrainsStaticOperations {
         boolean open(ServerPlayer player, InteractionHand hand, BlockPos clickedPos);
         int mid25zType(BlockState state);
         BlockState withMid25zType(BlockState state, int type);

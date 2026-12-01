@@ -1,9 +1,9 @@
-package willow.train.hexie.core.board;
+package willow.train.hexie.core.itrains;
 
 import net.minecraft.network.FriendlyByteBuf;
 
 /** Per-category discovery counts for the currently scanned single carriage. */
-public record CarriageBoardSummary(
+public record iTrainsSummary(
         boolean contraption,
         boolean usedSuperGlue,
         int scannedBlocks,
@@ -22,7 +22,7 @@ public record CarriageBoardSummary(
         int ss7dCarportCount,
         int bogeyCount) {
 
-    public static final CarriageBoardSummary EMPTY = new CarriageBoardSummary(
+    public static final iTrainsSummary EMPTY = new iTrainsSummary(
             false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
     public int headTotal() {
@@ -39,7 +39,7 @@ public record CarriageBoardSummary(
                 + headTotal() + endFace25gCount + appearanceTotal() + bogeyCount;
     }
 
-    public int countFor(CarriageBoardCategory category) {
+    public int countFor(iTrainsCategory category) {
         return switch (category) {
             case CARRIAGE_TYPE -> carriageTypeCount;
             case LACQUERED_BOARD -> lacqueredBoardCount;
@@ -57,15 +57,15 @@ public record CarriageBoardSummary(
 
     public int defaultApplyMask() {
         int mask = 0;
-        for (CarriageBoardCategory category : CarriageBoardCategory.values()) {
-            if (category == CarriageBoardCategory.APPEARANCE
-                    || category == CarriageBoardCategory.BOGEY) continue;
+        for (iTrainsCategory category : iTrainsCategory.values()) {
+            if (category == iTrainsCategory.APPEARANCE
+                    || category == iTrainsCategory.BOGEY) continue;
             if (countFor(category) > 0) {
                 mask |= category.bit();
             }
         }
         if (mask == 0 && bogeyCount > 0) {
-            mask |= CarriageBoardCategory.BOGEY.bit();
+            mask |= iTrainsCategory.BOGEY.bit();
         }
         return mask;
     }
@@ -90,8 +90,8 @@ public record CarriageBoardSummary(
         buf.writeVarInt(bogeyCount);
     }
 
-    public static CarriageBoardSummary readBuf(FriendlyByteBuf buf) {
-        return new CarriageBoardSummary(
+    public static iTrainsSummary readBuf(FriendlyByteBuf buf) {
+        return new iTrainsSummary(
                 buf.readBoolean(),
                 buf.readBoolean(),
                 buf.readVarInt(),
