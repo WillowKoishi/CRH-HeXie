@@ -171,7 +171,6 @@ final class StandardGeometry {
     private static final Matrix4f SCRATCH_CLIP = new Matrix4f();
     private static final Matrix4f SCRATCH_MV = new Matrix4f();
     private static final Matrix4f SCRATCH_INV = new Matrix4f();
-    private static final Matrix4f SCRATCH_BASE_INV = new Matrix4f();
     private static final Matrix3f SCRATCH_NORMAL = new Matrix3f();
     private static final Matrix3f SCRATCH_BASE_NORMAL = new Matrix3f();
     private static final Quaternionf SCRATCH_QUAT = new Quaternionf();
@@ -1443,16 +1442,18 @@ final class StandardGeometry {
                 }
                 final var targetDraws = draws;
                 engine().ownership().submit(key, Owner.HEXIE, () -> {
-                    if (!frustumReady[0]) {
+                    if (!shadow && !frustumReady[0]) {
                         frustumReady[0] = true;
                         hasFrustum[0] = extractFrustumPlanes(activeProj, modelView, FRUSTUM_PLANES);
                     }
                     ResourceLocation texLoc = resolveTexture(mesh.material(), layer);
-                    boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc);
+                    // Use Iris TERRAIN shaders for BLOCK_ATLAS, except SHADOW_TRANSLUCENT where RenderType.translucent()
+                    // would bind TRANSLUCENT_TARGET and clobber ShadowRenderer's shadow-map viewport.
+                    boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc) && pass != Pass.SHADOW_TRANSLUCENT;
                     VanillaBatch batch = buildOrGetVanillaBatch(group, section, mesh, pose, scene, world, shadow, useBlockFormat);
                     if (batch.empty || batch.vbo == null) return;
 
-                    if (hasFrustum[0]) {
+                    if (!shadow && hasFrustum[0]) {
                         Vec worldCenter = pose.apply(new Vec(batch.localOrigin.x() + batch.centerX,
                                 batch.localOrigin.y() + batch.centerY,
                                 batch.localOrigin.z() + batch.centerZ));
@@ -1479,7 +1480,8 @@ final class StandardGeometry {
                 if (world.effects().constantAmbientLight()) Lighting.setupNetherLevel();
                 else Lighting.setupLevel();
             }
-            boolean forceNoCull = (pass == Pass.CUTOUT || pass == Pass.SHADOW_CUTOUT);
+            // Shadow pass must keep backface culling OFF (matching Iris ShadowRenderer) so thin 1-sided carriage shells cast full shadows!
+            boolean forceNoCull = shadow || pass == Pass.CUTOUT;
             var window = Minecraft.getInstance().getWindow();
             for (var e : drawsByType.entrySet()) {
                 RenderType type = e.getKey();
@@ -1504,9 +1506,7 @@ final class StandardGeometry {
                             Uniform rawNrm = shader.getUniform("NormalMat");
                             Uniform uNormalMat = (rawNrm != null && rawNrm.getLocation() >= 0) ? rawNrm : null;
 
-                            boolean mvDirty = false;
-                            boolean chunkOffsetDirty = false;
-                            boolean baseInvReady = false;
+                            boolean normalMatDirty = false;
                             boolean baseNormalReady = false;
 
                             for (var d : list) {
@@ -1516,67 +1516,41 @@ final class StandardGeometry {
                                 float dy = (float) (worldOrigin.y() - eye.y());
                                 float dz = (float) (worldOrigin.z() - eye.z());
 
-                                if (!rotated && uChunkOffset != null) {
-                                    if (mvDirty) {
-                                        if (uModelView != null) {
-                                            uModelView.set(modelView);
-                                            uModelView.upload();
-                                        }
-                                        if (uModelViewInv != null) {
-                                            if (!baseInvReady) {
-                                                modelView.invert(SCRATCH_BASE_INV);
-                                                baseInvReady = true;
-                                            }
-                                            uModelViewInv.set(SCRATCH_BASE_INV);
-                                            uModelViewInv.upload();
-                                        }
-                                        if (uNormalMat != null) {
-                                            if (!baseNormalReady) {
-                                                SCRATCH_BASE_NORMAL.set(modelView).invert().transpose();
-                                                baseNormalReady = true;
-                                            }
-                                            uNormalMat.set(SCRATCH_BASE_NORMAL);
-                                            uNormalMat.upload();
-                                        }
-                                        mvDirty = false;
-                                    }
-                                    uChunkOffset.set(dx, dy, dz);
-                                    uChunkOffset.upload();
-                                    chunkOffsetDirty = true;
-                                } else {
-                                    if (chunkOffsetDirty && uChunkOffset != null) {
-                                        uChunkOffset.set(0f, 0f, 0f);
-                                        uChunkOffset.upload();
-                                        chunkOffsetDirty = false;
-                                    }
-                                    SCRATCH_MV.set(modelView);
-                                    SCRATCH_MV.translate(dx, dy, dz);
+                                // Always pass translation (+ rotation) via ModelViewMat so BOTH compat-profile and
+                                // core-profile Iris shaders (including shadow.vsh) transform every vertex accurately!
+                                SCRATCH_MV.set(modelView);
+                                SCRATCH_MV.translate(dx, dy, dz);
+                                if (rotated) {
+                                    SCRATCH_QUAT.set((float) d.pose.x(), (float) d.pose.y(), (float) d.pose.z(), (float) d.pose.w());
+                                    SCRATCH_MV.rotate(SCRATCH_QUAT);
+                                }
+                                if (uModelView != null) {
+                                    uModelView.set(SCRATCH_MV);
+                                    uModelView.upload();
+                                }
+                                if (uModelViewInv != null) {
+                                    SCRATCH_MV.invert(SCRATCH_INV);
+                                    uModelViewInv.set(SCRATCH_INV);
+                                    uModelViewInv.upload();
+                                }
+                                if (uNormalMat != null) {
                                     if (rotated) {
-                                        SCRATCH_QUAT.set((float) d.pose.x(), (float) d.pose.y(), (float) d.pose.z(), (float) d.pose.w());
-                                        SCRATCH_MV.rotate(SCRATCH_QUAT);
-                                    }
-                                    if (uModelView != null) {
-                                        uModelView.set(SCRATCH_MV);
-                                        uModelView.upload();
-                                    }
-                                    if (uModelViewInv != null) {
-                                        SCRATCH_MV.invert(SCRATCH_INV);
-                                        uModelViewInv.set(SCRATCH_INV);
-                                        uModelViewInv.upload();
-                                    }
-                                    if (uNormalMat != null) {
                                         SCRATCH_NORMAL.set(SCRATCH_MV).invert().transpose();
                                         uNormalMat.set(SCRATCH_NORMAL);
                                         uNormalMat.upload();
+                                        normalMatDirty = true;
+                                    } else if (normalMatDirty) {
+                                        if (!baseNormalReady) {
+                                            SCRATCH_BASE_NORMAL.set(modelView).invert().transpose();
+                                            baseNormalReady = true;
+                                        }
+                                        uNormalMat.set(SCRATCH_BASE_NORMAL);
+                                        uNormalMat.upload();
+                                        normalMatDirty = false;
                                     }
-                                    mvDirty = true;
                                 }
                                 d.vbo.bind();
                                 d.vbo.draw();
-                            }
-                            if (chunkOffsetDirty && uChunkOffset != null) {
-                                uChunkOffset.set(0f, 0f, 0f);
-                                uChunkOffset.upload();
                             }
                             VertexBuffer.unbind();
                         } finally {
@@ -1584,8 +1558,9 @@ final class StandardGeometry {
                         }
                     }
                 } finally {
-                    if (forceNoCull) RenderSystem.enableCull();
                     type.clearRenderState();
+                    if (shadow) RenderSystem.disableCull();
+                    else if (forceNoCull) RenderSystem.enableCull();
                 }
             }
         }
