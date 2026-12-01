@@ -1,6 +1,40 @@
+
 # 开发日志
 
-### version 1.0.0-hoshino-alpha
+### version 1.0.2-hoshino-beta d.1548
+##### 2026.12.2
+
+添加功能:
+
+- 为万象车窗、图片贴花、硬座与软座随心放工具，以及 25G 客车 KLD29、KLD40 空调物品添加十帧「精锐物品」动态背景；在容器物品格、快捷栏和副手槽显示，背景随时间独立播放（WillowKoishi）
+
+修改机制:
+
+- 创造物品目录支持用 `gui_background` 为指定物品声明背景贴图、帧数和帧间隔；构建时合并并检查声明及纵向逐帧贴图的尺寸，贴图变动也会重新触发校验（WillowKoishi）
+
+其他:
+
+- 将开发版本号从 1.0.1-hoshino-alpha 更新为 1.0.2-hoshino-beta（WillowKoishi）
+
+---
+### version 1.0.1-hoshino-alpha d.1547
+##### 2026.12.1
+
+修改机制:
+
+- 调整内置渲染器与 Iris 着色器包、Flywheel、Sodium 及 Veil 的衔接：仅在合适的渲染路径修改着色器，停用自定义光照时清理采样器状态，并按区块区域更新几何与光照缓存（HachimiYang）
+- 修正 Iris 阴影绘制期间的视口与帧缓冲状态处理，分别适配不透明和半透明几何；半透明阴影绘制避开会覆盖阴影贴图目标的渲染路径（HachimiYang）
+
+新增 / 修改美术资源:
+
+- 新增 25B 客车整车 Blockbench 源模型，补充侧车棚、端面、折页门、登车梯、上下厢板及车底贴图，并集中整理相关 25G 部件和詹氏车钩素材；本次为美术源资源（AlpacaEgg）
+
+其他:
+
+- 将开发版本号从 1.0.0-hoshino-alpha 更新为 1.0.1-hoshino-alpha（WillowKoishi）
+
+---
+### version 1.0.0-hoshino-alpha d.1545
 ##### 2026.11.29
 
 添加方块（组）:

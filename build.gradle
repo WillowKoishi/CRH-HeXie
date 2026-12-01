@@ -189,6 +189,11 @@ def mergeCreativeCatalog = tasks.register('mergeCreativeCatalog') {
         inputs.files(fileTree(dir: dir, include: '**/*.json'))
                 .withPathSensitivity(PathSensitivity.RELATIVE)
     }
+    // Texture edits must rerun size validation even when item JSON did not change.
+    assetRoots.each { root ->
+        inputs.files(fileTree(dir: root, include: '*/textures/gui/item_backgrounds/**'))
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
     inputs.dir(mergedLangDir)
     outputs.dir(mergedCreativeCatalogDir)
 
@@ -201,6 +206,9 @@ def mergeCreativeCatalog = tasks.register('mergeCreativeCatalog') {
         def categoryItems = new LinkedHashMap<String, List<Map>>()
         def categorySeenItems = new LinkedHashMap<String, Set<String>>()
         def indexFragments = []
+        def itemBackgrounds = new LinkedHashMap<String, Map>()
+        def itemBackgroundOrigins = new LinkedHashMap<String, String>()
+        def backgroundSizes = [:]
 
         def relPath = { File f -> projectDir.toPath().relativize(f.toPath()).toString().replace('\\', '/') }
         def sortedJsonFiles = { File dir ->
@@ -298,6 +306,48 @@ def mergeCreativeCatalog = tasks.register('mergeCreativeCatalog') {
                     }
                     if (rawEntry.visibility) {
                         normalized['visibility'] = rawEntry.visibility.toString()
+                    }
+                    if (rawEntry.containsKey('gui_background')) {
+                        def bg = rawEntry.gui_background
+                        String ctx = "GUI background for '${itemId}' (${relPath(f)})"
+                        if (!(bg instanceof Map)) throw new GradleException("${ctx}: expected an object")
+                        String texture = bg.texture?.toString()
+                        if (!texture || !(texture ==~ /[a-z0-9_.-]+:textures\/gui\/item_backgrounds\/[a-z0-9_.\/-]+\.png/)) {
+                            throw new GradleException("${ctx}: texture must be a namespaced PNG in textures/gui/item_backgrounds/")
+                        }
+                        def positiveInteger = { String key ->
+                            def value = bg[key]
+                            if (!(value instanceof Number)) throw new GradleException("${ctx}: '${key}' must be a positive integer")
+                            try {
+                                int n = new BigDecimal(value.toString()).intValueExact()
+                                if (n < 1) throw new ArithmeticException()
+                                return n
+                            } catch (ArithmeticException ignored) {
+                                throw new GradleException("${ctx}: '${key}' must be a positive integer")
+                            }
+                        }
+                        int frames = positiveInteger('frames')
+                        int frameTime = positiveInteger('frame_time')
+                        if (frames > 256) throw new GradleException("${ctx}: frames must be at most 256")
+                        if (!backgroundSizes.containsKey(texture)) {
+                            def parts = texture.split(':', 2)
+                            File png = assetRoots.collect { assetRoot -> new File(assetRoot.asFile, "${parts[0]}/${parts[1]}") }
+                                    .find { it.isFile() }
+                            if (png == null) throw new GradleException("${ctx}: missing texture '${texture}'")
+                            def image = javax.imageio.ImageIO.read(png)
+                            if (image == null) throw new GradleException("${ctx}: invalid PNG '${texture}'")
+                            backgroundSizes[texture] = [image.width, image.height]
+                        }
+                        if (backgroundSizes[texture] != [16, 16 * frames]) {
+                            throw new GradleException("${ctx}: '${texture}' must be 16x${16 * frames}, found ${backgroundSizes[texture]}")
+                        }
+                        def config = [texture: texture, frames: frames, frame_time: frameTime]
+                        if (itemBackgrounds.containsKey(itemId) && itemBackgrounds[itemId] != config) {
+                            throw new GradleException("Conflicting GUI backgrounds for '${itemId}': ${itemBackgroundOrigins[itemId]} and ${relPath(f)}")
+                        }
+                        itemBackgrounds[itemId] = config
+                        itemBackgroundOrigins[itemId] = relPath(f)
+                        normalized['gui_background'] = config
                     }
                     categoryItems[catId] << normalized
                 }
@@ -859,6 +909,12 @@ def stageClientAeronauticsSodium = tasks.register('stageClientAeronauticsSodium'
 tasks.matching { it.name == 'prepareClientRun' }.configureEach { dependsOn stageClientCreateSodium }
 tasks.matching { it.name == 'prepareClientAeronauticsRun' || it.name == 'prepareClientAeronauticsRailxRun' }
         .configureEach { dependsOn stageClientAeronauticsSodium }
+
+// ModDev adds Minecraft to main's classpath directly; GUI metadata tests need those types too.
+sourceSets.test {
+    compileClasspath += sourceSets.main.compileClasspath
+    runtimeClasspath += sourceSets.main.compileClasspath
+}
 
 tasks.named('test', Test).configure {
     useJUnitPlatform()
