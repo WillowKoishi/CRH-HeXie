@@ -23,6 +23,10 @@ abstract class TerrainMixin extends ShaderChunkRenderer {
     private void hexie$batch(CommandList commands,GlTessellation tess,MultiDrawBatch batch,Operation<Void> draw,
             @Local(argsOnly=true) CameraTransform camera,@Local(argsOnly=true) TerrainRenderPass pass,
             @Local(argsOnly=true) ChunkRenderMatrices matrices) {
+        if (ClientRenderState.demo != null && ClientRenderState.engine().route().tier() == RenderSettings.Tier.IRIS) {
+            draw.call(commands, tess, batch);
+            return;
+        }
         ClientRenderState.terrainBatches++;
         var receiver=new RendererBackend.Receiver(ViewPassOwnership.Owner.WORLD,pass,matrices,
                 new Vec(camera.x,camera.y,camera.z),HEXIE_IDENTITY,TerrainPrograms.veilNormals(vertexFormat));

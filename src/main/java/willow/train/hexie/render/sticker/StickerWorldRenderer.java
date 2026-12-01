@@ -19,6 +19,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderGuiEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.common.NeoForge;
@@ -42,6 +43,7 @@ public final class StickerWorldRenderer {
     public static void install() {
         BlockModelCutter.install();
         willow.train.hexie.render.freeplace.FreePlacePreviewRenderer.install();
+        NeoForge.EVENT_BUS.addListener(StickerWorldRenderer::onClientTick);
         NeoForge.EVENT_BUS.addListener(StickerWorldRenderer::onRenderLevel);
         NeoForge.EVENT_BUS.addListener(StickerWorldRenderer::onRenderGui);
         NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.level.LevelEvent.Unload e) -> {
@@ -53,47 +55,50 @@ public final class StickerWorldRenderer {
         });
     }
 
+    private static void onClientTick(ClientTickEvent.Post event) {
+        var mc = Minecraft.getInstance();
+        if (mc.level == null || mc.player == null) return;
+        int pcx = mc.player.blockPosition().getX() >> 4;
+        int pcz = mc.player.blockPosition().getZ() >> 4;
+        int radius = Math.min(10, mc.options.renderDistance().get());
+        for (int cx = pcx - radius; cx <= pcx + radius; cx++) {
+            for (int cz = pcz - radius; cz <= pcz + radius; cz++) {
+                var entries = HexieBridges.sticker().entriesInChunk(mc.level, cx, cz);
+                // Placed DECALs render natively through HeXie's embedded renderer (StandardGeometry + PixelImageSource).
+                HexieRendererBridge.publishChunkStickers(mc.level, cx, cz, entries);
+            }
+        }
+    }
+
     private static void onRenderLevel(RenderLevelStageEvent event) {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) return;
         var mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null) return;
+
+        StickerEntry preview = HexieBridges.Client.stickerClient().activePreviewOrEditing();
+        if (preview == null) return;
 
         Vec3 cam = event.getCamera().getPosition();
         PoseStack pose = event.getPoseStack();
         pose.pushPose();
         pose.translate(-cam.x, -cam.y, -cam.z);
 
-        StickerEntry preview = HexieBridges.Client.stickerClient().activePreviewOrEditing();
         boolean editing = HexieBridges.Client.stickerClient().isFreeCamActive();
 
         try (var mem = new ByteBufferBuilder(65536)) {
             var buffers = MultiBufferSource.immediate(mem);
-            int pcx = mc.player.blockPosition().getX() >> 4;
-            int pcz = mc.player.blockPosition().getZ() >> 4;
-            int radius = Math.min(10, mc.options.renderDistance().get());
-
-            for (int cx = pcx - radius; cx <= pcx + radius; cx++) {
-                for (int cz = pcz - radius; cz <= pcz + radius; cz++) {
-                    var entries = HexieBridges.sticker().entriesInChunk(mc.level, cx, cz);
-                    // Placed DECALs render natively through HeXie's embedded renderer (StandardGeometry + PixelImageSource).
-                    HexieRendererBridge.publishChunkStickers(mc.level, cx, cz, entries);
-                }
-            }
-
-            if (preview != null) {
-                if (editing && preview.mode() == StickerMode.WINDOW) {
-                    // During Free-Camera Edit Mode, BlockModelCutter live-cuts the real block mesh; draw 3D arrow gizmos on actual surface.
-                    drawArrowGizmos(mc.level, preview, pose, buffers, HexieBridges.Client.stickerClient().activeGizmoAxis());
-                } else if (preview.mode() == StickerMode.DECAL) {
-                    // Placement preview projects directly onto real surfaces (never floating over empty air)
-                    drawClippedDecal(mc.level, preview, pose, buffers, true);
-                } else {
-                    // Window placement preview clipped strictly to real surfaces (empty space gets nothing!)
-                    drawClippedWindowPreview(mc.level, preview, pose, buffers);
-                    if (HexieBridges.Client.stickerClient().activePrecisionSnap() != null) {
-                        double surfOff = sampleSurfaceOutwardOffset(mc.level, preview.anchorPos(), preview.facing(), preview.affectedPositions());
-                        drawGrid16Overlay(preview.anchorPos(), preview.facing(), surfOff, pose, buffers);
-                    }
+            if (editing && preview.mode() == StickerMode.WINDOW) {
+                // During Free-Camera Edit Mode, BlockModelCutter live-cuts the real block mesh; draw 3D arrow gizmos on actual surface.
+                drawArrowGizmos(mc.level, preview, pose, buffers, HexieBridges.Client.stickerClient().activeGizmoAxis());
+            } else if (preview.mode() == StickerMode.DECAL) {
+                // Placement preview projects directly onto real surfaces (never floating over empty air)
+                drawClippedDecal(mc.level, preview, pose, buffers, true);
+            } else {
+                // Window placement preview clipped strictly to real surfaces (empty space gets nothing!)
+                drawClippedWindowPreview(mc.level, preview, pose, buffers);
+                if (HexieBridges.Client.stickerClient().activePrecisionSnap() != null) {
+                    double surfOff = sampleSurfaceOutwardOffset(mc.level, preview.anchorPos(), preview.facing(), preview.affectedPositions());
+                    drawGrid16Overlay(preview.anchorPos(), preview.facing(), surfOff, pose, buffers);
                 }
             }
             buffers.endBatch();

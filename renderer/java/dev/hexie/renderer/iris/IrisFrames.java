@@ -33,6 +33,7 @@ public final class IrisFrames {
         return true;
     }
     public static void invalidate() { lastKey=null; }
+    public static boolean isShaderPackActive() { return IrisApi.getInstance().isShaderPackInUse(); }
     public static boolean inShadow() { return ShadowRenderer.ACTIVE; }
     public static Matrix4f shadowProjection() { return ShadowRenderer.PROJECTION; }
     public static String describe(Path directory,String name,String world) {

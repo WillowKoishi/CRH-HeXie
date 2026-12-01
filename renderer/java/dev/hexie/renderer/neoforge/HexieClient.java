@@ -24,7 +24,8 @@ import static dev.hexie.renderer.mc.ClientRenderState.*;
 public final class HexieClient {
     private static HexieClient instance;
     private final PrototypeRenderer backend=new PrototypeRenderer();
-    private final boolean iris=ModList.get().isLoaded("iris"), sodium=ModList.get().isLoaded("sodium");
+    private final boolean iris=ModList.get().isLoaded("iris"), sodium=ModList.get().isLoaded("sodium"),
+            veil=ModList.get().isLoaded("veil");
     private net.minecraft.client.multiplayer.ClientLevel level;
     private long frame;
 
@@ -42,6 +43,7 @@ public final class HexieClient {
         demo=new DemoSceneController(backend);
         engine().settings(RenderSettings.load(config));
         if (iris) {
+            ClientRenderState.setIrisShaderPackCheck(IrisFrames::isShaderPackActive);
             IrisFrames.geometry=(view,pass,camera,matrix)->draw(view,pass,camera,matrix,IrisFrames.shadowProjection());
             IrisFrames.expectShadow=(view,transparent)->StandardGeometry.expect(view,true,transparent);
         }
@@ -108,7 +110,7 @@ public final class HexieClient {
     private void draw(Object view,Pass pass,Camera camera,Matrix4f matrix,Matrix4f projection) {
         if (engine().snapshot()==null || engine().snapshot().sections().isEmpty()) return;
         Runnable standard=()->StandardGeometry.draw(view,pass,camera,matrix,projection,backend.volume);
-        if (engine().route().tier()==RenderSettings.Tier.IRIS) PassTarget.standard(standard);
+        if (veil && engine().route().tier()==RenderSettings.Tier.IRIS) PassTarget.standard(standard);
         else standard.run();
     }
     private void commands(RegisterClientCommandsEvent event) {

@@ -70,6 +70,13 @@ public final class FlywheelPrograms {
     }
 
     public static void draw(Runnable original) {
+        if (!ForwardLight.isActive()
+                && dev.hexie.renderer.mc.ClientRenderState.demo != null
+                && dev.hexie.renderer.mc.ClientRenderState.engine().route().tier() == dev.hexie.renderer.mc.RenderSettings.Tier.IRIS
+                && !ForwardLight.needsInactiveSanitize()) {
+            original.run();
+            return;
+        }
         var mc = Minecraft.getInstance();
         if (mc == null || mc.gameRenderer == null || mc.gameRenderer.getMainCamera() == null
                 || !mc.gameRenderer.getMainCamera().isInitialized()) {

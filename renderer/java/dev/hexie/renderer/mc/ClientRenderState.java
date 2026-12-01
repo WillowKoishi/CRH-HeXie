@@ -64,8 +64,10 @@ public final class ClientRenderState {
     private static final Map<String, DynamicCasterProvider> DYNAMIC_CASTER_PROVIDERS = new ConcurrentHashMap<>();
     private static final Map<String, DynamicMeshProvider> DYNAMIC_MESH_PROVIDERS = new ConcurrentHashMap<>();
     private static volatile CeilingEmitterChecker CEILING_EMITTER_CHECKER;
+    private static volatile java.util.function.BooleanSupplier IRIS_SHADER_PACK_CHECK;
     private static final Set<Long> DIRTY_CASTER_SECTIONS = ConcurrentHashMap.newKeySet();
     private static final Set<Long> DIRTY_VOLUME_SECTIONS = ConcurrentHashMap.newKeySet();
+    private static final Map<Long, Long> REGION_REVISIONS = new ConcurrentHashMap<>();
     private static boolean trackingActive;
     private static int minSectionX, minSectionY, minSectionZ, maxSectionX, maxSectionY, maxSectionZ;
 
@@ -107,6 +109,16 @@ public final class ClientRenderState {
     public static double ceilingEmitterOffsetY(Object blockState) {
         CeilingEmitterChecker c = CEILING_EMITTER_CHECKER;
         return c != null ? c.ceilingEmitterOffsetY(blockState) : Double.NaN;
+    }
+
+    public static void setIrisShaderPackCheck(java.util.function.BooleanSupplier check) {
+        IRIS_SHADER_PACK_CHECK = check;
+    }
+
+    public static boolean isIrisShaderPackActive() {
+        var c = IRIS_SHADER_PACK_CHECK;
+        if (c != null) return c.getAsBoolean();
+        return demo != null && engine().route().tier() == RenderSettings.Tier.IRIS;
     }
 
     public static long collectDynamicCasterTriangles(Object level, Vec focus, float partialTick,
@@ -200,6 +212,7 @@ public final class ClientRenderState {
         sectionRevision = 0;
         DIRTY_CASTER_SECTIONS.clear();
         DIRTY_VOLUME_SECTIONS.clear();
+        REGION_REVISIONS.clear();
     }
 
     public static long packSectionKey(int secX, int secY, int secZ) {
@@ -228,7 +241,16 @@ public final class ClientRenderState {
         }
     }
 
+    public static long sectionLightRevision(int secX, int secY, int secZ) {
+        return sectionRevision + REGION_REVISIONS.getOrDefault(packSectionKey(secX, secY, secZ), 0L);
+    }
+
+    private static void bumpSectionLight(int secX, int secY, int secZ) {
+        REGION_REVISIONS.merge(packSectionKey(secX, secY, secZ), 1L, Long::sum);
+    }
+
     public static void onSectionPublished(int secX, int secY, int secZ) {
+        bumpSectionLight(secX, secY, secZ);
         if (trackingActive && secX >= minSectionX && secX <= maxSectionX
                 && secY >= minSectionY && secY <= maxSectionY && secZ >= minSectionZ && secZ <= maxSectionZ) {
             sectionRevision++;

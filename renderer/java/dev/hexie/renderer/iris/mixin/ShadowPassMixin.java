@@ -19,7 +19,9 @@ abstract class ShadowPassMixin {
     @Unique private static final String HEXIE_COPY="Lnet/irisshaders/iris/shadows/ShadowRenderer;copyPreTranslucentDepth(Lnet/irisshaders/iris/mixin/LevelRendererAccessor;)V";
     @Inject(method=HEXIE_RENDER,at=@At(value="INVOKE",target=HEXIE_COPY))
     private void hexie$opaque(LevelRendererAccessor level,Camera camera,CallbackInfo ci,@Share("hexieView") LocalRef<Object> view) {
-        if (ClientRenderState.engine().route().tier()!=RenderSettings.Tier.IRIS) return;
+        if (ClientRenderState.demo==null || ClientRenderState.engine().route().tier()!=RenderSettings.Tier.IRIS) return;
+        var snap=ClientRenderState.engine().snapshot();
+        if (snap==null || snap.sections().isEmpty()) return;
         view.set(new Object());
         IrisFrames.expectShadow.accept(view.get(),shouldRenderTranslucent);
         IrisFrames.geometry.draw(view.get(),SHADOW_SOLID,camera,ShadowRenderer.MODELVIEW);

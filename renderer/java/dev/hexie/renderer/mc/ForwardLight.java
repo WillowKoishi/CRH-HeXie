@@ -93,6 +93,7 @@ public final class ForwardLight {
     private static final ProgramLayout NONE = new ProgramLayout(
             -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     private static final Map<Integer, ProgramLayout> PROGRAM_CACHE = new HashMap<>();
+    private static final Set<Integer> SANITIZED_INACTIVE = new HashSet<>();
 
     private ForwardLight() {}
 
@@ -104,6 +105,14 @@ public final class ForwardLight {
         } catch (IllegalStateException e) {
             return false;
         }
+    }
+
+    public static boolean isActive() {
+        return active;
+    }
+
+    public static boolean needsInactiveSanitize() {
+        return !PROGRAM_CACHE.isEmpty() && SANITIZED_INACTIVE.size() < PROGRAM_CACHE.size();
     }
 
     public static BoxTree buildBoxTree(List<Box> boxes) {
@@ -131,6 +140,7 @@ public final class ForwardLight {
 
     public static void invalidatePrograms() {
         PROGRAM_CACHE.clear();
+        SANITIZED_INACTIVE.clear();
     }
 
     /** Publishes the current frame's Exact-Geometry Sun Shadow Map + 512-Lamp Clustered Point-Light Cubemap Atlas. */
@@ -146,6 +156,7 @@ public final class ForwardLight {
             return;
         }
         active = true;
+        SANITIZED_INACTIVE.clear();
         sun = daylight != null ? daylight : Sun.OFF;
         shadowDepthTex = hasSun ? shadowTex : 0;
         shadowCompareSampler = compareSampler;
@@ -227,15 +238,25 @@ public final class ForwardLight {
 
     /** Moves inactive shadow & integer grid samplers off unit 0 so sampler2DShadow/usampler2D never collide with unit 0. */
     private static void bindSafeInactiveSamplers() {
+        if (ClientRenderState.demo != null
+                && ClientRenderState.engine().route().tier() == RenderSettings.Tier.IRIS
+                && !needsInactiveSanitize()) {
+            return;
+        }
         int program = glGetInteger(GL_CURRENT_PROGRAM);
-        ProgramLayout meta = program == 0 ? null : programMeta(program);
-        if (meta == null) return;
+        if (program == 0 || SANITIZED_INACTIVE.contains(program)) return;
+        ProgramLayout meta = programMeta(program);
+        if (meta == null) {
+            SANITIZED_INACTIVE.add(program);
+            return;
+        }
         if (meta.shadowMap >= 0) glUniform1i(meta.shadowMap, UNIT_SHADOW_CMP);
         if (meta.shadowDepth >= 0) glUniform1i(meta.shadowDepth, UNIT_SHADOW_RAW);
         if (meta.pointAtlas >= 0) glUniform1i(meta.pointAtlas, UNIT_POINT_ATLAS);
         if (meta.lampData >= 0) glUniform1i(meta.lampData, UNIT_LAMP_DATA);
         if (meta.lightGrid >= 0) glUniform1i(meta.lightGrid, UNIT_LIGHT_GRID);
         if (meta.enabled >= 0) glUniform1i(meta.enabled, 0);
+        SANITIZED_INACTIVE.add(program);
     }
 
     private static void drawReceiver(Vec camera, float[] rotation, boolean packedNormal, Runnable original) {
