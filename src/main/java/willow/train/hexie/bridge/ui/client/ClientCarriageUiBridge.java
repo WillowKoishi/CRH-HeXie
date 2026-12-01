@@ -9,6 +9,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
@@ -25,6 +26,9 @@ public interface ClientCarriageUiBridge {
 
     /** Suppresses residual GLFW cursor-warp camera jumps immediately after closing a TextInputScreen. */
     boolean consumePostCloseCameraGuard(double horizontal, double vertical);
+
+    /** Draws a catalog-configured decoration behind a GUI slot's final item stack. */
+    void renderItemBackground(GuiGraphics gui, ItemStack stack, int x, int y);
 
     void registerInventoryEvents(IEventBus gameBus);
     void registerStandingEvents(IEventBus gameBus);

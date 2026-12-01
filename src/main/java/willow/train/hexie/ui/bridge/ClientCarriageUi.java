@@ -8,6 +8,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
@@ -17,6 +18,7 @@ import willow.train.hexie.bridge.ui.client.ClientCarriageUiBridge;
 import willow.train.hexie.ui.events.camera.CarriageCamera;
 import willow.train.hexie.ui.events.input.DrivingConsoleClient;
 import willow.train.hexie.ui.events.inventory.HXInventoryEvents;
+import willow.train.hexie.ui.events.inventory.ItemBackgroundRenderer;
 import willow.train.hexie.ui.events.sync.CarriageStandingClient;
 import willow.train.hexie.ui.flow.CarriageFlowClient;
 import willow.train.hexie.ui.hud.HudFonts;
@@ -176,6 +178,11 @@ final class ClientCarriageUi implements ClientCarriageUiBridge {
 
     @Override
     public HudFontsOperations hudFonts() { return hudFonts; }
+
+    @Override
+    public void renderItemBackground(GuiGraphics gui, ItemStack stack, int x, int y) {
+        ItemBackgroundRenderer.render(gui, stack, x, y);
+    }
 
     @Override
     public void registerInventoryEvents(IEventBus gameBus) {

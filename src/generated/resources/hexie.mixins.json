@@ -95,6 +95,7 @@
     "client.simurail.MixinPhysicsBogeySuspensionRenderer",
     "client.simurail.MixinPhysicsBogeySuspensionVisual",
     "client.ui.CarriageFlowContainerScreenMixin",
+    "client.ui.ItemBackgroundHotbarMixin",
     "client.ui.CarriageFlowCreativeScreenMixin",
     "client.ui.MixinSchematicEditScreen",
     "client.ui.MixinSchematicPromptScreen"

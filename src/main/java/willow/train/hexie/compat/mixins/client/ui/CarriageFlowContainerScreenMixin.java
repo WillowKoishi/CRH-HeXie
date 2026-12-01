@@ -5,6 +5,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -24,6 +25,13 @@ public class CarriageFlowContainerScreenMixin {
         var ui = HexieBridges.Client.clientCarriageUi();
         if (ui.carriageFlowClient().hiddenSlot(self, slot) || ui.hxInventoryEvents().isSectionBannerSlot(self, slot))
             ci.cancel();
+    }
+
+    // NeoForge supplies the final displayed stack here, including quick-craft/split previews.
+    // Hidden CarriageFlow/banner slots already cancel renderSlot before reaching this method.
+    @Inject(method = "renderSlotContents", at = @At("HEAD"))
+    private void hexie$itemBackground(GuiGraphics gui, ItemStack stack, Slot slot, @Nullable String count, CallbackInfo ci) {
+        HexieBridges.Client.clientCarriageUi().renderItemBackground(gui, stack, slot.x, slot.y);
     }
 
     @Inject(method = "renderSlotHighlight(Lnet/minecraft/client/gui/GuiGraphics;Lnet/minecraft/world/inventory/Slot;IIF)V",

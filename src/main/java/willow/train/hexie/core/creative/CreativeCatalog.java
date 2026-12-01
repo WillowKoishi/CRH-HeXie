@@ -67,7 +67,8 @@ public final class CreativeCatalog {
             ResourceLocation itemId,
             int order,
             @Nullable String whenModLoaded,
-            CreativeModeTab.TabVisibility visibility
+            CreativeModeTab.TabVisibility visibility,
+            @Nullable ItemBackground guiBackground
     ) {}
 
     public record CategorySpec(
@@ -83,6 +84,7 @@ public final class CreativeCatalog {
     private final Map<ResourceLocation, BannerSection> banners;
     private final Map<ResourceLocation, CategorySpec> categories;
     private final Map<ResourceLocation, TabSpec> tabs;
+    private final Map<ResourceLocation, ItemBackground> itemBackgrounds;
     private final Map<String, List<ResourceLocation>> legacyPalettes;
     private final String[] legacyCreativeNames;
 
@@ -96,6 +98,19 @@ public final class CreativeCatalog {
         this.banners = Collections.unmodifiableMap(banners);
         this.categories = Collections.unmodifiableMap(categories);
         this.tabs = Collections.unmodifiableMap(tabs);
+        Map<ResourceLocation, ItemBackground> backgrounds = new LinkedHashMap<>();
+        for (CategorySpec category : categories.values()) {
+            for (ItemEntry entry : category.items()) {
+                if (entry.guiBackground() == null || !isModRequirementMet(entry.whenModLoaded())) {
+                    continue;
+                }
+                ItemBackground previous = backgrounds.putIfAbsent(entry.itemId(), entry.guiBackground());
+                if (previous != null && !previous.equals(entry.guiBackground())) {
+                    throw new IllegalStateException("Conflicting GUI backgrounds for " + entry.itemId());
+                }
+            }
+        }
+        this.itemBackgrounds = Map.copyOf(backgrounds);
         this.legacyPalettes = Collections.unmodifiableMap(legacyPalettes);
         this.legacyCreativeNames = legacyCreativeNames;
     }
@@ -127,6 +142,12 @@ public final class CreativeCatalog {
     @Nullable
     public TabSpec tab(@Nullable ResourceLocation id) {
         return id == null ? null : this.tabs.get(id);
+    }
+
+    /** Item identity, rather than category or stack components, controls GUI decoration everywhere. */
+    @Nullable
+    public ItemBackground itemBackground(ItemStack stack) {
+        return stack.isEmpty() ? null : this.itemBackgrounds.get(BuiltInRegistries.ITEM.getKey(stack.getItem()));
     }
 
     @Nullable
@@ -416,7 +437,13 @@ public final class CreativeCatalog {
                 String modReq = io.has("when_mod_loaded") && !io.get("when_mod_loaded").isJsonNull()
                         ? io.get("when_mod_loaded").getAsString() : null;
                 CreativeModeTab.TabVisibility vis = parseVisibility(io);
-                items.add(new ItemEntry(itemId, order, modReq, vis));
+                ItemBackground background = null;
+                if (io.has("gui_background") && !io.get("gui_background").isJsonNull()) {
+                    JsonObject bg = io.getAsJsonObject("gui_background");
+                    background = new ItemBackground(ResourceLocation.parse(bg.get("texture").getAsString()),
+                            bg.get("frames").getAsInt(), bg.get("frame_time").getAsInt());
+                }
+                items.add(new ItemEntry(itemId, order, modReq, vis, background));
             }
         }
         return new CategorySpec(id, bannerId, iconId, iconTexture, includes, excludes, List.copyOf(items));

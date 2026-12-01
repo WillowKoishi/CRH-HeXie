@@ -35,23 +35,43 @@
       "item": "hexie:carriage25g_ac_kld29",
       "order": 60,
       "legacy_order": 22,
-      "creative_order": 172
+      "creative_order": 172,
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
     },
     {
       "item": "hexie:carriage25g_ac_kld29",
       "order": 96,
-      "category": "hexie:utility"
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
     },
     {
       "item": "hexie:carriage25g_ac_kld40",
       "order": 70,
       "legacy_order": 23,
-      "creative_order": 173
+      "creative_order": 173,
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
     },
     {
       "item": "hexie:carriage25g_ac_kld40",
       "order": 97,
-      "category": "hexie:utility"
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
     },
     {
       "item": "hexie:carriage25g_foldingdoor_ladder",
