@@ -104,8 +104,16 @@ public abstract class MixinCarriagePlayerCollision {
             @Local(name = "entity") Entity entity, @Local(name = "contraptionMotion") LocalRef<Vec3> motion) {
         if (!contraption.level().isClientSide || !(contraption instanceof SnapshotCarriageEntity car)) return;
         // This local is shared by the loop: restore it for every non-supported entity too.
-        motion.set(CarriagePlayerSupport.supportedBy(entity, car) ? Vec3.ZERO
-                : car.position().subtract(car.getPrevPositionVec()));
+        SnapshotCarriageEntity support = entity instanceof Player player ? CarriagePlayerSupport.attachedCarriage(player) : null;
+        if (support == car) {
+            motion.set(Vec3.ZERO);
+        } else if (support != null && support.level() == car.level()) {
+            Vec3 carMotion = car.position().subtract(car.getPrevPositionVec());
+            Vec3 supportMotion = support.position().subtract(support.getPrevPositionVec());
+            motion.set(carMotion.subtract(supportMotion));
+        } else {
+            motion.set(car.position().subtract(car.getPrevPositionVec()));
+        }
     }
 
     @WrapOperation(method = "collideEntities", at = @At(value = "INVOKE",

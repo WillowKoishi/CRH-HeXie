@@ -110,6 +110,10 @@ final class VehicleRuntimeDynamics {
                 double shift = delta;
                 current.forEach((id, distance) -> proposed.put(id, distance + shift));
                 solved = runtime.solver.solve(definitions, links, proposed, Map.of(reference, proposed.get(reference)), runtime.placement);
+                if (!solved.brokenConnections().isEmpty()) {
+                    solved = null;
+                    break;
+                }
                 double error = solved.bogeyPositions().get(bogeyId).distance() - exactBogeyDistance;
                 if (Math.abs(error) <= 1e-7) break;
                 double denominator = error - previousError;
@@ -383,11 +387,17 @@ final class VehicleRuntimeDynamics {
     }
 
     private Prediction prediction(Solution solved, Map<UUID, Double> proposed, Map<UUID, String> failures) {
-        // Successful follower placements determine their next starting cursors. Failed groups
-        // keep the integrated cursors, not the last rendered/compatible entity's old position.
+        // Successful follower placements determine their next starting cursors.
+        // Failed groups retain their last valid cursors instead of running away off-route
+        // (failedTravel still carries this tick's requested displacement for track-end checks).
         solved.bogeyPositions().forEach((id, position) -> {
-            if (position != runtime.placement.bogeyPositions().get(id) && !failures.containsKey(runtime.bogeyOwners.get(id)))
+            UUID owner = runtime.bogeyOwners.get(id);
+            if (failures.containsKey(owner)) {
+                Double prior = runtime.motionDistances.get(id);
+                if (prior != null) proposed.put(id, prior);
+            } else if (position != runtime.placement.bogeyPositions().get(id)) {
                 proposed.put(id, position.distance());
+            }
         });
         return new Prediction(solved, proposed, failures);
     }

@@ -2,6 +2,7 @@ package willow.train.hexie.compat.create.signal;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import com.simibubi.create.Create;
 import com.simibubi.create.content.trains.entity.AddTrainPacket;
@@ -183,13 +184,17 @@ public final class CreateTrainTimetableControl {
     }
 
     public void transferControl(CompatibilityTrain previous, CompatibilityTrain target) {
+        transferControl(previous, target, false);
+    }
+
+    public void transferControl(CompatibilityTrain previous, CompatibilityTrain target, boolean reversed) {
         target.name = previous.name; target.icon = previous.icon; target.mapColorIndex = previous.mapColorIndex;
         target.throttle = previous.throttle;
         target.derailed = previous.derailed;
-        target.targetSpeed = previous.targetSpeed;
+        target.targetSpeed = reversed ? -previous.targetSpeed : previous.targetSpeed;
         if (target.id.equals(previous.id)) {
-            target.speed = previous.speed;
-            target.currentlyBackwards = previous.currentlyBackwards;
+            target.speed = reversed ? -previous.speed : previous.speed;
+            target.currentlyBackwards = reversed != previous.currentlyBackwards;
         }
         // Uncoupling changes the train identity, not Create's detached track state.
         // A new component retains its own runtime speed and only its migration records.
@@ -217,7 +222,7 @@ public final class CreateTrainTimetableControl {
                 target.carriageIds.forEach(id -> newMigrations.addAll(byCarriage.get(id)));
             }
         }
-        target.speedBeforeStall = previous.speedBeforeStall;
+        target.speedBeforeStall = previous.speedBeforeStall == null ? null : (reversed ? -previous.speedBeforeStall : previous.speedBeforeStall);
         target.carriageWaitingForChunks = -1;
         CreateTrackCompatibility.transferTrain(trainBridge.motion.level(), previous, target);
         // Console execution follows that console. Native schedules retain their original transfer rule.
@@ -232,14 +237,23 @@ public final class CreateTrainTimetableControl {
         target.runtime.read(trainBridge.motion.level().registryAccess(), previous.runtime.write(trainBridge.motion.level().registryAccess()));
         target.stationState.hadSchedule = previous.stationState.hadSchedule || target.runtime.getSchedule() != null;
         target.navigation.read(previous.navigation.write(dimensions), target.graph, dimensions);
+        if (reversed && target.navigation.destination != null) {
+            target.navigation.destinationBehindTrain = !target.navigation.destinationBehindTrain;
+        }
     }
 
     /** Carry control state across a motion-owner split after the old proxy trains are unregistered. */
     public void inheritControl(List<CompatibilityTrain> previous) {
+        inheritControl(previous, Set.of());
+    }
+
+    public void inheritControl(List<CompatibilityTrain> previous, Set<UUID> reversedCarriages) {
         for (var train : trainBridge.trains.values()) {
             var source = CreateTrainBridge.predecessor(previous, train);
             if (source == null) continue;
-            transferControl(source, train);
+            boolean reversed = reversedCarriages != null && !reversedCarriages.isEmpty()
+                    && train.carriageIds.stream().anyMatch(reversedCarriages::contains);
+            transferControl(source, train, reversed);
             CreateConsoleTimetable.bindStored(train, trainBridge.motion);
             var station = train.getCurrentStation();
             if (station != null) station.reserveFor(train);

@@ -71,9 +71,11 @@ public final class CreateTrainRouteUpdates {
             minimumOccupied = Math.min(minimumOccupied, occupied);
             maximumOccupied = Math.max(maximumOccupied, occupied);
         }
-        for (var bogey : trainBridge.motion.runtime().placement().bogeys().values()) {
-            minimumOccupied = Math.min(minimumOccupied, bogey.distance());
-            maximumOccupied = Math.max(maximumOccupied, bogey.distance());
+        for (var entry : trainBridge.motion.runtime().placement().bogeys().entrySet()) {
+            double solved = entry.getValue().distance();
+            double cursor = trainBridge.motion.runtime().motionDistance(entry.getKey());
+            minimumOccupied = Math.min(minimumOccupied, Math.min(solved, cursor));
+            maximumOccupied = Math.max(maximumOccupied, Math.max(solved, cursor));
         }
         var scout = destination == null ? null : train.navigation.controlSignalScout();
         CreateRouteBinding.RouteChoice choice = (graph, preview, extendingForward, choices) -> scout != null
@@ -87,8 +89,10 @@ public final class CreateTrainRouteUpdates {
         double remaining = increasing ? trainBridge.motion.route().path().maximumDistance() - distance
                 : distance - trainBridge.motion.route().path().minimumDistance();
         if (remaining > lookAhead) return;
-        var node = increasing ? end.node1 : end.node2;
-        int adjacent = trainBridge.motion.route().graph().getConnectionsFrom(node).hashCode();
+        var routeBinding = trainBridge.motion.route();
+        var node = increasing ? routeBinding.nodes.getLast() : routeBinding.nodes.getFirst();
+        var connections = routeBinding.graph().getConnectionsFrom(node);
+        int adjacent = connections == null ? 0 : connections.hashCode();
         var retainedEdge = trainBridge.motion.route().boundedPointAt(increasing ? minimumOccupied : maximumOccupied).edge;
         var attempt = new ExtensionAttempt(trainBridge.motion.route(), increasing, adjacent, train.manualSteer,
                 destination, train.navigation.distanceStartedAt, retainedEdge);

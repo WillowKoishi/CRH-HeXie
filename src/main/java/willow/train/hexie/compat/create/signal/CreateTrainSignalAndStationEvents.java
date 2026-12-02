@@ -101,7 +101,9 @@ public final class CreateTrainSignalAndStationEvents {
             return TravelResult.PASS;
         }
         if (!intercepted[0]) allowed = trackEnd;
-        trainBridge.motion.runtime().stopAtTrackPoint(train.carriageIds.getFirst(), leading.bogey, allowed - leading.offset);
+        var path = trainBridge.motion.route().path();
+        double stopDistance = Math.clamp(allowed - leading.offset, path.minimumDistance(), path.maximumDistance());
+        trainBridge.motion.runtime().stopAtTrackPoint(train.carriageIds.getFirst(), leading.bogey, stopDistance);
         if (!intercepted[0]) {
             // This is Train.tick's native blocked branch. Driver input remains available
             // so reversing or extending the track can move the train on a later frame.

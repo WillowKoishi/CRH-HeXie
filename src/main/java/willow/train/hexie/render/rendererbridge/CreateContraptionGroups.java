@@ -752,9 +752,19 @@ final class CreateContraptionGroups {
     }
 
     private static Vec3 toWorldInterpolated(AbstractContraptionEntity entity, Vec3 local, float partial) {
-        Vec3 storage = entity instanceof SnapshotCarriageView car
-                ? HexieBridges.createPlayer().frame(car, partial).world(local)
-                : entity.toGlobalVector(local, partial);
+        Vec3 storage;
+        if (entity instanceof SnapshotCarriageView car) {
+            storage = HexieBridges.createPlayer().frame(car, partial).world(local);
+        } else {
+            // AbstractContraptionEntity.toGlobalVector interpolates rotation by partialTick,
+            // but always anchors translation at tick-end position(). Shift by interpolated
+            // translation so shells/decals/cutouts match Flywheel ContraptionVisual exactly.
+            storage = entity.toGlobalVector(local, partial);
+            if (!entity.isPrevPosInvalid()) {
+                Vec3 interpolatedPos = entity.getPrevPositionVec().lerp(entity.position(), partial);
+                storage = storage.add(interpolatedPos.subtract(entity.position()));
+            }
+        }
         return HexieBridges.sable().render(entity.level(), entity.blockPosition(), partial).toWorld(storage);
     }
 

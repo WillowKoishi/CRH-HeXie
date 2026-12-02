@@ -245,15 +245,91 @@ public final class CreateRouteBinding {
         if (added == 0) return new Extension(this, 0);
         List<CreateRouteGeometry.BoundGeometry> extra = new ArrayList<>(added);
         int first = forward ? nodes.size() - 1 : 0;
-        for (int i = first; i < first + added; i++)
-            extra.add(new CreateRouteGeometry.BoundGeometry(graph, extendedNodes.get(i), extendedNodes.get(i + 1), geometryVersion));
-        TrackRouteView extended = route.extendedDirected(forward ? List.of() : CreateRouteMerge.mapped(extra), forward ? CreateRouteMerge.mapped(extra) : List.of());
+        if (forward) {
+            var previousEnd = segments.getLast().sample(segments.getLast().reversed ? 0 : 1).position();
+            for (int i = first; i < first + added; i++) {
+                CreateRouteGeometry.BoundGeometry nextSeg;
+                try {
+                    nextSeg = new CreateRouteGeometry.BoundGeometry(graph, extendedNodes.get(i), extendedNodes.get(i + 1), geometryVersion);
+                } catch (IllegalArgumentException invalid) {
+                    if (extra.isEmpty()) {
+                        var unavailable = new RouteInvalidException();
+                        unavailable.initCause(invalid);
+                        throw unavailable;
+                    }
+                    break;
+                }
+                var nextStart = nextSeg.sample(nextSeg.reversed ? 1 : 0).position();
+                if (distanceBetween(previousEnd, nextStart) > 1e-4) {
+                    if (extra.isEmpty()) {
+                        var unavailable = new RouteInvalidException();
+                        unavailable.initCause(new IllegalArgumentException("Disconnected route extension at segment " + (segments.size() + extra.size())));
+                        throw unavailable;
+                    }
+                    break;
+                }
+                extra.add(nextSeg);
+                previousEnd = nextSeg.sample(nextSeg.reversed ? 0 : 1).position();
+            }
+            if (extra.size() < added) {
+                while (extendedNodes.size() > nodes.size() + extra.size()) extendedNodes.removeLast();
+                added = extra.size();
+            }
+        } else {
+            var nextStart = segments.getFirst().sample(segments.getFirst().reversed ? 1 : 0).position();
+            LinkedList<CreateRouteGeometry.BoundGeometry> prepended = new LinkedList<>();
+            for (int i = added - 1; i >= 0; i--) {
+                CreateRouteGeometry.BoundGeometry prevSeg;
+                try {
+                    prevSeg = new CreateRouteGeometry.BoundGeometry(graph, extendedNodes.get(i), extendedNodes.get(i + 1), geometryVersion);
+                } catch (IllegalArgumentException invalid) {
+                    if (prepended.isEmpty()) {
+                        var unavailable = new RouteInvalidException();
+                        unavailable.initCause(invalid);
+                        throw unavailable;
+                    }
+                    break;
+                }
+                var prevEnd = prevSeg.sample(prevSeg.reversed ? 0 : 1).position();
+                if (distanceBetween(prevEnd, nextStart) > 1e-4) {
+                    if (prepended.isEmpty()) {
+                        var unavailable = new RouteInvalidException();
+                        unavailable.initCause(new IllegalArgumentException("Disconnected route extension at segment 0"));
+                        throw unavailable;
+                    }
+                    break;
+                }
+                prepended.addFirst(prevSeg);
+                nextStart = prevSeg.sample(prevSeg.reversed ? 1 : 0).position();
+            }
+            extra.addAll(prepended);
+            if (extra.size() < added) {
+                int drop = added - extra.size();
+                for (int d = 0; d < drop; d++) extendedNodes.removeFirst();
+                added = extra.size();
+            }
+        }
+        if (added == 0) return new Extension(this, 0);
+        final TrackRouteView extended;
+        try {
+            extended = route.extendedDirected(forward ? List.of() : CreateRouteMerge.mapped(extra), forward ? CreateRouteMerge.mapped(extra) : List.of());
+        } catch (IllegalArgumentException disconnected) {
+            var unavailable = new RouteInvalidException();
+            unavailable.initCause(disconnected);
+            throw unavailable;
+        }
         double offset = forward ? 0 : extended.distanceAt(added, 0);
         List<CreateRouteGeometry.BoundGeometry> geometry = new ArrayList<>(extendedNodes.size() - 1);
         if (!forward) geometry.addAll(extra);
         geometry.addAll(segments);
         if (forward) geometry.addAll(extra);
         return new Extension(new CreateRouteBinding(this, extendedNodes, geometry, extended, offset), offset);
+    }
+
+    private static double distanceBetween(willow.train.hexie.bridge.railway.TrackGeometryView.Vector a,
+                                          willow.train.hexie.bridge.railway.TrackGeometryView.Vector b) {
+        double dx = a.x() - b.x(), dy = a.y() - b.y(), dz = a.z() - b.z();
+        return Math.sqrt(dx * dx + dy * dy + dz * dz);
     }
 
     /** Release only unoccupied edges behind travel when a loop would revisit the old route. */

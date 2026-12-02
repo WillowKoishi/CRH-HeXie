@@ -9,13 +9,35 @@ public record PresentationFrame(long frameId, float partialTick, List<GroupPose>
         poses = List.copyOf(poses); deforms = List.copyOf(deforms); lights = List.copyOf(lights);
     }
     public Map<Long,Pose> worldPoses() {
-        Map<Long,GroupPose> byId = new HashMap<>();
+        int n = poses.size();
+        if (n == 0) return Map.of();
+        boolean anyAttached = false;
+        for (int i = 0; i < n; i++) {
+            if (poses.get(i).attachParentId() != GroupPose.ROOT) {
+                anyAttached = true;
+                break;
+            }
+        }
+        if (!anyAttached) {
+            Map<Long,Pose> world = new HashMap<>(Math.max(16, (int) (n / 0.75f) + 1));
+            for (int i = 0; i < n; i++) {
+                var p = poses.get(i);
+                if (p.groupId() == GroupPose.ROOT || world.put(p.groupId(), p.localAt(partialTick)) != null)
+                    throw new IllegalArgumentException("invalid group");
+            }
+            return Collections.unmodifiableMap(world);
+        }
+        Map<Long,GroupPose> byId = new HashMap<>(Math.max(16, (int) (n / 0.75f) + 1));
         for (var p : poses)
             if (p.groupId() == GroupPose.ROOT || byId.put(p.groupId(),p) != null)
                 throw new IllegalArgumentException("invalid group");
-        Map<Long,Pose> world = new HashMap<>();
-        for (var p : poses) resolve(p, byId, world, new HashSet<>());
-        return Map.copyOf(world);
+        Map<Long,Pose> world = new HashMap<>(Math.max(16, (int) (n / 0.75f) + 1));
+        Set<Long> active = new HashSet<>();
+        for (var p : poses) {
+            active.clear();
+            resolve(p, byId, world, active);
+        }
+        return Collections.unmodifiableMap(world);
     }
     private Pose resolve(GroupPose p, Map<Long,GroupPose> byId, Map<Long,Pose> world, Set<Long> active) {
         if (world.containsKey(p.groupId())) return world.get(p.groupId());

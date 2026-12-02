@@ -105,8 +105,10 @@ final class VehicleRuntimeCheckpoints {
         } catch (RuntimeException failure) { throw new RouteMismatchException(failure); }
         var validated = runtime.solver.solve(runtime.definitions(), runtime.connections, savedDistances,
                 runtime.pins(savedDistances), runtime.placement);
-        if (checkpoint.legacyCouplerAxes() && !validated.brokenConnections().isEmpty())
-            throw new IllegalArgumentException("Legacy coupling cannot be restored on its vertical axes");
+        if (!validated.brokenConnections().isEmpty())
+            throw new IllegalArgumentException(checkpoint.legacyCouplerAxes()
+                    ? "Legacy coupling cannot be restored on its vertical axes"
+                    : "Saved coupling could not close on the supplied route");
         if (upgradePlacement) runtime.commit(validated);
         else requireSamePlacement(runtime.placement, validated);
         return runtime;

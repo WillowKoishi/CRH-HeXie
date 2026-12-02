@@ -9,6 +9,8 @@ import willow.train.hexie.mc.client.renderbridge.RenderBridge;
 
 public final class HexieRenderEngine implements RenderBridge {
     private final Map<Long,RendererBackend.Section> sections = new LinkedHashMap<>();
+    private Map<Long,RendererBackend.Section> sectionsSnapshot = Map.of();
+    private long sectionsVersion = 1L;
     private final Map<String,ImageSource> imageSources = new ConcurrentHashMap<>();
     private final Map<String,CompiledMesh> registeredCompiled = new ConcurrentHashMap<>();
     private final Map<String,List<Triangle>> registeredTriangles = new ConcurrentHashMap<>();
@@ -58,7 +60,10 @@ public final class HexieRenderEngine implements RenderBridge {
     }
 
     public synchronized void removeGroup(long groupId) {
-        sections.remove(groupId);
+        if (sections.remove(groupId) != null) {
+            sectionsSnapshot = null;
+            sectionsVersion++;
+        }
     }
 
     public synchronized boolean hasGroup(long groupId) {
@@ -67,6 +72,10 @@ public final class HexieRenderEngine implements RenderBridge {
 
     public synchronized int sectionCount() {
         return sections.size();
+    }
+
+    public synchronized long sectionsVersion() {
+        return sectionsVersion;
     }
 
     @Override public synchronized void structure(StructureRevision revision) {
@@ -84,6 +93,8 @@ public final class HexieRenderEngine implements RenderBridge {
                 submeshes.add(new RendererBackend.Submesh(model.materialId(),start,triangles.size()));
             }
             sections.put(revision.groupId(),new RendererBackend.Section(revision,triangles,submeshes));
+            sectionsSnapshot = null;
+            sectionsVersion++;
             return;
         }
         // Build unculled LOD0 compiled mesh across all model refs
@@ -135,6 +146,8 @@ public final class HexieRenderEngine implements RenderBridge {
             submeshes.add(new RendererBackend.Submesh(s.materialId(), s.start(), s.end(), s.argb(), s.translucent()));
         }
         sections.put(revision.groupId(), new RendererBackend.Section(revision, triangles, submeshes, baked));
+        sectionsSnapshot = null;
+        sectionsVersion++;
     }
 
     private CompiledMesh resolveCompiled(StructureRevision.ModelRef model) {
@@ -162,21 +175,32 @@ public final class HexieRenderEngine implements RenderBridge {
     }
     @Override public synchronized void present(PresentationFrame frame) {
         if (snapshot!=null && snapshot.frame().frameId()==frame.frameId()) return;
-        var deformed=new HashMap<Long,List<Triangle>>();
-        for (var deform:frame.deforms()) {
-            var section=sections.get(deform.groupId());
-            if (section==null || deform.instanceId()!=deform.groupId()
-                    || deform.frameVertices().size()!=3L*section.triangles().size())
-                throw new IllegalArgumentException("stage-one deformation must match section LOD0");
-            var triangles=new ArrayList<Triangle>();
-            var v=deform.frameVertices();
-            for (var rest:section.triangles()) {
-                int i=3*triangles.size();
-                triangles.add(new Triangle(rest.id(),v.get(i),v.get(i+1),v.get(i+2)));
+        Map<Long,List<Triangle>> deformedMap;
+        if (frame.deforms().isEmpty()) {
+            deformedMap = Map.of();
+        } else {
+            var deformed=new HashMap<Long,List<Triangle>>();
+            for (var deform:frame.deforms()) {
+                var section=sections.get(deform.groupId());
+                if (section==null || deform.instanceId()!=deform.groupId()
+                        || deform.frameVertices().size()!=3L*section.triangles().size())
+                    throw new IllegalArgumentException("stage-one deformation must match section LOD0");
+                var triangles=new ArrayList<Triangle>();
+                var v=deform.frameVertices();
+                for (var rest:section.triangles()) {
+                    int i=3*triangles.size();
+                    triangles.add(new Triangle(rest.id(),v.get(i),v.get(i+1),v.get(i+2)));
+                }
+                if (deformed.put(deform.groupId(),List.copyOf(triangles))!=null) throw new IllegalArgumentException("duplicate deform");
             }
-            if (deformed.put(deform.groupId(),List.copyOf(triangles))!=null) throw new IllegalArgumentException("duplicate deform");
+            deformedMap = Map.copyOf(deformed);
         }
-        var next=new RendererBackend.Snapshot(frame,Map.copyOf(sections),frame.worldPoses(),Map.copyOf(deformed));
+        Map<Long,RendererBackend.Section> secSnap = sectionsSnapshot;
+        if (secSnap == null) {
+            secSnap = sections.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sections));
+            sectionsSnapshot = secSnap;
+        }
+        var next=new RendererBackend.Snapshot(frame,secSnap,frame.worldPoses(),deformedMap);
         lighting.close();
         lighting=RendererBackend.Lighting.OFF;
         snapshot=next;
@@ -194,6 +218,8 @@ public final class HexieRenderEngine implements RenderBridge {
         lighting=RendererBackend.Lighting.OFF;
         snapshot=null;
         sections.clear();
+        sectionsSnapshot = Map.of();
+        sectionsVersion++;
         ownership.beginFrame();
     }
     public RendererBackend.Snapshot snapshot() { return snapshot; }

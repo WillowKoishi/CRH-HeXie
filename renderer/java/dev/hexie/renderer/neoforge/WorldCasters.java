@@ -100,8 +100,11 @@ final class WorldCasters {
         }
     }
 
+    private record CachedSectionShadowMesh(long revision, float[] localVerts) {}
+
     private final GpuShadowMap shadowMap = new GpuShadowMap();
     private final Map<Long, CachedSection> sectionCache = new HashMap<>();
+    private final Map<Long, CachedSectionShadowMesh> dynamicSectionMeshCache = new HashMap<>();
     private final Set<Long> dirtySections = new HashSet<>();
     private List<ForwardLight.Box> cachedBoxes = List.of();
     private List<GpuShadowMap.GeometryRange> cachedBoxRanges = List.of();
@@ -121,6 +124,7 @@ final class WorldCasters {
     void dispose() {
         shadowMap.dispose();
         sectionCache.clear();
+        dynamicSectionMeshCache.clear();
         dirtySections.clear();
         cachedBoxes = List.of();
         cachedBoxRanges = List.of();
@@ -167,6 +171,7 @@ final class WorldCasters {
         boolean levelChanged = level != previous || memoryBytes != lastMemoryBytes;
         if (levelChanged) {
             sectionCache.clear();
+            dynamicSectionMeshCache.clear();
             dirtySections.clear();
             previous = level;
             lastMemoryBytes = memoryBytes;
@@ -369,21 +374,44 @@ final class WorldCasters {
             var cands = new ArrayList<SectionCand>();
             var focusVec3 = new Vec3(focus.x(), focus.y(), focus.z());
             if (hasSections) {
+                if (!dynamicSectionMeshCache.isEmpty()) {
+                    dynamicSectionMeshCache.keySet().removeIf(gid -> !scene.sections().containsKey(gid));
+                }
                 for (var entry : scene.sections().entrySet()) {
                     long group = entry.getKey();
                     var pose = scene.world().get(group);
                     if (pose == null) continue;
+                    var sec = entry.getValue();
+                    boolean isStaticWorld = sec.revision().host() instanceof StructureRevision.SurfaceHostId.World
+                            && pose.x() == 0.0 && pose.y() == 0.0 && pose.z() == 0.0
+                            && pose.translation().equals(Vec.ZERO)
+                            && !scene.deformed().containsKey(group);
                     AABB box = volume.groupBounds(scene, group);
                     if (box != null && (box.maxX < winMinX || box.minX > winMaxX
                             || box.maxY < winMinY || box.minY > winMaxY
                             || box.maxZ < winMinZ || box.minZ > winMaxZ)) {
                         continue;
                     }
+                    if (!isStaticWorld && !scene.deformed().containsKey(group)) {
+                        // Submit moving carriages / dynamic groups directly as GPU-transformed DynamicShadowMesh!
+                        // Local vertex positions are packed ONCE per section revision; never invalidates cachedStaticTris!
+                        float[] localVerts = getOrPackSectionShadowVerts(group, sec, scene);
+                        if (localVerts.length >= 9) {
+                            dynamicMeshes.add(new ClientRenderState.DynamicShadowMesh(
+                                    0x48455849_00000000L ^ group,
+                                    sec.revision().revision(),
+                                    localVerts,
+                                    poseToColumnMajorMat4(pose)));
+                        }
+                        continue;
+                    }
                     double d2 = box == null ? 0.0 : box.distanceToSqr(focusVec3);
-                    cands.add(new SectionCand(group, entry.getValue(), pose, box, d2));
+                    cands.add(new SectionCand(group, sec, pose, box, d2));
                     triSig = triSig * 31L + group;
-                    triSig = triSig * 31L + entry.getValue().revision().revision();
-                    triSig = triSig * 31L + pose.hashCode();
+                    triSig = triSig * 31L + sec.revision().revision();
+                    if (!isStaticWorld) {
+                        triSig = triSig * 31L + pose.hashCode();
+                    }
                 }
             }
             if (triSig != cachedTriSignature) {
@@ -831,5 +859,59 @@ final class WorldCasters {
         if (sameY && sameZ && a.low().x() <= b.high().x() + 1e-9 && b.low().x() <= a.high().x() + 1e-9)
             return new ForwardLight.Box(Vec.min(a.low(), b.low()), Vec.max(a.high(), b.high()));
         return null;
+    }
+
+    private float[] getOrPackSectionShadowVerts(long group, RendererBackend.Section sec, RendererBackend.Snapshot scene) {
+        long rev = sec.revision().revision();
+        CachedSectionShadowMesh cached = dynamicSectionMeshCache.get(group);
+        if (cached != null && cached.revision() == rev) {
+            return cached.localVerts();
+        }
+        var tris = scene.triangles(group);
+        int opaqueCount = 0;
+        for (var mesh : sec.submeshes()) {
+            if (mesh.translucent() || mesh.material().equals("translucent")
+                    || mesh.material().endsWith(":translucent") || mesh.material().startsWith("decal:")) {
+                continue;
+            }
+            opaqueCount += Math.max(0, mesh.end() - mesh.start());
+        }
+        if (opaqueCount == 0) {
+            float[] empty = new float[0];
+            dynamicSectionMeshCache.put(group, new CachedSectionShadowMesh(rev, empty));
+            return empty;
+        }
+        float[] verts = new float[opaqueCount * 9];
+        int o = 0;
+        for (var mesh : sec.submeshes()) {
+            if (mesh.translucent() || mesh.material().equals("translucent")
+                    || mesh.material().endsWith(":translucent") || mesh.material().startsWith("decal:")) {
+                continue;
+            }
+            for (int i = mesh.start(); i < mesh.end(); i++) {
+                Triangle t = tris.get(i);
+                Vec a = t.a(), b = t.b(), c = t.c();
+                verts[o++] = (float) a.x(); verts[o++] = (float) a.y(); verts[o++] = (float) a.z();
+                verts[o++] = (float) b.x(); verts[o++] = (float) b.y(); verts[o++] = (float) b.z();
+                verts[o++] = (float) c.x(); verts[o++] = (float) c.y(); verts[o++] = (float) c.z();
+            }
+        }
+        if (o != verts.length) verts = Arrays.copyOf(verts, o);
+        dynamicSectionMeshCache.put(group, new CachedSectionShadowMesh(rev, verts));
+        return verts;
+    }
+
+    private static float[] poseToColumnMajorMat4(Pose p) {
+        double x = p.x(), y = p.y(), z = p.z(), w = p.w();
+        double xx = x * x, yy = y * y, zz = z * z;
+        double xy = x * y, xz = x * z, yz = y * z;
+        double xw = x * w, yw = y * w, zw = z * w;
+        Vec t = p.translation();
+        return new float[]{
+                (float) (1.0 - 2.0 * (yy + zz)), (float) (2.0 * (xy + zw)),       (float) (2.0 * (xz - yw)),       0f,
+                (float) (2.0 * (xy - zw)),       (float) (1.0 - 2.0 * (xx + zz)), (float) (2.0 * (yz + xw)),       0f,
+                (float) (2.0 * (xz + yw)),       (float) (2.0 * (yz - xw)),       (float) (1.0 - 2.0 * (xx + yy)), 0f,
+                (float) t.x(),                   (float) t.y(),                   (float) t.z(),                   1f
+        };
     }
 }

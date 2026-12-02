@@ -22,6 +22,10 @@ import willow.train.hexie.vehicle.runtime.VehicleRuntime;
 /** End-support suspension participates in the rigid pose; intermediate supports follow that pose. */
 final class RigidCarriageSolver {
     private static final double TOLERANCE = 1e-8;
+    /** Minimum draft-gear / curve-throw allowance so already-coupled trains do not snap on tight curves or zero-extension couplers. */
+    private static final double MIN_COUPLED_EXTENSION = 0.5;
+    /** Vertical gathering play between coupler heads across grade transitions and cant changes. */
+    private static final double VERTICAL_COUPLER_PLAY = 0.8;
     private final TrackPathView path;
     private final Map<Double, TrackReference> trackCache = new HashMap<>();
 
@@ -74,10 +78,18 @@ final class RigidCarriageSolver {
                 a = orientedEndpoint(a, separation, parent.body());
                 b = orientedEndpoint(b, separation.scale(-1), shape.pose);
             }
-            // A change in grade can leave a real head gap after each arm swings in its own plane.
-            // Account for that gap before accepting the same extension limit used by saved placements.
-            if (length(a.complete().subtract(b.complete()))
-                    > parent.definition().maxExtension() + coupling.maxExtension() + POSITION_TOLERANCE)
+            // Decompose the head gap along the mean carriage up axis so normal grade transitions
+            // do not snap horizontal-only coupler arms while extreme vertical mismatches still break.
+            Vector headGap = a.complete().subtract(b.complete());
+            Vector meanUp = add(parent.body().rotate(new Point3(0, 1, 0)),
+                    shape.pose.rotate(new Point3(0, 1, 0)));
+            double upLen = length(meanUp);
+            double verticalGap = upLen > TOLERANCE ? Math.abs(headGap.dot(meanUp.scale(1.0 / upLen))) : 0;
+            Vector planarGap = upLen > TOLERANCE
+                    ? headGap.subtract(meanUp.scale(headGap.dot(meanUp) / (upLen * upLen))) : headGap;
+            double allowedPlanar = Math.max(parent.definition().maxExtension() + coupling.maxExtension(),
+                    MIN_COUPLED_EXTENSION) + POSITION_TOLERANCE;
+            if (length(planarGap) > allowedPlanar || verticalGap > VERTICAL_COUPLER_PLAY)
                 coupled = new CoupledShape(shape, true);
         }
         if (coupled.broken) {
@@ -143,7 +155,7 @@ final class RigidCarriageSolver {
                 .transform(closure.localPivot).subtract(closure.parentPivot)) - closure.length;
         var fit = refine(error, guess, path.minimumDistance(), path.maximumDistance(), closure.maximumStep);
         double slope = derivative(error, fit.distance, fit.error, path.minimumDistance(), path.maximumDistance());
-        if (Math.abs(fit.error) <= TOLERANCE && slope * closure.branch > TOLERANCE)
+        if (Math.abs(fit.error) <= POSITION_TOLERANCE && slope * closure.branch > TOLERANCE)
             return new CoupledShape(shape(first, last, fit.distance), false);
 
         // Search the same local rail-pose branch for its closest possible coupler distance.
@@ -160,12 +172,18 @@ final class RigidCarriageSolver {
         while (leftError < centreError || rightError < centreError) {
             if (++expansions > 12)
                 throw new ConstraintFailure("Local coupler minimum search exceeded its expansion budget");
-            if (leftError < rightError) { right = middle; rightError = centreError; middle = left; centreError = leftError; }
-            else { left = middle; leftError = centreError; middle = right; centreError = rightError; }
             step = Math.min(step * 2, closure.maximumStep);
-            left = Math.max(path.minimumDistance(), middle - step);
-            right = Math.min(path.maximumDistance(), middle + step);
-            leftError = trial(error, left); rightError = trial(error, right);
+            if (leftError < rightError) {
+                right = middle; rightError = centreError;
+                middle = left; centreError = leftError;
+                left = Math.max(path.minimumDistance(), middle - step);
+                leftError = trial(error, left);
+            } else {
+                left = middle; leftError = centreError;
+                middle = right; centreError = rightError;
+                right = Math.min(path.maximumDistance(), middle + step);
+                rightError = trial(error, right);
+            }
         }
         // Missing samples and an endpoint-clipped interval do not establish physical overreach.
         if (!(left < middle && middle < right) || !Double.isFinite(leftError) || !Double.isFinite(rightError))
@@ -193,9 +211,24 @@ final class RigidCarriageSolver {
             double farError = minimumError;
             for (int i = 0; i < 12 && farError < -TOLERANCE; i++) {
                 double previous = far;
-                far = Math.clamp(minimum + closure.branch * Math.min(closure.maximumStep, .25 * (1 << i)),
+                double candidate = Math.clamp(minimum + closure.branch * Math.min(closure.maximumStep, .25 * (1 << i)),
                         path.minimumDistance(), path.maximumDistance());
-                farError = trial(error, far);
+                double candidateError = trial(error, candidate);
+                if (!Double.isFinite(candidateError)) {
+                    // Power-of-two step overshot a valid route boundary; bisect to the farthest valid pose.
+                    double ok = previous, bad = candidate;
+                    for (int k = 0; k < 20; k++) {
+                        double mid = (ok + bad) * .5;
+                        double midErr = trial(error, mid);
+                        if (Double.isFinite(midErr)) { ok = mid; candidateError = midErr; }
+                        else bad = mid;
+                    }
+                    far = ok;
+                    farError = trial(error, far);
+                    break;
+                }
+                far = candidate;
+                farError = candidateError;
                 if (far == previous) break;
             }
             if (!Double.isFinite(farError))
@@ -215,7 +248,7 @@ final class RigidCarriageSolver {
         Shape preferred = shape(first, last, minimum);
         // The minimum is bracketed by valid rail poses and has converged. Only this
         // geometric evidence can release a connection; numerical failures never do.
-        return new CoupledShape(preferred, minimumError > closure.extension + POSITION_TOLERANCE);
+        return new CoupledShape(preferred, minimumError > Math.max(closure.extension, MIN_COUPLED_EXTENSION) + POSITION_TOLERANCE);
     }
 
     private static BogeyPosition position(BogeyDefinition bogey, RailPoint point, BodyPose pose) {
@@ -343,9 +376,23 @@ final class RigidCarriageSolver {
             }
             if (!accepted) break;
         }
-        // Float-derived track samples can stop improving before the tighter iteration
-        // target is reached. Keep the best result only within the runtime's existing
-        // position tolerance; larger residuals still fail without moving the anchor.
+        // Float-derived track samples or piecewise-linear Bezier knots can stall one-sided Newton
+        // just above POSITION_TOLERANCE. Bracket a local sign change and bisect to close cleanly.
+        if (Math.abs(error) > POSITION_TOLERANCE) {
+            double radius = Math.min(0.05, maximumStep);
+            double lo = Math.max(lower, x - radius), hi = Math.min(upper, x + radius);
+            double flo = trial(function, lo), fhi = trial(function, hi);
+            if (Double.isFinite(flo) && Double.isFinite(fhi) && Math.signum(flo) != Math.signum(fhi)) {
+                for (int i = 0; i < 36 && Math.abs(error) > TOLERANCE; i++) {
+                    double mid = (lo + hi) * .5;
+                    double fmid = trial(function, mid);
+                    if (!Double.isFinite(fmid)) break;
+                    if (Math.abs(fmid) < Math.abs(error)) { x = mid; error = fmid; }
+                    if (Math.signum(fmid) == Math.signum(flo)) { lo = mid; flo = fmid; }
+                    else { hi = mid; fhi = fmid; }
+                }
+            }
+        }
         return new RootResult(x, error);
     }
 
