@@ -124,7 +124,15 @@ public final class CreateTrainBridge {
     }
 
     public void inheritControl(List<CompatibilityTrain> previous) {
-        timetableControl.inheritControl(previous);
+        timetableControl.inheritControl(previous, Set.of());
+    }
+
+    public void inheritControl(List<CompatibilityTrain> previous, Set<UUID> reversedCarriages) {
+        timetableControl.inheritControl(previous, reversedCarriages);
+    }
+
+    public void clearDerailed(CompatibilityTrain train) {
+        if (train != null) motion.derailedCarriages.removeAll(train.carriageIds);
     }
 
     private CreateTrainTrackPoints.PreparedBogey prepareBogey(CarriageDefinitionView car, BogeyDefinitionView definition) {
@@ -237,14 +245,17 @@ public final class CreateTrainBridge {
             // Chunk activation controls native carrier visibility, not the independent journey.
             // Discard a retained native wait when loading or regrouping an older train.
             train.carriageWaitingForChunks = -1;
+            if (train.derailed) {
+                train.speed = nativeSpeed(motion.runtime().speed(train.carriageIds.getFirst()));
+                ((CreateTrainAccess) (Object) train).hexie$tickDerailedSlowdown();
+                motion.runtime().speedForConsist(train.carriageIds.getFirst(), routeSpeed(train.speed));
+            }
             if (train.graph == null) {
                 motionPausedCarriages.addAll(train.carriageIds);
                 continue;
             }
-            train.speed = nativeSpeed(motion.runtime().speed(train.carriageIds.getFirst()));
-            if (train.derailed) {
-                ((CreateTrainAccess) (Object) train).hexie$tickDerailedSlowdown();
-                motion.runtime().speedForConsist(train.carriageIds.getFirst(), routeSpeed(train.speed));
+            if (!train.derailed) {
+                train.speed = nativeSpeed(motion.runtime().speed(train.carriageIds.getFirst()));
             }
             boolean stalled = train.carriages.stream().anyMatch(carriage -> carriage.stalled);
             if (stalled) {
@@ -314,15 +325,16 @@ public final class CreateTrainBridge {
             });
             travelled.put(train, distance);
         }
-        // All fragments must expose this frame's solved positions before native collision sees
-        // them. A just-split neighbour may still have its old points while events are replayed.
+        // Defer cross-train collision checks until Phase 2 of finishLogicalTicks so every
+        // AssembledVehicleMotion domain has synced its tick-T TravellingPoints first.
+        pendingCollisions.clear();
         for (var entry : travelled.entrySet()) {
             if (removed) return;
             var train = entry.getKey();
             if (train.graph == null) continue;
-            Carriage leading = train.carriages.get(train.speed < 0 ? train.carriages.size() - 1 : 0);
-            ((CreateTrainAccess) (Object) train).hexie$collideWithOtherTrains(motion.level(), leading);
-            if (train.graph == null) continue;
+            if (Math.abs(train.speed) > 1e-4 && Math.abs(entry.getValue()) > 1e-6) {
+                pendingCollisions.add(train);
+            }
             var member = train.carriageIds.getFirst();
             var selected = motion.selectedCabTimetable(member);
             if (!motion.hasEnabledCabModule(member)) updateAfterTravel(train, entry.getValue());
@@ -338,6 +350,20 @@ public final class CreateTrainBridge {
                         .findFirst().orElse(null);
                 if (shared != null) CreateSharedCabTimetables.synchronize(motion, shared);
             }
+        }
+    }
+
+    private final List<CompatibilityTrain> pendingCollisions = new ArrayList<>();
+
+    public void runPendingCollisions() {
+        if (removed || pendingCollisions.isEmpty()) return;
+        var batch = List.copyOf(pendingCollisions);
+        pendingCollisions.clear();
+        for (var train : batch) {
+            if (removed) return;
+            if (train.graph == null || train.derailed) continue;
+            Carriage leading = train.carriages.get(train.speed < 0 ? train.carriages.size() - 1 : 0);
+            ((CreateTrainAccess) (Object) train).hexie$collideWithOtherTrains(motion.level(), leading);
         }
     }
 
@@ -375,6 +401,13 @@ public final class CreateTrainBridge {
                         && !entity.isRemoved()) {
                     // The logical tick runs after entity ticks, including outside active chunks.
                     motion.applyCurrent(entity);
+                    // Broadcast all carriages of the consist in lockstep on the same poseTick phase
+                    // so front and rear carriages never interpolate staggered or 1-tick skewed windows.
+                    long poseTick = motion.poseTick();
+                    int interval = Math.max(1, entity.getType().updateInterval());
+                    if (entity.motionFrameTick == Long.MIN_VALUE || poseTick % interval == 0) {
+                        entity.sync.syncCarriage();
+                    }
                     for (var passenger : entity.getPassengers())
                         if (passenger instanceof net.minecraft.world.entity.player.Player)
                             entity.positionRider(passenger);

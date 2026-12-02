@@ -2,6 +2,7 @@ package dev.hexie.renderer.neoforge;
 
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.platform.Lighting;
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.shaders.Uniform;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.*;
@@ -9,7 +10,9 @@ import dev.hexie.renderer.*;
 import dev.hexie.renderer.mc.*;
 import dev.hexie.renderer.mc.ViewPassOwnership.*;
 import dev.hexie.renderer.parse.CompiledMesh;
+import dev.hexie.renderer.parse.IndexedLodMesh;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -17,19 +20,19 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.IntSupplier;
 import net.minecraft.client.*;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.OverlayTexture;
-import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.InventoryMenu;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
+import org.lwjgl.opengl.GL;
+
 import static dev.hexie.renderer.mc.ClientRenderState.engine;
 import static org.lwjgl.opengl.GL45C.*;
 
@@ -38,6 +41,8 @@ final class StandardGeometry {
     private static final ResourceLocation GRATE = ResourceLocation.withDefaultNamespace("textures/block/iron_bars.png");
     private static final float[] IDENTITY_3X3 = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     static final int FLOATS_PER_VERTEX = 14;
+    private static final int INSTANCE_BYTES = 48; // 3 x vec4 (mat3 rotation + vec3 drawOffset)
+    private static final int STATIC_REGION_SIZE = 128;
 
     static final String VERTEX_SHADER = """
         #version 450 core
@@ -46,19 +51,22 @@ final class StandardGeometry {
         layout(location = 2) in vec2 a_Uv;
         layout(location = 3) in vec4 a_Color;
         layout(location = 4) in vec2 a_Light;
+        layout(location = 5) in vec4 i_Col0;
+        layout(location = 6) in vec4 i_Col1;
+        layout(location = 7) in vec4 i_Col2;
         uniform mat4 u_ModelView;
         uniform mat4 u_Projection;
-        uniform mat3 u_GroupRot;
-        uniform vec3 u_DrawOffset;
         out vec3 v_Pos;
         out vec3 v_Normal;
         out vec2 v_Uv;
         out vec4 v_Color;
         out vec2 v_Light;
         void main() {
-            vec3 relPos = u_GroupRot * a_Pos + u_DrawOffset;
+            mat3 groupRot = mat3(i_Col0.xyz, i_Col1.xyz, i_Col2.xyz);
+            vec3 drawOffset = vec3(i_Col0.w, i_Col1.w, i_Col2.w);
+            vec3 relPos = groupRot * a_Pos + drawOffset;
             v_Pos = relPos;
-            v_Normal = u_GroupRot * a_Normal;
+            v_Normal = groupRot * a_Normal;
             v_Uv = a_Uv;
             v_Color = a_Color;
             v_Light = a_Light;
@@ -113,40 +121,152 @@ final class StandardGeometry {
         """;
 
     private static int program, vao;
-    private static final int[] vbos = new int[3], vboCaps = new int[3];
-    private static int vboRing, vboCursorFloats;
-    private static long vboFrame = Long.MIN_VALUE;
-    private static int locTex, locVolume, locLightmap, locCutout, locModelView, locProjection, locGroupRot, locDrawOffset, locFogStart, locFogEnd, locFogColor;
+    private static int locTex, locVolume, locLightmap, locCutout, locModelView, locProjection, locFogStart, locFogEnd, locFogColor;
     private static int locVolumeOrigin, locVolumeSize;
     private static final float[] MAT_MV = new float[16];
     private static final float[] MAT_PROJ = new float[16];
     private static final float[] MAT_GROUP_ROT = new float[9];
     private static float[] vertexScratch = new float[0];
+    private static float[] posNormScratch = new float[0];
+    private static int[] lightPatchScratch = new int[0];
     private static final ImageSource.ImageCapabilities CAPS = new ImageSource.ImageCapabilities(Set.of(ImageSource.Format.SRGB8_ALPHA8), 0L);
 
-    private record BatchKey(long group, int start, String material) {}
+    // FULL tier unified indexed GPU arena (VBO + IBO) + triple-buffered instance & indirect draw rings
+    private static PooledMeshArena fullArena;
+    private static int fullArenaBoundGen = -1;
+    private static PooledMeshArena fullIndexArena;
+    private static int fullIndexBoundGen = -1;
+    private static PooledMeshArena.StreamingRingBuffer fullInstanceRing;
+    private static PooledMeshArena.StreamingRingBuffer fullIndirectRing;
+
+    private static final class SharedGpuMesh {
+        final int vboFirst, vboCap;
+        final int iboFirst, iboCap;
+        final int lodCount;
+        final int[] lodIndexOffset;
+        final int[] lodIndexCount;
+        final float centerX, centerY, centerZ, radius;
+
+        SharedGpuMesh(int vboFirst, int vboCap, int iboFirst, int iboCap,
+                      int lodCount, int[] lodIndexOffset, int[] lodIndexCount,
+                      float centerX, float centerY, float centerZ, float radius) {
+            this.vboFirst = vboFirst; this.vboCap = vboCap;
+            this.iboFirst = iboFirst; this.iboCap = iboCap;
+            this.lodCount = lodCount;
+            this.lodIndexOffset = lodIndexOffset;
+            this.lodIndexCount = lodIndexCount;
+            this.centerX = centerX; this.centerY = centerY; this.centerZ = centerZ;
+            this.radius = radius;
+        }
+    }
+
+    // Long-lived shared GPU geometry pool keyed by CompiledMesh identity + submesh start (zero duplication across 100+ carriages/doors!)
+    private static final Map<CompiledMesh, Map<Integer, SharedGpuMesh>> SHARED_GPU_MESHES = new java.util.WeakHashMap<>();
+    private static int[] seqIndexScratch = new int[0];
+
+    // IRIS / BASIC tier unified GPU arenas keyed by ACTUAL runtime VertexFormat
+    // (e.g. IrisVertexFormats.TERRAIN 52B when shaders active, DefaultVertexFormat.BLOCK 32B when vanilla!)
+    private static final class VanillaArena {
+        final VertexFormat format;
+        final int vertexStride;
+        final int uv2IntOffset;
+        final PooledMeshArena arena;
+        int vao;
+        int boundVboGen = -1;
+        int boundIboGen = -1;
+
+        VanillaArena(VertexFormat format, boolean dsa, int initialVerts) {
+            this.format = format;
+            this.vertexStride = format.getVertexSize();
+            int off = format.getOffset(VertexFormatElement.UV2);
+            this.uv2IntOffset = (off >= 0 && (off & 3) == 0 && (vertexStride & 3) == 0) ? (off / Integer.BYTES) : -1;
+            this.arena = new PooledMeshArena(vertexStride, initialVerts, dsa);
+        }
+
+        void bindVao(PooledMeshArena.SharedQuadIbo sharedIbo) {
+            BufferUploader.reset();
+            if (vao == 0) vao = glGenVertexArrays();
+            GlStateManager._glBindVertexArray(vao);
+            if (boundVboGen != arena.generation() || boundIboGen != sharedIbo.generation()) {
+                glBindBuffer(GL_ARRAY_BUFFER, arena.vbo());
+                format.setupBufferState();
+                glBindBuffer(GL_ARRAY_BUFFER, 0);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sharedIbo.ibo());
+                boundVboGen = arena.generation();
+                boundIboGen = sharedIbo.generation();
+            }
+        }
+
+        void dispose() {
+            if (vao != 0) {
+                glDeleteVertexArrays(vao);
+                vao = 0;
+            }
+            boundVboGen = -1;
+            boundIboGen = -1;
+            arena.dispose();
+        }
+    }
+
+    private static final Map<VertexFormat, VanillaArena> VANILLA_ARENAS = new java.util.IdentityHashMap<>();
+    private static PooledMeshArena.SharedQuadIbo sharedQuadIbo;
+    private static PooledMeshArena.StreamingRingBuffer vanillaIndirectRing;
+
+    // Pre-bucketed per-pass submesh lists (rebuilt ONLY when engine().sectionsVersion() changes!)
+    private record PassEntry(long group, RendererBackend.Section section, RendererBackend.Submesh mesh,
+                             CompiledMesh sharedCompiled, Pose localPose, int instanceIdx) {}
+    private record VanillaMeshSlice(CompiledMesh compiled, RendererBackend.Submesh mesh, Pose localPose) {}
+    private record VanillaPassEntry(long group, RendererBackend.Section section, String material,
+                                    int instanceIdx, int start,
+                                    RendererBackend.Submesh singleMesh, CompiledMesh singleCompiled,
+                                    Pose singleLocalPose, List<VanillaMeshSlice> mergedSlices) {}
+    private static long bucketSectionsVersion = Long.MIN_VALUE;
+    private static final List<PassEntry> SOLID_ENTRIES = new ArrayList<>();
+    private static final List<PassEntry> CUTOUT_ENTRIES = new ArrayList<>();
+    private static final List<PassEntry> TRANSLUCENT_ENTRIES = new ArrayList<>();
+    private static final List<VanillaPassEntry> VANILLA_SOLID_ENTRIES = new ArrayList<>();
+    private static final List<VanillaPassEntry> VANILLA_CUTOUT_ENTRIES = new ArrayList<>();
+    private static final List<VanillaPassEntry> VANILLA_TRANSLUCENT_ENTRIES = new ArrayList<>();
+    private static final float[] MAT_SLICE_ROT = new float[9];
+    private static long lastStaticEvictVersion = Long.MIN_VALUE;
+    private static long lastVanillaEvictVersion = Long.MIN_VALUE;
+
+    private record BatchKey(long group, int instanceIdx, int start, String material) {}
 
     private static final class StaticBatch {
-        int vbo;
-        int capacityFloats;
+        int arenaFirst = -1;
+        int arenaCap;
+        int iboFirst = -1;
+        int iboCap;
         int vertexCount;
         RendererBackend.Section section;
+        List<Triangle> bakedDeform;
         long volumeRevision = Long.MIN_VALUE;
         long bakedTick = Long.MIN_VALUE;
         boolean hadZeroLight;
         int zeroRetries;
         Vec localOrigin = Vec.ZERO;
+        float centerX, centerY, centerZ, radius;
+        boolean hasBounds;
     }
 
     private static final Map<BatchKey, StaticBatch> STATIC_BATCHES = new HashMap<>();
 
     private record SubmeshTag(String material, int start) {}
 
-    private record VanillaBatchKey(long group, int start, String material, boolean shadow, boolean blockFormat) {}
+    // Shared across main + shadow passes (zero duplicate VBOs for shadow = true!)
+    private record VanillaBatchKey(long group, int instanceIdx, int start, String material, boolean blockFormat) {}
 
     private static final class VanillaBatch {
-        VertexBuffer vbo;
+        VanillaArena arena;
+        int arenaFirst = -1;
+        int arenaCap;
+        int quadCount;
+        boolean blockFormat;
+        boolean staticWorld;
+        long regionKey;
         RendererBackend.Section section;
+        List<Triangle> bakedDeform;
         Vec localOrigin = Vec.ZERO;
         float minX, minY, minZ, maxX, maxY, maxZ;
         float centerX, centerY, centerZ, radius;
@@ -155,14 +275,44 @@ final class StandardGeometry {
         int bakedBlockX = Integer.MIN_VALUE, bakedBlockY = Integer.MIN_VALUE, bakedBlockZ = Integer.MIN_VALUE;
         int bakedYawBucket = Integer.MIN_VALUE;
         int probe0 = Integer.MIN_VALUE, probe1 = Integer.MIN_VALUE, probe2 = Integer.MIN_VALUE;
-        Pose bakedPose;
+        int[] baseWords;
+        float[] localPosNorm;
         boolean hasBounds;
         boolean allZeroLight;
         int zeroRetries;
         boolean empty;
     }
 
-    private record PreparedVanillaDraw(VertexBuffer vbo, Vec localOrigin, Pose pose) {}
+    private record PreparedDraw(int baseVertex, int firstIndex, int indexCount, Vec localOrigin, Pose pose) {}
+    private record PreparedVanillaDraw(VanillaBatch batch, Pose pose) {}
+    private record VanillaTypeArenaKey(RenderType type, VanillaArena arena) {}
+
+    private static final class VanillaRenderGroup {
+        final RenderType type;
+        final VanillaArena arena;
+        Map<Long, List<VanillaBatch>> staticByRegion;
+        List<PreparedVanillaDraw> dynamicDraws;
+
+        VanillaRenderGroup(RenderType type, VanillaArena arena) {
+            this.type = type;
+            this.arena = arena;
+        }
+
+        void addStatic(VanillaBatch b) {
+            if (staticByRegion == null) staticByRegion = new LinkedHashMap<>();
+            staticByRegion.computeIfAbsent(b.regionKey, k -> new ArrayList<>()).add(b);
+        }
+
+        void addDynamic(VanillaBatch b, Pose pose) {
+            if (dynamicDraws == null) dynamicDraws = new ArrayList<>();
+            dynamicDraws.add(new PreparedVanillaDraw(b, pose));
+        }
+
+        boolean isEmpty() {
+            return (staticByRegion == null || staticByRegion.isEmpty())
+                    && (dynamicDraws == null || dynamicDraws.isEmpty());
+        }
+    }
 
     private static final Map<VanillaBatchKey, VanillaBatch> VANILLA_BATCHES = new HashMap<>();
     private static final Long2IntOpenHashMap VANILLA_LIGHT_CACHE = new Long2IntOpenHashMap(512);
@@ -196,28 +346,137 @@ final class StandardGeometry {
         ForwardLight.invalidatePrograms();
         if (program != 0) glDeleteProgram(program);
         if (vao != 0) glDeleteVertexArrays(vao);
-        for (int vbo : vbos) if (vbo != 0) glDeleteBuffers(vbo);
-        Arrays.fill(vbos, 0);
-        Arrays.fill(vboCaps, 0);
-        for (var b : STATIC_BATCHES.values()) {
-            if (b.vbo != 0) glDeleteBuffers(b.vbo);
-        }
         STATIC_BATCHES.clear();
+        SHARED_GPU_MESHES.clear();
+        if (fullArena != null) { fullArena.dispose(); fullArena = null; }
+        fullArenaBoundGen = -1;
+        if (fullIndexArena != null) { fullIndexArena.dispose(); fullIndexArena = null; }
+        fullIndexBoundGen = -1;
+        seqIndexScratch = new int[0];
+        if (fullInstanceRing != null) { fullInstanceRing.dispose(); fullInstanceRing = null; }
+        if (fullIndirectRing != null) { fullIndirectRing.dispose(); fullIndirectRing = null; }
         clearVanillaBatches();
+        if (sharedQuadIbo != null) { sharedQuadIbo.dispose(); sharedQuadIbo = null; }
+        if (vanillaIndirectRing != null) { vanillaIndirectRing.dispose(); vanillaIndirectRing = null; }
+        SOLID_ENTRIES.clear();
+        CUTOUT_ENTRIES.clear();
+        TRANSLUCENT_ENTRIES.clear();
+        VANILLA_SOLID_ENTRIES.clear();
+        VANILLA_CUTOUT_ENTRIES.clear();
+        VANILLA_TRANSLUCENT_ENTRIES.clear();
+        bucketSectionsVersion = Long.MIN_VALUE;
+        lastStaticEvictVersion = Long.MIN_VALUE;
+        lastVanillaEvictVersion = Long.MIN_VALUE;
         VANILLA_LIGHT_CACHE.clear();
         vanillaLightCacheFrame = Long.MIN_VALUE;
         lastVanillaFormatKey = "";
         program = 0;
         vao = 0;
-        vboRing = vboCursorFloats = 0;
-        vboFrame = Long.MIN_VALUE;
         vertexScratch = new float[0];
+        posNormScratch = new float[0];
+        lightPatchScratch = new int[0];
         var tm = Minecraft.getInstance() != null ? Minecraft.getInstance().getTextureManager() : null;
         for (var c : IMAGE_CACHE.values()) {
             if (tm != null && c.location != null) tm.release(c.location);
             else if (c.texture != null) c.texture.close();
         }
         IMAGE_CACHE.clear();
+    }
+
+    private static void ensurePassBuckets(RendererBackend.Snapshot scene) {
+        long ver = engine().sectionsVersion();
+        if (bucketSectionsVersion == ver) return;
+        bucketSectionsVersion = ver;
+        SOLID_ENTRIES.clear();
+        CUTOUT_ENTRIES.clear();
+        TRANSLUCENT_ENTRIES.clear();
+        VANILLA_SOLID_ENTRIES.clear();
+        VANILLA_CUTOUT_ENTRIES.clear();
+        VANILLA_TRANSLUCENT_ENTRIES.clear();
+        for (var entry : scene.sections().entrySet()) {
+            long group = entry.getKey();
+            var section = entry.getValue();
+            var sharedInsts = section.sharedInstances();
+            if (!sharedInsts.isEmpty()) {
+                int isz = sharedInsts.size();
+                // For IRIS/BASIC tier (drawVanilla), merge multi-instance rigid carriage groups by (layer, material)
+                // into 1 single VanillaBatch per carriage instead of 20-30 separate draw calls/uniform uploads/light probes!
+                Map<String, List<VanillaMeshSlice>> vSolid = isz > 1 ? new LinkedHashMap<>() : null;
+                Map<String, List<VanillaMeshSlice>> vCutout = isz > 1 ? new LinkedHashMap<>() : null;
+                Map<String, List<VanillaMeshSlice>> vTrans = isz > 1 ? new LinkedHashMap<>() : null;
+                for (int idx = 0; idx < isz; idx++) {
+                    var inst = sharedInsts.get(idx);
+                    CompiledMesh cm = inst.mesh();
+                    Pose lp = inst.localPose();
+                    for (var sub : cm.submeshes()) {
+                        if (sub.start() == sub.end()) continue;
+                        var mesh = new RendererBackend.Submesh(sub.materialId(), sub.start(), sub.end(), sub.argb(), sub.translucent());
+                        var pe = new PassEntry(group, section, mesh, cm, lp, idx);
+                        Pass base = layer(mesh, false);
+                        if (base == Pass.TRANSLUCENT) {
+                            TRANSLUCENT_ENTRIES.add(pe);
+                            if (vTrans != null) vTrans.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
+                            else VANILLA_TRANSLUCENT_ENTRIES.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
+                        } else if (base == Pass.CUTOUT) {
+                            CUTOUT_ENTRIES.add(pe);
+                            if (vCutout != null) vCutout.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
+                            else VANILLA_CUTOUT_ENTRIES.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
+                        } else {
+                            SOLID_ENTRIES.add(pe);
+                            if (vSolid != null) vSolid.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
+                            else VANILLA_SOLID_ENTRIES.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
+                        }
+                    }
+                }
+                if (vSolid != null) {
+                    for (var ve : vSolid.entrySet()) {
+                        VANILLA_SOLID_ENTRIES.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.SOLID.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
+                    }
+                    for (var ve : vCutout.entrySet()) {
+                        VANILLA_CUTOUT_ENTRIES.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.CUTOUT.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
+                    }
+                    for (var ve : vTrans.entrySet()) {
+                        VANILLA_TRANSLUCENT_ENTRIES.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.TRANSLUCENT.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
+                    }
+                }
+                continue;
+            }
+            CompiledMesh secCompiled = section.compiled();
+            CompiledMesh shared = (secCompiled != null && !secCompiled.isEmpty()
+                    && secCompiled.triangles().size() == section.triangles().size()) ? secCompiled : null;
+            for (var mesh : section.submeshes()) {
+                if (mesh.start() == mesh.end()) continue;
+                var pe = new PassEntry(group, section, mesh, shared, Pose.IDENTITY, 0);
+                var vpe = new VanillaPassEntry(group, section, mesh.material(), 0, mesh.start(), mesh, shared, Pose.IDENTITY, null);
+                Pass base = layer(mesh, false);
+                if (base == Pass.TRANSLUCENT) {
+                    TRANSLUCENT_ENTRIES.add(pe);
+                    VANILLA_TRANSLUCENT_ENTRIES.add(vpe);
+                } else if (base == Pass.CUTOUT) {
+                    CUTOUT_ENTRIES.add(pe);
+                    VANILLA_CUTOUT_ENTRIES.add(vpe);
+                } else {
+                    SOLID_ENTRIES.add(pe);
+                    VANILLA_SOLID_ENTRIES.add(vpe);
+                }
+            }
+        }
+    }
+
+    private static List<PassEntry> entriesForPass(Pass pass) {
+        return switch (pass) {
+            case SOLID, SHADOW_SOLID -> SOLID_ENTRIES;
+            case CUTOUT, SHADOW_CUTOUT -> CUTOUT_ENTRIES;
+            case TRANSLUCENT, SHADOW_TRANSLUCENT -> TRANSLUCENT_ENTRIES;
+        };
+    }
+
+    private static List<VanillaPassEntry> vanillaEntriesForPass(Pass pass) {
+        return switch (pass) {
+            case SOLID, SHADOW_SOLID -> VANILLA_SOLID_ENTRIES;
+            case CUTOUT, SHADOW_CUTOUT -> VANILLA_CUTOUT_ENTRIES;
+            case TRANSLUCENT, SHADOW_TRANSLUCENT -> VANILLA_TRANSLUCENT_ENTRIES;
+        };
     }
 
     private static ResourceLocation resolveTexture(String material, Pass layer) {
@@ -259,7 +518,7 @@ final class StandardGeometry {
                         if (mipLevels > 0) {
                             glGenerateMipmap(GL_TEXTURE_2D);
                         }
-                        if (org.lwjgl.opengl.GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
+                        if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
                             float maxAniso = glGetFloat(0x84FF); // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
                             glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(8f, Math.max(1f, maxAniso)));
                         }
@@ -292,16 +551,41 @@ final class StandardGeometry {
     static void expect(Object view, boolean shadow, boolean transparent) {
         var scene = engine().snapshot();
         if (scene == null || scene.sections().isEmpty()) return;
-        scene.sections().forEach((group, section) -> {
-            if (!scene.world().containsKey(group)) return;
-            for (var mesh : section.submeshes()) {
-                if (mesh.start() == mesh.end() || !transparent && isTranslucent(mesh)) continue;
-                var key = new Key(view, layer(mesh, shadow), group, new SubmeshTag(mesh.material(), mesh.start()));
-                engine().ownership().assignDefault(key, Owner.HEXIE);
-            }
-        });
+        ensurePassBuckets(scene);
+        var ownership = engine().ownership();
+        if (!ownership.hasExternalAssignments()) {
+            var world = scene.world();
+            int count = countPresent(SOLID_ENTRIES, world) + countPresent(CUTOUT_ENTRIES, world);
+            if (transparent) count += countPresent(TRANSLUCENT_ENTRIES, world);
+            if (hasDemoLamps(scene)) count++;
+            ownership.recordFastHexieExpected(count);
+            return;
+        }
+        var world = scene.world();
+        assignBucket(ownership, view, shadow ? Pass.SHADOW_SOLID : Pass.SOLID, SOLID_ENTRIES, world);
+        assignBucket(ownership, view, shadow ? Pass.SHADOW_CUTOUT : Pass.CUTOUT, CUTOUT_ENTRIES, world);
+        if (transparent) {
+            assignBucket(ownership, view, shadow ? Pass.SHADOW_TRANSLUCENT : Pass.TRANSLUCENT, TRANSLUCENT_ENTRIES, world);
+        }
         if (hasDemoLamps(scene))
-            engine().ownership().assignDefault(new Key(view, shadow ? Pass.SHADOW_SOLID : Pass.SOLID, 0, "lamp markers"), Owner.HEXIE);
+            ownership.assignDefault(new Key(view, shadow ? Pass.SHADOW_SOLID : Pass.SOLID, 0, "lamp markers"), Owner.HEXIE);
+    }
+
+    private static int countPresent(List<PassEntry> entries, Map<Long, Pose> world) {
+        int n = 0;
+        for (int i = 0, sz = entries.size(); i < sz; i++) {
+            if (world.containsKey(entries.get(i).group)) n++;
+        }
+        return n;
+    }
+
+    private static void assignBucket(ViewPassOwnership ownership, Object view, Pass pass,
+                                     List<PassEntry> entries, Map<Long, Pose> world) {
+        for (int i = 0, sz = entries.size(); i < sz; i++) {
+            var pe = entries.get(i);
+            if (!world.containsKey(pe.group)) continue;
+            ownership.assignDefault(new Key(view, pass, pe.group, new SubmeshTag(pe.mesh.material(), pe.mesh.start())), Owner.HEXIE);
+        }
     }
 
     private static boolean hasDemoLamps(RendererBackend.Snapshot scene) {
@@ -328,6 +612,7 @@ final class StandardGeometry {
         if (scene == null || scene.sections().isEmpty()) return;
         long start = System.nanoTime();
         try {
+            ensurePassBuckets(scene);
             boolean shadow = pass.name().startsWith("SHADOW_");
             if (!shadow && engine().route().tier() == RenderSettings.Tier.FULL && ensureForwardProgram()) {
                 drawPerPixel(view, pass, scene, camera, modelView, projection, volume);
@@ -359,11 +644,18 @@ final class StandardGeometry {
             return false;
         }
         int array = glCreateVertexArrays();
-        setupAttrib(array, 0, 3, 0);
-        setupAttrib(array, 1, 3, 3 * Float.BYTES);
-        setupAttrib(array, 2, 2, 6 * Float.BYTES);
-        setupAttrib(array, 3, 4, 8 * Float.BYTES);
-        setupAttrib(array, 4, 2, 12 * Float.BYTES);
+        // Binding 0: per-vertex attributes from unified PooledMeshArena
+        setupAttrib(array, 0, 3, 0, 0);
+        setupAttrib(array, 1, 3, 3 * Float.BYTES, 0);
+        setupAttrib(array, 2, 2, 6 * Float.BYTES, 0);
+        setupAttrib(array, 3, 4, 8 * Float.BYTES, 0);
+        setupAttrib(array, 4, 2, 12 * Float.BYTES, 0);
+        // Binding 1: per-instance 3x4 affine transform (divisor = 1, core GL 4.5, zero per-draw uniforms!)
+        setupAttrib(array, 5, 4, 0, 1);
+        setupAttrib(array, 6, 4, 4 * Float.BYTES, 1);
+        setupAttrib(array, 7, 4, 8 * Float.BYTES, 1);
+        glVertexArrayBindingDivisor(array, 1, 1);
+
         program = p;
         vao = array;
         locTex = glGetUniformLocation(p, "u_Tex");
@@ -374,18 +666,27 @@ final class StandardGeometry {
         locCutout = glGetUniformLocation(p, "u_Cutout");
         locModelView = glGetUniformLocation(p, "u_ModelView");
         locProjection = glGetUniformLocation(p, "u_Projection");
-        locGroupRot = glGetUniformLocation(p, "u_GroupRot");
-        locDrawOffset = glGetUniformLocation(p, "u_DrawOffset");
         locFogStart = glGetUniformLocation(p, "u_FogStart");
         locFogEnd = glGetUniformLocation(p, "u_FogEnd");
         locFogColor = glGetUniformLocation(p, "u_FogColor");
+
+        if (fullArena == null) {
+            fullArena = new PooledMeshArena(FLOATS_PER_VERTEX * Float.BYTES, 262144, true);
+            fullArenaBoundGen = -1;
+        }
+        if (fullIndexArena == null) {
+            fullIndexArena = new PooledMeshArena(Integer.BYTES, 524288, true);
+            fullIndexBoundGen = -1;
+        }
+        if (fullInstanceRing == null) fullInstanceRing = new PooledMeshArena.StreamingRingBuffer(true);
+        if (fullIndirectRing == null) fullIndirectRing = new PooledMeshArena.StreamingRingBuffer(true);
         return true;
     }
 
-    private static void setupAttrib(int array, int loc, int size, int offset) {
+    private static void setupAttrib(int array, int loc, int size, int offset, int binding) {
         glEnableVertexArrayAttrib(array, loc);
         glVertexArrayAttribFormat(array, loc, size, GL_FLOAT, false, offset);
-        glVertexArrayAttribBinding(array, loc, 0);
+        glVertexArrayAttribBinding(array, loc, binding);
     }
 
     private static int compileShader(int type, String src) {
@@ -398,8 +699,6 @@ final class StandardGeometry {
         }
         return id;
     }
-
-    private record PreparedDraw(StaticBatch batch, Pose pose, int textureId) {}
 
     private static void poseRotationMatrix(Pose pose, float[] out) {
         double x = pose.x(), y = pose.y(), z = pose.z(), w = pose.w();
@@ -419,33 +718,79 @@ final class StandardGeometry {
     }
 
     private static void evictStaleBatches(RendererBackend.Snapshot scene) {
+        long ver = engine().sectionsVersion();
+        if (ver == lastStaticEvictVersion) return;
+        lastStaticEvictVersion = ver;
         if (STATIC_BATCHES.isEmpty()) return;
         var it = STATIC_BATCHES.entrySet().iterator();
         while (it.hasNext()) {
             var e = it.next();
             var sec = scene.sections().get(e.getKey().group());
             if (sec == null || sec != e.getValue().section) {
-                if (e.getValue().vbo != 0) glDeleteBuffers(e.getValue().vbo);
+                StaticBatch b = e.getValue();
+                if (fullArena != null && b.arenaFirst >= 0 && b.arenaCap > 0) {
+                    fullArena.free(b.arenaFirst, b.arenaCap);
+                }
+                if (fullIndexArena != null && b.iboFirst >= 0 && b.iboCap > 0) {
+                    fullIndexArena.free(b.iboFirst, b.iboCap);
+                }
                 it.remove();
             }
         }
     }
 
-    private static StaticBatch buildOrGetStaticBatch(long group, RendererBackend.Section section,
+    private static SharedGpuMesh getOrUploadSharedGpuMesh(CompiledMesh compiled, RendererBackend.Submesh mesh, float defaultSky) {
+        Map<Integer, SharedGpuMesh> byStart = SHARED_GPU_MESHES.computeIfAbsent(compiled, k -> new HashMap<>(4));
+        SharedGpuMesh existing = byStart.get(mesh.start());
+        if (existing != null) return existing;
+
+        IndexedLodMesh built = IndexedLodMesh.build(compiled.triangles(), mesh.start(), mesh.end(), defaultSky);
+        if (built.vertexCount <= 0 || built.indices.length <= 0) {
+            SharedGpuMesh empty = new SharedGpuMesh(-1, 0, -1, 0, 0, new int[0], new int[0], 0f, 0f, 0f, 0f);
+            byStart.put(mesh.start(), empty);
+            return empty;
+        }
+        int vFirst = fullArena.allocate(built.vertexCount);
+        fullArena.uploadFloats(vFirst, built.vertices, built.vertexCount * FLOATS_PER_VERTEX);
+        int iFirst = fullIndexArena.allocate(built.indices.length);
+        fullIndexArena.uploadInts(iFirst, built.indices, built.indices.length);
+        SharedGpuMesh uploaded = new SharedGpuMesh(
+                vFirst, built.vertexCount,
+                iFirst, built.indices.length,
+                built.lodCount, built.lodIndexOffset, built.lodIndexCount,
+                built.centerX, built.centerY, built.centerZ, built.radius);
+        byStart.put(mesh.start(), uploaded);
+        return uploaded;
+    }
+
+    private static int selectLod(SharedGpuMesh sm, Pose pose, Vec eye) {
+        if (sm.lodCount <= 1) return 0;
+        Vec c = (pose == Pose.IDENTITY)
+                ? new Vec(sm.centerX, sm.centerY, sm.centerZ)
+                : pose.apply(new Vec(sm.centerX, sm.centerY, sm.centerZ));
+        double dx = c.x() - eye.x(), dy = c.y() - eye.y(), dz = c.z() - eye.z();
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        double proj = sm.radius / Math.max(1.0, dist);
+        if (sm.lodCount >= 3 && proj < 0.04) return 2;
+        if (proj < 0.10) return 1;
+        return 0;
+    }
+
+    private static StaticBatch buildOrGetStaticBatch(long group, int instanceIdx, RendererBackend.Section section,
                                                      RendererBackend.Submesh mesh, Pose pose,
                                                      RendererBackend.Snapshot scene, ClientLevel world,
                                                      WorldLightVolume volume) {
-        var key = new BatchKey(group, mesh.start(), mesh.material());
+        var key = new BatchKey(group, instanceIdx, mesh.start(), mesh.material());
         StaticBatch batch = STATIC_BATCHES.get(key);
         long nowTick = world != null ? world.getGameTime() : 0L;
-        // Geometry is cached once in group-local space (zero CPU re-bake / VBO re-upload as trains move or rotate!).
-        // Inside the 3D WorldLightVolume, fragment lighting reads u_Volume dynamically every frame;
-        // only re-bake vertex fallback light if the chunk hadn't finished skylight sync when first baked.
-        if (batch != null && batch.section == section
+        List<Triangle> deformedTris = scene.deformed().get(group);
+        // Geometry is cached once in group-local space inside the unified PooledMeshArena;
+        // ProceduralDeform updates the SAME Arena slot in-place when deformedTris changes.
+        if (batch != null && batch.section == section && batch.bakedDeform == deformedTris
                 && (!batch.hadZeroLight || batch.zeroRetries >= 20 || Math.abs(nowTick - batch.bakedTick) < 10L)) {
             return batch;
         }
-        var tris = scene.triangles(group);
+        var tris = deformedTris != null ? deformedTris : section.triangles();
         CompiledMesh compiled = section.compiled();
         boolean useCompiled = compiled != null && !compiled.isEmpty() && compiled.triangles().size() == tris.size();
         int triCount = mesh.end() - mesh.start();
@@ -457,9 +802,12 @@ final class StandardGeometry {
         int cursor = 0;
         Vec localOrigin = Vec.ZERO;
         if (triCount > 0) {
-            Vec p0 = useCompiled ? compiled.triangles().get(mesh.start()).a().pos() : tris.get(mesh.start()).a();
+            Vec p0 = (deformedTris != null || !useCompiled) ? tris.get(mesh.start()).a() : compiled.triangles().get(mesh.start()).a().pos();
             localOrigin = new Vec(Math.floor(p0.x()), Math.floor(p0.y()), Math.floor(p0.z()));
         }
+        double ox = localOrigin.x(), oy = localOrigin.y(), oz = localOrigin.z();
+        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
         boolean zeroLight = false;
         int base = useCompiled ? (mesh.argb() & 0x00FFFFFF) : (group == 1 ? 0x337d96 : 0xa4a09a);
         float cr = ((base >> 16) & 255) / 255f;
@@ -470,16 +818,41 @@ final class StandardGeometry {
         for (int i = mesh.start(); i < mesh.end(); i++) {
             if (useCompiled) {
                 var lt = compiled.triangles().get(i);
-                var wt = lt.transform(pose);
-                int la = volume.vertexLight(world, wt.a().pos(), wt.a().normal());
-                int lb = volume.vertexLight(world, wt.b().pos(), wt.b().normal());
-                int lc = volume.vertexLight(world, wt.c().pos(), wt.c().normal());
+                Vec pa, pb, pc, na, nb, nc;
+                if (deformedTris != null) {
+                    var dt = deformedTris.get(i);
+                    pa = dt.a(); pb = dt.b(); pc = dt.c();
+                    Vec fn = pb.minus(pa).cross(pc.minus(pa));
+                    double flen = Math.sqrt(fn.dot(fn));
+                    Vec dn = flen > 1e-12 ? fn.times(1.0 / flen) : lt.a().normal();
+                    na = nb = nc = dn;
+                } else {
+                    pa = lt.a().pos(); pb = lt.b().pos(); pc = lt.c().pos();
+                    na = lt.a().normal(); nb = lt.b().normal(); nc = lt.c().normal();
+                }
+                Vec wpa = pose.apply(pa), wpb = pose.apply(pb), wpc = pose.apply(pc);
+                Vec wna = pose.rotate(na), wnb = pose.rotate(nb), wnc = pose.rotate(nc);
+                int la = volume.vertexLight(world, wpa, wna);
+                int lb = volume.vertexLight(world, wpb, wnb);
+                int lc = volume.vertexLight(world, wpc, wnc);
                 if (la == 0 || lb == 0 || lc == 0) zeroLight = true;
-                cursor = pushVertex(verts, cursor, lt.a().pos(), localOrigin, lt.a().normal(), (float) lt.a().u(), (float) lt.a().v(),
+                double ax = pa.x() - ox, ay = pa.y() - oy, az = pa.z() - oz;
+                double bx = pb.x() - ox, by = pb.y() - oy, bz = pb.z() - oz;
+                double cx = pc.x() - ox, cy = pc.y() - oy, cz = pc.z() - oz;
+                if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
+                if (ay < minY) minY = ay; if (ay > maxY) maxY = ay;
+                if (az < minZ) minZ = az; if (az > maxZ) maxZ = az;
+                if (bx < minX) minX = bx; if (bx > maxX) maxX = bx;
+                if (by < minY) minY = by; if (by > maxY) maxY = by;
+                if (bz < minZ) minZ = bz; if (bz > maxZ) maxZ = bz;
+                if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+                if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+                cursor = pushVertex(verts, cursor, ax, ay, az, na, (float) lt.a().u(), (float) lt.a().v(),
                         cr, cg, cb, ca, la);
-                cursor = pushVertex(verts, cursor, lt.b().pos(), localOrigin, lt.b().normal(), (float) lt.b().u(), (float) lt.b().v(),
+                cursor = pushVertex(verts, cursor, bx, by, bz, nb, (float) lt.b().u(), (float) lt.b().v(),
                         cr, cg, cb, ca, lb);
-                cursor = pushVertex(verts, cursor, lt.c().pos(), localOrigin, lt.c().normal(), (float) lt.c().u(), (float) lt.c().v(),
+                cursor = pushVertex(verts, cursor, cx, cy, cz, nc, (float) lt.c().u(), (float) lt.c().v(),
                         cr, cg, cb, ca, lc);
             } else {
                 var lt = tris.get(i);
@@ -498,9 +871,22 @@ final class StandardGeometry {
                 int lb = volume.vertexLight(world, wt.b(), wn);
                 int lc = volume.vertexLight(world, wt.c(), wn);
                 if (la == 0 || lb == 0 || lc == 0) zeroLight = true;
-                cursor = pushVertex(verts, cursor, lt.a(), localOrigin, ln, 0f, 0f, cr, cg, cb, ca, la);
-                cursor = pushVertex(verts, cursor, lt.b(), localOrigin, ln, u1, v1, cr, cg, cb, ca, lb);
-                cursor = pushVertex(verts, cursor, lt.c(), localOrigin, ln, u2, v2, cr, cg, cb, ca, lc);
+                Vec pa = lt.a(), pb = lt.b(), pc = lt.c();
+                double ax = pa.x() - ox, ay = pa.y() - oy, az = pa.z() - oz;
+                double bx = pb.x() - ox, by = pb.y() - oy, bz = pb.z() - oz;
+                double cx = pc.x() - ox, cy = pc.y() - oy, cz = pc.z() - oz;
+                if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
+                if (ay < minY) minY = ay; if (ay > maxY) maxY = ay;
+                if (az < minZ) minZ = az; if (az > maxZ) maxZ = az;
+                if (bx < minX) minX = bx; if (bx > maxX) maxX = bx;
+                if (by < minY) minY = by; if (by > maxY) maxY = by;
+                if (bz < minZ) minZ = bz; if (bz > maxZ) maxZ = bz;
+                if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+                if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+                if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+                cursor = pushVertex(verts, cursor, ax, ay, az, ln, 0f, 0f, cr, cg, cb, ca, la);
+                cursor = pushVertex(verts, cursor, bx, by, bz, ln, u1, v1, cr, cg, cb, ca, lb);
+                cursor = pushVertex(verts, cursor, cx, cy, cz, ln, u2, v2, cr, cg, cb, ca, lc);
             }
         }
         if (batch == null) {
@@ -509,20 +895,56 @@ final class StandardGeometry {
         }
         boolean sameGeo = batch.section == section;
         batch.section = section;
+        batch.bakedDeform = deformedTris;
         batch.volumeRevision = volume.contentRevision();
         batch.bakedTick = nowTick;
         batch.hadZeroLight = zeroLight;
         batch.zeroRetries = zeroLight ? (sameGeo ? batch.zeroRetries + 1 : 1) : 0;
         batch.localOrigin = localOrigin;
-        batch.vertexCount = cursor / FLOATS_PER_VERTEX;
-        if (cursor > 0) {
-            if (batch.vbo == 0) batch.vbo = glCreateBuffers();
-            float[] upload = cursor == verts.length ? verts : Arrays.copyOf(verts, cursor);
-            if (cursor > batch.capacityFloats) {
-                glNamedBufferData(batch.vbo, upload, GL_STATIC_DRAW);
-                batch.capacityFloats = cursor;
-            } else {
-                glNamedBufferSubData(batch.vbo, 0L, upload);
+        int vertCount = cursor / FLOATS_PER_VERTEX;
+        batch.vertexCount = vertCount;
+        if (minX <= maxX) {
+            batch.centerX = (float) ((minX + maxX) * 0.5);
+            batch.centerY = (float) ((minY + maxY) * 0.5);
+            batch.centerZ = (float) ((minZ + maxZ) * 0.5);
+            double hx = (maxX - minX) * 0.5, hy = (maxY - minY) * 0.5, hz = (maxZ - minZ) * 0.5;
+            batch.radius = (float) Math.sqrt(hx * hx + hy * hy + hz * hz);
+            batch.hasBounds = true;
+        } else {
+            batch.hasBounds = false;
+        }
+        if (vertCount > 0) {
+            if (batch.arenaFirst < 0 || vertCount > batch.arenaCap) {
+                if (batch.arenaFirst >= 0 && batch.arenaCap > 0) {
+                    fullArena.free(batch.arenaFirst, batch.arenaCap);
+                }
+                batch.arenaFirst = fullArena.allocate(vertCount);
+                batch.arenaCap = vertCount;
+            }
+            fullArena.uploadFloats(batch.arenaFirst, verts, cursor);
+            if (batch.iboFirst < 0 || vertCount > batch.iboCap) {
+                if (batch.iboFirst >= 0 && batch.iboCap > 0) {
+                    fullIndexArena.free(batch.iboFirst, batch.iboCap);
+                }
+                batch.iboFirst = fullIndexArena.allocate(vertCount);
+                batch.iboCap = vertCount;
+                if (seqIndexScratch.length < vertCount) {
+                    int nextLen = Math.max(vertCount, Math.max(4096, seqIndexScratch.length * 2));
+                    seqIndexScratch = new int[nextLen];
+                    for (int k = 0; k < nextLen; k++) seqIndexScratch[k] = k;
+                }
+                fullIndexArena.uploadInts(batch.iboFirst, seqIndexScratch, vertCount);
+            }
+        } else {
+            if (batch.arenaFirst >= 0 && batch.arenaCap > 0) {
+                fullArena.free(batch.arenaFirst, batch.arenaCap);
+                batch.arenaFirst = -1;
+                batch.arenaCap = 0;
+            }
+            if (batch.iboFirst >= 0 && batch.iboCap > 0) {
+                fullIndexArena.free(batch.iboFirst, batch.iboCap);
+                batch.iboFirst = -1;
+                batch.iboCap = 0;
             }
         }
         return batch;
@@ -533,41 +955,122 @@ final class StandardGeometry {
         var pos = camera.getPosition();
         Vec eye = new Vec(pos.x, pos.y, pos.z);
         ClientLevel world = Minecraft.getInstance().level;
+        float defaultSky = (world != null && !world.dimensionType().hasSkyLight()) ? 0.0f : 1.0f;
         long start = System.nanoTime();
         int volumeId = volume.update(world, scene, eye);
         ClientRenderState.timings.volumeNs += System.nanoTime() - start;
-        if (pass == Pass.SOLID) evictStaleBatches(scene);
+        evictStaleBatches(scene);
 
         var mc = Minecraft.getInstance();
         var texManager = mc.getTextureManager();
-        var draws = new ArrayList<PreparedDraw>();
-        for (var entry : scene.sections().entrySet()) {
-            long group = entry.getKey();
-            Pose pose = scene.world().get(group);
-            if (pose == null) continue;
-            var section = entry.getValue();
-            for (var mesh : section.submeshes()) {
-                Pass layer = layer(mesh, false);
-                if (layer != pass || mesh.start() == mesh.end()) continue;
-                var key = new Key(view, pass, group, new SubmeshTag(mesh.material(), mesh.start()));
-                engine().ownership().assignDefault(key, Owner.HEXIE);
-                engine().ownership().submit(key, Owner.HEXIE, () -> {
-                    StaticBatch batch = buildOrGetStaticBatch(group, section, mesh, pose, scene, world, volume);
-                    if (batch.vertexCount <= 0 || batch.vbo == 0) return;
-                    ResourceLocation texLoc = resolveTexture(mesh.material(), layer);
+        List<PassEntry> entries = entriesForPass(pass);
+        boolean hasFrustum = extractFrustumPlanes(projection, modelView, FRUSTUM_PLANES);
+        var worldPoses = scene.world();
+        var ownership = engine().ownership();
+        boolean fastOwnership = !ownership.hasExternalAssignments();
+
+        Map<Integer, List<PreparedDraw>> drawsByTex = null;
+        int totalDraws = 0;
+        int submittedCount = 0;
+
+        for (int i = 0, sz = entries.size(); i < sz; i++) {
+            PassEntry pe = entries.get(i);
+            Pose groupPose = worldPoses.get(pe.group);
+            if (groupPose == null) continue;
+            Pose pose = pe.localPose == Pose.IDENTITY ? groupPose : groupPose.compose(pe.localPose);
+            boolean useSharedIndexed = pe.sharedCompiled != null && !scene.deformed().containsKey(pe.group);
+
+            if (!fastOwnership) {
+                var key = new Key(view, pass, pe.group, new SubmeshTag(pe.mesh.material(), pe.mesh.start()));
+                ownership.assignDefault(key, Owner.HEXIE);
+                final Map<Integer, List<PreparedDraw>>[] box = new Map[]{drawsByTex};
+                final int[] countBox = {totalDraws};
+                ownership.submit(key, Owner.HEXIE, () -> {
+                    PreparedDraw pd;
+                    if (useSharedIndexed) {
+                        SharedGpuMesh sm = getOrUploadSharedGpuMesh(pe.sharedCompiled, pe.mesh, defaultSky);
+                        if (sm.vboFirst < 0 || sm.lodCount <= 0) return;
+                        if (hasFrustum && !isBatchVisible(pose, Vec.ZERO, sm.centerX, sm.centerY, sm.centerZ, sm.radius, eye, false)) {
+                            return;
+                        }
+                        int lod = selectLod(sm, pose, eye);
+                        pd = new PreparedDraw(sm.vboFirst, sm.iboFirst + sm.lodIndexOffset[lod], sm.lodIndexCount[lod], Vec.ZERO, pose);
+                    } else {
+                        StaticBatch batch = buildOrGetStaticBatch(pe.group, pe.instanceIdx, pe.section, pe.mesh, pose, scene, world, volume);
+                        if (batch.vertexCount <= 0 || batch.arenaFirst < 0 || batch.iboFirst < 0) return;
+                        if (hasFrustum && batch.hasBounds && !isBatchVisible(pose, batch.localOrigin, batch.centerX, batch.centerY, batch.centerZ, batch.radius, eye, false)) {
+                            return;
+                        }
+                        pd = new PreparedDraw(batch.arenaFirst, batch.iboFirst, batch.vertexCount, batch.localOrigin, pose);
+                    }
+                    ResourceLocation texLoc = resolveTexture(pe.mesh.material(), pass);
                     int texId = texManager.getTexture(texLoc).getId();
-                    draws.add(new PreparedDraw(batch, pose, texId));
+                    if (box[0] == null) box[0] = new LinkedHashMap<>();
+                    box[0].computeIfAbsent(texId, k -> new ArrayList<>()).add(pd);
+                    countBox[0]++;
                 });
+                drawsByTex = box[0];
+                totalDraws = countBox[0];
+            } else {
+                submittedCount++;
+                PreparedDraw pd;
+                if (useSharedIndexed) {
+                    if (hasFrustum) {
+                        Map<Integer, SharedGpuMesh> byStart = SHARED_GPU_MESHES.get(pe.sharedCompiled);
+                        SharedGpuMesh existing = byStart != null ? byStart.get(pe.mesh.start()) : null;
+                        if (existing != null) {
+                            if (existing.vboFirst < 0 || existing.lodCount <= 0) continue;
+                            if (!isBatchVisible(pose, Vec.ZERO, existing.centerX, existing.centerY, existing.centerZ, existing.radius, eye, false)) {
+                                continue;
+                            }
+                        } else if (!isUnbuiltWorldSectionVisible(pe.section, groupPose, eye, false)) {
+                            continue;
+                        }
+                    }
+                    SharedGpuMesh sm = getOrUploadSharedGpuMesh(pe.sharedCompiled, pe.mesh, defaultSky);
+                    if (sm.vboFirst < 0 || sm.lodCount <= 0) continue;
+                    if (hasFrustum && !isBatchVisible(pose, Vec.ZERO, sm.centerX, sm.centerY, sm.centerZ, sm.radius, eye, false)) {
+                        continue;
+                    }
+                    int lod = selectLod(sm, pose, eye);
+                    pd = new PreparedDraw(sm.vboFirst, sm.iboFirst + sm.lodIndexOffset[lod], sm.lodIndexCount[lod], Vec.ZERO, pose);
+                } else {
+                    if (hasFrustum && !scene.deformed().containsKey(pe.group)) {
+                        var bKey = new BatchKey(pe.group, pe.instanceIdx, pe.mesh.start(), pe.mesh.material());
+                        StaticBatch existing = STATIC_BATCHES.get(bKey);
+                        if (existing != null && existing.section == pe.section && existing.hasBounds) {
+                            if (!isBatchVisible(pose, existing.localOrigin, existing.centerX, existing.centerY, existing.centerZ, existing.radius, eye, false)) {
+                                continue;
+                            }
+                        } else if (existing == null && !isUnbuiltWorldSectionVisible(pe.section, groupPose, eye, false)) {
+                            continue;
+                        }
+                    }
+                    StaticBatch batch = buildOrGetStaticBatch(pe.group, pe.instanceIdx, pe.section, pe.mesh, pose, scene, world, volume);
+                    if (batch.vertexCount <= 0 || batch.arenaFirst < 0 || batch.iboFirst < 0) continue;
+                    if (hasFrustum && batch.hasBounds && !isBatchVisible(pose, batch.localOrigin, batch.centerX, batch.centerY, batch.centerZ, batch.radius, eye, false)) {
+                        continue;
+                    }
+                    pd = new PreparedDraw(batch.arenaFirst, batch.iboFirst, batch.vertexCount, batch.localOrigin, pose);
+                }
+                ResourceLocation texLoc = resolveTexture(pe.mesh.material(), pass);
+                int texId = texManager.getTexture(texLoc).getId();
+                if (drawsByTex == null) drawsByTex = new LinkedHashMap<>();
+                drawsByTex.computeIfAbsent(texId, k -> new ArrayList<>()).add(pd);
+                totalDraws++;
             }
         }
+        if (fastOwnership && submittedCount > 0) {
+            ownership.recordFastHexieSubmitted(submittedCount);
+        }
 
-        if (!draws.isEmpty()) {
+        if (drawsByTex != null && totalDraws > 0) {
             modelView.get(MAT_MV);
             projection.get(MAT_PROJ);
             float[] fogColor = RenderSystem.getShaderFogColor();
             float fogStart = RenderSystem.getShaderFogStart();
             float fogEnd = RenderSystem.getShaderFogEnd();
-            drawPassBatches(pass, eye, draws, volumeId, volume.grid(),
+            drawPassBatchesIndirect(pass, eye, drawsByTex, totalDraws, volumeId, volume.grid(),
                     mc.gameRenderer.lightTexture()::turnOnLightLayer,
                     MAT_MV, MAT_PROJ, fogStart, fogEnd, fogColor);
         }
@@ -586,64 +1089,146 @@ final class StandardGeometry {
         }
     }
 
-    /** Executes all draws in a render pass under ONE GL state save/restore & ONE ForwardLight SSBO bind. */
-    private static void drawPassBatches(Pass layer, Vec eye, List<PreparedDraw> draws, int volumeId,
-                                        WorldLightVolume.Grid grid, Runnable enableLightmap,
-                                        float[] modelView, float[] projection,
-                                        float fogStart, float fogEnd, float[] fogColor) {
-        int prevProg = glGetInteger(GL_CURRENT_PROGRAM);
-        int prevVao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
-        int prevActiveTex = glGetInteger(GL_ACTIVE_TEXTURE);
-        int prevMcActive = GlStateManager._getActiveTexture();
+    private static boolean isUnbuiltWorldSectionVisible(RendererBackend.Section section, Pose pose, Vec eye, boolean shadow) {
+        if (!(section.revision().host() instanceof StructureRevision.SurfaceHostId.World w)) return true;
+        if (pose != Pose.IDENTITY && (pose.x() != 0.0 || pose.y() != 0.0 || pose.z() != 0.0 || !pose.translation().equals(Vec.ZERO))) {
+            return true;
+        }
+        var cell = w.cell();
+        float rcx = (float) ((cell.x() * 16.0 + 8.0) - eye.x());
+        float rcy = (float) ((cell.y() * 16.0 + 8.0) - eye.y());
+        float rcz = (float) ((cell.z() * 16.0 + 8.0) - eye.z());
+        // Conservative 32-block radius covers overhanging multi-block shells and cross-chunk cut clusters.
+        return shadow
+                ? sphereInShadowFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, 32.0f)
+                : sphereInFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, 32.0f);
+    }
+
+    private static boolean isBatchVisible(Pose pose, Vec localOrigin,
+                                          float cx, float cy, float cz, float radius,
+                                          Vec eye, boolean shadow) {
+        double lx = localOrigin.x() + cx;
+        double ly = localOrigin.y() + cy;
+        double lz = localOrigin.z() + cz;
+        double wx, wy, wz;
+        if (pose == Pose.IDENTITY || (pose.x() == 0.0 && pose.y() == 0.0 && pose.z() == 0.0)) {
+            Vec t = pose.translation();
+            wx = lx + t.x();
+            wy = ly + t.y();
+            wz = lz + t.z();
+        } else {
+            Vec w = pose.apply(new Vec(lx, ly, lz));
+            wx = w.x();
+            wy = w.y();
+            wz = w.z();
+        }
+        float rcx = (float) (wx - eye.x());
+        float rcy = (float) (wy - eye.y());
+        float rcz = (float) (wz - eye.z());
+        return shadow
+                ? sphereInShadowFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, radius + 2.0f)
+                : sphereInFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, radius + 1.5f);
+    }
+
+    /** Executes ALL draws in a FULL-tier render pass via unified Indexed Arena VBO+IBO + Instance Ring + glMultiDrawElementsIndirect. */
+    private static void drawPassBatchesIndirect(Pass layer, Vec eye, Map<Integer, List<PreparedDraw>> drawsByTex,
+                                                int totalDraws, int volumeId,
+                                                WorldLightVolume.Grid grid, Runnable enableLightmap,
+                                                float[] modelView, float[] projection,
+                                                float fogStart, float fogEnd, float[] fogColor) {
+        long frame = engine().route().frameId();
+        int instBytes = totalDraws * INSTANCE_BYTES;
+        int cmdBytes = totalDraws * 20; // DrawElementsIndirectCommand = 5 ints (20 bytes)
+        ByteBuffer instScratch = fullInstanceRing.scratch(instBytes);
+        ByteBuffer cmdScratch = fullIndirectRing.scratch(cmdBytes);
+
+        int texGroupCount = drawsByTex.size();
+        int[] texIds = new int[texGroupCount];
+        int[] cmdFirsts = new int[texGroupCount];
+        int[] cmdCounts = new int[texGroupCount];
+        int groupIdx = 0;
+        int drawIdx = 0;
+
+        for (var e : drawsByTex.entrySet()) {
+            List<PreparedDraw> list = e.getValue();
+            texIds[groupIdx] = e.getKey();
+            cmdFirsts[groupIdx] = drawIdx;
+            cmdCounts[groupIdx] = list.size();
+            for (int i = 0, sz = list.size(); i < sz; i++) {
+                PreparedDraw d = list.get(i);
+                Pose p = d.pose;
+                boolean rotated = p.x() != 0.0 || p.y() != 0.0 || p.z() != 0.0;
+                float r00, r10, r20, r01, r11, r21, r02, r12, r22;
+                double wox, woy, woz;
+                if (rotated) {
+                    poseRotationMatrix(p, MAT_GROUP_ROT);
+                    r00 = MAT_GROUP_ROT[0]; r10 = MAT_GROUP_ROT[1]; r20 = MAT_GROUP_ROT[2];
+                    r01 = MAT_GROUP_ROT[3]; r11 = MAT_GROUP_ROT[4]; r21 = MAT_GROUP_ROT[5];
+                    r02 = MAT_GROUP_ROT[6]; r12 = MAT_GROUP_ROT[7]; r22 = MAT_GROUP_ROT[8];
+                    Vec wo = d.localOrigin == Vec.ZERO ? p.translation() : p.apply(d.localOrigin);
+                    wox = wo.x(); woy = wo.y(); woz = wo.z();
+                } else {
+                    r00 = 1f; r10 = 0f; r20 = 0f;
+                    r01 = 0f; r11 = 1f; r21 = 0f;
+                    r02 = 0f; r12 = 0f; r22 = 1f;
+                    Vec t = p.translation();
+                    wox = d.localOrigin.x() + t.x();
+                    woy = d.localOrigin.y() + t.y();
+                    woz = d.localOrigin.z() + t.z();
+                }
+                float dx = (float) (wox - eye.x());
+                float dy = (float) (woy - eye.y());
+                float dz = (float) (woz - eye.z());
+                // i_Col0 = (r00, r10, r20, dx), i_Col1 = (r01, r11, r21, dy), i_Col2 = (r02, r12, r22, dz)
+                instScratch.putFloat(r00).putFloat(r10).putFloat(r20).putFloat(dx);
+                instScratch.putFloat(r01).putFloat(r11).putFloat(r21).putFloat(dy);
+                instScratch.putFloat(r02).putFloat(r12).putFloat(r22).putFloat(dz);
+                // DrawElementsIndirectCommand { count, instanceCount, firstIndex, baseVertex, baseInstance }
+                cmdScratch.putInt(d.indexCount).putInt(1).putInt(d.firstIndex).putInt(d.baseVertex).putInt(drawIdx);
+                drawIdx++;
+            }
+            groupIdx++;
+        }
+
+        int instOffset = fullInstanceRing.upload(frame, instScratch, instBytes, INSTANCE_BYTES);
+        int cmdOffset = fullIndirectRing.upload(frame, cmdScratch, cmdBytes, 20);
+
+        if (fullArenaBoundGen != fullArena.generation()) {
+            glVertexArrayVertexBuffer(vao, 0, fullArena.vbo(), 0L, FLOATS_PER_VERTEX * Float.BYTES);
+            fullArenaBoundGen = fullArena.generation();
+        }
+        if (fullIndexBoundGen != fullIndexArena.generation()) {
+            glVertexArrayElementBuffer(vao, fullIndexArena.vbo());
+            fullIndexBoundGen = fullIndexArena.generation();
+        }
+        glVertexArrayVertexBuffer(vao, 1, fullInstanceRing.currentBuffer(), instOffset, INSTANCE_BYTES);
+
+        // Zero-stall GL state setup via RenderSystem/GlStateManager (eliminates ~24 synchronous glGet* driver flushes per pass!)
         int prevShaderTex2 = RenderSystem.getShaderTexture(2);
-        glActiveTexture(GL_TEXTURE0);
-        int prevTex0 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSampler0 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE2);
-        int prevTex2 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSampler2 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE3);
-        int prevTex3 = glGetInteger(GL_TEXTURE_BINDING_3D);
-        int prevSampler3 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(prevActiveTex);
-        boolean prevDepth = glIsEnabled(GL_DEPTH_TEST);
-        int prevDepthFunc = glGetInteger(GL_DEPTH_FUNC);
-        boolean prevDepthMask = glGetBoolean(GL_DEPTH_WRITEMASK);
-        boolean prevCull = glIsEnabled(GL_CULL_FACE);
-        int prevCullMode = glGetInteger(GL_CULL_FACE_MODE);
-        int prevFront = glGetInteger(GL_FRONT_FACE);
-        boolean prevBlend = glIsEnabled(GL_BLEND);
-        int prevEqRgb = glGetInteger(GL_BLEND_EQUATION_RGB);
-        int prevEqAlpha = glGetInteger(GL_BLEND_EQUATION_ALPHA);
-        int prevSrcRgb = glGetInteger(GL_BLEND_SRC_RGB);
-        int prevDstRgb = glGetInteger(GL_BLEND_DST_RGB);
-        int prevSrcAlpha = glGetInteger(GL_BLEND_SRC_ALPHA);
-        int prevDstAlpha = glGetInteger(GL_BLEND_DST_ALPHA);
         try {
             glUseProgram(program);
             glBindVertexArray(vao);
-            glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_LEQUAL);
-            glDepthMask(layer != Pass.TRANSLUCENT);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, fullIndirectRing.currentBuffer());
+            RenderSystem.enableDepthTest();
+            RenderSystem.depthFunc(GL_LEQUAL);
+            RenderSystem.depthMask(layer != Pass.TRANSLUCENT);
             if (layer == Pass.SOLID) {
-                glEnable(GL_CULL_FACE);
+                RenderSystem.enableCull();
                 glCullFace(GL_BACK);
                 glFrontFace(GL_CCW);
-                glDisable(GL_BLEND);
+                RenderSystem.disableBlend();
             } else if (layer == Pass.CUTOUT) {
-                glDisable(GL_CULL_FACE);
-                glDisable(GL_BLEND);
+                RenderSystem.disableCull();
+                RenderSystem.disableBlend();
             } else {
-                glDisable(GL_CULL_FACE);
-                glEnable(GL_BLEND);
-                glBlendEquation(GL_FUNC_ADD);
-                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                RenderSystem.disableCull();
+                RenderSystem.enableBlend();
+                RenderSystem.blendEquation(GL_FUNC_ADD);
+                RenderSystem.blendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             }
             RenderSystem.activeTexture(GL_TEXTURE2);
-            glActiveTexture(GL_TEXTURE2);
-            RenderSystem.bindTexture(prevTex2);
             enableLightmap.run();
-            glBindTexture(GL_TEXTURE_2D, RenderSystem.getShaderTexture(2));
+            RenderSystem.bindTexture(RenderSystem.getShaderTexture(2));
             glBindSampler(2, 0);
             glActiveTexture(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_3D, volumeId);
@@ -653,7 +1238,6 @@ final class StandardGeometry {
                 glUniform3f(locVolumeSize, grid.width(), grid.height(), grid.depth());
             } else glUniform3f(locVolumeSize, 0, 0, 0);
             RenderSystem.activeTexture(GL_TEXTURE0);
-            glActiveTexture(GL_TEXTURE0);
             glBindSampler(0, 0);
             glUniform1i(locTex, 0);
             if (locVolume >= 0) glUniform1i(locVolume, 3);
@@ -661,203 +1245,45 @@ final class StandardGeometry {
             glUniform1i(locCutout, layer == Pass.CUTOUT ? 1 : 0);
             glUniformMatrix4fv(locModelView, false, modelView);
             glUniformMatrix4fv(locProjection, false, projection);
-            if (locGroupRot >= 0) glUniformMatrix3fv(locGroupRot, false, IDENTITY_3X3);
-            glUniform3f(locDrawOffset, 0f, 0f, 0f);
             glUniform1f(locFogStart, fogStart);
             glUniform1f(locFogEnd, fogEnd);
             glUniform4f(locFogColor, fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
 
+            final int finalCmdOffset = cmdOffset;
             ForwardLight.draw(eye, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, () -> {
-                int boundTex = -1;
-                for (var d : draws) {
-                    if (d.textureId != boundTex) {
-                        glBindTexture(GL_TEXTURE_2D, d.textureId);
-                        boundTex = d.textureId;
-                    }
-                    poseRotationMatrix(d.pose, MAT_GROUP_ROT);
-                    if (locGroupRot >= 0) glUniformMatrix3fv(locGroupRot, false, MAT_GROUP_ROT);
-                    Vec worldOrigin = d.pose.apply(d.batch.localOrigin);
-                    glUniform3f(locDrawOffset, (float) (worldOrigin.x() - eye.x()),
-                            (float) (worldOrigin.y() - eye.y()), (float) (worldOrigin.z() - eye.z()));
-                    glVertexArrayVertexBuffer(vao, 0, d.batch.vbo, 0L, FLOATS_PER_VERTEX * Float.BYTES);
-                    glDrawArrays(GL_TRIANGLES, 0, d.batch.vertexCount);
+                for (int g = 0; g < texGroupCount; g++) {
+                    RenderSystem.bindTexture(texIds[g]);
+                    glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
+                            finalCmdOffset + (long) cmdFirsts[g] * 20L, cmdCounts[g], 20);
                 }
             });
         } finally {
-            glUseProgram(prevProg);
-            glBindVertexArray(prevVao);
-            RenderSystem.activeTexture(GL_TEXTURE0);
-            glActiveTexture(GL_TEXTURE0);
-            RenderSystem.bindTexture(prevTex0);
-            glBindTexture(GL_TEXTURE_2D, prevTex0);
-            glBindSampler(0, prevSampler0);
+            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+            glUseProgram(0);
+            glBindVertexArray(0);
+            VertexBuffer.unbind();
             glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_3D, prevTex3);
-            glBindSampler(3, prevSampler3);
-            RenderSystem.activeTexture(GL_TEXTURE2);
-            glActiveTexture(GL_TEXTURE2);
-            RenderSystem.bindTexture(prevTex2);
-            glBindTexture(GL_TEXTURE_2D, prevTex2);
-            glBindSampler(2, prevSampler2);
-            RenderSystem.setShaderTexture(2, prevShaderTex2);
-            RenderSystem.activeTexture(prevMcActive);
-            glActiveTexture(prevActiveTex);
-            if (prevDepth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-            glDepthFunc(prevDepthFunc);
-            glDepthMask(prevDepthMask);
-            if (prevCull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-            glCullFace(prevCullMode);
-            glFrontFace(prevFront);
-            if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-            glBlendEquationSeparate(prevEqRgb, prevEqAlpha);
-            glBlendFuncSeparate(prevSrcRgb, prevDstRgb, prevSrcAlpha, prevDstAlpha);
-        }
-    }
-
-    static void drawBatch(Pass layer, Vec eye, float[] verts, int cursor, IntSupplier materialTexture, int volumeId,
-                          WorldLightVolume.Grid grid, Runnable enableLightmap, float[] modelView, float[] projection,
-                          float fogStart, float fogEnd, float[] fogColor) {
-        int vertCount = cursor / FLOATS_PER_VERTEX;
-        if (vertCount == 0) return;
-        long frame = engine().route().frameId();
-        if (vboFrame != frame) {
-            vboFrame = frame;
-            vboRing = (vboRing + 1) % vbos.length;
-            vboCursorFloats = 0;
-        }
-        if (cursor > vboCaps[vboRing] - vboCursorFloats) {
-            // Submitted draws keep their old storage while the next batch starts a fresh buffer.
-            int old = vbos[vboRing];
-            int alloc = Math.max(cursor, Math.max(65536, vboCaps[vboRing] * 2));
-            vbos[vboRing] = glCreateBuffers();
-            glNamedBufferData(vbos[vboRing], (long) alloc * Float.BYTES, GL_STREAM_DRAW);
-            if (old != 0) glDeleteBuffers(old);
-            vboCaps[vboRing] = alloc;
-            vboCursorFloats = 0;
-        }
-        int startFloat = vboCursorFloats;
-        int firstVertex = startFloat / FLOATS_PER_VERTEX;
-        float[] upload = cursor == verts.length ? verts : Arrays.copyOf(verts, cursor);
-        int curVbo = vbos[vboRing];
-        glNamedBufferSubData(curVbo, (long) startFloat * Float.BYTES, upload);
-        vboCursorFloats += cursor;
-        glVertexArrayVertexBuffer(vao, 0, curVbo, 0L, FLOATS_PER_VERTEX * Float.BYTES);
-
-        // Surgical save/restore of ONLY the states this draw mutates (avoids ~350 glGet stalls/draw).
-        int prevProg = glGetInteger(GL_CURRENT_PROGRAM);
-        int prevVao = glGetInteger(GL_VERTEX_ARRAY_BINDING);
-        int prevActiveTex = glGetInteger(GL_ACTIVE_TEXTURE);
-        int prevMcActive = GlStateManager._getActiveTexture();
-        int prevShaderTex2 = RenderSystem.getShaderTexture(2);
-        glActiveTexture(GL_TEXTURE0);
-        int prevTex0 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSampler0 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE2);
-        int prevTex2 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSampler2 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE3);
-        int prevTex3 = glGetInteger(GL_TEXTURE_BINDING_3D);
-        int prevSampler3 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(prevActiveTex);
-        boolean prevDepth = glIsEnabled(GL_DEPTH_TEST);
-        int prevDepthFunc = glGetInteger(GL_DEPTH_FUNC);
-        boolean prevDepthMask = glGetBoolean(GL_DEPTH_WRITEMASK);
-        boolean prevCull = glIsEnabled(GL_CULL_FACE);
-        int prevCullMode = glGetInteger(GL_CULL_FACE_MODE);
-        int prevFront = glGetInteger(GL_FRONT_FACE);
-        boolean prevBlend = glIsEnabled(GL_BLEND);
-        int prevEqRgb = glGetInteger(GL_BLEND_EQUATION_RGB);
-        int prevEqAlpha = glGetInteger(GL_BLEND_EQUATION_ALPHA);
-        int prevSrcRgb = glGetInteger(GL_BLEND_SRC_RGB);
-        int prevDstRgb = glGetInteger(GL_BLEND_DST_RGB);
-        int prevSrcAlpha = glGetInteger(GL_BLEND_SRC_ALPHA);
-        int prevDstAlpha = glGetInteger(GL_BLEND_DST_ALPHA);
-        try {
-            glUseProgram(program);
-            glBindVertexArray(vao);
-            glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_LEQUAL);
-            glDepthMask(layer != Pass.TRANSLUCENT);
-            if (layer == Pass.SOLID) {
-                glEnable(GL_CULL_FACE);
-                glCullFace(GL_BACK);
-                glFrontFace(GL_CCW);
-                glDisable(GL_BLEND);
-            } else if (layer == Pass.CUTOUT) {
-                glDisable(GL_CULL_FACE);
-                glDisable(GL_BLEND);
-            } else {
-                glDisable(GL_CULL_FACE);
-                glEnable(GL_BLEND);
-                glBlendEquation(GL_FUNC_ADD);
-                glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-            }
-            // turnOnLightLayer binds for setup on the active MC unit as well as setting shader slot 2.
-            RenderSystem.activeTexture(GL_TEXTURE2);
-            glActiveTexture(GL_TEXTURE2);
-            RenderSystem.bindTexture(prevTex2);
-            enableLightmap.run();
-            glBindTexture(GL_TEXTURE_2D, RenderSystem.getShaderTexture(2));
-            glBindSampler(2, 0);
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_3D, volumeId);
+            glBindTexture(GL_TEXTURE_3D, 0);
             glBindSampler(3, 0);
-            if (volumeId != 0 && grid != null) {
-                glUniform3f(locVolumeOrigin, (float) (grid.x() - eye.x()), (float) (grid.y() - eye.y()), (float) (grid.z() - eye.z()));
-                glUniform3f(locVolumeSize, grid.width(), grid.height(), grid.depth());
-            } else glUniform3f(locVolumeSize, 0, 0, 0);
-            RenderSystem.activeTexture(GL_TEXTURE0);
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, materialTexture.getAsInt());
-            glBindSampler(0, 0);
-            glUniform1i(locTex, 0);
-            if (locVolume >= 0) glUniform1i(locVolume, 3);
-            if (locLightmap >= 0) glUniform1i(locLightmap, 2);
-            glUniform1i(locCutout, layer == Pass.CUTOUT ? 1 : 0);
-            glUniformMatrix4fv(locModelView, false, modelView);
-            glUniformMatrix4fv(locProjection, false, projection);
-            if (locGroupRot >= 0) glUniformMatrix3fv(locGroupRot, false, IDENTITY_3X3);
-            glUniform3f(locDrawOffset, 0f, 0f, 0f);
-            glUniform1f(locFogStart, fogStart);
-            glUniform1f(locFogEnd, fogEnd);
-            glUniform4f(locFogColor, fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
-            ForwardLight.draw(eye, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, () -> glDrawArrays(GL_TRIANGLES, firstVertex, vertCount));
-        } finally {
-            glUseProgram(prevProg);
-            glBindVertexArray(prevVao);
-            RenderSystem.activeTexture(GL_TEXTURE0);
-            glActiveTexture(GL_TEXTURE0);
-            RenderSystem.bindTexture(prevTex0);
-            glBindTexture(GL_TEXTURE_2D, prevTex0);
-            glBindSampler(0, prevSampler0);
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_3D, prevTex3);
-            glBindSampler(3, prevSampler3);
             RenderSystem.activeTexture(GL_TEXTURE2);
-            glActiveTexture(GL_TEXTURE2);
-            RenderSystem.bindTexture(prevTex2);
-            glBindTexture(GL_TEXTURE_2D, prevTex2);
-            glBindSampler(2, prevSampler2);
+            glBindSampler(2, 0);
             RenderSystem.setShaderTexture(2, prevShaderTex2);
-            RenderSystem.activeTexture(prevMcActive);
-            glActiveTexture(prevActiveTex);
-            if (prevDepth) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
-            glDepthFunc(prevDepthFunc);
-            glDepthMask(prevDepthMask);
-            if (prevCull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
-            glCullFace(prevCullMode);
-            glFrontFace(prevFront);
-            if (prevBlend) glEnable(GL_BLEND); else glDisable(GL_BLEND);
-            glBlendEquationSeparate(prevEqRgb, prevEqAlpha);
-            glBlendFuncSeparate(prevSrcRgb, prevDstRgb, prevSrcAlpha, prevDstAlpha);
+            RenderSystem.activeTexture(GL_TEXTURE0);
+            glBindSampler(0, 0);
+            RenderSystem.depthMask(true);
+            RenderSystem.depthFunc(GL_LEQUAL);
+            RenderSystem.enableDepthTest();
+            RenderSystem.enableCull();
+            RenderSystem.disableBlend();
+            RenderSystem.defaultBlendFunc();
         }
     }
 
-    private static int pushVertex(float[] out, int o, Vec worldPos, Vec eye, Vec n,
+    private static int pushVertex(float[] out, int o, double x, double y, double z, Vec n,
                                   float u, float v, float r, float g, float b, float a, int light) {
-        out[o++] = (float) (worldPos.x() - eye.x());
-        out[o++] = (float) (worldPos.y() - eye.y());
-        out[o++] = (float) (worldPos.z() - eye.z());
+        out[o++] = (float) x;
+        out[o++] = (float) y;
+        out[o++] = (float) z;
         out[o++] = (float) n.x();
         out[o++] = (float) n.y();
         out[o++] = (float) n.z();
@@ -872,45 +1298,69 @@ final class StandardGeometry {
         return o;
     }
 
-    private static void clearVanillaBatches() {
-        for (var vb : VANILLA_BATCHES.values()) {
-            if (vb.vbo != null) vb.vbo.close();
+    private static VanillaArena getVanillaArena(VertexFormat actualFormat, boolean useBlockFormat) {
+        boolean dsa = GL.getCapabilities().OpenGL45;
+        if (sharedQuadIbo == null) sharedQuadIbo = new PooledMeshArena.SharedQuadIbo(dsa);
+        if (vanillaIndirectRing == null && GL.getCapabilities().OpenGL43) {
+            vanillaIndirectRing = new PooledMeshArena.StreamingRingBuffer(dsa);
         }
+        VanillaArena va = VANILLA_ARENAS.get(actualFormat);
+        if (va == null || va.vertexStride != actualFormat.getVertexSize()) {
+            if (va != null) va.dispose();
+            va = new VanillaArena(actualFormat, dsa, useBlockFormat ? 524288 : 131072);
+            VANILLA_ARENAS.put(actualFormat, va);
+        }
+        return va;
+    }
+
+    private static void clearVanillaBatches() {
         VANILLA_BATCHES.clear();
+        for (var va : VANILLA_ARENAS.values()) {
+            va.dispose();
+        }
+        VANILLA_ARENAS.clear();
+        lastVanillaEvictVersion = Long.MIN_VALUE;
     }
 
     private static void evictStaleVanillaBatches(RendererBackend.Snapshot scene) {
+        long ver = engine().sectionsVersion();
+        if (ver == lastVanillaEvictVersion) return;
+        lastVanillaEvictVersion = ver;
         if (VANILLA_BATCHES.isEmpty()) return;
         var it = VANILLA_BATCHES.entrySet().iterator();
         while (it.hasNext()) {
             var e = it.next();
             var sec = scene.sections().get(e.getKey().group());
             if (sec == null || sec != e.getValue().section) {
-                if (e.getValue().vbo != null) e.getValue().vbo.close();
+                freeVanillaBatchSlot(e.getValue());
                 it.remove();
             }
         }
     }
 
+    private static void freeVanillaBatchSlot(VanillaBatch b) {
+        if (b.arena != null && b.arenaFirst >= 0 && b.arenaCap > 0) {
+            b.arena.arena.free(b.arenaFirst, b.arenaCap);
+        }
+        b.arenaFirst = -1;
+        b.arenaCap = 0;
+        b.arena = null;
+    }
+
     private static boolean extractFrustumPlanes(Matrix4f projection, Matrix4f modelView, float[] out) {
         if (projection == null || modelView == null) return false;
+        if (Math.abs(projection.m00()) < 1e-6f || Math.abs(projection.m11()) < 1e-6f) return false;
         projection.mul(modelView, SCRATCH_CLIP);
         float m00 = SCRATCH_CLIP.m00(), m01 = SCRATCH_CLIP.m01(), m02 = SCRATCH_CLIP.m02(), m03 = SCRATCH_CLIP.m03();
         float m10 = SCRATCH_CLIP.m10(), m11 = SCRATCH_CLIP.m11(), m12 = SCRATCH_CLIP.m12(), m13 = SCRATCH_CLIP.m13();
         float m20 = SCRATCH_CLIP.m20(), m21 = SCRATCH_CLIP.m21(), m22 = SCRATCH_CLIP.m22(), m23 = SCRATCH_CLIP.m23();
         float m30 = SCRATCH_CLIP.m30(), m31 = SCRATCH_CLIP.m31(), m32 = SCRATCH_CLIP.m32(), m33 = SCRATCH_CLIP.m33();
-        // Rows of clip matrix M (column-major JOML): row r = (m0r, m1r, m2r, m3r)
-        // Left: row3 + row0
+        // Left, Right, Bottom, Top, Near, Far
         storePlane(out, 0,  m03 + m00, m13 + m10, m23 + m20, m33 + m30);
-        // Right: row3 - row0
         storePlane(out, 4,  m03 - m00, m13 - m10, m23 - m20, m33 - m30);
-        // Bottom: row3 + row1
         storePlane(out, 8,  m03 + m01, m13 + m11, m23 + m21, m33 + m31);
-        // Top: row3 - row1
         storePlane(out, 12, m03 - m01, m13 - m11, m23 - m21, m33 - m31);
-        // Near: row3 + row2
         storePlane(out, 16, m03 + m02, m13 + m12, m23 + m22, m33 + m32);
-        // Far: row3 - row2
         storePlane(out, 20, m03 - m02, m13 - m12, m23 - m22, m33 - m32);
         return true;
     }
@@ -938,15 +1388,17 @@ final class StandardGeometry {
         return true;
     }
 
-    private static double poseDistSq(Pose a, Pose b) {
-        if (a == null || b == null) return Double.POSITIVE_INFINITY;
-        Vec ta = a.translation(), tb = b.translation();
-        double dx = ta.x() - tb.x(), dy = ta.y() - tb.y(), dz = ta.z() - tb.z();
-        return dx * dx + dy * dy + dz * dz;
+    /** Shadow ortho culling: tests Left/Right/Bottom/Top/Far while skipping Near (16) for GL_DEPTH_CLAMP casters. */
+    private static boolean sphereInShadowFrustum(float[] planes, float cx, float cy, float cz, float radius) {
+        for (int i = 0; i < 16; i += 4) {
+            if (planes[i] * cx + planes[i + 1] * cy + planes[i + 2] * cz + planes[i + 3] < -radius) {
+                return false;
+            }
+        }
+        return planes[20] * cx + planes[21] * cy + planes[22] * cz + planes[23] >= -radius;
     }
 
     private static int quantizeRotation(Pose p) {
-        // Quantize quaternion into ~15-degree buckets (zero allocations)
         int qx = (int) Math.round(p.x() * 12.0);
         int qy = (int) Math.round(p.y() * 12.0);
         int qz = (int) Math.round(p.z() * 12.0);
@@ -1050,15 +1502,31 @@ final class StandardGeometry {
                 && sameVertex(t0.c(), t1.b());
     }
 
+    private static int appendPosNorm(int cursor, Vec p, Vec n) {
+        if (cursor + 6 > posNormScratch.length) {
+            posNormScratch = Arrays.copyOf(posNormScratch, Math.max(cursor + 6, Math.max(2048, posNormScratch.length * 2)));
+        }
+        posNormScratch[cursor++] = (float) p.x();
+        posNormScratch[cursor++] = (float) p.y();
+        posNormScratch[cursor++] = (float) p.z();
+        posNormScratch[cursor++] = (float) n.x();
+        posNormScratch[cursor++] = (float) n.y();
+        posNormScratch[cursor++] = (float) n.z();
+        return cursor;
+    }
+
     private static boolean appendSubmeshQuads(BufferBuilder builder, long group, RendererBackend.Section section,
+                                              CompiledMesh compiledOverride,
                                               RendererBackend.Submesh mesh, Pose pose,
                                               RendererBackend.Snapshot scene, ClientLevel world,
                                               double originX, double originY, double originZ,
-                                              boolean shadow, boolean useBlockFormat,
-                                              double[] bounds) {
-        CompiledMesh compiled = section.compiled();
-        var tris = scene.triangles(group);
-        boolean useCompiled = compiled != null && !compiled.isEmpty() && compiled.triangles().size() == tris.size();
+                                              boolean bakeWorldLight, boolean useBlockFormat,
+                                              double[] bounds, boolean recordPosNorm, int[] posNormLenOut) {
+        CompiledMesh compiled = compiledOverride != null ? compiledOverride : section.compiled();
+        List<Triangle> deformedTris = scene.deformed().get(group);
+        var tris = deformedTris != null ? deformedTris : section.triangles();
+        boolean useCompiled = compiled != null && !compiled.isEmpty()
+                && (deformedTris == null || compiled.triangles().size() == tris.size());
         int triCount = mesh.end() - mesh.start();
         if (triCount <= 0) return false;
 
@@ -1076,13 +1544,14 @@ final class StandardGeometry {
         double minX = bounds[0], minY = bounds[1], minZ = bounds[2];
         double maxX = bounds[3], maxY = bounds[4], maxZ = bounds[5];
         boolean anyNonZeroLight = false;
+        int pnCursor = 0;
 
         int argb = useCompiled ? mesh.argb()
                 : ((mesh.material().equals("translucent") ? 100 : 255) << 24) | (group == 1 ? 0x337d96 : 0xa4a09a);
         var lighting = engine().lighting();
 
         for (int i = mesh.start(); i < mesh.end(); i++) {
-            double energy = shadow ? 0.0 : lighting.energy(group, i);
+            double energy = !bakeWorldLight ? 0.0 : lighting.energy(group, i);
             int color = energy > 0.0
                     ? shade(argb & 0x00FFFFFF, energy, (argb >>> 24) & 255)
                     : argb;
@@ -1090,18 +1559,28 @@ final class StandardGeometry {
                 var ct = compiled.triangles().get(i);
                 var va = ct.a(); var vb = ct.b(); var vc = ct.c();
                 CompiledMesh.Vertex vd = null;
-                if (i + 1 < mesh.end()) {
+                if (deformedTris == null && i + 1 < mesh.end()) {
                     var next = compiled.triangles().get(i + 1);
                     if (canMergeCompiledQuad(ct, next)) {
-                        double nextEnergy = shadow ? 0.0 : lighting.energy(group, i + 1);
+                        double nextEnergy = !bakeWorldLight ? 0.0 : lighting.energy(group, i + 1);
                         if (nextEnergy == energy) {
                             vd = next.c();
                             i++;
                         }
                     }
                 }
-                Vec pa = va.pos(), pb = vb.pos(), pc = vc.pos();
-                Vec na = va.normal(), nb = vb.normal(), nc = vc.normal();
+                Vec pa, pb, pc, na, nb, nc;
+                if (deformedTris != null) {
+                    var dt = deformedTris.get(i);
+                    pa = dt.a(); pb = dt.b(); pc = dt.c();
+                    Vec fn = pb.minus(pa).cross(pc.minus(pa));
+                    double flen = Math.sqrt(fn.dot(fn));
+                    Vec dn = flen > 1e-12 ? fn.times(1.0 / flen) : va.normal();
+                    na = nb = nc = dn;
+                } else {
+                    pa = va.pos(); pb = vb.pos(); pc = vc.pos();
+                    na = va.normal(); nb = vb.normal(); nc = vc.normal();
+                }
                 double ax = pa.x() - originX, ay = pa.y() - originY, az = pa.z() - originZ;
                 double bx = pb.x() - originX, by = pb.y() - originY, bz = pb.z() - originZ;
                 double cx = pc.x() - originX, cy = pc.y() - originY, cz = pc.z() - originZ;
@@ -1116,7 +1595,7 @@ final class StandardGeometry {
                 if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
 
                 int lightA, lightB, lightC, lightD;
-                if (shadow) {
+                if (!bakeWorldLight) {
                     lightA = lightB = lightC = lightD = LightTexture.FULL_BRIGHT;
                     anyNonZeroLight = true;
                 } else if (unrotated) {
@@ -1148,6 +1627,11 @@ final class StandardGeometry {
                 emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, (float) va.u(), (float) va.v(), lightA, useBlockFormat);
                 emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, (float) vb.u(), (float) vb.v(), lightB, useBlockFormat);
                 emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, (float) vc.u(), (float) vc.v(), lightC, useBlockFormat);
+                if (recordPosNorm) {
+                    pnCursor = appendPosNorm(pnCursor, pa, na);
+                    pnCursor = appendPosNorm(pnCursor, pb, nb);
+                    pnCursor = appendPosNorm(pnCursor, pc, nc);
+                }
                 if (vd != null) {
                     Vec pd = vd.pos();
                     double dx = pd.x() - originX, dy = pd.y() - originY, dz = pd.z() - originZ;
@@ -1155,8 +1639,10 @@ final class StandardGeometry {
                     if (dy < minY) minY = dy; if (dy > maxY) maxY = dy;
                     if (dz < minZ) minZ = dz; if (dz > maxZ) maxZ = dz;
                     emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, vd.normal(), color, (float) vd.u(), (float) vd.v(), lightD, useBlockFormat);
+                    if (recordPosNorm) pnCursor = appendPosNorm(pnCursor, pd, vd.normal());
                 } else {
                     emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, (float) vc.u(), (float) vc.v(), lightC, useBlockFormat);
+                    if (recordPosNorm) pnCursor = appendPosNorm(pnCursor, pc, nc);
                 }
             } else {
                 var lt = tris.get(i);
@@ -1177,18 +1663,25 @@ final class StandardGeometry {
                 if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
                 if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
                 if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
-                int light = shadow ? LightTexture.FULL_BRIGHT
+                int light = !bakeWorldLight ? LightTexture.FULL_BRIGHT
                         : samplePoseLight(world, r00, r10, r20, r01, r11, r21, r02, r12, r22, tx, ty, tz, pa, n, energy);
                 if (light != 0) anyNonZeroLight = true;
                 emitLocalVertex(builder, (float) ax, (float) ay, (float) az, n, color, 0f, 0f, light, useBlockFormat);
                 emitLocalVertex(builder, (float) bx, (float) by, (float) bz, n, color, 1f, 0f, light, useBlockFormat);
                 emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, n, color, 1f, 1f, light, useBlockFormat);
                 emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, n, color, 1f, 1f, light, useBlockFormat);
+                if (recordPosNorm) {
+                    pnCursor = appendPosNorm(pnCursor, pa, n);
+                    pnCursor = appendPosNorm(pnCursor, pb, n);
+                    pnCursor = appendPosNorm(pnCursor, pc, n);
+                    pnCursor = appendPosNorm(pnCursor, pc, n);
+                }
             }
         }
         bounds[0] = minX; bounds[1] = minY; bounds[2] = minZ;
         bounds[3] = maxX; bounds[4] = maxY; bounds[5] = maxZ;
-        return !shadow && !anyNonZeroLight;
+        if (posNormLenOut != null) posNormLenOut[0] = pnCursor;
+        return bakeWorldLight && !anyNonZeroLight;
     }
 
     private static int probeWorldLight(ClientLevel world, Vec w) {
@@ -1196,15 +1689,260 @@ final class StandardGeometry {
                 (int) Math.floor(w.x()), (int) Math.floor(w.y()), (int) Math.floor(w.z())));
     }
 
-    private static VanillaBatch buildOrGetVanillaBatch(long group, RendererBackend.Section section,
-                                                       RendererBackend.Submesh mesh, Pose pose,
+    private static boolean lightCloseEnough(int a, int b) {
+        if (a == b) return true;
+        int db = Math.abs(LightTexture.block(a) - LightTexture.block(b));
+        int ds = Math.abs(LightTexture.sky(a) - LightTexture.sky(b));
+        return db <= 1 && ds <= 1;
+    }
+
+    private static boolean appendCompiledSliceQuads(BufferBuilder builder, CompiledMesh compiled,
+                                                    RendererBackend.Submesh mesh, Pose localPose, Pose groupPose,
+                                                    ClientLevel world,
+                                                    double originX, double originY, double originZ,
+                                                    boolean bakeWorldLight, boolean useBlockFormat,
+                                                    double[] bounds, boolean recordPosNorm, int[] posNormCursorBox) {
+        int triCount = mesh.end() - mesh.start();
+        if (triCount <= 0) return false;
+
+        boolean unrotated = groupPose.x() == 0.0 && groupPose.y() == 0.0 && groupPose.z() == 0.0;
+        double r00 = 1, r10 = 0, r20 = 0, r01 = 0, r11 = 1, r21 = 0, r02 = 0, r12 = 0, r22 = 1;
+        if (!unrotated) {
+            poseRotationMatrix(groupPose, MAT_GROUP_ROT);
+            r00 = MAT_GROUP_ROT[0]; r10 = MAT_GROUP_ROT[1]; r20 = MAT_GROUP_ROT[2];
+            r01 = MAT_GROUP_ROT[3]; r11 = MAT_GROUP_ROT[4]; r21 = MAT_GROUP_ROT[5];
+            r02 = MAT_GROUP_ROT[6]; r12 = MAT_GROUP_ROT[7]; r22 = MAT_GROUP_ROT[8];
+        }
+        Vec pt = groupPose.translation();
+        double tx = pt.x(), ty = pt.y(), tz = pt.z();
+
+        boolean sliceIdentity = localPose == Pose.IDENTITY;
+        boolean sliceRotated = !sliceIdentity && (localPose.x() != 0.0 || localPose.y() != 0.0 || localPose.z() != 0.0);
+        double sr00 = 1, sr10 = 0, sr20 = 0, sr01 = 0, sr11 = 1, sr21 = 0, sr02 = 0, sr12 = 0, sr22 = 1;
+        if (sliceRotated) {
+            poseRotationMatrix(localPose, MAT_SLICE_ROT);
+            sr00 = MAT_SLICE_ROT[0]; sr10 = MAT_SLICE_ROT[1]; sr20 = MAT_SLICE_ROT[2];
+            sr01 = MAT_SLICE_ROT[3]; sr11 = MAT_SLICE_ROT[4]; sr21 = MAT_SLICE_ROT[5];
+            sr02 = MAT_SLICE_ROT[6]; sr12 = MAT_SLICE_ROT[7]; sr22 = MAT_SLICE_ROT[8];
+        }
+        Vec spt = sliceIdentity ? Vec.ZERO : localPose.translation();
+        double stx = spt.x(), sty = spt.y(), stz = spt.z();
+
+        double minX = bounds[0], minY = bounds[1], minZ = bounds[2];
+        double maxX = bounds[3], maxY = bounds[4], maxZ = bounds[5];
+        boolean anyNonZeroLight = false;
+        int pnCursor = posNormCursorBox != null ? posNormCursorBox[0] : 0;
+        int color = mesh.argb();
+        var tris = compiled.triangles();
+
+        for (int i = mesh.start(); i < mesh.end(); i++) {
+            var ct = tris.get(i);
+            var va = ct.a(); var vb = ct.b(); var vc = ct.c();
+            CompiledMesh.Vertex vd = null;
+            if (i + 1 < mesh.end()) {
+                var next = tris.get(i + 1);
+                if (canMergeCompiledQuad(ct, next)) {
+                    vd = next.c();
+                    i++;
+                }
+            }
+            Vec pa = va.pos(), pb = vb.pos(), pc = vc.pos();
+            Vec na = va.normal(), nb = vb.normal(), nc = vc.normal();
+            if (!sliceIdentity) {
+                if (sliceRotated) {
+                    pa = new Vec(sr00 * pa.x() + sr01 * pa.y() + sr02 * pa.z() + stx,
+                            sr10 * pa.x() + sr11 * pa.y() + sr12 * pa.z() + sty,
+                            sr20 * pa.x() + sr21 * pa.y() + sr22 * pa.z() + stz);
+                    pb = new Vec(sr00 * pb.x() + sr01 * pb.y() + sr02 * pb.z() + stx,
+                            sr10 * pb.x() + sr11 * pb.y() + sr12 * pb.z() + sty,
+                            sr20 * pb.x() + sr21 * pb.y() + sr22 * pb.z() + stz);
+                    pc = new Vec(sr00 * pc.x() + sr01 * pc.y() + sr02 * pc.z() + stx,
+                            sr10 * pc.x() + sr11 * pc.y() + sr12 * pc.z() + sty,
+                            sr20 * pc.x() + sr21 * pc.y() + sr22 * pc.z() + stz);
+                    na = new Vec(sr00 * na.x() + sr01 * na.y() + sr02 * na.z(),
+                            sr10 * na.x() + sr11 * na.y() + sr12 * na.z(),
+                            sr20 * na.x() + sr21 * na.y() + sr22 * na.z());
+                    nb = new Vec(sr00 * nb.x() + sr01 * nb.y() + sr02 * nb.z(),
+                            sr10 * nb.x() + sr11 * nb.y() + sr12 * nb.z(),
+                            sr20 * nb.x() + sr21 * nb.y() + sr22 * nb.z());
+                    nc = new Vec(sr00 * nc.x() + sr01 * nc.y() + sr02 * nc.z(),
+                            sr10 * nc.x() + sr11 * nc.y() + sr12 * nc.z(),
+                            sr20 * nc.x() + sr21 * nc.y() + sr22 * nc.z());
+                } else {
+                    pa = new Vec(pa.x() + stx, pa.y() + sty, pa.z() + stz);
+                    pb = new Vec(pb.x() + stx, pb.y() + sty, pb.z() + stz);
+                    pc = new Vec(pc.x() + stx, pc.y() + sty, pc.z() + stz);
+                }
+            }
+            Vec pd = null, nd = null;
+            if (vd != null) {
+                pd = vd.pos(); nd = vd.normal();
+                if (!sliceIdentity) {
+                    if (sliceRotated) {
+                        pd = new Vec(sr00 * pd.x() + sr01 * pd.y() + sr02 * pd.z() + stx,
+                                sr10 * pd.x() + sr11 * pd.y() + sr12 * pd.z() + sty,
+                                sr20 * pd.x() + sr21 * pd.y() + sr22 * pd.z() + stz);
+                        nd = new Vec(sr00 * nd.x() + sr01 * nd.y() + sr02 * nd.z(),
+                                sr10 * nd.x() + sr11 * nd.y() + sr12 * nd.z(),
+                                sr20 * nd.x() + sr21 * nd.y() + sr22 * nd.z());
+                    } else {
+                        pd = new Vec(pd.x() + stx, pd.y() + sty, pd.z() + stz);
+                    }
+                }
+            }
+
+            double ax = pa.x() - originX, ay = pa.y() - originY, az = pa.z() - originZ;
+            double bx = pb.x() - originX, by = pb.y() - originY, bz = pb.z() - originZ;
+            double cx = pc.x() - originX, cy = pc.y() - originY, cz = pc.z() - originZ;
+            if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
+            if (ay < minY) minY = ay; if (ay > maxY) maxY = ay;
+            if (az < minZ) minZ = az; if (az > maxZ) maxZ = az;
+            if (bx < minX) minX = bx; if (bx > maxX) maxX = bx;
+            if (by < minY) minY = by; if (by > maxY) maxY = by;
+            if (bz < minZ) minZ = bz; if (bz > maxZ) maxZ = bz;
+            if (cx < minX) minX = cx; if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy; if (cy > maxY) maxY = cy;
+            if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+
+            int lightA, lightB, lightC, lightD;
+            if (!bakeWorldLight) {
+                lightA = lightB = lightC = lightD = LightTexture.FULL_BRIGHT;
+                anyNonZeroLight = true;
+            } else if (unrotated) {
+                lightA = trilinearLightFast(world, pa.x() + tx + na.x() * 0.12, pa.y() + ty + na.y() * 0.12, pa.z() + tz + na.z() * 0.12, 0.0);
+                lightB = trilinearLightFast(world, pb.x() + tx + nb.x() * 0.12, pb.y() + ty + nb.y() * 0.12, pb.z() + tz + nb.z() * 0.12, 0.0);
+                lightC = trilinearLightFast(world, pc.x() + tx + nc.x() * 0.12, pc.y() + ty + nc.y() * 0.12, pc.z() + tz + nc.z() * 0.12, 0.0);
+                lightD = pd != null
+                        ? trilinearLightFast(world, pd.x() + tx + nd.x() * 0.12, pd.y() + ty + nd.y() * 0.12, pd.z() + tz + nd.z() * 0.12, 0.0)
+                        : lightC;
+                if ((lightA | lightB | lightC | lightD) != 0) anyNonZeroLight = true;
+            } else {
+                lightA = samplePoseLight(world, r00, r10, r20, r01, r11, r21, r02, r12, r22, tx, ty, tz, pa, na, 0.0);
+                lightB = samplePoseLight(world, r00, r10, r20, r01, r11, r21, r02, r12, r22, tx, ty, tz, pb, nb, 0.0);
+                lightC = samplePoseLight(world, r00, r10, r20, r01, r11, r21, r02, r12, r22, tx, ty, tz, pc, nc, 0.0);
+                lightD = pd != null
+                        ? samplePoseLight(world, r00, r10, r20, r01, r11, r21, r02, r12, r22, tx, ty, tz, pd, nd, 0.0)
+                        : lightC;
+                if ((lightA | lightB | lightC | lightD) != 0) anyNonZeroLight = true;
+            }
+
+            emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, (float) va.u(), (float) va.v(), lightA, useBlockFormat);
+            emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, (float) vb.u(), (float) vb.v(), lightB, useBlockFormat);
+            emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, (float) vc.u(), (float) vc.v(), lightC, useBlockFormat);
+            if (recordPosNorm) {
+                pnCursor = appendPosNorm(pnCursor, pa, na);
+                pnCursor = appendPosNorm(pnCursor, pb, nb);
+                pnCursor = appendPosNorm(pnCursor, pc, nc);
+            }
+            if (pd != null) {
+                double dx = pd.x() - originX, dy = pd.y() - originY, dz = pd.z() - originZ;
+                if (dx < minX) minX = dx; if (dx > maxX) maxX = dx;
+                if (dy < minY) minY = dy; if (dy > maxY) maxY = dy;
+                if (dz < minZ) minZ = dz; if (dz > maxZ) maxZ = dz;
+                emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, nd, color, (float) vd.u(), (float) vd.v(), lightD, useBlockFormat);
+                if (recordPosNorm) pnCursor = appendPosNorm(pnCursor, pd, nd);
+            } else {
+                emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, (float) vc.u(), (float) vc.v(), lightC, useBlockFormat);
+                if (recordPosNorm) pnCursor = appendPosNorm(pnCursor, pc, nc);
+            }
+        }
+        bounds[0] = minX; bounds[1] = minY; bounds[2] = minZ;
+        bounds[3] = maxX; bounds[4] = maxY; bounds[5] = maxZ;
+        if (posNormCursorBox != null) posNormCursorBox[0] = pnCursor;
+        return anyNonZeroLight;
+    }
+
+    /** Fast in-place UV2 light patching for moving carriages: zero BufferBuilder/malloc/glBufferData! */
+    private static boolean relightDynamicBatchInPlace(VanillaBatch batch, VanillaArena va, Pose pose, ClientLevel world) {
+        if (batch.baseWords == null || batch.localPosNorm == null || va.uv2IntOffset < 0
+                || batch.arenaFirst < 0 || batch.quadCount <= 0) {
+            return false;
+        }
+        int vertCount = batch.quadCount * 4;
+        int strideInts = va.vertexStride / Integer.BYTES;
+        int wordCount = vertCount * strideInts;
+        if (batch.baseWords.length < wordCount || batch.localPosNorm.length < vertCount * 6) return false;
+
+        if (batch.hasBounds && world != null) {
+            double ox = batch.localOrigin.x(), oy = batch.localOrigin.y(), oz = batch.localOrigin.z();
+            double[] wb = transformAabb(pose,
+                    ox + batch.minX, oy + batch.minY, oz + batch.minZ,
+                    ox + batch.maxX, oy + batch.maxY, oz + batch.maxZ);
+            sampleLightGrid(world, wb[0], wb[1], wb[2], wb[3], wb[4], wb[5]);
+        } else {
+            lightGridValid = false;
+        }
+        try {
+            if (lightPatchScratch.length < wordCount) {
+                lightPatchScratch = new int[Math.max(wordCount, Math.max(4096, lightPatchScratch.length * 2))];
+            }
+            System.arraycopy(batch.baseWords, 0, lightPatchScratch, 0, wordCount);
+            boolean unrotated = pose.x() == 0.0 && pose.y() == 0.0 && pose.z() == 0.0;
+            double r00 = 1, r10 = 0, r20 = 0, r01 = 0, r11 = 1, r21 = 0, r02 = 0, r12 = 0, r22 = 1;
+            if (!unrotated) {
+                poseRotationMatrix(pose, MAT_GROUP_ROT);
+                r00 = MAT_GROUP_ROT[0]; r10 = MAT_GROUP_ROT[1]; r20 = MAT_GROUP_ROT[2];
+                r01 = MAT_GROUP_ROT[3]; r11 = MAT_GROUP_ROT[4]; r21 = MAT_GROUP_ROT[5];
+                r02 = MAT_GROUP_ROT[6]; r12 = MAT_GROUP_ROT[7]; r22 = MAT_GROUP_ROT[8];
+            }
+            Vec pt = pose.translation();
+            double tx = pt.x(), ty = pt.y(), tz = pt.z();
+            float[] pn = batch.localPosNorm;
+            int uv2Off = va.uv2IntOffset;
+            boolean anyNonZero = false;
+            if (unrotated) {
+                for (int v = 0, b = 0, w = uv2Off; v < vertCount; v++, b += 6, w += strideInts) {
+                    int light = trilinearLightFast(world,
+                            pn[b] + tx + pn[b + 3] * 0.12,
+                            pn[b + 1] + ty + pn[b + 4] * 0.12,
+                            pn[b + 2] + tz + pn[b + 5] * 0.12, 0.0);
+                    if (light != 0) anyNonZero = true;
+                    lightPatchScratch[w] = light;
+                }
+            } else {
+                for (int v = 0, b = 0, w = uv2Off; v < vertCount; v++, b += 6, w += strideInts) {
+                    double px = pn[b], py = pn[b + 1], pz = pn[b + 2];
+                    double nx = pn[b + 3], ny = pn[b + 4], nz = pn[b + 5];
+                    double wx = r00 * px + r01 * py + r02 * pz + tx;
+                    double wy = r10 * px + r11 * py + r12 * pz + ty;
+                    double wz = r20 * px + r21 * py + r22 * pz + tz;
+                    double wnx = r00 * nx + r01 * ny + r02 * nz;
+                    double wny = r10 * nx + r11 * ny + r12 * nz;
+                    double wnz = r20 * nx + r21 * ny + r22 * nz;
+                    int light = trilinearLightFast(world,
+                            wx + wnx * 0.12, wy + wny * 0.12, wz + wnz * 0.12, 0.0);
+                    if (light != 0) anyNonZero = true;
+                    lightPatchScratch[w] = light;
+                }
+            }
+            va.arena.uploadInts(batch.arenaFirst, lightPatchScratch, wordCount);
+            batch.allZeroLight = !anyNonZero;
+            batch.zeroRetries = batch.allZeroLight ? batch.zeroRetries + 1 : 0;
+            return true;
+        } finally {
+            lightGridValid = false;
+        }
+    }
+
+    private static VanillaBatch buildOrGetVanillaBatch(VanillaPassEntry vpe, Pose pose,
                                                        RendererBackend.Snapshot scene, ClientLevel world,
                                                        boolean shadow, boolean useBlockFormat) {
-        var key = new VanillaBatchKey(group, mesh.start(), mesh.material(), shadow, useBlockFormat);
+        long group = vpe.group;
+        RendererBackend.Section section = vpe.section;
+        var key = new VanillaBatchKey(group, vpe.instanceIdx, vpe.start, vpe.material, useBlockFormat);
         VanillaBatch batch = VANILLA_BATCHES.get(key);
         long nowTick = world != null ? world.getGameTime() : 0L;
-        boolean staticWorld = section.revision().host() instanceof StructureRevision.SurfaceHostId.World
-                && pose.x() == 0.0 && pose.y() == 0.0 && pose.z() == 0.0;
+        List<Triangle> deformedTris = vpe.mergedSlices == null ? scene.deformed().get(group) : null;
+        boolean staticWorld = deformedTris == null
+                && section.revision().host() instanceof StructureRevision.SurfaceHostId.World
+                && pose.x() == 0.0 && pose.y() == 0.0 && pose.z() == 0.0
+                && pose.translation().equals(Vec.ZERO);
+
+        if (batch != null && batch.section == section && batch.bakedDeform == deformedTris
+                && shadow && (batch.empty || (batch.arena != null && batch.arenaFirst >= 0))) {
+            // Shadow pass reuses the exact same pooled Arena slot without ever running light probes or relights!
+            return batch;
+        }
 
         long secRev;
         int bx = 0, by = 0, bz = 0, yawBucket = 0;
@@ -1220,10 +1958,8 @@ final class StandardGeometry {
             secRev = ClientRenderState.sectionLightRevision(bx >> 4, by >> 4, bz >> 4);
         }
 
-        if (batch != null && batch.section == section) {
-            if (shadow) {
-                return batch;
-            }
+        if (batch != null && batch.section == section && batch.bakedDeform == deformedTris
+                && (batch.empty || (batch.arena != null && batch.arenaFirst >= 0))) {
             boolean retryAllZero = batch.allZeroLight && batch.zeroRetries < 20 && nowTick != batch.bakedTick;
             if (staticWorld) {
                 if (!retryAllZero && batch.bakedSectionRev == secRev) {
@@ -1232,53 +1968,101 @@ final class StandardGeometry {
             } else {
                 if (!retryAllZero
                         && batch.bakedSectionRev == secRev
-                        && batch.bakedBlockX == bx && batch.bakedBlockY == by && batch.bakedBlockZ == bz
-                        && batch.bakedYawBucket == yawBucket) {
+                        && ((batch.bakedBlockX == bx && batch.bakedBlockY == by && batch.bakedBlockZ == bz
+                        && batch.bakedYawBucket == yawBucket)
+                        || Math.abs(nowTick - batch.bakedTick) < 4L)) {
                     return batch;
                 }
-                if (!retryAllZero && batch.hasBounds && world != null && poseDistSq(batch.bakedPose, pose) < 64.0) {
+                if (!retryAllZero && batch.hasBounds && world != null) {
                     double ox = batch.localOrigin.x(), oy = batch.localOrigin.y(), oz = batch.localOrigin.z();
                     int p0 = probeWorldLight(world, pose.apply(new Vec(ox + batch.minX, oy + batch.centerY, oz + batch.minZ)));
                     int p1 = probeWorldLight(world, pose.apply(new Vec(ox + batch.centerX, oy + batch.centerY, oz + batch.centerZ)));
                     int p2 = probeWorldLight(world, pose.apply(new Vec(ox + batch.maxX, oy + batch.centerY, oz + batch.maxZ)));
-                    if (p0 == batch.probe0 && p1 == batch.probe1 && p2 == batch.probe2) {
+                    if (lightCloseEnough(p0, batch.probe0) && lightCloseEnough(p1, batch.probe1) && lightCloseEnough(p2, batch.probe2)) {
+                        batch.bakedTick = nowTick;
                         batch.bakedBlockX = bx; batch.bakedBlockY = by; batch.bakedBlockZ = bz;
                         batch.bakedYawBucket = yawBucket;
                         batch.bakedSectionRev = secRev;
+                        return batch;
+                    }
+                    // Moving carriage light changed -> fast in-place UV2 patch into the SAME Arena slot!
+                    if (batch.arena != null && engine().lighting() == RendererBackend.Lighting.OFF
+                            && relightDynamicBatchInPlace(batch, batch.arena, pose, world)) {
+                        batch.bakedTick = nowTick;
+                        batch.bakedSectionRev = secRev;
+                        batch.bakedBlockX = bx; batch.bakedBlockY = by; batch.bakedBlockZ = bz;
+                        batch.bakedYawBucket = yawBucket;
+                        batch.probe0 = p0; batch.probe1 = p1; batch.probe2 = p2;
                         return batch;
                     }
                 }
             }
         }
 
-        CompiledMesh compiled = section.compiled();
-        var tris = scene.triangles(group);
-        boolean useCompiled = compiled != null && !compiled.isEmpty() && compiled.triangles().size() == tris.size();
-        int triCount = mesh.end() - mesh.start();
+        boolean merged = vpe.mergedSlices != null;
+        CompiledMesh compiled = merged ? null : (vpe.singleCompiled != null ? vpe.singleCompiled : section.compiled());
+        var tris = merged ? null : scene.triangles(group);
+        boolean useCompiled = !merged && compiled != null && !compiled.isEmpty()
+                && (deformedTris == null || compiled.triangles().size() == tris.size());
+        int triCount = 0;
+        if (merged) {
+            for (int si = 0, ssz = vpe.mergedSlices.size(); si < ssz; si++) {
+                var sl = vpe.mergedSlices.get(si);
+                triCount += Math.max(0, sl.mesh.end() - sl.mesh.start());
+            }
+        } else {
+            triCount = vpe.singleMesh.end() - vpe.singleMesh.start();
+        }
         if (batch == null) {
             batch = new VanillaBatch();
+            batch.blockFormat = useBlockFormat;
             VANILLA_BATCHES.put(key, batch);
         }
         boolean sameGeo = batch.section == section;
         batch.section = section;
+        batch.bakedDeform = deformedTris;
+        batch.staticWorld = staticWorld;
+        batch.blockFormat = useBlockFormat;
         batch.bakedTick = nowTick;
         batch.bakedSectionRev = secRev;
         batch.bakedBlockX = bx; batch.bakedBlockY = by; batch.bakedBlockZ = bz;
         batch.bakedYawBucket = yawBucket;
-        batch.bakedPose = pose;
 
         if (triCount <= 0) {
+            freeVanillaBatchSlot(batch);
+            batch.quadCount = 0;
             batch.empty = true;
             return batch;
         }
 
-        Vec pFirst = useCompiled ? compiled.triangles().get(mesh.start()).a().pos() : tris.get(mesh.start()).a();
-        Vec localOrigin = new Vec(Math.floor(pFirst.x()), Math.floor(pFirst.y()), Math.floor(pFirst.z()));
+        Vec pFirst;
+        if (merged) {
+            var sl0 = vpe.mergedSlices.getFirst();
+            Vec mp = sl0.compiled.triangles().get(sl0.mesh.start()).a().pos();
+            pFirst = sl0.localPose == Pose.IDENTITY ? mp : sl0.localPose.apply(mp);
+        } else {
+            pFirst = (deformedTris != null || !useCompiled)
+                    ? tris.get(vpe.singleMesh.start()).a()
+                    : compiled.triangles().get(vpe.singleMesh.start()).a().pos();
+        }
+        Vec localOrigin;
+        if (staticWorld) {
+            // Static world sections share a 128x128x128 region origin so ALL visible sections in a region draw in 1 MDI call!
+            int rx = Math.floorDiv((int) Math.floor(pFirst.x()), STATIC_REGION_SIZE);
+            int ry = Math.floorDiv((int) Math.floor(pFirst.y()), STATIC_REGION_SIZE);
+            int rz = Math.floorDiv((int) Math.floor(pFirst.z()), STATIC_REGION_SIZE);
+            localOrigin = new Vec(rx * (double) STATIC_REGION_SIZE, ry * (double) STATIC_REGION_SIZE, rz * (double) STATIC_REGION_SIZE);
+            batch.regionKey = BlockPos.asLong(rx, ry, rz);
+        } else {
+            localOrigin = new Vec(Math.floor(pFirst.x()), Math.floor(pFirst.y()), Math.floor(pFirst.z()));
+            batch.regionKey = 0L;
+        }
         double[] bounds = {
                 Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
                 Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY
         };
-        if (!shadow && batch.hasBounds && world != null) {
+        boolean bakeWorldLight = world != null;
+        if (bakeWorldLight && batch.hasBounds) {
             double ox = localOrigin.x(), oy = localOrigin.y(), oz = localOrigin.z();
             double[] wb = transformAabb(pose,
                     ox + batch.minX, oy + batch.minY, oz + batch.minZ,
@@ -1287,26 +2071,81 @@ final class StandardGeometry {
         } else {
             lightGridValid = false;
         }
+
+        VertexFormat baseFormat = useBlockFormat ? DefaultVertexFormat.BLOCK : DefaultVertexFormat.NEW_ENTITY;
+        boolean recordPosNorm = deformedTris == null && !staticWorld && engine().lighting() == RendererBackend.Lighting.OFF;
+        int[] pnLen = recordPosNorm ? new int[1] : null;
         boolean allZeroLight;
-        int estBytes = Math.max(4096, triCount * 2 * (useBlockFormat ? 32 : 36));
+        // Allocate enough initial capacity for Iris's 52-byte extended TERRAIN/ENTITY formats
+        int estBytes = Math.max(4096, triCount * 2 * 56);
         try (var mem = new ByteBufferBuilder(estBytes)) {
-            var builder = new BufferBuilder(mem, VertexFormat.Mode.QUADS,
-                    useBlockFormat ? DefaultVertexFormat.BLOCK : DefaultVertexFormat.NEW_ENTITY);
-            allZeroLight = appendSubmeshQuads(builder, group, section, mesh, pose, scene, world,
-                    localOrigin.x(), localOrigin.y(), localOrigin.z(), shadow, useBlockFormat, bounds);
-            MeshData meshData = builder.build();
-            if (meshData == null) {
-                batch.empty = true;
+            var builder = new BufferBuilder(mem, VertexFormat.Mode.QUADS, baseFormat);
+            if (merged) {
+                boolean anyNonZero = false;
+                for (int si = 0, ssz = vpe.mergedSlices.size(); si < ssz; si++) {
+                    var sl = vpe.mergedSlices.get(si);
+                    anyNonZero |= appendCompiledSliceQuads(builder, sl.compiled, sl.mesh, sl.localPose, pose, world,
+                            localOrigin.x(), localOrigin.y(), localOrigin.z(), bakeWorldLight, useBlockFormat,
+                            bounds, recordPosNorm, pnLen);
+                }
+                allZeroLight = bakeWorldLight && !anyNonZero;
             } else {
-                if (batch.vbo == null) batch.vbo = new VertexBuffer(VertexBuffer.Usage.STATIC);
-                batch.vbo.bind();
-                batch.vbo.upload(meshData);
-                VertexBuffer.unbind();
-                batch.empty = false;
+                allZeroLight = appendSubmeshQuads(builder, group, section, compiled, vpe.singleMesh, pose, scene, world,
+                        localOrigin.x(), localOrigin.y(), localOrigin.z(), bakeWorldLight, useBlockFormat,
+                        bounds, recordPosNorm, pnLen);
+            }
+            try (MeshData meshData = builder.build()) {
+                if (meshData == null) {
+                    freeVanillaBatchSlot(batch);
+                    batch.quadCount = 0;
+                    batch.empty = true;
+                    batch.baseWords = null;
+                    batch.localPosNorm = null;
+                } else {
+                    // CRITICAL: Iris MixinBufferBuilder extends DefaultVertexFormat.BLOCK -> IrisVertexFormats.TERRAIN (52B)
+                    // inside BufferBuilder.<init>, so always key VanillaArena by meshData.drawState().format()!
+                    VertexFormat actualFormat = meshData.drawState().format();
+                    VanillaArena va = getVanillaArena(actualFormat, useBlockFormat);
+                    int vertCount = meshData.drawState().vertexCount();
+                    int quadCount = vertCount / 4;
+                    ByteBuffer vbuf = meshData.vertexBuffer();
+                    int byteLen = vertCount * va.vertexStride;
+                    if (quadCount <= 0 || vbuf == null || vbuf.remaining() < byteLen) {
+                        freeVanillaBatchSlot(batch);
+                        batch.quadCount = 0;
+                        batch.empty = true;
+                    } else {
+                        sharedQuadIbo.ensureQuads(quadCount);
+                        if (batch.arena != va || batch.arenaFirst < 0 || vertCount > batch.arenaCap) {
+                            freeVanillaBatchSlot(batch);
+                            batch.arena = va;
+                            batch.arenaFirst = va.arena.allocate(vertCount);
+                            batch.arenaCap = vertCount;
+                        }
+                        va.arena.uploadBytes(batch.arenaFirst, vbuf, byteLen);
+                        batch.quadCount = quadCount;
+                        batch.empty = false;
+                        if (recordPosNorm && va.uv2IntOffset >= 0 && pnLen != null && pnLen[0] == vertCount * 6 && (byteLen & 3) == 0) {
+                            int wordCount = byteLen / Integer.BYTES;
+                            int[] words = new int[wordCount];
+                            int prevPos = vbuf.position();
+                            int prevLim = vbuf.limit();
+                            vbuf.limit(prevPos + byteLen);
+                            vbuf.asIntBuffer().get(words);
+                            vbuf.limit(prevLim).position(prevPos);
+                            batch.baseWords = words;
+                            batch.localPosNorm = Arrays.copyOf(posNormScratch, pnLen[0]);
+                        } else {
+                            batch.baseWords = null;
+                            batch.localPosNorm = null;
+                        }
+                    }
+                }
             }
         } finally {
             lightGridValid = false;
         }
+
         batch.localOrigin = localOrigin;
         if (bounds[0] <= bounds[3]) {
             batch.minX = (float) bounds[0]; batch.minY = (float) bounds[1]; batch.minZ = (float) bounds[2];
@@ -1322,7 +2161,7 @@ final class StandardGeometry {
             batch.centerX = batch.centerY = batch.centerZ = 0f;
             batch.radius = 0f;
         }
-        if (!shadow && !staticWorld && batch.hasBounds && world != null) {
+        if (!staticWorld && batch.hasBounds && world != null) {
             double ox = localOrigin.x(), oy = localOrigin.y(), oz = localOrigin.z();
             batch.probe0 = probeWorldLight(world, pose.apply(new Vec(ox + batch.minX, oy + batch.centerY, oz + batch.minZ)));
             batch.probe1 = probeWorldLight(world, pose.apply(new Vec(ox + batch.centerX, oy + batch.centerY, oz + batch.centerZ)));
@@ -1346,7 +2185,6 @@ final class StandardGeometry {
         double wMinX = t.x(), wMaxX = t.x();
         double wMinY = t.y(), wMaxY = t.y();
         double wMinZ = t.z(), wMaxZ = t.z();
-        // Arvo's exact rotated AABB transform (zero allocations)
         double a, b;
         a = r00 * minX; b = r00 * maxX; if (a < b) { wMinX += a; wMaxX += b; } else { wMinX += b; wMaxX += a; }
         a = r01 * minY; b = r01 * maxY; if (a < b) { wMinX += a; wMaxX += b; } else { wMinX += b; wMaxX += a; }
@@ -1416,83 +2254,142 @@ final class StandardGeometry {
             vanillaLightCacheFrame = frame;
             VANILLA_LIGHT_CACHE.clear();
         }
-        if (pass == Pass.SOLID) evictStaleVanillaBatches(scene);
+        evictStaleVanillaBatches(scene);
 
         Matrix4f activeProj = projection != null ? projection : RenderSystem.getProjectionMatrix();
-        boolean[] frustumReady = {false};
-        boolean[] hasFrustum = {false};
+        boolean hasFrustum = extractFrustumPlanes(activeProj, modelView, FRUSTUM_PLANES);
+        List<VanillaPassEntry> entries = vanillaEntriesForPass(pass);
+        var worldPoses = scene.world();
+        var ownership = engine().ownership();
+        boolean fastOwnership = !ownership.hasExternalAssignments();
 
-        Map<RenderType, List<PreparedVanillaDraw>> drawsByType = null;
-        boolean[] needEntityLight = {false};
+        Map<VanillaTypeArenaKey, VanillaRenderGroup> drawsByType = null;
+        boolean needEntityLight = false;
+        int submittedCount = 0;
 
-        for (var entry : scene.sections().entrySet()) {
-            long group = entry.getKey();
-            Pose pose = scene.world().get(group);
-            if (pose == null) continue;
-            var section = entry.getValue();
-            for (var mesh : section.submeshes()) {
-                Pass layer = layer(mesh, shadow);
-                if (layer != pass || mesh.start() == mesh.end()) continue;
-                var key = new Key(view, pass, group, new SubmeshTag(mesh.material(), mesh.start()));
-                engine().ownership().assignDefault(key, Owner.HEXIE);
-                var draws = drawsByType;
-                if (draws == null) {
-                    draws = new LinkedHashMap<>();
-                    drawsByType = draws;
-                }
-                final var targetDraws = draws;
-                engine().ownership().submit(key, Owner.HEXIE, () -> {
-                    if (!shadow && !frustumReady[0]) {
-                        frustumReady[0] = true;
-                        hasFrustum[0] = extractFrustumPlanes(activeProj, modelView, FRUSTUM_PLANES);
-                    }
-                    ResourceLocation texLoc = resolveTexture(mesh.material(), layer);
-                    // Use Iris TERRAIN shaders for BLOCK_ATLAS, except SHADOW_TRANSLUCENT where RenderType.translucent()
-                    // would bind TRANSLUCENT_TARGET and clobber ShadowRenderer's shadow-map viewport.
+        for (int i = 0, sz = entries.size(); i < sz; i++) {
+            VanillaPassEntry vpe = entries.get(i);
+            Pose groupPose = worldPoses.get(vpe.group);
+            if (groupPose == null) continue;
+            Pose pose = vpe.singleLocalPose == Pose.IDENTITY ? groupPose : groupPose.compose(vpe.singleLocalPose);
+            if (!fastOwnership) {
+                var key = new Key(view, pass, vpe.group, new SubmeshTag(vpe.material, vpe.start));
+                ownership.assignDefault(key, Owner.HEXIE);
+                final Map<VanillaTypeArenaKey, VanillaRenderGroup>[] mapBox = new Map[]{drawsByType};
+                final boolean[] entLightBox = {needEntityLight};
+                ownership.submit(key, Owner.HEXIE, () -> {
+                    ResourceLocation texLoc = resolveTexture(vpe.material, pass);
                     boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc) && pass != Pass.SHADOW_TRANSLUCENT;
-                    VanillaBatch batch = buildOrGetVanillaBatch(group, section, mesh, pose, scene, world, shadow, useBlockFormat);
-                    if (batch.empty || batch.vbo == null) return;
-
-                    if (!shadow && hasFrustum[0]) {
-                        Vec worldCenter = pose.apply(new Vec(batch.localOrigin.x() + batch.centerX,
-                                batch.localOrigin.y() + batch.centerY,
-                                batch.localOrigin.z() + batch.centerZ));
-                        float rcx = (float) (worldCenter.x() - eye.x());
-                        float rcy = (float) (worldCenter.y() - eye.y());
-                        float rcz = (float) (worldCenter.z() - eye.z());
-                        if (!sphereInFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, batch.radius + 1.5f)) {
+                    if (hasFrustum) {
+                        VanillaBatch existing = VANILLA_BATCHES.get(new VanillaBatchKey(vpe.group, vpe.instanceIdx, vpe.start, vpe.material, useBlockFormat));
+                        if (existing != null && existing.section == vpe.section && existing.hasBounds) {
+                            if (!isBatchVisible(pose, existing.localOrigin, existing.centerX, existing.centerY, existing.centerZ, existing.radius, eye, shadow)) {
+                                return;
+                            }
+                        } else if (existing == null && !isUnbuiltWorldSectionVisible(vpe.section, groupPose, eye, shadow)) {
                             return;
                         }
                     }
-
-                    if (!useBlockFormat && !shadow && pass != Pass.TRANSLUCENT) {
-                        needEntityLight[0] = true;
+                    VanillaBatch batch = buildOrGetVanillaBatch(vpe, pose, scene, world, shadow, useBlockFormat);
+                    if (batch.empty || batch.arena == null || batch.arenaFirst < 0 || batch.quadCount <= 0) return;
+                    if (hasFrustum && batch.hasBounds && !isBatchVisible(pose, batch.localOrigin, batch.centerX, batch.centerY, batch.centerZ, batch.radius, eye, shadow)) {
+                        return;
                     }
-                    RenderType type = renderTypeFor(layer, texLoc, useBlockFormat);
-                    targetDraws.computeIfAbsent(type, k -> new ArrayList<>())
-                            .add(new PreparedVanillaDraw(batch.vbo, batch.localOrigin, pose));
+                    if (!useBlockFormat && !shadow && pass != Pass.TRANSLUCENT) entLightBox[0] = true;
+                    RenderType type = renderTypeFor(pass, texLoc, useBlockFormat);
+                    if (mapBox[0] == null) mapBox[0] = new LinkedHashMap<>();
+                    var groupKey = new VanillaTypeArenaKey(type, batch.arena);
+                    VanillaRenderGroup grp = mapBox[0].computeIfAbsent(groupKey, k -> new VanillaRenderGroup(type, batch.arena));
+                    if (batch.staticWorld) grp.addStatic(batch);
+                    else grp.addDynamic(batch, pose);
                 });
+                drawsByType = mapBox[0];
+                needEntityLight = entLightBox[0];
+            } else {
+                submittedCount++;
+                ResourceLocation texLoc = resolveTexture(vpe.material, pass);
+                boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc) && pass != Pass.SHADOW_TRANSLUCENT;
+                if (hasFrustum && !scene.deformed().containsKey(vpe.group)) {
+                    VanillaBatch existing = VANILLA_BATCHES.get(new VanillaBatchKey(vpe.group, vpe.instanceIdx, vpe.start, vpe.material, useBlockFormat));
+                    if (existing != null && existing.section == vpe.section && existing.hasBounds) {
+                        if (!isBatchVisible(pose, existing.localOrigin, existing.centerX, existing.centerY, existing.centerZ, existing.radius, eye, shadow)) {
+                            continue;
+                        }
+                    } else if (existing == null && !isUnbuiltWorldSectionVisible(vpe.section, groupPose, eye, shadow)) {
+                        continue;
+                    }
+                }
+                VanillaBatch batch = buildOrGetVanillaBatch(vpe, pose, scene, world, shadow, useBlockFormat);
+                if (batch.empty || batch.arena == null || batch.arenaFirst < 0 || batch.quadCount <= 0) continue;
+                if (hasFrustum && batch.hasBounds && !isBatchVisible(pose, batch.localOrigin, batch.centerX, batch.centerY, batch.centerZ, batch.radius, eye, shadow)) {
+                    continue;
+                }
+                if (!useBlockFormat && !shadow && pass != Pass.TRANSLUCENT) needEntityLight = true;
+                RenderType type = renderTypeFor(pass, texLoc, useBlockFormat);
+                if (drawsByType == null) drawsByType = new LinkedHashMap<>();
+                var groupKey = new VanillaTypeArenaKey(type, batch.arena);
+                VanillaRenderGroup grp = drawsByType.computeIfAbsent(groupKey, k -> new VanillaRenderGroup(type, batch.arena));
+                if (batch.staticWorld) grp.addStatic(batch);
+                else grp.addDynamic(batch, pose);
             }
+        }
+        if (fastOwnership && submittedCount > 0) {
+            ownership.recordFastHexieSubmitted(submittedCount);
         }
 
         if (drawsByType != null && !drawsByType.isEmpty()) {
-            if (needEntityLight[0] && world != null) {
+            if (needEntityLight && world != null) {
                 if (world.effects().constantAmbientLight()) Lighting.setupNetherLevel();
                 else Lighting.setupLevel();
             }
-            // Shadow pass must keep backface culling OFF (matching Iris ShadowRenderer) so thin 1-sided carriage shells cast full shadows!
             boolean forceNoCull = shadow || pass == Pass.CUTOUT;
             var window = Minecraft.getInstance().getWindow();
-            for (var e : drawsByType.entrySet()) {
-                RenderType type = e.getKey();
-                List<PreparedVanillaDraw> list = e.getValue();
+            boolean useMdi = vanillaIndirectRing != null && GL.getCapabilities().OpenGL43;
+
+            for (var grp : drawsByType.values()) {
+                if (grp.isEmpty()) continue;
+                RenderType type = grp.type;
+                VanillaArena va = grp.arena;
+                if (va == null || va.arena.vbo() == 0 || sharedQuadIbo == null || sharedQuadIbo.ibo() == 0) continue;
+
+                // Pre-pack all DrawElementsIndirectCommands for static regions before setting up RenderType state
+                int staticCmdOffset = 0;
+                int[] regionFirsts = null;
+                int[] regionCounts = null;
+                Vec[] regionOrigins = null;
+                int regionCount = 0;
+                if (useMdi && grp.staticByRegion != null && !grp.staticByRegion.isEmpty()) {
+                    int totalStaticCmds = 0;
+                    for (var list : grp.staticByRegion.values()) totalStaticCmds += list.size();
+                    if (totalStaticCmds > 0) {
+                        regionCount = grp.staticByRegion.size();
+                        regionFirsts = new int[regionCount];
+                        regionCounts = new int[regionCount];
+                        regionOrigins = new Vec[regionCount];
+                        ByteBuffer cmdBuf = vanillaIndirectRing.scratch(totalStaticCmds * 20);
+                        int rIdx = 0;
+                        int cmdIdx = 0;
+                        for (var list : grp.staticByRegion.values()) {
+                            regionFirsts[rIdx] = cmdIdx;
+                            regionCounts[rIdx] = list.size();
+                            regionOrigins[rIdx] = list.getFirst().localOrigin;
+                            for (int k = 0, lsz = list.size(); k < lsz; k++) {
+                                VanillaBatch b = list.get(k);
+                                // DrawElementsIndirectCommand { count, instanceCount, firstIndex, baseVertex, baseInstance }
+                                cmdBuf.putInt(b.quadCount * 6).putInt(1).putInt(0).putInt(b.arenaFirst).putInt(0);
+                                cmdIdx++;
+                            }
+                            rIdx++;
+                        }
+                        staticCmdOffset = vanillaIndirectRing.upload(frame, cmdBuf, totalStaticCmds * 20, 20);
+                    }
+                }
+
                 type.setupRenderState();
                 if (forceNoCull) RenderSystem.disableCull();
                 try {
                     ShaderInstance shader = RenderSystem.getShader();
                     if (shader != null) {
-                        // Single shader.apply() + single shader.clear() per RenderType: eliminates per-draw
-                        // Iris FBO ping-pong, sampler rebinds, CustomUniforms push, and projection matrix inversions!
                         shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, activeProj, window);
                         Uniform rawChunkOffset = shader.CHUNK_OFFSET;
                         Uniform uChunkOffset = (rawChunkOffset != null && rawChunkOffset.getLocation() >= 0) ? rawChunkOffset : null;
@@ -1501,59 +2398,129 @@ final class StandardGeometry {
                         try {
                             Uniform rawMV = shader.MODEL_VIEW_MATRIX;
                             Uniform uModelView = (rawMV != null && rawMV.getLocation() >= 0) ? rawMV : null;
-                            Uniform rawInv = shader.getUniform("ModelViewMatInverse");
+                            Uniform rawInv = shadow ? null : shader.getUniform("ModelViewMatInverse");
                             Uniform uModelViewInv = (rawInv != null && rawInv.getLocation() >= 0) ? rawInv : null;
-                            Uniform rawNrm = shader.getUniform("NormalMat");
+                            Uniform rawNrm = shadow ? null : shader.getUniform("NormalMat");
                             Uniform uNormalMat = (rawNrm != null && rawNrm.getLocation() >= 0) ? rawNrm : null;
 
                             boolean normalMatDirty = false;
                             boolean baseNormalReady = false;
+                            boolean baseInvReady = false;
+                            Matrix4f baseInv = null;
 
-                            for (var d : list) {
-                                boolean rotated = d.pose.x() != 0.0 || d.pose.y() != 0.0 || d.pose.z() != 0.0;
-                                Vec worldOrigin = d.pose == Pose.IDENTITY ? d.localOrigin : d.pose.apply(d.localOrigin);
-                                float dx = (float) (worldOrigin.x() - eye.x());
-                                float dy = (float) (worldOrigin.y() - eye.y());
-                                float dz = (float) (worldOrigin.z() - eye.z());
+                            // Bind unified Arena VAO + shared Quad IBO ONCE for ALL static + dynamic draws!
+                            va.bindVao(sharedQuadIbo);
 
-                                // Always pass translation (+ rotation) via ModelViewMat so BOTH compat-profile and
-                                // core-profile Iris shaders (including shadow.vsh) transform every vertex accurately!
-                                SCRATCH_MV.set(modelView);
-                                SCRATCH_MV.translate(dx, dy, dz);
-                                if (rotated) {
-                                    SCRATCH_QUAT.set((float) d.pose.x(), (float) d.pose.y(), (float) d.pose.z(), (float) d.pose.w());
-                                    SCRATCH_MV.rotate(SCRATCH_QUAT);
-                                }
-                                if (uModelView != null) {
-                                    uModelView.set(SCRATCH_MV);
-                                    uModelView.upload();
-                                }
-                                if (uModelViewInv != null) {
-                                    SCRATCH_MV.invert(SCRATCH_INV);
-                                    uModelViewInv.set(SCRATCH_INV);
-                                    uModelViewInv.upload();
-                                }
-                                if (uNormalMat != null) {
-                                    if (rotated) {
-                                        SCRATCH_NORMAL.set(SCRATCH_MV).invert().transpose();
-                                        uNormalMat.set(SCRATCH_NORMAL);
-                                        uNormalMat.upload();
-                                        normalMatDirty = true;
-                                    } else if (normalMatDirty) {
-                                        if (!baseNormalReady) {
-                                            SCRATCH_BASE_NORMAL.set(modelView).invert().transpose();
-                                            baseNormalReady = true;
+                            // 1. Static world sections: 1 uniform upload + 1 glMultiDrawElementsIndirect per 128x128x128 region!
+                            if (grp.staticByRegion != null && !grp.staticByRegion.isEmpty()) {
+                                if (useMdi && regionCount > 0) {
+                                    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, vanillaIndirectRing.currentBuffer());
+                                    for (int r = 0; r < regionCount; r++) {
+                                        Vec ro = regionOrigins[r];
+                                        float dx = (float) (ro.x() - eye.x());
+                                        float dy = (float) (ro.y() - eye.y());
+                                        float dz = (float) (ro.z() - eye.z());
+                                        SCRATCH_MV.set(modelView).translate(dx, dy, dz);
+                                        if (uModelView != null) {
+                                            uModelView.set(SCRATCH_MV);
+                                            uModelView.upload();
                                         }
-                                        uNormalMat.set(SCRATCH_BASE_NORMAL);
-                                        uNormalMat.upload();
-                                        normalMatDirty = false;
+                                        if (uModelViewInv != null) {
+                                            if (!baseInvReady) {
+                                                baseInv = new Matrix4f(modelView).invert();
+                                                baseInvReady = true;
+                                            }
+                                            SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
+                                            uModelViewInv.set(SCRATCH_INV);
+                                            uModelViewInv.upload();
+                                        }
+                                        glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
+                                                staticCmdOffset + (long) regionFirsts[r] * 20L, regionCounts[r], 20);
+                                    }
+                                } else {
+                                    for (var list : grp.staticByRegion.values()) {
+                                        Vec ro = list.getFirst().localOrigin;
+                                        float dx = (float) (ro.x() - eye.x());
+                                        float dy = (float) (ro.y() - eye.y());
+                                        float dz = (float) (ro.z() - eye.z());
+                                        SCRATCH_MV.set(modelView).translate(dx, dy, dz);
+                                        if (uModelView != null) {
+                                            uModelView.set(SCRATCH_MV);
+                                            uModelView.upload();
+                                        }
+                                        if (uModelViewInv != null) {
+                                            if (!baseInvReady) {
+                                                baseInv = new Matrix4f(modelView).invert();
+                                                baseInvReady = true;
+                                            }
+                                            SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
+                                            uModelViewInv.set(SCRATCH_INV);
+                                            uModelViewInv.upload();
+                                        }
+                                        for (int k = 0, lsz = list.size(); k < lsz; k++) {
+                                            VanillaBatch b = list.get(k);
+                                            glDrawElementsBaseVertex(GL_TRIANGLES, b.quadCount * 6, GL_UNSIGNED_INT, 0L, b.arenaFirst);
+                                        }
                                     }
                                 }
-                                d.vbo.bind();
-                                d.vbo.draw();
                             }
-                            VertexBuffer.unbind();
+
+                            // 2. Dynamic moving carriages: ZERO VAO/VBO/IBO switches! Direct glDrawElementsBaseVertex!
+                            if (grp.dynamicDraws != null && !grp.dynamicDraws.isEmpty()) {
+                                for (int k = 0, dsz = grp.dynamicDraws.size(); k < dsz; k++) {
+                                    PreparedVanillaDraw d = grp.dynamicDraws.get(k);
+                                    Pose p = d.pose;
+                                    boolean rotated = p.x() != 0.0 || p.y() != 0.0 || p.z() != 0.0;
+                                    Vec worldOrigin = p == Pose.IDENTITY ? d.batch.localOrigin : p.apply(d.batch.localOrigin);
+                                    float dx = (float) (worldOrigin.x() - eye.x());
+                                    float dy = (float) (worldOrigin.y() - eye.y());
+                                    float dz = (float) (worldOrigin.z() - eye.z());
+
+                                    SCRATCH_MV.set(modelView).translate(dx, dy, dz);
+                                    if (rotated) {
+                                        SCRATCH_QUAT.set((float) p.x(), (float) p.y(), (float) p.z(), (float) p.w());
+                                        SCRATCH_MV.rotate(SCRATCH_QUAT);
+                                    }
+                                    if (uModelView != null) {
+                                        uModelView.set(SCRATCH_MV);
+                                        uModelView.upload();
+                                    }
+                                    if (uModelViewInv != null) {
+                                        if (rotated) {
+                                            SCRATCH_MV.invertAffine(SCRATCH_INV);
+                                        } else {
+                                            if (!baseInvReady) {
+                                                baseInv = new Matrix4f(modelView).invertAffine();
+                                                baseInvReady = true;
+                                            }
+                                            SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
+                                        }
+                                        uModelViewInv.set(SCRATCH_INV);
+                                        uModelViewInv.upload();
+                                    }
+                                    if (uNormalMat != null) {
+                                        if (rotated) {
+                                            // Pure rigid transform (scale = 1): upper-left 3x3 IS the exact normal matrix!
+                                            SCRATCH_NORMAL.set(SCRATCH_MV);
+                                            uNormalMat.set(SCRATCH_NORMAL);
+                                            uNormalMat.upload();
+                                            normalMatDirty = true;
+                                        } else if (normalMatDirty) {
+                                            if (!baseNormalReady) {
+                                                SCRATCH_BASE_NORMAL.set(modelView);
+                                                baseNormalReady = true;
+                                            }
+                                            uNormalMat.set(SCRATCH_BASE_NORMAL);
+                                            uNormalMat.upload();
+                                            normalMatDirty = false;
+                                        }
+                                    }
+                                    glDrawElementsBaseVertex(GL_TRIANGLES, d.batch.quadCount * 6, GL_UNSIGNED_INT, 0L, d.batch.arenaFirst);
+                                }
+                            }
                         } finally {
+                            if (useMdi && regionCount > 0) glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                            VertexBuffer.unbind();
                             shader.clear();
                         }
                     }
@@ -1646,12 +2613,8 @@ final class StandardGeometry {
     }
 
     private static void vertex(VertexConsumer c, Vec p, Vec n, int color, float u, float v, int light) {
-        vertex(c, p, n, color, u, v, light, false);
-    }
-
-    private static void vertex(VertexConsumer c, Vec p, Vec n, int color, float u, float v, int light, boolean blockFormat) {
         var vc = c.addVertex((float) p.x(), (float) p.y(), (float) p.z()).setColor(color).setUv(u, v);
-        if (!blockFormat) vc.setOverlay(OverlayTexture.NO_OVERLAY);
+        vc.setOverlay(OverlayTexture.NO_OVERLAY);
         vc.setLight(light).setNormal((float) n.x(), (float) n.y(), (float) n.z());
     }
 }

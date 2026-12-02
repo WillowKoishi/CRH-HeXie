@@ -15,6 +15,7 @@ import willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntity
 import willow.train.hexie.bridge.world.PartBlockBridge.ModelRenderBoundsView;
 import willow.train.hexie.render.carriage.CarriageBlockVisual;
 import willow.train.hexie.render.carriage.CarriageTransparencyCompat;
+import willow.train.hexie.render.rendererbridge.HexieRendererBridge;
 
 import static willow.train.hexie.render.door.CarriageDoorParts.drawParts;
 import static willow.train.hexie.render.door.CarriageDoorParts.isShellDoor;
@@ -35,6 +36,7 @@ public class CustomRenderedDoorRenderer implements BlockEntityRenderer<BlockEnti
         if (!(blockEntity instanceof CustomRenderedDoorEntityView entity)) return;
         BlockState state = entity.asBlockEntity().getBlockState();
         if (!entity.isLowerSide(state)) return;
+        if (HexieRendererBridge.handleDoorRender(entity)) return;
         boolean shell = isShellDoor(state);
         boolean glassOnly = CarriageBlockVisual.ownsParts(entity.asBlockEntity());
         MultiBufferSource materials = shell ? shellBuffers(entity, pose, buffer) : buffer;

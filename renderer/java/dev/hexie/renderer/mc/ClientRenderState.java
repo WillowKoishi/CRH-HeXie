@@ -34,10 +34,22 @@ public final class ClientRenderState {
                      List<ForwardLight.CasterTri> outTris, List<ForwardLight.Lamp> outLamps);
     }
 
-    /** Persistent GPU shadow mesh descriptor for a dynamic assembly (e.g. Create train):
-     * localVertexPositions is uploaded ONCE per contentRev; modelMatrix is updated per-frame! */
+    /** Persistent GPU shadow mesh descriptor for a dynamic assembly or shared high-poly model:
+     * localVertexPositions is uploaded ONCE per (meshKey, contentRev); strideFloats is 3 (pos) or 6 (pos+uv+cutout).
+     * When strideFloats == 6, vertices [0..opaqueVertexCount) are pure opaque (fast Z-only shader, no discard) and
+     * [opaqueVertexCount..totalVerts) are atlas alpha-tested cutout triangles! */
     public record DynamicShadowMesh(long meshKey, long contentRev, float[] localVertexPositions,
-                                    float[] modelMatrix) {}
+                                    float[] modelMatrix, int strideFloats, int opaqueVertexCount) {
+        public DynamicShadowMesh(long meshKey, long contentRev, float[] localVertexPositions, float[] modelMatrix) {
+            this(meshKey, contentRev, localVertexPositions, modelMatrix, 3,
+                    localVertexPositions == null ? 0 : localVertexPositions.length / 3);
+        }
+        public DynamicShadowMesh(long meshKey, long contentRev, float[] localVertexPositions,
+                                 float[] modelMatrix, int strideFloats) {
+            this(meshKey, contentRev, localVertexPositions, modelMatrix, strideFloats,
+                    localVertexPositions == null ? 0 : localVertexPositions.length / Math.max(1, strideFloats));
+        }
+    }
 
     @FunctionalInterface
     public interface DynamicMeshProvider {

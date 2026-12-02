@@ -141,6 +141,14 @@ public final class AssembledVehicleCoupling {
         var joined = new AssembledVehicleMotion(vehicleMotion.level, UUID.randomUUID(), vehicleMotion.forward(firstCarriage),
                 routeMerge.route(), combined, origins);
         copyMemberState(joined); other.copyMemberState(joined);
+        if (routeMerge.reverseSecond()) {
+            for (var entry : joined.cabControl.controllers.entrySet()) {
+                if (!secondIds.contains(entry.getKey().carriage())) continue;
+                var tt = entry.getValue().cabTimetable;
+                var nav = tt == null ? null : tt.navigation;
+                if (nav != null && nav.destination != null) nav.destinationBehindTrain = !nav.destinationBehindTrain;
+            }
+        }
         var left = remainder(firstIds);
         var otherLeft = other.remainder(secondIds);
         vehicleMotion.ensureCompatibility(); other.ensureCompatibility();
@@ -153,7 +161,7 @@ public final class AssembledVehicleCoupling {
             other.transferRemainder(otherLeft);
             vehicleMotion.installOwnerState(joined);
             joined.ensureCompatibility(previous);
-            joined.compatibility.inheritControl(previous);
+            joined.compatibility.inheritControl(previous, routeMerge.reverseSecond() ? secondIds : Set.of());
             if (approachSpeed == null) {
                 // Unlike a player shunting request, this handoff occurs before the logical tick.
                 // installOwnerState normally suppresses another tick after a mid-tick transfer.

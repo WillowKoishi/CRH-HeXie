@@ -68,6 +68,9 @@ public final class SnapshotCarriageVisual extends ContraptionVisual<CarriageCont
         var render = HexieBridges.Client.blockEntityRender();
         var renderer = Minecraft.getInstance().getBlockEntityRenderDispatcher().getRenderer(block);
         if (block instanceof CustomRenderedDoorEntityView door && door.isLowerSide(block.getBlockState())) {
+            if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isDoorPipelineActive()) {
+                return null;
+            }
             return render.matchesCarriageChildRenderer(block, renderer)
                     ? HexieBridges.Client.doorRender().createCarriageDoorVisual(embedding, door, partial) : null;
         }

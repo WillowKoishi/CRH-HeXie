@@ -63,9 +63,11 @@ final class VehicleRouteTransfers {
         });
         // A previous backend may have sampled a secondary curve that differs from the visible
         // primary. Re-solve the same links on the corrected geometry, retaining speeds/controls.
-        updated.commit(updated.solver.solve(updated.definitions(), updated.connections,
-                proposed, updated.pins(proposed), null));
-        updated.motionDistances.putAll(mapDistances(runtime.motionDistances, mapDistance));
+        var remapped = updated.solver.solve(updated.definitions(), updated.connections,
+                proposed, updated.pins(proposed), null);
+        if (!remapped.brokenConnections().isEmpty())
+            throw new VehicleConstraintSolver.ConstraintFailure("Coupling broke during route remap");
+        updated.commit(remapped);
         updated.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
         updated.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
         updated.consistRevision += runtime.consistRevision;
@@ -206,7 +208,10 @@ final class VehicleRouteTransfers {
             moved.connections.add(connection);
         }
         // A cold solve avoids carrying a distant old-world pose into the new track's local branch.
-        moved.commit(moved.solver.solve(moved.definitions(), moved.connections, proposed, moved.pins(proposed), null));
+        var rebased = moved.solver.solve(moved.definitions(), moved.connections, proposed, moved.pins(proposed), null);
+        if (!rebased.brokenConnections().isEmpty())
+            throw new VehicleConstraintSolver.ConstraintFailure("Coupling broke during route rebase");
+        moved.commit(rebased);
         for (Approach approach : runtime.approaches) {
             moved.validatePair(approach.first(), approach.second());
             moved.validateApproachParticipants(approach.first(), approach.second());

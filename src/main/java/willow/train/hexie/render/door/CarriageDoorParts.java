@@ -13,19 +13,19 @@ import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH2DoorBlockView;
 import willow.train.hexie.render.init.CRH2DoorModelSelection;
 
 // split from willow/train/hexie/client/render/blockentity/CustomRenderedDoorRenderer.java, lines 51-109
-final class CarriageDoorParts {
+public final class CarriageDoorParts {
     @FunctionalInterface
-    interface PartRenderer {
+    public interface PartRenderer {
         void draw(PartialModel model, RenderType layer, PoseStack transform);
     }
 
-    static boolean isShellDoor(BlockState state) {
+    public static boolean isShellDoor(BlockState state) {
         return state.getBlock() instanceof CRH2DoorBlockView
                 || state.getBlock() instanceof CRH1DoorBlockView;
     }
 
     /** Compute each authored part's local pose for both buffered and instanced rendering. */
-    static void drawParts(CustomRenderedDoorEntityView entity, float progress, PoseStack pose, PartRenderer renderer) {
+    public static void drawParts(CustomRenderedDoorEntityView entity, float progress, PoseStack pose, PartRenderer renderer) {
         BlockState state = entity.asBlockEntity().getBlockState();
         if (state.getBlock() instanceof CRH1DoorBlockView) {
             CRH1DoorRenderer.drawParts(entity, progress, pose, renderer);

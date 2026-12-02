@@ -19,7 +19,14 @@ public final class IrisFrames {
     private static String lastKey;
     public static boolean sample() {
         boolean active=IrisApi.getInstance().isShaderPackInUse();
-        if (!active) { lastKey=null; ClientRenderState.pack="off"; return false; }
+        if (!active) {
+            if (lastKey!=null) {
+                lastKey=null;
+                dev.hexie.renderer.mc.ForwardLight.invalidatePrograms();
+            }
+            ClientRenderState.pack="off";
+            return false;
+        }
         String name=Iris.getCurrentPackName();
         String world=net.minecraft.client.Minecraft.getInstance().level==null?"world0":
                 switch(net.minecraft.client.Minecraft.getInstance().level.dimension().location().getPath()) {
@@ -28,11 +35,15 @@ public final class IrisFrames {
         String key=name+"/"+world;
         if (!key.equals(lastKey)) {
             lastKey=key;
+            dev.hexie.renderer.mc.ForwardLight.invalidatePrograms();
             ClientRenderState.pack=describe(Iris.getShaderpacksDirectory(),name,world);
         }
         return true;
     }
-    public static void invalidate() { lastKey=null; }
+    public static void invalidate() {
+        lastKey=null;
+        dev.hexie.renderer.mc.ForwardLight.invalidatePrograms();
+    }
     public static boolean isShaderPackActive() { return IrisApi.getInstance().isShaderPackInUse(); }
     public static boolean inShadow() { return ShadowRenderer.ACTIVE; }
     public static Matrix4f shadowProjection() { return ShadowRenderer.PROJECTION; }

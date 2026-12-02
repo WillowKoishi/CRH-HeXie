@@ -6,7 +6,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.DoubleUnaryOperator;
 import static willow.train.hexie.vehicle.kinematics.VehicleConstraintSolver.*;
 import willow.train.hexie.bridge.railway.TrackGeometryView;
 import willow.train.hexie.bridge.railway.TrackGeometryView.Vector;
@@ -22,13 +21,24 @@ import willow.train.hexie.vehicle.runtime.VehicleRuntime;
 /** End-support suspension participates in the rigid pose; intermediate supports follow that pose. */
 final class RigidCarriageSolver {
     private static final double TOLERANCE = 1e-8;
+    private static final double ROUTE_END_TOLERANCE = 0.05;
+    private static final int MAX_WHEELBASE_ITERATIONS = 6;
+    private static final int MAX_COUPLER_ITERATIONS = 6;
+    private static final int MAX_INTERMEDIATE_ITERATIONS = 4;
     private final TrackPathView path;
     private final Map<Double, TrackReference> trackCache = new HashMap<>();
 
     RigidCarriageSolver(TrackPathView path) { this.path = path; }
 
+    /**
+     * Solve strictly in unidirectional dependency order using bounded fixed-step iteration
+     * (allowing non-convergence inside the route so curves/knots/high speed never stall):
+     * 1. Carriage + End Bogeys on track (including bolsterless lateral sagitta travel)
+     * 2. Carriage rigid BodyPose (symmetric midpoint between end attachments) + all BogeyPositions
+     * 3. Couplers (computed, oriented, and break-limit checked solely from finalized BodyPoses)
+     */
     Solution solve(CarriageDefinition car, List<VehicleRuntime.Connection> connections,
-                   Map<UUID, Double> proposed, Map<UUID, Double> pinned, FixedEndpoint parent) {
+                   Map<UUID, Double> proposed, Map<UUID, Double> pinned, Solution previous, FixedEndpoint parent) {
         BogeyDefinition low = car.bogeys().stream().min(Comparator.comparingDouble(BogeyDefinition::offset)).orElseThrow();
         BogeyDefinition high = car.bogeys().stream().max(Comparator.comparingDouble(BogeyDefinition::offset)).orElseThrow();
         BogeyDefinition first = low, last = high;
@@ -59,11 +69,13 @@ final class RigidCarriageSolver {
             Vector parentPivot = parent.body().transform(parent.definition().localPivot());
             Point3 ownPivot = coupling.localPivot();
             double linkLength = parentLength + ownLength;
+            int branch = resolveBranch(car, parent, coupling, previous, proposed);
             closure = new CouplerClosure(parentPivot, ownPivot, linkLength,
                     coupling.maxExtension() + parent.definition().maxExtension(),
-                    Math.max(1, car.frontExtent() + car.rearExtent()),
-                    coupling.facing() == CouplingBridge.CouplingEndpointFacing.NORTH ? -1 : 1);
+                    Math.max(1, car.frontExtent() + car.rearExtent()), branch);
         }
+
+        // Stage 1 & 2: Solve end bogeys on track -> construct symmetric rigid carriage BodyPose
         CoupledShape coupled = closure == null ? new CoupledShape(shape(first, last, distance), false)
                 : coupledShape(first, last, distance, closure);
         Shape shape = coupled.shape;
@@ -74,8 +86,7 @@ final class RigidCarriageSolver {
                 a = orientedEndpoint(a, separation, parent.body());
                 b = orientedEndpoint(b, separation.scale(-1), shape.pose);
             }
-            // A change in grade can leave a real head gap after each arm swings in its own plane.
-            // Account for that gap before accepting the same extension limit used by saved placements.
+            // Enforce the exact registered coupler break limit consistently with checkpoint validation.
             if (length(a.complete().subtract(b.complete()))
                     > parent.definition().maxExtension() + coupling.maxExtension() + POSITION_TOLERANCE)
                 coupled = new CoupledShape(shape, true);
@@ -84,14 +95,26 @@ final class RigidCarriageSolver {
             // The released carriage keeps the independent reference prescribed by motion.
             // Never use the searched minimum as a new anchor or snap it toward the old parent.
             first = car.referenceBogey();
-            last = high;
+            last = first.id().equals(high.id()) ? low : high;
             shape = shape(first, last, proposed.get(first.id()));
         }
+
+        // Stage 2 (cont.): Place all bogeys relative to the finalized rigid carriage BodyPose
         Placed placed = place(car, first, last, shape);
         var positions = placed.positions;
+
+        // Stage 3: Compute and orient all couplers strictly from the finalized BodyPoses
+        var endpoints = solveCouplers(car, shape.pose, parent, coupling, coupled.broken);
+        return new Solution(Map.of(car.id(), shape.pose), positions, endpoints,
+                coupled.broken ? List.of(connections.getFirst()) : List.of());
+    }
+
+    private static Map<UUID, EndpointPose> solveCouplers(CarriageDefinition car, BodyPose bodyPose,
+                                                         FixedEndpoint parent, CouplingEndpoint coupling,
+                                                         boolean broken) {
         var endpoints = new LinkedHashMap<UUID, EndpointPose>();
-        for (CouplingEndpoint endpoint : car.couplings()) endpoints.put(endpoint.id(), endpoint(endpoint, shape.pose));
-        if (parent != null && !coupled.broken) {
+        for (CouplingEndpoint endpoint : car.couplings()) endpoints.put(endpoint.id(), endpoint(endpoint, bodyPose));
+        if (parent != null && !broken) {
             EndpointPose a = endpoint(parent.definition(), parent.body()), b = endpoints.get(coupling.id());
             Vector separation = b.pivot().subtract(a.pivot());
             if (length(separation) > TOLERANCE) {
@@ -99,11 +122,52 @@ final class RigidCarriageSolver {
                 // Registered facing rotates the local points; it is not a joint-angle limit.
                 // The visible arms keep their normal lengths even when the connection extends.
                 endpoints.put(parent.definition().id(), orientedEndpoint(a, direction, parent.body()));
-                endpoints.put(coupling.id(), orientedEndpoint(b, direction.scale(-1), shape.pose));
+                endpoints.put(coupling.id(), orientedEndpoint(b, direction.scale(-1), bodyPose));
             }
         }
-        return new Solution(Map.of(car.id(), shape.pose), positions, endpoints,
-                coupled.broken ? List.of(connections.getFirst()) : List.of());
+        return endpoints;
+    }
+
+    /** Reversible longitudinal branch from previous frame's solved route ordering (invariant to flips and travel direction). */
+    private static int resolveBranch(CarriageDefinition car, FixedEndpoint parent, CouplingEndpoint coupling,
+                                     Solution previous, Map<UUID, Double> proposed) {
+        if (parent.parent() != null) {
+            if (previous != null) {
+                Double ownMean = meanSolvedDistance(car, previous);
+                Double parentMean = meanSolvedDistance(parent.parent(), previous);
+                if (ownMean != null && parentMean != null && Math.abs(ownMean - parentMean) > TOLERANCE)
+                    return ownMean > parentMean ? 1 : -1;
+            }
+            Double ownProp = meanProposedDistance(car, proposed);
+            Double parentProp = meanProposedDistance(parent.parent(), proposed);
+            if (ownProp != null && parentProp != null && Math.abs(ownProp - parentProp) > TOLERANCE)
+                return ownProp > parentProp ? 1 : -1;
+        }
+        return coupling.facing() == CouplingBridge.CouplingEndpointFacing.NORTH ? -1 : 1;
+    }
+
+    private static Double meanSolvedDistance(CarriageDefinition car, Solution solution) {
+        double sum = 0;
+        int count = 0;
+        for (BogeyDefinition bogey : car.bogeys()) {
+            BogeyPosition pos = solution.bogeyPositions().get(bogey.id());
+            if (pos == null) return null;
+            sum += pos.distance();
+            count++;
+        }
+        return count == 0 ? null : sum / count;
+    }
+
+    private static Double meanProposedDistance(CarriageDefinition car, Map<UUID, Double> proposed) {
+        double sum = 0;
+        int count = 0;
+        for (BogeyDefinition bogey : car.bogeys()) {
+            Double dist = proposed.get(bogey.id());
+            if (dist == null || !Double.isFinite(dist)) return null;
+            sum += dist;
+            count++;
+        }
+        return count == 0 ? null : sum / count;
     }
 
     private Placed place(CarriageDefinition car, BogeyDefinition first, BogeyDefinition last, Shape shape) {
@@ -128,94 +192,100 @@ final class RigidCarriageSolver {
         return new Placed(shape, positions);
     }
 
+    /** Fixed-step analytic projection for intermediate bogeys; allows non-convergence. */
     private RailPoint projectedReference(BogeyDefinition bogey, Vector attachment, double guess, double maximumStep) {
-        var fit = refine(s -> {
-            RailPoint point = rail(bogey, s);
-            return attachment.subtract(point.pivot).dot(point.sample.tangent());
-        }, guess, path.minimumDistance(), path.maximumDistance(), maximumStep);
-        // This is an animation reference, not another hard constraint on the body.
-        // At a route end the nearest available point may retain longitudinal error.
-        return rail(bogey, fit.distance);
+        double s = Math.clamp(guess, path.minimumDistance(), path.maximumDistance());
+        RailPoint best = rail(bogey, s);
+        double bestAbs = Math.abs(attachment.subtract(best.pivot).dot(best.sample.tangent()));
+        for (int i = 0; i < MAX_INTERMEDIATE_ITERATIONS && bestAbs > TOLERANCE; i++) {
+            double proj = attachment.subtract(best.pivot).dot(best.sample.tangent());
+            double nextS = Math.clamp(s + Math.clamp(proj, -maximumStep, maximumStep),
+                    path.minimumDistance(), path.maximumDistance());
+            if (Math.abs(nextS - s) <= 1e-10) break;
+            RailPoint next = rail(bogey, nextS);
+            double nextAbs = Math.abs(attachment.subtract(next.pivot).dot(next.sample.tangent()));
+            if (nextAbs < bestAbs) {
+                s = nextS; best = next; bestAbs = nextAbs;
+            } else {
+                double halfS = Math.clamp(s + (nextS - s) * 0.5, path.minimumDistance(), path.maximumDistance());
+                RailPoint half = rail(bogey, halfS);
+                double halfAbs = Math.abs(attachment.subtract(half.pivot).dot(half.sample.tangent()));
+                if (halfAbs < bestAbs) { s = halfS; best = half; bestAbs = halfAbs; }
+                else break;
+            }
+        }
+        return best;
     }
 
+    /**
+     * Fixed-step analytic coupler closure (allows non-convergence inside the route).
+     * Any small residual on curves/knots is absorbed within the coupler's registered maxExtension;
+     * exceeding maxExtension breaks the coupler cleanly instead of stalling the train.
+     */
     private CoupledShape coupledShape(BogeyDefinition first, BogeyDefinition last, double guess, CouplerClosure closure) {
-        DoubleUnaryOperator error = s -> length(shape(first, last, s).pose
-                .transform(closure.localPivot).subtract(closure.parentPivot)) - closure.length;
-        var fit = refine(error, guess, path.minimumDistance(), path.maximumDistance(), closure.maximumStep);
-        double slope = derivative(error, fit.distance, fit.error, path.minimumDistance(), path.maximumDistance());
-        if (Math.abs(fit.error) <= TOLERANCE && slope * closure.branch > TOLERANCE)
-            return new CoupledShape(shape(first, last, fit.distance), false);
+        if (!Double.isFinite(guess) || guess < path.minimumDistance() || guess > path.maximumDistance())
+            throw new ConstraintFailure("Support cursor is outside the supplied route: " + guess);
+        double s = guess;
+        Shape bestShape = shape(first, last, s);
+        Vector bestDiff = bestShape.pose.transform(closure.localPivot).subtract(closure.parentPivot);
+        double bestDist = length(bestDiff);
+        double bestErr = bestDist - closure.length;
+        double bestSlope = bestDist > TOLERANCE
+                ? bestDiff.scale(1.0 / bestDist).dot(bestShape.first.sample.tangent()) : closure.branch;
 
-        // Search the same local rail-pose branch for its closest possible coupler distance.
-        // The first/last rail supports are never relaxed to close a shorter visual joint.
-        // Canonical bracket boundaries keep cold and reverse solves independent of their guesses.
-        double middle = Math.clamp(Math.rint(fit.distance * 4) / 4,
-                path.minimumDistance(), path.maximumDistance()), step = .25;
-        if (!Double.isFinite(trial(error, middle))) middle = fit.distance;
-        double left = Math.max(path.minimumDistance(), middle - step);
-        double right = Math.min(path.maximumDistance(), middle + step);
-        double centreError = error.applyAsDouble(middle);
-        double leftError = trial(error, left), rightError = trial(error, right);
-        int expansions = 0;
-        while (leftError < centreError || rightError < centreError) {
-            if (++expansions > 12)
-                throw new ConstraintFailure("Local coupler minimum search exceeded its expansion budget");
-            if (leftError < rightError) { right = middle; rightError = centreError; middle = left; centreError = leftError; }
-            else { left = middle; leftError = centreError; middle = right; centreError = rightError; }
-            step = Math.min(step * 2, closure.maximumStep);
-            left = Math.max(path.minimumDistance(), middle - step);
-            right = Math.min(path.maximumDistance(), middle + step);
-            leftError = trial(error, left); rightError = trial(error, right);
-        }
-        // Missing samples and an endpoint-clipped interval do not establish physical overreach.
-        if (!(left < middle && middle < right) || !Double.isFinite(leftError) || !Double.isFinite(rightError))
-            throw new ConstraintFailure("Local coupler minimum needs unavailable route geometry");
-        double fraction = (Math.sqrt(5) - 1) / 2;
-        double a = right - fraction * (right - left), b = left + fraction * (right - left);
-        double fa = error.applyAsDouble(a), fb = error.applyAsDouble(b);
-        for (int i = 0; i < 48 && right - left > 1e-7; i++) {
-            if (fa <= fb) {
-                right = b; b = a; fb = fa;
-                a = right - fraction * (right - left); fa = error.applyAsDouble(a);
+        for (int i = 0; i < MAX_COUPLER_ITERATIONS; i++) {
+            if (Math.abs(bestErr) <= TOLERANCE && bestSlope * closure.branch > TOLERANCE) break;
+            double step;
+            if (bestSlope * closure.branch < 0.25) {
+                step = closure.branch * Math.min(closure.maximumStep, Math.max(0.25, closure.length - bestDist + 0.1));
             } else {
-                left = a; a = b; fa = fb;
-                b = left + fraction * (right - left); fb = error.applyAsDouble(b);
+                step = Math.clamp(-bestErr / bestSlope, -closure.maximumStep, closure.maximumStep);
+            }
+            double nextS = Math.clamp(s + step, path.minimumDistance(), path.maximumDistance());
+            if (Math.abs(nextS - s) <= 1e-10) break;
+            Shape nextShape = tryShape(first, last, nextS);
+            if (nextShape == null) {
+                nextS = (s + nextS) * 0.5;
+                nextShape = tryShape(first, last, nextS);
+                if (nextShape == null) break;
+            }
+            Vector nextDiff = nextShape.pose.transform(closure.localPivot).subtract(closure.parentPivot);
+            double nextDist = length(nextDiff);
+            double nextErr = nextDist - closure.length;
+            double nextSlope = nextDist > TOLERANCE
+                    ? nextDiff.scale(1.0 / nextDist).dot(nextShape.first.sample.tangent()) : closure.branch;
+            boolean improvedBranch = bestSlope * closure.branch <= TOLERANCE && nextSlope * closure.branch > TOLERANCE;
+            boolean improvedErr = (nextSlope * closure.branch > TOLERANCE || bestSlope * closure.branch <= TOLERANCE)
+                    && Math.abs(nextErr) < Math.abs(bestErr);
+            if (improvedBranch || improvedErr) {
+                s = nextS; bestShape = nextShape; bestDiff = nextDiff;
+                bestDist = nextDist; bestErr = nextErr; bestSlope = nextSlope;
+            } else {
+                double halfS = (s + nextS) * 0.5;
+                Shape halfShape = tryShape(first, last, halfS);
+                if (halfShape == null) break;
+                Vector halfDiff = halfShape.pose.transform(closure.localPivot).subtract(closure.parentPivot);
+                double halfDist = length(halfDiff);
+                double halfErr = halfDist - closure.length;
+                double halfSlope = halfDist > TOLERANCE
+                        ? halfDiff.scale(1.0 / halfDist).dot(halfShape.first.sample.tangent()) : closure.branch;
+                if (Math.abs(halfErr) < Math.abs(bestErr) && halfSlope * closure.branch > TOLERANCE) {
+                    s = halfS; bestShape = halfShape; bestDiff = halfDiff;
+                    bestDist = halfDist; bestErr = halfErr; bestSlope = halfSlope;
+                } else {
+                    break;
+                }
             }
         }
-        if (right - left > 1e-7 || !Double.isFinite(fa) || !Double.isFinite(fb))
-            throw new ConstraintFailure("Local coupler minimum did not converge");
-        double minimum = fa <= fb ? a : b;
-        double minimumError = Math.min(fa, fb);
-        if (minimumError < -TOLERANCE) {
-            // Both length roots may exist. Pick the same longitudinal branch in forward,
-            // reverse and cold solves; proximity to the previous frame cannot pick it.
-            double near = minimum, far = minimum;
-            double farError = minimumError;
-            for (int i = 0; i < 12 && farError < -TOLERANCE; i++) {
-                double previous = far;
-                far = Math.clamp(minimum + closure.branch * Math.min(closure.maximumStep, .25 * (1 << i)),
-                        path.minimumDistance(), path.maximumDistance());
-                farError = trial(error, far);
-                if (far == previous) break;
-            }
-            if (!Double.isFinite(farError))
-                throw new ConstraintFailure("Directed coupler branch needs unavailable route geometry");
-            if (farError < -POSITION_TOLERANCE) throw new ConstraintFailure("Route does not contain the directed coupler length");
-            double best = far, bestError = farError;
-            for (int i = 0; i < 40; i++) {
-                double cursor = (near + far) * .5, value = trial(error, cursor);
-                if (Math.abs(value) < Math.abs(bestError)) { best = cursor; bestError = value; }
-                if (Math.abs(bestError) <= TOLERANCE) break;
-                if (value < 0) near = cursor; else far = cursor;
-            }
-            if (Math.abs(bestError) > POSITION_TOLERANCE)
-                throw new ConstraintFailure("Could not close directed coupler length; residual=" + bestError);
-            return new CoupledShape(shape(first, last, best), false);
-        }
-        Shape preferred = shape(first, last, minimum);
-        // The minimum is bracketed by valid rail poses and has converged. Only this
-        // geometric evidence can release a connection; numerical failures never do.
-        return new CoupledShape(preferred, minimumError > closure.extension + POSITION_TOLERANCE);
+        boolean hitRouteEnd = s <= path.minimumDistance() + TOLERANCE || s >= path.maximumDistance() - TOLERANCE;
+        if (hitRouteEnd && Math.abs(bestErr) > closure.extension + ROUTE_END_TOLERANCE)
+            throw new ConstraintFailure("Support cursor is outside the supplied route: " + s);
+        return new CoupledShape(bestShape, bestErr > closure.extension + POSITION_TOLERANCE);
+    }
+
+    private Shape tryShape(BogeyDefinition first, BogeyDefinition last, double distance) {
+        try { return shape(first, last, distance); }
+        catch (ConstraintFailure ignored) { return null; }
     }
 
     private static BogeyPosition position(BogeyDefinition bogey, RailPoint point, BodyPose pose) {
@@ -234,6 +304,11 @@ final class RigidCarriageSolver {
         return bogey.mount().type() == BogeyModel.MountType.BOLSTERLESS ? bogey.mount().lateralLimit() : 0;
     }
 
+    /**
+     * Stage 1 -> Stage 2: Fixed-step analytic wheelbase solve with bolsterless lateral sagitta travel
+     * (allows non-convergence inside the route; pure deterministic function of distance so +/- travel
+     * and swapping first <-> last are strictly reversible).
+     */
     private Shape shape(BogeyDefinition first, BogeyDefinition last, double distance) {
         RailPoint a = rail(first, distance);
         if (first.id().equals(last.id())) {
@@ -248,30 +323,66 @@ final class RigidCarriageSolver {
         double start = distance - first.mount().trackPivot().z() + last.mount().trackPivot().z();
         double lower = direction > 0 ? Math.max(path.minimumDistance(), start + TOLERANCE) : path.minimumDistance();
         double upper = direction < 0 ? Math.min(path.maximumDistance(), start - TOLERANCE) : path.maximumDistance();
-        double end = root(s -> {
-            RailPoint point = rail(last, s);
-            EndAttachments attached = attachments(first, last, a, point);
-            return length(attached.last.subtract(attached.first)) - span;
-        },
-                start + last.offset() - first.offset(), lower, upper, Math.max(1, span), "rigid end-support distance");
-        RailPoint b = rail(last, end);
-        EndAttachments attached = attachments(first, last, a, b);
-        Vector firstAttachment = attached.first, lastAttachment = attached.last;
+        if (lower >= upper) throw new ConstraintFailure("Support cursor is outside the supplied route: " + start);
+
+        double maxStep = Math.max(1, span);
+        double s = Math.clamp(start + last.offset() - first.offset(), lower, upper);
+        RailPoint bestB = rail(last, s);
+        EndAttachments bestAttached = attachments(first, last, a, bestB);
+        double bestErr = length(bestAttached.last.subtract(bestAttached.first)) - span;
+        for (int i = 0; i < MAX_WHEELBASE_ITERATIONS && Math.abs(bestErr) > TOLERANCE; i++) {
+            Vector chord = bestAttached.last.subtract(bestAttached.first);
+            double chordLen = length(chord);
+            double slope = chordLen > TOLERANCE ? chord.scale(1.0 / chordLen).dot(bestB.sample.tangent()) : direction;
+            if (Math.abs(slope) < 0.25) slope = Math.copySign(0.25, slope == 0 ? direction : slope);
+            double step = Math.clamp(-bestErr / slope, -maxStep, maxStep);
+            double nextS = Math.clamp(s + step, lower, upper);
+            if (Math.abs(nextS - s) <= 1e-10) break;
+            RailPoint nextB = rail(last, nextS);
+            EndAttachments nextAttached = attachments(first, last, a, nextB);
+            double nextErr = length(nextAttached.last.subtract(nextAttached.first)) - span;
+            if (Math.abs(nextErr) < Math.abs(bestErr)) {
+                s = nextS; bestB = nextB; bestAttached = nextAttached; bestErr = nextErr;
+            } else {
+                double halfS = Math.clamp(s + (nextS - s) * 0.5, lower, upper);
+                RailPoint halfB = rail(last, halfS);
+                EndAttachments halfAttached = attachments(first, last, a, halfB);
+                double halfErr = length(halfAttached.last.subtract(halfAttached.first)) - span;
+                if (Math.abs(halfErr) < Math.abs(bestErr)) {
+                    s = halfS; bestB = halfB; bestAttached = halfAttached; bestErr = halfErr;
+                } else {
+                    break;
+                }
+            }
+        }
+        // Only reject on physical route-end overrun; numerical residual inside the route is allowed.
+        boolean hitRouteEnd = (direction > 0 && s >= path.maximumDistance() - TOLERANCE)
+                || (direction < 0 && s <= path.minimumDistance() + TOLERANCE);
+        if (hitRouteEnd && Math.abs(bestErr) > ROUTE_END_TOLERANCE)
+            throw new ConstraintFailure("Support cursor is outside the supplied route: " + s);
+
+        Vector firstAttachment = bestAttached.first, lastAttachment = bestAttached.last;
         // Match the registered local support chord to the actual world chord. This also
         // preserves unequal mount heights and transverse offsets, not just a Z-axis wheelbase.
         Vector localForward = localChord.normalized();
         Vector localUp = perpendicular(new Vector(0, 1, 0), localForward);
         Vector localRight = cross(localForward, localUp);
         Vector forward = lastAttachment.subtract(firstAttachment).normalized();
-        Vector up = perpendicular(add(a.sample.normal(), b.sample.normal()), forward);
+        Vector up = perpendicular(add(a.sample.normal(), bestB.sample.normal()), forward);
         Vector right = cross(forward, up);
         Vector y = add(add(right.scale(localRight.y()), up.scale(localUp.y())), forward.scale(localForward.y()));
         Vector z = add(add(right.scale(localRight.z()), up.scale(localUp.z())), forward.scale(localForward.z()));
         Vector x = add(add(right.scale(localRight.x()), up.scale(localUp.x())), forward.scale(localForward.x()));
         BodyPose rotation = rotation(x, y, z);
-        BodyPose pose = new BodyPose(firstAttachment.subtract(rotation.rotate(first.mount().bodyPoint())),
+        // Anchor body position at the symmetric midpoint of both end attachments so swapping
+        // first <-> last produces the mathematically identical BodyPose.
+        Vector midAttachment = add(firstAttachment, lastAttachment).scale(0.5);
+        Point3 pFirst = first.mount().bodyPoint(), pLast = last.mount().bodyPoint();
+        Point3 midBodyPoint = new Point3((pFirst.x() + pLast.x()) * 0.5,
+                (pFirst.y() + pLast.y()) * 0.5, (pFirst.z() + pLast.z()) * 0.5);
+        BodyPose pose = new BodyPose(midAttachment.subtract(rotation.rotate(midBodyPoint)),
                 rotation.yaw(), rotation.pitch(), rotation.roll());
-        return new Shape(pose, a, b);
+        return new Shape(pose, a, bestB);
     }
 
     /**
@@ -310,58 +421,9 @@ final class RigidCarriageSolver {
         });
     }
 
-    /** Local scalar roots only; no body-pose matrix or per-support finite-difference columns. */
-    private static double root(DoubleUnaryOperator function, double guess, double lower, double upper,
-                               double maximumStep, String constraint) {
-        if (lower >= upper) throw new ConstraintFailure("Route does not contain " + constraint);
-        var result = refine(function, guess, lower, upper, maximumStep);
-        if (Math.abs(result.error) <= POSITION_TOLERANCE) return result.distance;
-        throw new ConstraintFailure("Could not close " + constraint + "; residual=" + result.error);
-    }
-
     private static BodyPose rotation(Vector x, Vector y, Vector z) {
         return new BodyPose(new Vector(0, 0, 0), Math.atan2(z.x(), z.z()),
                 Math.asin(Math.clamp(-z.y(), -1, 1)), Math.atan2(x.y(), y.y()));
-    }
-
-    private static RootResult refine(DoubleUnaryOperator function, double guess, double lower, double upper,
-                                     double maximumStep) {
-        double x = Math.clamp(guess, lower, upper), error = function.applyAsDouble(x);
-        for (int iteration = 0; iteration < 24; iteration++) {
-            if (Math.abs(error) <= TOLERANCE) return new RootResult(x, error);
-            double derivative = derivative(function, x, error, lower, upper);
-            if (!Double.isFinite(derivative) || Math.abs(derivative) < 1e-10) break;
-            double step = Math.clamp(-error / derivative, -maximumStep, maximumStep);
-            boolean accepted = false;
-            for (int trial = 0; trial < 10; trial++) {
-                double next = Math.clamp(x + step, lower, upper);
-                double nextError = trial(function, next);
-                if (Math.abs(nextError) < Math.abs(error)) {
-                    x = next; error = nextError; accepted = true; break;
-                }
-                step *= .5;
-            }
-            if (!accepted) break;
-        }
-        // Float-derived track samples can stop improving before the tighter iteration
-        // target is reached. Keep the best result only within the runtime's existing
-        // position tolerance; larger residuals still fail without moving the anchor.
-        return new RootResult(x, error);
-    }
-
-    private static double derivative(DoubleUnaryOperator function, double x, double value, double lower, double upper) {
-        double other = Math.min(upper, x + 1e-4);
-        double next = other == x ? Double.POSITIVE_INFINITY : trial(function, other);
-        if (!Double.isFinite(next)) {
-            other = Math.max(lower, x - 1e-4);
-            next = other == x ? Double.POSITIVE_INFINITY : trial(function, other);
-        }
-        return Double.isFinite(next) ? (next - value) / (other - x) : Double.NaN;
-    }
-
-    private static double trial(DoubleUnaryOperator function, double x) {
-        try { return function.applyAsDouble(x); }
-        catch (ConstraintFailure ignored) { return Double.POSITIVE_INFINITY; }
     }
 
     private static Vector perpendicular(Vector up, Vector forward) {
@@ -377,7 +439,6 @@ final class RigidCarriageSolver {
     private record EndAttachments(Vector first, Vector last) {}
     private record CoupledShape(Shape shape, boolean broken) {}
     private record Placed(Shape shape, Map<UUID, BogeyPosition> positions) {}
-    private record RootResult(double distance, double error) {}
     private record CouplerClosure(Vector parentPivot, Point3 localPivot, double length, double extension,
                                   double maximumStep, int branch) {}
 }

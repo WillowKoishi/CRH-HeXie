@@ -107,6 +107,8 @@ final class VehicleRuntimeCouplings {
         try {
             var current = VehicleRuntime.distances(runtime.placement);
             connected = VehicleRuntime.overlay(runtime.placement, runtime.solveGroups(List.of(runtime.group(owner(first))), current));
+            if (!connected.brokenConnections().isEmpty())
+                throw new IllegalStateException("Coupling geometry exceeded allowed extension");
             // Contact accepts the block regions; the connected solver then places the joint.
             // Requiring unchanged point poses here would reintroduce point-only contact.
         } catch (RuntimeException failure) {

@@ -392,6 +392,7 @@ final class HexieRendererAdapter {
         IMAGE_REQUEST_TIMES.clear();
         LacqueredBoardGroups.onLevelUnload(engine);
         FreePlaceGroups.onLevelUnload(engine);
+        DoorGroups.onLevelUnload(engine);
         BakedModelMeshCompiler.clearShadowCache();
         if (net.neoforged.fml.ModList.get().isLoaded("create")) {
             CreateContraptionGroups.onLevelUnload(engine);
@@ -407,8 +408,17 @@ final class HexieRendererAdapter {
         return FreePlaceGroups.handleRender(view);
     }
 
+    static boolean handleDoorRender(willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView view) {
+        return DoorGroups.handleRender(view);
+    }
+
+    static boolean isDoorPipelineActive() {
+        return DoorGroups.isActive();
+    }
+
     static void onSignResourcesReloaded() {
         LacqueredBoardGroups.onSignResourcesReloaded();
+        DoorGroups.clearModelCaches();
     }
 
     static void publishChunkStickers(Level level, int chunkX, int chunkZ, List<StickerEntry> entries) {
@@ -849,10 +859,11 @@ final class HexieRendererAdapter {
             poses.add(new GroupPose(groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty()));
         }
 
-        // 4. Static world lacquered destination boards (水牌) & free-placed models (随心放)
+        // 4. Static world lacquered destination boards (水牌), free-placed models (随心放), & carriage doors
         if (mc != null && mc.level != null && engine != null) {
             LacqueredBoardGroups.collectHostFrame(mc.level, engine, poses);
             FreePlaceGroups.collectHostFrame(mc.level, engine, poses);
+            DoorGroups.collectHostFrame(mc.level, engine, partialTick, poses);
         }
 
         // 5. Assembled Create trains & contraptions (StaticShell carriage shells, window-cut blocks, decals, and boards)

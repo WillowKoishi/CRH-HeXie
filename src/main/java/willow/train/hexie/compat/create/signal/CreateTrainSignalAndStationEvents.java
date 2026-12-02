@@ -45,7 +45,7 @@ public final class CreateTrainSignalAndStationEvents {
         var back = requested > 0 ? train.carriages.getLast().getTrailingPoint() : train.carriages.getFirst().getLeadingPoint();
         var leading = trainBridge.binding(front); var trailing = trainBridge.binding(back);
         double committedTarget = trainBridge.currentDistance(leading);
-        double requestedTarget = trainBridge.motion.runtime().motionDistance(leading.bogey) + leading.offset;
+        double requestedTarget = committedTarget + trainBridge.motion.runtime().failedTravel(train.carriageIds.getFirst());
         Double trackEnd = trainBridge.nativeTrackEnd(train, leading, requestedTarget);
         // A rejected solve alone does not authorize movement or a stop. Only Create's
         // blocked travelling point can recover that rejected interval at its exact rail end.
@@ -101,7 +101,9 @@ public final class CreateTrainSignalAndStationEvents {
             return TravelResult.PASS;
         }
         if (!intercepted[0]) allowed = trackEnd;
-        trainBridge.motion.runtime().stopAtTrackPoint(train.carriageIds.getFirst(), leading.bogey, allowed - leading.offset);
+        var path = trainBridge.motion.route().path();
+        double stopDistance = Math.clamp(allowed - leading.offset, path.minimumDistance(), path.maximumDistance());
+        trainBridge.motion.runtime().stopAtTrackPoint(train.carriageIds.getFirst(), leading.bogey, stopDistance);
         if (!intercepted[0]) {
             // This is Train.tick's native blocked branch. Driver input remains available
             // so reversing or extending the track can move the train on a later frame.

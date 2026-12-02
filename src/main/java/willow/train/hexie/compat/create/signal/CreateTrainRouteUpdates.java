@@ -38,16 +38,16 @@ public final class CreateTrainRouteUpdates {
             minimum = Math.min(minimum, distance);
             maximum = Math.max(maximum, distance);
         }
-        double lookAhead = 2;
+        double lookAhead = 8;
         for (var carriage : selected.definitions()) {
-            lookAhead = Math.max(lookAhead, Math.abs(selected.speed(carriage.id())) / 20 + 2);
+            lookAhead = Math.max(lookAhead, Math.abs(selected.speed(carriage.id())) * 0.25 + 8);
             for (var bogey : carriage.bogeys()) {
                 double distance = selected.placement().bogeys().get(bogey.id()).distance();
                 minimum = Math.min(minimum, distance);
                 maximum = Math.max(maximum, distance);
             }
         }
-        return trainBridge.motion.route().refresh(minimum - lookAhead, maximum + lookAhead);
+        return trainBridge.motion.route().refresh(minimum, maximum, lookAhead);
     }
 
     public void extendNearBoundary(CompatibilityTrain train) {
@@ -63,32 +63,58 @@ public final class CreateTrainRouteUpdates {
         if (direction == 0) return;
         boolean increasing = direction > 0;
         var end = increasing ? train.carriages.getLast().getTrailingPoint() : train.carriages.getFirst().getLeadingPoint();
-        double distance = trainBridge.binding(end).distance;
-        double lookAhead = Math.max(2, Math.abs(speed) / 20 + 2);
+        double reselectLookAhead = Math.max(4.0, Math.abs(speed) * 0.1 + 3.0);
+        double extensionLookAhead = Math.max(16.0, Math.abs(speed) * 0.3 + 12.0);
         double minimumOccupied = Double.POSITIVE_INFINITY, maximumOccupied = Double.NEGATIVE_INFINITY;
         for (var point : trainBridge.trackPoints.pointLookup.values()) {
             double occupied = trainBridge.currentDistance(point);
             minimumOccupied = Math.min(minimumOccupied, occupied);
             maximumOccupied = Math.max(maximumOccupied, occupied);
         }
-        for (var bogey : trainBridge.motion.runtime().placement().bogeys().values()) {
-            minimumOccupied = Math.min(minimumOccupied, bogey.distance());
-            maximumOccupied = Math.max(maximumOccupied, bogey.distance());
+        for (var entry : trainBridge.motion.runtime().placement().bogeys().entrySet()) {
+            double solved = entry.getValue().distance();
+            minimumOccupied = Math.min(minimumOccupied, solved);
+            maximumOccupied = Math.max(maximumOccupied, solved);
         }
+        double consistMin = trainBridge.binding(end).distance;
+        double consistMax = consistMin;
+        for (UUID carriageId : train.carriageIds) {
+            var points = trainBridge.trackPoints.carriagePoints.get(carriageId);
+            if (points != null) {
+                for (var point : points) {
+                    double occupied = trainBridge.currentDistance(point);
+                    consistMin = Math.min(consistMin, occupied);
+                    consistMax = Math.max(consistMax, occupied);
+                }
+            }
+            var definition = trainBridge.definitions.get(carriageId);
+            if (definition != null) {
+                for (var bogey : definition.bogeys()) {
+                    var pos = trainBridge.motion.runtime().placement().bogeys().get(bogey.id());
+                    if (pos != null) {
+                        consistMin = Math.min(consistMin, pos.distance());
+                        consistMax = Math.max(consistMax, pos.distance());
+                    }
+                }
+            }
+        }
+        double distance = increasing ? consistMax : consistMin;
         var scout = destination == null ? null : train.navigation.controlSignalScout();
         CreateRouteBinding.RouteChoice choice = (graph, preview, extendingForward, choices) -> scout != null
                 ? scout.apply(graph, net.createmod.catnip.data.Pair.of(!extendingForward, choices))
                 : CreateRouteBinding.manualExit(graph, preview, !extendingForward, train.manualSteer, choices);
-        if (trainBridge.motion.reselectRoute(increasing, choice, distance, lookAhead, minimumOccupied, maximumOccupied)) {
+        if (trainBridge.motion.reselectRoute(increasing, choice, distance, reselectLookAhead, minimumOccupied, maximumOccupied)) {
             trainBridge.finishRelocation();
             extensionAttempts.clear();
             return;
         }
         double remaining = increasing ? trainBridge.motion.route().path().maximumDistance() - distance
                 : distance - trainBridge.motion.route().path().minimumDistance();
-        if (remaining > lookAhead) return;
-        var node = increasing ? end.node1 : end.node2;
-        int adjacent = trainBridge.motion.route().graph().getConnectionsFrom(node).hashCode();
+        if (remaining > extensionLookAhead) return;
+        var routeBinding = trainBridge.motion.route();
+        var node = increasing ? routeBinding.nodes.getLast() : routeBinding.nodes.getFirst();
+        var connections = routeBinding.graph().getConnectionsFrom(node);
+        int adjacent = connections == null ? 0 : connections.hashCode();
         var retainedEdge = trainBridge.motion.route().boundedPointAt(increasing ? minimumOccupied : maximumOccupied).edge;
         var attempt = new ExtensionAttempt(trainBridge.motion.route(), increasing, adjacent, train.manualSteer,
                 destination, train.navigation.distanceStartedAt, retainedEdge);

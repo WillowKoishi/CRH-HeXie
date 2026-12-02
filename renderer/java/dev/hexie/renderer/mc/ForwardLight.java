@@ -32,8 +32,13 @@ public final class ForwardLight {
     public record Sun(Vec direction, Vec color) {
         public static final Sun OFF = new Sun(Vec.ZERO, Vec.ZERO);
     }
-    /** cutoutMode: 0 = solid opaque, 1 = iron-bar cutout (even quad tri), 2 = iron-bar cutout (odd quad tri). */
-    public record CasterTri(Triangle triangle, int cutoutMode) {}
+    /** cutoutMode: 0 = solid opaque, >=1 = atlas alpha-tested cutout using triangle UVs. */
+    public record CasterTri(Triangle triangle, int cutoutMode,
+                            float ua, float va, float ub, float vb, float uc, float vc) {
+        public CasterTri(Triangle triangle, int cutoutMode) {
+            this(triangle, cutoutMode, 0f, 0f, 0f, 0f, 0f, 0f);
+        }
+    }
 
     /** Lightweight compatibility wrapper kept for public/internal callers. */
     public static final class BoxTree {
@@ -70,30 +75,30 @@ public final class ForwardLight {
     private static List<Lamp> fallbackEntityLamps = List.of();
     private static int reportedLights, reportedFaces;
 
-    private record ProgramLayout(
-            int enabled,
-            int sunDir,
-            int sunColor,
-            int sunMat,
-            int sunRange,
-            int shadowCamOff,
-            int gridOrigin,
-            int hasShadow,
-            int hasPointAtlas,
-            int rotation,
-            int hasNormal,
-            int shadowMap,
-            int shadowDepth,
-            int pointAtlas,
-            int lampData,
-            int lightGrid,
-            int lampCount
-    ) {}
+    private static final class ProgramLayout {
+        final int enabled, sunDir, sunColor, sunMat, sunRange, shadowCamOff, gridOrigin,
+                hasShadow, hasPointAtlas, rotation, hasNormal,
+                shadowMap, shadowDepth, pointAtlas, lampData, lightGrid, lampCount;
+        boolean samplersBound;
+        long lastFrameId = Long.MIN_VALUE;
+        double lastCamX = Double.NaN, lastCamY = Double.NaN, lastCamZ = Double.NaN;
+
+        ProgramLayout(int enabled, int sunDir, int sunColor, int sunMat, int sunRange, int shadowCamOff,
+                      int gridOrigin, int hasShadow, int hasPointAtlas, int rotation, int hasNormal,
+                      int shadowMap, int shadowDepth, int pointAtlas, int lampData, int lightGrid, int lampCount) {
+            this.enabled = enabled; this.sunDir = sunDir; this.sunColor = sunColor; this.sunMat = sunMat;
+            this.sunRange = sunRange; this.shadowCamOff = shadowCamOff; this.gridOrigin = gridOrigin;
+            this.hasShadow = hasShadow; this.hasPointAtlas = hasPointAtlas; this.rotation = rotation;
+            this.hasNormal = hasNormal; this.shadowMap = shadowMap; this.shadowDepth = shadowDepth;
+            this.pointAtlas = pointAtlas; this.lampData = lampData; this.lightGrid = lightGrid; this.lampCount = lampCount;
+        }
+    }
 
     private static final ProgramLayout NONE = new ProgramLayout(
             -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     private static final Map<Integer, ProgramLayout> PROGRAM_CACHE = new HashMap<>();
     private static final Set<Integer> SANITIZED_INACTIVE = new HashSet<>();
+    private static long publishedFrameSeq = 1L;
 
     private ForwardLight() {}
 
@@ -156,6 +161,7 @@ public final class ForwardLight {
             return;
         }
         active = true;
+        publishedFrameSeq++;
         SANITIZED_INACTIVE.clear();
         sun = daylight != null ? daylight : Sun.OFF;
         shadowDepthTex = hasSun ? shadowTex : 0;
@@ -276,85 +282,68 @@ public final class ForwardLight {
             return;
         }
 
-        int prevActiveTex = glGetInteger(GL_ACTIVE_TEXTURE);
-        glActiveTexture(GL_TEXTURE0 + UNIT_SHADOW_CMP);
-        int prevTex4 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSamp4 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE0 + UNIT_POINT_ATLAS);
-        int prevTex5 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSamp5 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE0 + UNIT_LAMP_DATA);
-        int prevTex6 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSamp6 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE0 + UNIT_SHADOW_RAW);
-        int prevTex7 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSamp7 = glGetInteger(GL_SAMPLER_BINDING);
-        glActiveTexture(GL_TEXTURE0 + UNIT_LIGHT_GRID);
-        int prevTex8 = glGetInteger(GL_TEXTURE_BINDING_2D);
-        int prevSamp8 = glGetInteger(GL_SAMPLER_BINDING);
+        // OpenGL 4.5 DSA texture unit binding: ZERO glActiveTexture switches and ZERO synchronous glGetInteger texture/sampler stalls!
+        if (shadowDepthTex != 0) {
+            glBindTextureUnit(UNIT_SHADOW_CMP, shadowDepthTex);
+            glBindSampler(UNIT_SHADOW_CMP, shadowCompareSampler);
+            glBindTextureUnit(UNIT_SHADOW_RAW, shadowDepthTex);
+            glBindSampler(UNIT_SHADOW_RAW, shadowRawSampler);
+        }
+        boolean hasPoints = pointAtlasTex != 0 && lampDataTex != 0 && lightGridTex != 0 && activePointLampCount > 0;
+        if (hasPoints) {
+            glBindTextureUnit(UNIT_POINT_ATLAS, pointAtlasTex);
+            glBindSampler(UNIT_POINT_ATLAS, pointCompareSampler);
+            glBindTextureUnit(UNIT_LAMP_DATA, lampDataTex);
+            glBindSampler(UNIT_LAMP_DATA, 0);
+            glBindTextureUnit(UNIT_LIGHT_GRID, lightGridTex);
+            glBindSampler(UNIT_LIGHT_GRID, 0);
+        }
 
-        try {
-            if (shadowDepthTex != 0) {
-                glActiveTexture(GL_TEXTURE0 + UNIT_SHADOW_CMP);
-                glBindTexture(GL_TEXTURE_2D, shadowDepthTex);
-                glBindSampler(UNIT_SHADOW_CMP, shadowCompareSampler);
-                glActiveTexture(GL_TEXTURE0 + UNIT_SHADOW_RAW);
-                glBindTexture(GL_TEXTURE_2D, shadowDepthTex);
-                glBindSampler(UNIT_SHADOW_RAW, shadowRawSampler);
-            }
-            if (pointAtlasTex != 0 && lampDataTex != 0 && lightGridTex != 0) {
-                glActiveTexture(GL_TEXTURE0 + UNIT_POINT_ATLAS);
-                glBindTexture(GL_TEXTURE_2D, pointAtlasTex);
-                glBindSampler(UNIT_POINT_ATLAS, pointCompareSampler);
-                glActiveTexture(GL_TEXTURE0 + UNIT_LAMP_DATA);
-                glBindTexture(GL_TEXTURE_2D, lampDataTex);
-                glBindSampler(UNIT_LAMP_DATA, 0);
-                glActiveTexture(GL_TEXTURE0 + UNIT_LIGHT_GRID);
-                glBindTexture(GL_TEXTURE_2D, lightGridTex);
-                glBindSampler(UNIT_LIGHT_GRID, 0);
-            }
-            glActiveTexture(prevActiveTex);
-
+        if (!meta.samplersBound) {
             if (meta.shadowMap >= 0) glUniform1i(meta.shadowMap, UNIT_SHADOW_CMP);
             if (meta.shadowDepth >= 0) glUniform1i(meta.shadowDepth, UNIT_SHADOW_RAW);
             if (meta.pointAtlas >= 0) glUniform1i(meta.pointAtlas, UNIT_POINT_ATLAS);
             if (meta.lampData >= 0) glUniform1i(meta.lampData, UNIT_LAMP_DATA);
             if (meta.lightGrid >= 0) glUniform1i(meta.lightGrid, UNIT_LIGHT_GRID);
+            meta.samplersBound = true;
+        }
 
+        if (meta.lastFrameId != publishedFrameSeq) {
             if (meta.sunDir >= 0) setVec(meta.sunDir, sun.direction());
             if (meta.sunColor >= 0) setVec(meta.sunColor, sun.color());
             if (meta.sunMat >= 0) glUniformMatrix4fv(meta.sunMat, false, sunMatrix);
             if (meta.sunRange >= 0) glUniform1f(meta.sunRange, sunShadowRange);
-            if (meta.shadowCamOff >= 0) setVec(meta.shadowCamOff, camera.minus(shadowOrigin));
             if (meta.gridOrigin >= 0) setVec(meta.gridOrigin, gridOrigin.minus(shadowOrigin));
             if (meta.hasShadow >= 0) glUniform1i(meta.hasShadow, shadowDepthTex != 0 ? 1 : 0);
-            boolean hasPoints = pointAtlasTex != 0 && lampDataTex != 0 && lightGridTex != 0 && activePointLampCount > 0;
             if (meta.hasPointAtlas >= 0) glUniform1i(meta.hasPointAtlas, hasPoints ? 1 : 0);
             if (meta.lampCount >= 0) glUniform1i(meta.lampCount, hasPoints ? activePointLampCount : 0);
+            meta.lastFrameId = publishedFrameSeq;
+            meta.lastCamX = Double.NaN;
+        }
 
-            if (meta.rotation >= 0) glUniformMatrix3fv(meta.rotation, false, rotation);
-            if (meta.hasNormal >= 0) glUniform1i(meta.hasNormal, packedNormal ? 1 : 0);
-            glUniform1i(meta.enabled, 1);
+        double cx = camera.x(), cy = camera.y(), cz = camera.z();
+        if (meta.shadowCamOff >= 0 && (cx != meta.lastCamX || cy != meta.lastCamY || cz != meta.lastCamZ)) {
+            setVec(meta.shadowCamOff, camera.minus(shadowOrigin));
+            meta.lastCamX = cx; meta.lastCamY = cy; meta.lastCamZ = cz;
+        }
 
+        if (meta.rotation >= 0) glUniformMatrix3fv(meta.rotation, false, rotation);
+        if (meta.hasNormal >= 0) glUniform1i(meta.hasNormal, packedNormal ? 1 : 0);
+        glUniform1i(meta.enabled, 1);
+
+        try {
             original.run();
         } finally {
             glProgramUniform1i(program, meta.enabled, 0);
-            glActiveTexture(GL_TEXTURE0 + UNIT_SHADOW_CMP);
-            glBindTexture(GL_TEXTURE_2D, prevTex4);
-            glBindSampler(UNIT_SHADOW_CMP, prevSamp4);
-            glActiveTexture(GL_TEXTURE0 + UNIT_POINT_ATLAS);
-            glBindTexture(GL_TEXTURE_2D, prevTex5);
-            glBindSampler(UNIT_POINT_ATLAS, prevSamp5);
-            glActiveTexture(GL_TEXTURE0 + UNIT_LAMP_DATA);
-            glBindTexture(GL_TEXTURE_2D, prevTex6);
-            glBindSampler(UNIT_LAMP_DATA, prevSamp6);
-            glActiveTexture(GL_TEXTURE0 + UNIT_SHADOW_RAW);
-            glBindTexture(GL_TEXTURE_2D, prevTex7);
-            glBindSampler(UNIT_SHADOW_RAW, prevSamp7);
-            glActiveTexture(GL_TEXTURE0 + UNIT_LIGHT_GRID);
-            glBindTexture(GL_TEXTURE_2D, prevTex8);
-            glBindSampler(UNIT_LIGHT_GRID, prevSamp8);
-            glActiveTexture(prevActiveTex);
+            // Reset compare/raw sampler overrides without synchronous glGetInteger stalls so GUI/Veil/Iris passes
+            // using units 4/5/7 never inherit GL_COMPARE_REF_TO_TEXTURE sampling state.
+            if (shadowDepthTex != 0) {
+                glBindSampler(UNIT_SHADOW_CMP, 0);
+                glBindSampler(UNIT_SHADOW_RAW, 0);
+            }
+            if (hasPoints) {
+                glBindSampler(UNIT_POINT_ATLAS, 0);
+            }
         }
     }
 
@@ -402,14 +391,26 @@ public final class ForwardLight {
             return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
         }
 
-        vec2 hexieVogelDisk(int idx, int total, float phiOffset) {
-            float r = sqrt((float(idx) + 0.5) / float(total));
-            float theta = float(idx) * 2.39996323 + phiOffset;
-            return vec2(cos(theta), sin(theta)) * r;
-        }
+        const vec2 HEXIE_DISK4[4] = vec2[4](
+            vec2( 0.35355,  0.00000),
+            vec2(-0.45175,  0.41391),
+            vec2( 0.06923, -0.78757),
+            vec2( 0.67428,  0.64844)
+        );
 
-        // Exact-Geometry 6-Face Cubemap Point-Light Shadow Atlas (64x48 tiles = 512 lamps x 6 faces, 4-tap rotated hardware PCF)
-        float hexieSamplePointShadow(vec3 d, float farPlane, int slot, float phi) {
+        const vec2 HEXIE_DISK8[8] = vec2[8](
+            vec2( 0.25000,  0.00000),
+            vec2(-0.31943,  0.29268),
+            vec2( 0.04896, -0.55689),
+            vec2( 0.47679,  0.45852),
+            vec2(-0.74299, -0.10410),
+            vec2( 0.60619, -0.56569),
+            vec2(-0.16131,  0.88719),
+            vec2(-0.49328, -0.83316)
+        );
+
+        // Exact-Geometry 6-Face Cubemap Point-Light Shadow Atlas (64x48 tiles = 512 lamps x 6 faces, rotated hardware PCF)
+        float hexieSamplePointShadow(vec3 d, float farPlane, int slot, mat2 rot, vec2 atlasSz, float camDist) {
             if (u_HexieHasPointAtlas == 0) return 1.0;
             vec3 ad = abs(d);
             int face;
@@ -426,7 +427,6 @@ public final class ForwardLight {
             }
             if (zAxis <= 0.145) return 1.0;
 
-            vec2 atlasSz = vec2(textureSize(u_HexiePointAtlas, 0));
             float tilePx = atlasSz.x * (1.0 / 64.0);
             float invTanHalf = tilePx / (tilePx + 4.0);
             float uvPad = 1.8 / tilePx;
@@ -445,18 +445,25 @@ public final class ForwardLight {
             vec2 tileMax = (vec2(col, row) + vec2(1.0 - borderPad)) * tileScale;
             vec2 baseUv = (vec2(col, row) + tileUv) * tileScale;
 
-            // Crisp 4-tap rotated hardware PCF (16 hardware bilinear comparisons, clamped strictly within tile!)
+            // Precomputed rotated hardware PCF (4-tap near, 2-tap far; zero per-tap trig!)
             vec2 pcfRad = vec2(0.95) / atlasSz;
+            if (camDist > 22.0) {
+                vec2 o0 = (rot * HEXIE_DISK4[1]) * pcfRad;
+                vec2 o1 = (rot * HEXIE_DISK4[3]) * pcfRad;
+                float vis = texture(u_HexiePointAtlas, vec3(clamp(baseUv + o0, tileMin, tileMax), refDepth))
+                          + texture(u_HexiePointAtlas, vec3(clamp(baseUv + o1, tileMin, tileMax), refDepth));
+                return vis * 0.5;
+            }
             float vis = 0.0;
             for (int i = 0; i < 4; i++) {
-                vec2 uv = clamp(baseUv + hexieVogelDisk(i, 4, phi) * pcfRad, tileMin, tileMax);
+                vec2 uv = clamp(baseUv + (rot * HEXIE_DISK4[i]) * pcfRad, tileMin, tileMax);
                 vis += texture(u_HexiePointAtlas, vec3(uv, refDepth));
             }
             return vis * 0.25;
         }
 
         // Clustered 3D-Grid Shadowed Local Point & Ceiling Lamps (512 shadowed lamps across 256x96x256 blocks, O(local)!)
-        vec3 hexiePointLights(vec3 fragPos, vec3 nn, float specStrength, float phi) {
+        vec3 hexiePointLights(vec3 fragPos, vec3 nn, float specStrength, mat2 rot) {
             if (u_HexieLampCount <= 0 || u_HexieHasPointAtlas == 0) return vec3(0.0);
             float camDist = length(fragPos);
             float rangeFade = 1.0 - smoothstep(108.0, 124.0, camDist);
@@ -468,8 +475,10 @@ public final class ForwardLight {
 
             vec3 total = vec3(0.0);
             vec3 viewDir = normalize(-fragPos);
+            vec2 atlasSz = vec2(textureSize(u_HexiePointAtlas, 0));
             int cellY = cell.y * 32 + cell.z;
             int cellX = cell.x * 6;
+            int evalCount = 0;
             for (int g = 0; g < 6; g++) {
                 uvec4 pack = texelFetch(u_HexieLightGrid, ivec2(cellX + g, cellY), 0);
                 if (pack.x == 65535u) break;
@@ -497,23 +506,25 @@ public final class ForwardLight {
                     vec3 biasedWorldRel = worldRel + nn * nBias;
                     vec4 lc = texelFetch(u_HexieLampData, ivec2(li, 1), 0);
                     int slot = int(lc.w + 0.5);
-                    float vis = hexieSamplePointShadow(biasedWorldRel - lp.xyz, r, slot, phi + float(li) * 1.17);
-                    if (vis <= 1e-4) continue;
+                    float vis = hexieSamplePointShadow(biasedWorldRel - lp.xyz, r, slot, rot, atlasSz, camDist);
+                    evalCount++;
+                    if (vis > 1e-4) {
+                        float window = 1.0 - smoothstep(0.93333334, 1.0, dist / r);
+                        float atten = window / (0.85 + 0.22 * d2);
 
-                    float window = 1.0 - smoothstep(0.93333334, 1.0, dist / r);
-                    float atten = window / (0.85 + 0.22 * d2);
+                        // Crisp direct lighting + gentle front-facing grazing lift (zero back-face bleed!)
+                        vec3 lampRad = lc.rgb * (atten * vis);
+                        total += lampRad * (ndl + 0.08 * sqrt(ndl));
 
-                    // Crisp direct lighting + gentle front-facing grazing lift (zero back-face bleed!)
-                    vec3 lampRad = lc.rgb * (atten * vis);
-                    total += lampRad * (ndl + 0.08 * sqrt(ndl));
-
-                    if (specStrength > 0.001 && ndl > 0.0) {
-                        vec3 halfVec = normalize(L + viewDir);
-                        float ndh = max(0.0, dot(nn, halfVec));
-                        float vdh = max(0.0, dot(viewDir, halfVec));
-                        float fresnel = 0.04 + 0.96 * pow(1.0 - vdh, 5.0);
-                        total += lampRad * (pow(ndh, 28.0) * fresnel * specStrength * 0.40 * ndl);
+                        if (specStrength > 0.001) {
+                            vec3 halfVec = normalize(L + viewDir);
+                            float ndh = max(0.0, dot(nn, halfVec));
+                            float vdh = max(0.0, dot(viewDir, halfVec));
+                            float fresnel = 0.04 + 0.96 * pow(1.0 - vdh, 5.0);
+                            total += lampRad * (pow(ndh, 28.0) * fresnel * specStrength * 0.40 * ndl);
+                        }
                     }
+                    if (evalCount >= 8) { done = true; break; }
                 }
                 if (done) break;
             }
@@ -526,7 +537,7 @@ public final class ForwardLight {
         }
 
         // Non-Linear Distorted PCSS Soft Sun Shadow (range driven by RenderSettings.CSM_DISTANCE)
-        float hexieSampleSunShadow(vec3 p, vec3 nn, float ndl, float phi) {
+        float hexieSampleSunShadow(vec3 p, vec3 nn, float ndl, mat2 rot) {
             if (u_HexieHasShadow == 0) return 1.0;
             vec3 fragPos = hexieRotation * p;
             float dist = length(fragPos);
@@ -550,8 +561,8 @@ public final class ForwardLight {
             float searchRadius = 0.0042 * invDistort;
             float blockerSum = 0.0;
             float blockerCount = 0.0;
-            for (int i = 0; i < 6; i++) {
-                vec2 off = hexieVogelDisk(i, 6, phi) * searchRadius;
+            for (int i = 0; i < 4; i++) {
+                vec2 off = (rot * HEXIE_DISK4[i]) * searchRadius;
                 float d = textureLod(u_HexieShadowDepth, sc.xy + off, 0.0).r;
                 if (d < sc.z - 0.00018) {
                     blockerSum += (sc.z - d);
@@ -564,11 +575,11 @@ public final class ForwardLight {
             float penumbra = clamp(avgBlocker * 0.14, 0.00045, 0.0040) * invDistort;
 
             float vis = 0.0;
-            for (int i = 0; i < 12; i++) {
-                vec2 off = hexieVogelDisk(i, 12, phi + 1.047) * penumbra;
+            for (int i = 0; i < 8; i++) {
+                vec2 off = (rot * HEXIE_DISK8[i]) * penumbra;
                 vis += texture(u_HexieShadowMap, vec3(sc.xy + off, sc.z - 0.00015));
             }
-            vis *= (1.0 / 12.0);
+            vis *= (1.0 / 8.0);
             return mix(1.0, vis, distFade);
         }
 
@@ -583,8 +594,10 @@ public final class ForwardLight {
             vec3 fragPos = hexieRotation * p;
             if (dot(nn, -fragPos) < 0.0) nn = -nn;
             float phi = hexieIgn(gl_FragCoord.xy) * 6.2831853;
+            float sPhi = sin(phi), cPhi = cos(phi);
+            mat2 rot = mat2(cPhi, -sPhi, sPhi, cPhi);
             vec3 linAlb = hexieToLinear(albedo);
-            return hexieToSrgb(hexieSoftHighlight(linAlb * hexiePointLights(fragPos, nn, 0.0, phi)));
+            return hexieToSrgb(hexieSoftHighlight(linAlb * hexiePointLights(fragPos, nn, 0.0, rot)));
         }
 
         vec3 hexieDaylight(vec3 p, vec3 albedo, vec3 nrm, float sky) {
@@ -595,7 +608,9 @@ public final class ForwardLight {
             float ndl = dot(nn, hexieSunDir);
             if (ndl <= 0.0) return vec3(0.0);
             float phi = hexieIgn(gl_FragCoord.xy) * 6.2831853;
-            float sunVis = hexieSampleSunShadow(p, nn, ndl, phi);
+            float sPhi = sin(phi), cPhi = cos(phi);
+            mat2 rot = mat2(cPhi, -sPhi, sPhi, cPhi);
+            float sunVis = hexieSampleSunShadow(p, nn, ndl, rot);
             if (sunVis <= 1e-4) return vec3(0.0);
             vec3 linAlb = hexieToLinear(albedo);
             return hexieToSrgb(hexieSoftHighlight(linAlb * hexieSunColor * (ndl * sunVis * sky)));
@@ -621,6 +636,8 @@ public final class ForwardLight {
             vec3 linAlb = hexieToLinear(albedo);
             vec3 linBaseLight = hexieToLinear(vanillaLightRgb);
             float phi = hexieIgn(gl_FragCoord.xy) * 6.2831853;
+            float sPhi = sin(phi), cPhi = cos(phi);
+            mat2 rot = mat2(cPhi, -sPhi, sPhi, cPhi);
 
             // 1. Physically balanced Sky / Ground Hemisphere Ambient (distance-independent -> zero ring seam at sunFar!)
             bool hasSun = any(greaterThan(hexieSunColor, vec3(0.0)));
@@ -642,7 +659,7 @@ public final class ForwardLight {
             if (hasSun && sky > 0.01) {
                 sunNdl = max(0.0, dot(nn, hexieSunDir));
                 if (sunNdl > 0.0) {
-                    sunVis = hexieSampleSunShadow(p, nn, sunNdl, phi);
+                    sunVis = hexieSampleSunShadow(p, nn, sunNdl, rot);
                     if (sunVis > 1e-4) {
                         vec3 sunRad = hexieSunColor * (sunVis * sky);
                         linColor += linAlb * sunRad * sunNdl;
@@ -666,7 +683,7 @@ public final class ForwardLight {
             float dayLum = hasSun ? max(0.0, dot(hexieSunColor, vec3(0.2126, 0.7152, 0.0722)) - 0.35) : 0.0;
             float daylightFlux = dayLum * sky * (0.35 + 1.25 * sunNdl * sunVis);
             float dayAdapt = 1.0 / (1.0 + daylightFlux * 5.0);
-            linColor += linAlb * hexiePointLights(fragPos, nn, specStrength, phi) * dayAdapt;
+            linColor += linAlb * hexiePointLights(fragPos, nn, specStrength, rot) * dayAdapt;
 
             return hexieToSrgb(hexieSoftHighlight(linColor));
         }

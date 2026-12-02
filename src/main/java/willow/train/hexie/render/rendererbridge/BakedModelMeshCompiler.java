@@ -99,7 +99,7 @@ final class BakedModelMeshCompiler {
                     rand.setSeed(42L);
                     Direction dir = side < 0 ? null : Direction.values()[side];
                     for (BakedQuad q : model.getQuads(st, dir, rand, ModelData.EMPTY, layer)) {
-                        faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks", false, 224, faceId, raw);
+                        faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks", false, 224, true, 0xFFFFFFFF, faceId, raw);
                     }
                 }
             }
@@ -108,7 +108,7 @@ final class BakedModelMeshCompiler {
                     rand.setSeed(42L);
                     Direction dir = side < 0 ? null : Direction.values()[side];
                     for (BakedQuad q : model.getQuads(st, dir, rand, ModelData.EMPTY, null)) {
-                        faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks", false, 224, faceId, raw);
+                        faceId = unpackQuad(q, 0.0, 0.0, 0.0, "atlas:blocks", false, 224, true, 0xFFFFFFFF, faceId, raw);
                     }
                 }
             }
@@ -146,7 +146,35 @@ final class BakedModelMeshCompiler {
         }
     }
 
-    /** Compiles a single BakedModel in block-local coordinates for StaticShell registration. */
+    /** Compiles a single BakedModel in block-local coordinates for renderer registration.
+     * Preserves 100% original geometry without CPU mesh chopping; cutout/translucent alpha clipping
+     * is handled pixel-for-pixel on the GPU in both StandardGeometry and GpuShadowMap. */
+    static CompiledMesh compilePartialModel(BakedModel model, RenderType layer) {
+        if (model == null) return CompiledMesh.EMPTY;
+        String mat = layer != null ? materialForRenderType(layer) : "atlas:blocks:cutout";
+        boolean translucent = mat.endsWith(":translucent");
+        var rand = RandomSource.create(42L);
+        var tris = new ArrayList<CompiledMesh.Tri>(32);
+        int faceId = 0;
+        for (int side = -1; side < 6; side++) {
+            rand.setSeed(42L);
+            Direction dir = side < 0 ? null : Direction.values()[side];
+            for (BakedQuad q : model.getQuads(null, dir, rand, ModelData.EMPTY, layer)) {
+                faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, 0, faceId, tris);
+            }
+        }
+        if (tris.isEmpty() && layer != null) {
+            for (int side = -1; side < 6; side++) {
+                rand.setSeed(42L);
+                Direction dir = side < 0 ? null : Direction.values()[side];
+                for (BakedQuad q : model.getQuads(null, dir, rand, ModelData.EMPTY, null)) {
+                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, 0, faceId, tris);
+                }
+            }
+        }
+        return tris.isEmpty() ? CompiledMesh.EMPTY : CompiledMesh.of(tris);
+    }
+
     static CompiledMesh compileBlockStateModel(BakedModel model, BlockState state) {
         if (model == null || state == null) return CompiledMesh.EMPTY;
         var rand = RandomSource.create(42L);
@@ -156,14 +184,13 @@ final class BakedModelMeshCompiler {
         for (RenderType layer : model.getRenderTypes(state, rand, ModelData.EMPTY)) {
             String mat = materialForRenderType(layer);
             boolean translucent = mat.endsWith(":translucent");
-            // Prune 100%-transparent wall quads in composite *_glass sub-models (e.g. CRH2A wide/small window glass)
-            // so invisible glass-layer quads never duplicate solid wall triangles or double-emit custom window glass!
-            int alphaThreshold = mat.endsWith(":cutout") ? 128 : (translucent ? 8 : 0);
+            // Never chop high-poly visual meshes on CPU: StandardGeometry and GpuShadowMap both evaluate
+            // exact per-texel atlas alpha natively on the GPU.
             for (int side = -1; side < 6; side++) {
                 rand.setSeed(42L);
                 Direction dir = side < 0 ? null : Direction.values()[side];
                 for (BakedQuad q : model.getQuads(state, dir, rand, ModelData.EMPTY, layer)) {
-                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, alphaThreshold, faceId, tris);
+                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, 0, faceId, tris);
                 }
             }
         }
@@ -435,11 +462,18 @@ final class BakedModelMeshCompiler {
     private static int unpackQuad(BakedQuad q, double ox, double oy, double oz,
                                   String materialId, boolean translucent, int alphaThreshold,
                                   int nextFaceId, List<CompiledMesh.Tri> out) {
-        return unpackQuad(q, ox, oy, oz, materialId, translucent, alphaThreshold, 0xFFFFFFFF, nextFaceId, out);
+        return unpackQuad(q, ox, oy, oz, materialId, translucent, alphaThreshold, false, 0xFFFFFFFF, nextFaceId, out);
     }
 
     private static int unpackQuad(BakedQuad q, double ox, double oy, double oz,
                                   String materialId, boolean translucent, int alphaThreshold, int argb,
+                                  int nextFaceId, List<CompiledMesh.Tri> out) {
+        return unpackQuad(q, ox, oy, oz, materialId, translucent, alphaThreshold, false, argb, nextFaceId, out);
+    }
+
+    private static int unpackQuad(BakedQuad q, double ox, double oy, double oz,
+                                  String materialId, boolean translucent, int alphaThreshold,
+                                  boolean shadowOnly, int argb,
                                   int nextFaceId, List<CompiledMesh.Tri> out) {
         int[] vd = q.getVertices();
         if (vd.length < 32) return nextFaceId;
@@ -470,10 +504,11 @@ final class BakedModelMeshCompiler {
             vs[i] = new CompiledMesh.Vertex(ps[i], ns[i] != null ? ns[i] : fallbackN, us[i], vts[i]);
         }
 
-        // For cutout carriage shells and framed translucent window models, prune transparent glass quads and
-        // greedy-merge mixed quads into opaque sub-quads so raytraced light streams cleanly through every window!
+        // For cutout carriage shells and framed translucent window models, prune 100%-transparent glass quads and
+        // conservatively greedy-merge axis-aligned rectangular cutout quads so raytraced light streams cleanly
+        // through windows without ever chewing sawtooth bites out of triangulated OBJ doors/walls!
         if (alphaThreshold > 0 && q.getSprite() != null) {
-            int pruned = tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, translucent, argb, alphaThreshold, nextFaceId, out);
+            int pruned = tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, translucent, shadowOnly, argb, alphaThreshold, nextFaceId, out);
             if (pruned >= 0) return pruned;
         }
 
@@ -486,10 +521,12 @@ final class BakedModelMeshCompiler {
 
     /**
      * Evaluates the quad's sprite alpha mask. Returns updated nextFaceId if handled (0 tris for fully transparent
-     * quads, greedy-merged opaque sub-quads for mixed window-hole quads), or -1 to emit the original quad unchanged.
+     * quads, greedy-merged opaque sub-quads for rectangular axis-aligned cutout quads), or -1 to emit the original
+     * quad unchanged.
      */
     private static int tryEmitAlphaPrunedCutout(TextureAtlasSprite sprite, CompiledMesh.Vertex[] vs,
-                                                String materialId, boolean translucent, int argb, int alphaThreshold,
+                                                String materialId, boolean translucent, boolean shadowOnly,
+                                                int argb, int alphaThreshold,
                                                 int nextFaceId, List<CompiledMesh.Tri> out) {
         SpriteContents contents = sprite.contents();
         if (contents == null) return -1;
@@ -511,21 +548,62 @@ final class BakedModelMeshCompiler {
             if (sv[i] < minSv) minSv = sv[i];
             if (sv[i] > maxSv) maxSv = sv[i];
         }
+        NativeImage img = readableImage(contents);
+
+        // Degenerate OBJ triangles (e.g. v2 == v3), translucent glass layers, and rotated/skewed UV quads must
+        // NEVER be subdivided by a bilinear (s, t) grid — doing so maps axis-aligned window borders diagonally
+        // across skewed wedge cells and chews sawtooth bites out of opaque door/carriage walls.
+        // Only drop them when 100% transparent; otherwise emit the original geometry intact for pixel-exact GPU clipping.
+        boolean canSubdivide = !translucent && !isDegenerateQuad(vs) && isAxisAlignedUvRect(su, sv);
+        if (!canSubdivide) {
+            return hasAnyOpaqueTexel(contents, img, sw, sh, su, sv, minSu, maxSu, minSv, maxSv, alphaThreshold)
+                    ? -1 : nextFaceId;
+        }
+
         int gxCount = Math.max(1, Math.min(32, (int) Math.ceil((maxSu - minSu) * sw)));
         int gyCount = Math.max(1, Math.min(32, (int) Math.ceil((maxSv - minSv) * sh)));
-        NativeImage img = readableImage(contents);
 
         boolean[] opaque = new boolean[gxCount * gyCount];
         int opaqueCount = 0;
         for (int gy = 0; gy < gyCount; gy++) {
-            double t = (gy + 0.5) / gyCount;
+            double t0 = (double) gy / gyCount;
+            double t1 = (double) (gy + 1) / gyCount;
+            double tm = (gy + 0.5) / gyCount;
             for (int gx = 0; gx < gxCount; gx++) {
-                double s = (gx + 0.5) / gxCount;
-                double lu = bilerp(su[0], su[1], su[2], su[3], s, t);
-                double lv = bilerp(sv[0], sv[1], sv[2], sv[3], s, t);
-                int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(lu * sw)));
-                int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(lv * sh)));
-                boolean isOpaque = sampleOpaque(contents, img, px, py, alphaThreshold);
+                double s0 = (double) gx / gxCount;
+                double s1 = (double) (gx + 1) / gxCount;
+                double sm = (gx + 0.5) / gxCount;
+                boolean isOpaque;
+                if (shadowOnly) {
+                    double lu = bilerp(su[0], su[1], su[2], su[3], sm, tm);
+                    double lv = bilerp(sv[0], sv[1], sv[2], sv[3], sm, tm);
+                    int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(lu * sw)));
+                    int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(lv * sh)));
+                    isOpaque = sampleOpaque(contents, img, px, py, alphaThreshold);
+                } else {
+                    // Conservative cell coverage for visual cutout meshes: keep any cell containing at least one
+                    // opaque texel so high-res (>32px) wall/door textures NEVER lose opaque pixels along a window rim.
+                    double uA = bilerp(su[0], su[1], su[2], su[3], s0, t0);
+                    double uB = bilerp(su[0], su[1], su[2], su[3], s1, t1);
+                    double vA = bilerp(sv[0], sv[1], sv[2], sv[3], s0, t0);
+                    double vB = bilerp(sv[0], sv[1], sv[2], sv[3], s1, t1);
+                    int px0 = Math.max(0, Math.min(sw - 1, (int) Math.floor(Math.min(uA, uB) * sw)));
+                    int px1 = Math.max(0, Math.min(sw - 1, (int) Math.floor(Math.max(uA, uB) * sw - 1e-6)));
+                    int py0 = Math.max(0, Math.min(sh - 1, (int) Math.floor(Math.min(vA, vB) * sh)));
+                    int py1 = Math.max(0, Math.min(sh - 1, (int) Math.floor(Math.max(vA, vB) * sh - 1e-6)));
+                    if (px1 < px0) px1 = px0;
+                    if (py1 < py0) py1 = py0;
+                    isOpaque = false;
+                    cellScan:
+                    for (int py = py0; py <= py1; py++) {
+                        for (int px = px0; px <= px1; px++) {
+                            if (sampleOpaque(contents, img, px, py, alphaThreshold)) {
+                                isOpaque = true;
+                                break cellScan;
+                            }
+                        }
+                    }
+                }
                 if (isOpaque) {
                     opaque[gy * gxCount + gx] = true;
                     opaqueCount++;
@@ -572,6 +650,55 @@ final class BakedModelMeshCompiler {
             }
         }
         return fid;
+    }
+
+    private static boolean isDegenerateQuad(CompiledMesh.Vertex[] vs) {
+        for (int i = 0; i < 4; i++) {
+            Vec a = vs[i].pos();
+            for (int j = i + 1; j < 4; j++) {
+                Vec d = a.minus(vs[j].pos());
+                if (d.dot(d) < 1e-8) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isAxisAlignedUvRect(double[] su, double[] sv) {
+        double du01 = su[1] - su[0], dv01 = sv[1] - sv[0];
+        double du03 = su[3] - su[0], dv03 = sv[3] - sv[0];
+        double eps = 1e-4;
+        boolean aligned = (Math.abs(du01) <= eps && Math.abs(dv03) <= eps)
+                || (Math.abs(dv01) <= eps && Math.abs(du03) <= eps);
+        if (!aligned) return false;
+        double errU = Math.abs((su[0] + du01 + du03) - su[2]);
+        double errV = Math.abs((sv[0] + dv01 + dv03) - sv[2]);
+        return errU <= eps && errV <= eps;
+    }
+
+    private static boolean hasAnyOpaqueTexel(SpriteContents contents, NativeImage img, int sw, int sh,
+                                             double[] su, double[] sv,
+                                             double minSu, double maxSu, double minSv, double maxSv,
+                                             int alphaThreshold) {
+        // Test all 4 corners first (catches thin frame edges immediately)
+        for (int i = 0; i < 4; i++) {
+            int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(su[i] * sw)));
+            int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(sv[i] * sh)));
+            if (sampleOpaque(contents, img, px, py, alphaThreshold)) return true;
+        }
+        int stepsU = Math.max(2, Math.min(32, (int) Math.ceil((maxSu - minSu) * sw)));
+        int stepsV = Math.max(2, Math.min(32, (int) Math.ceil((maxSv - minSv) * sh)));
+        for (int gy = 0; gy < stepsV; gy++) {
+            double t = (gy + 0.5) / stepsV;
+            for (int gx = 0; gx < stepsU; gx++) {
+                double s = (gx + 0.5) / stepsU;
+                double lu = bilerp(su[0], su[1], su[2], su[3], s, t);
+                double lv = bilerp(sv[0], sv[1], sv[2], sv[3], s, t);
+                int px = Math.max(0, Math.min(sw - 1, (int) Math.floor(lu * sw)));
+                int py = Math.max(0, Math.min(sh - 1, (int) Math.floor(lv * sh)));
+                if (sampleOpaque(contents, img, px, py, alphaThreshold)) return true;
+            }
+        }
+        return false;
     }
 
     private static NativeImage readableImage(SpriteContents contents) {

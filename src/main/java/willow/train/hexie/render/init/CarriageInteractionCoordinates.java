@@ -93,9 +93,16 @@ public final class CarriageInteractionCoordinates {
 
     public static Vec3 toWorld(AbstractContraptionEntity entity, Vec3 local) {
         float partial = partialTick();
-        Vec3 storage = entity instanceof SnapshotCarriageView car
-                ? HexieBridges.createPlayer().frame(car, partial).world(local)
-                : entity.toGlobalVector(local, 1);
+        Vec3 storage;
+        if (entity instanceof SnapshotCarriageView car) {
+            storage = HexieBridges.createPlayer().frame(car, partial).world(local);
+        } else {
+            storage = entity.toGlobalVector(local, partial);
+            if (!entity.isPrevPosInvalid()) {
+                Vec3 interpolatedPos = entity.getPrevPositionVec().lerp(entity.position(), partial);
+                storage = storage.add(interpolatedPos.subtract(entity.position()));
+            }
+        }
         return HexieBridges.sable().render(entity.level(), entity.blockPosition(), partial).toWorld(storage);
     }
 }

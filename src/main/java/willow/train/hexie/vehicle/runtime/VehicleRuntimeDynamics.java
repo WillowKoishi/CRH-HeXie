@@ -110,6 +110,10 @@ final class VehicleRuntimeDynamics {
                 double shift = delta;
                 current.forEach((id, distance) -> proposed.put(id, distance + shift));
                 solved = runtime.solver.solve(definitions, links, proposed, Map.of(reference, proposed.get(reference)), runtime.placement);
+                if (!solved.brokenConnections().isEmpty()) {
+                    solved = null;
+                    break;
+                }
                 double error = solved.bogeyPositions().get(bogeyId).distance() - exactBogeyDistance;
                 if (Math.abs(error) <= 1e-7) break;
                 double denominator = error - previousError;
@@ -159,11 +163,12 @@ final class VehicleRuntimeDynamics {
         runtime.failedTravel.clear();
         var motion = new TickMotion(Set.copyOf(pausedCarriages));
         int steps = (int) Math.ceil(seconds / MAX_STEP);
-        Map<UUID, Double> before = new LinkedHashMap<>(runtime.motionDistances);
+        Map<UUID, Double> before = VehicleRuntime.distances(runtime.placement);
         for (int i = 0; i < steps; i++) {
             step(seconds / steps, heldCarriages, motion);
         }
-        runtime.motionDistances.forEach((id, distance) -> runtime.bogeySpeeds.put(id, (distance - before.get(id)) / seconds));
+        runtime.placement.bogeyPositions().forEach((id, position) ->
+                runtime.bogeySpeeds.put(id, (position.distance() - before.get(id)) / seconds));
         if (!motion.failures.isEmpty()) runtime.constraintFailure = String.join("; ", new java.util.LinkedHashSet<>(motion.failures.values()));
     }
 
@@ -195,11 +200,8 @@ final class VehicleRuntimeDynamics {
             double direction = runtime.endpoint(approach.first()).facing() == CouplingBridge.CouplingEndpointFacing.NORTH ? 1 : -1;
             source.velocity(target.speed() + direction * approach.speedMps());
         }
-        // Parked poses need no solve unless unavailable geometry left integrated travel
-        // unapplied. That pending pose must recover even if the driver has since stopped.
-        if (runtime.approaches.isEmpty() && runtime.cars.values().stream().allMatch(car -> car.speed == 0)
-                && runtime.motionDistances.entrySet().stream().allMatch(entry ->
-                        entry.getValue() == runtime.placement.bogeyPositions().get(entry.getKey()).distance())) return;
+        // Parked poses need no solve: each frame depends strictly on the previous frame's solved placement.
+        if (runtime.approaches.isEmpty() && runtime.cars.values().stream().allMatch(car -> car.speed == 0)) return;
         double remaining = dt;
         int eventsLeft = Math.max(32, runtime.cars.size() * runtime.cars.size() * 4);
         while (remaining > VehicleRuntime.EPSILON) {
@@ -351,24 +353,39 @@ final class VehicleRuntimeDynamics {
     }
 
     private Prediction predicted(List<Group> groups, double seconds, TickMotion motion) {
-        List<Group> active = groups.stream().filter(group -> !motion.paused(group)).toList();
-        if (active.isEmpty()) return new Prediction(runtime.placement, new LinkedHashMap<>(runtime.motionDistances), Map.of());
-        var proposed = new LinkedHashMap<>(runtime.motionDistances);
-        for (Group group : active) for (Car car : group.cars()) for (BogeyDefinition bogey : car.definition.bogeys())
-            proposed.compute(bogey.id(), (id, distance) -> distance + group.speed() * seconds);
+        // Strictly derive every step's initial cursors from the previous frame's committed placement
+        // so no residual drift ever accumulates in a side-channel distance map.
+        var baseDistances = VehicleRuntime.distances(runtime.placement);
+        List<Group> active = groups.stream().filter(group -> !motion.paused(group) && !motion.failed(group)).toList();
+        var carriedFailures = new LinkedHashMap<UUID, String>();
+        for (Group group : groups) {
+            if (!motion.paused(group) && motion.failed(group)) {
+                for (Car car : group.cars()) {
+                    String reason = motion.failures.get(car.definition.id());
+                    if (reason != null) carriedFailures.put(car.definition.id(), reason);
+                }
+            }
+        }
+        if (active.isEmpty()) return new Prediction(runtime.placement, baseDistances, carriedFailures);
+        var proposed = new LinkedHashMap<>(baseDistances);
+        for (Group group : active) {
+            double delta = group.speed() * seconds;
+            for (Car car : group.cars()) for (BogeyDefinition bogey : car.definition.bogeys())
+                proposed.compute(bogey.id(), (id, distance) -> distance + delta);
+        }
         try {
             // Keep the ordinary single solve. Splitting is only necessary when a backend has
-            // paused part of the domain or when that aggregate solve actually fails.
+            // paused/failed part of the domain or when that aggregate solve actually fails.
             Solution solved = active.size() == groups.size()
                     ? runtime.solver.solve(runtime.definitions(), runtime.connections, proposed, runtime.pins(proposed), runtime.placement)
                     : overlay(runtime.placement, solveGroups(active, proposed));
-            return prediction(solved, proposed, Map.of());
+            return prediction(solved, carriedFailures);
         } catch (RuntimeException failure) {
             Solution result = runtime.placement;
-            var failed = new LinkedHashMap<UUID, String>();
+            var failed = new LinkedHashMap<>(carriedFailures);
             if (active.size() == 1) {
                 carriageIds(active).forEach(id -> failed.put(id, failureMessage(failure)));
-                return prediction(result, proposed, failed);
+                return prediction(result, failed);
             }
             // Isolate a missing pose without changing velocity, commands, topology or logical travel.
             for (Group group : active) {
@@ -378,18 +395,13 @@ final class VehicleRuntimeDynamics {
                     carriageIds(List.of(group)).forEach(id -> failed.put(id, failureMessage(componentFailure)));
                 }
             }
-            return prediction(result, proposed, failed);
+            return prediction(result, failed);
         }
     }
 
-    private Prediction prediction(Solution solved, Map<UUID, Double> proposed, Map<UUID, String> failures) {
-        // Successful follower placements determine their next starting cursors. Failed groups
-        // keep the integrated cursors, not the last rendered/compatible entity's old position.
-        solved.bogeyPositions().forEach((id, position) -> {
-            if (position != runtime.placement.bogeyPositions().get(id) && !failures.containsKey(runtime.bogeyOwners.get(id)))
-                proposed.put(id, position.distance());
-        });
-        return new Prediction(solved, proposed, failures);
+    private Prediction prediction(Solution solved, Map<UUID, String> failures) {
+        // Committed bogey positions are the sole authoritative cursors for the next frame.
+        return new Prediction(solved, VehicleRuntime.distances(solved), failures);
     }
 
     void commit(Prediction prediction, TickMotion motion, List<Group> groups, double seconds) {

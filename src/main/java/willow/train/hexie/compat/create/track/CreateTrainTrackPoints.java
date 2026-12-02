@@ -97,9 +97,10 @@ public final class CreateTrainTrackPoints {
 
     public double requestedTravel(CompatibilityTrain train) {
         var first = binding(train.carriages.getFirst().getLeadingPoint());
-        double delta = trainBridge.motion.runtime().motionDistance(first.bogey) + first.offset - first.distance;
+        double failed = trainBridge.motion.runtime().failedTravel(train.carriageIds.getFirst());
+        double delta = currentDistance(first) + failed - first.distance;
         var leading = delta > 0 ? binding(train.carriages.getLast().getTrailingPoint()) : first;
-        return leading.distance - (trainBridge.motion.runtime().motionDistance(leading.bogey) + leading.offset);
+        return leading.distance - (currentDistance(leading) + failed);
     }
 
     /** Probe native rail connectivity without moving a carriage or firing a signal twice. */

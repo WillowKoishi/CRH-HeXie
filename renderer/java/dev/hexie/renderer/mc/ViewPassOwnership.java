@@ -9,7 +9,18 @@ public final class ViewPassOwnership {
     private final Map<Key,Owner> assigned = new HashMap<>();
     private final Set<Key> submitted = new HashSet<>();
     private int duplicates;
-    public void beginFrame() { assigned.clear(); submitted.clear(); duplicates=0; }
+    private int fastExpectedHexie;
+    private int fastSubmittedHexie;
+    public void beginFrame() {
+        if (!assigned.isEmpty()) assigned.clear();
+        if (!submitted.isEmpty()) submitted.clear();
+        duplicates = 0;
+        fastExpectedHexie = 0;
+        fastSubmittedHexie = 0;
+    }
+    public boolean hasExternalAssignments() { return !assigned.isEmpty(); }
+    public void recordFastHexieExpected(int count) { fastExpectedHexie += count; }
+    public void recordFastHexieSubmitted(int count) { fastSubmittedHexie += count; }
     public void assign(Key key,Owner owner) {
         var previous=assigned.putIfAbsent(key,owner);
         if (previous!=null && previous!=owner) throw new IllegalStateException("conflicting owner for "+key);
@@ -24,12 +35,13 @@ public final class ViewPassOwnership {
         catch (RuntimeException | Error e) { submitted.remove(key); throw e; }
         return true;
     }
-    public int submitted() { return submitted.size(); }
+    public int submitted() { return submitted.size() + fastSubmittedHexie; }
     public Map<Owner,Integer> submissionsByOwner() {
         var totals=new EnumMap<Owner,Integer>(Owner.class);
         for (var key:submitted) totals.merge(assigned.get(key),1,Integer::sum);
+        if (fastSubmittedHexie > 0) totals.merge(Owner.HEXIE, fastSubmittedHexie, Integer::sum);
         return totals;
     }
-    public int missing() { return assigned.size()-submitted.size(); }
+    public int missing() { return Math.max(0, (assigned.size() + fastExpectedHexie) - (submitted.size() + fastSubmittedHexie)); }
     public int duplicatesPrevented() { return duplicates; }
 }
