@@ -1,4 +1,4 @@
-package willow.train.hexie.compat.create.panel;
+package willow.train.hexie.compat.create.itrains;
 
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import java.util.UUID;
@@ -11,7 +11,7 @@ import net.minecraft.world.InteractionHand;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import willow.train.hexie.core.HexieConstants;
 
-/** C2S request to open the Carriage Management Board for the clicked single Create contraption carriage. */
+/** C2S request to open iTrains for the clicked Create/Snapshot contraption carriage. */
 public record CreateiTrainsOpenPacket(
         int entityId,
         UUID entityUuid,

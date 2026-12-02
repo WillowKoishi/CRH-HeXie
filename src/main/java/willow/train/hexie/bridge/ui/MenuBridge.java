@@ -221,6 +221,9 @@ public interface MenuBridge {
     interface iTrainsSessionView {
         iTrainsData initialData();
         iTrainsSummary summary();
+        default String trainName() {
+            return "";
+        }
         default List<iTrainsCarriage> carriages() {
             return List.of(new iTrainsCarriage(0, summary(), initialData()));
         }

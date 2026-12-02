@@ -24,6 +24,7 @@ import willow.train.hexie.core.itrains.iTrainsConsistAction;
 import willow.train.hexie.core.itrains.iTrainsConsistResult;
 import willow.train.hexie.core.itrains.iTrainsCouplerEnd;
 import willow.train.hexie.core.itrains.iTrainsData;
+import willow.train.hexie.core.itrains.iTrainsPresets;
 import willow.train.hexie.core.itrains.iTrainsSummary;
 
 /**
@@ -31,7 +32,10 @@ import willow.train.hexie.core.itrains.iTrainsSummary;
  * Supports single static carriages as well as whole assembled Create/Snapshot trains.
  */
 public final class iTrainsMenu extends AbstractContainerMenu implements iTrainsMenuView {
+    private static final int MAX_TRAIN_NAME_LEN = 128;
+
     public final InteractionHand hand;
+    public final String trainName;
     public final List<iTrainsCarriage> carriages;
     public final int initialCarriageIndex;
     public final iTrainsSummary summary;
@@ -49,6 +53,7 @@ public final class iTrainsMenu extends AbstractContainerMenu implements iTrainsM
     public iTrainsMenu(int id, Inventory inventory, FriendlyByteBuf buf) {
         super(HexieBridges.menu().menuInit().itrainsMenu(), id);
         this.hand = buf.readEnum(InteractionHand.class);
+        this.trainName = iTrainsPresets.clean(buf.readUtf(MAX_TRAIN_NAME_LEN), MAX_TRAIN_NAME_LEN).trim();
         int count = Math.max(1, Math.min(iTrainsCarriage.MAX_CARRIAGES, buf.readVarInt()));
         List<iTrainsCarriage> list = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
@@ -73,6 +78,7 @@ public final class iTrainsMenu extends AbstractContainerMenu implements iTrainsM
         super(HexieBridges.menu().menuInit().itrainsMenu(), id);
         this.hand = hand;
         this.session = session;
+        this.trainName = iTrainsPresets.clean(session.trainName(), MAX_TRAIN_NAME_LEN).trim();
         List<iTrainsCarriage> list = session.carriages();
         this.carriages = list == null || list.isEmpty()
                 ? List.of(new iTrainsCarriage(0, session.summary(), session.initialData()))
@@ -94,6 +100,7 @@ public final class iTrainsMenu extends AbstractContainerMenu implements iTrainsM
         if (session == null || !session.stillValid(player)) return false;
         ItemStack stack = player.getItemInHand(hand);
         if (!(stack.getItem() instanceof iTrainsItemView)) return false;
+        String cleanTrainName = iTrainsPresets.clean(session.trainName(), MAX_TRAIN_NAME_LEN).trim();
         iTrainsData template = iTrainsData.readItemTemplate(stack);
         List<iTrainsCarriage> raw = session.carriages();
         List<iTrainsCarriage> carriages = raw == null || raw.isEmpty()
@@ -112,6 +119,7 @@ public final class iTrainsMenu extends AbstractContainerMenu implements iTrainsM
                         Component.translatable("gui.hexie.itrains.title")),
                 buf -> {
                     buf.writeEnum(hand);
+                    buf.writeUtf(cleanTrainName, MAX_TRAIN_NAME_LEN);
                     buf.writeVarInt(carriages.size());
                     for (iTrainsCarriage entry : carriages) {
                         entry.writeBuf(buf);

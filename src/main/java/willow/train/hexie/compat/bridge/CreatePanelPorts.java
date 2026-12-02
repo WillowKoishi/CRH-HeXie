@@ -12,7 +12,7 @@ import net.minecraft.world.entity.Entity;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.bridge.compat.CreatePanelBridge;
-import willow.train.hexie.compat.create.panel.CreateiTrainsOpenPacket;
+import willow.train.hexie.compat.create.itrains.CreateiTrainsOpenPacket;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboard;
 import willow.train.hexie.compat.create.panel.CreatePanelEditTarget;
 import willow.train.hexie.compat.create.panel.CreatePanelEditorOpenPacket;

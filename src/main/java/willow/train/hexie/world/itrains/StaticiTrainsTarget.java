@@ -64,7 +64,7 @@ public final class StaticiTrainsTarget implements iTrainsSessionView {
             return false;
         }
 
-        iTrainsTextApplier.ScanResult scan = iTrainsTextApplier.scan(level, clickedPos, discovered);
+        StaticiTrainsScanner.ScanResult scan = StaticiTrainsScanner.scan(level, clickedPos, discovered);
         StaticiTrainsTarget session = new StaticiTrainsTarget(
                 player, level, hand, clickedPos, discovered.blocks(), scan.bogeyPositions(),
                 scan.initialData(), scan.summary());
@@ -95,7 +95,7 @@ public final class StaticiTrainsTarget implements iTrainsSessionView {
     @Override
     public int apply(ServerPlayer player, int carriageIndex, iTrainsData data, int categoryMask) {
         if (carriageIndex != 0 || !stillValid(player) || data == null) return -1;
-        return iTrainsTextApplier.apply(level, player, hand, anchorPos, blocks, bogeyPositions, data.sanitized(), categoryMask);
+        return StaticiTrainsApplier.apply(level, player, hand, anchorPos, blocks, bogeyPositions, data.sanitized(), categoryMask);
     }
 
     // ---- BlockState property helpers exposed via WorldRegistryBridge.iTrainsStaticOperations ----

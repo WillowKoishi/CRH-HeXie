@@ -9,9 +9,9 @@ import net.minecraft.world.phys.BlockHitResult;
 import willow.train.hexie.bridge.HexieBridges;
 
 /** Use Create's finite, obstruction-clipped ray for all attachment tools. */
-final class CreatePanelInteractionRay {
-    record Pick(AbstractContraptionEntity carrier, BlockHitResult hit) {}
-    static Pick pick(LocalPlayer player) {
+public final class CreatePanelInteractionRay {
+    public record Pick(AbstractContraptionEntity carrier, BlockHitResult hit) {}
+    public static Pick pick(LocalPlayer player) {
         var ray = ContraptionHandlerClient.getRayInputs(player);
         var search = new AABB(ray.getFirst(), ray.getSecond()).inflate(16);
         double nearest = Double.MAX_VALUE;

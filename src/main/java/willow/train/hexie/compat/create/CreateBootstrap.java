@@ -17,7 +17,7 @@ import net.neoforged.neoforge.registries.RegisterEvent;
 import willow.train.hexie.compat.create.interaction.CreateControlInputClient;
 import willow.train.hexie.compat.create.interaction.CreatePassengerDisplaySync;
 import willow.train.hexie.compat.create.motion.CompatibilityTrain;
-import willow.train.hexie.compat.create.panel.CreateiTrainsClient;
+import willow.train.hexie.compat.create.itrains.CreateiTrainsClient;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboard;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboardClient;
 import willow.train.hexie.compat.create.panel.CreatePanelClipboardCopyPacket;

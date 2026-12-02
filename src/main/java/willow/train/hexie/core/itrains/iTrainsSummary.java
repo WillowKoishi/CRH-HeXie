@@ -2,11 +2,14 @@ package willow.train.hexie.core.itrains;
 
 import net.minecraft.network.FriendlyByteBuf;
 
-/** Per-category discovery counts for the currently scanned single carriage. */
+/** Per-category discovery counts and physical dimensions for one scanned carriage. */
 public record iTrainsSummary(
         boolean contraption,
         boolean usedSuperGlue,
         int scannedBlocks,
+        int lengthBlocks,
+        int widthBlocks,
+        int heightBlocks,
         int carriageTypeCount,
         int lacqueredBoardCount,
         int carriageNoCount,
@@ -23,7 +26,32 @@ public record iTrainsSummary(
         int bogeyCount) {
 
     public static final iTrainsSummary EMPTY = new iTrainsSummary(
-            false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    public iTrainsSummary(
+            boolean contraption,
+            boolean usedSuperGlue,
+            int scannedBlocks,
+            int carriageTypeCount,
+            int lacqueredBoardCount,
+            int carriageNoCount,
+            int trainSpeedCount,
+            int modernMarkingCount,
+            int panelTextSlotCount,
+            int electronicNumberCount,
+            int crh2HeadCount,
+            int ss7dHeadCount,
+            int endFace25gCount,
+            int mid25zCount,
+            int window25zCount,
+            int ss7dCarportCount,
+            int bogeyCount) {
+        this(contraption, usedSuperGlue, scannedBlocks, 0, 0, 0,
+                carriageTypeCount, lacqueredBoardCount, carriageNoCount, trainSpeedCount,
+                modernMarkingCount, panelTextSlotCount, electronicNumberCount,
+                crh2HeadCount, ss7dHeadCount, endFace25gCount,
+                mid25zCount, window25zCount, ss7dCarportCount, bogeyCount);
+    }
 
     public int headTotal() {
         return crh2HeadCount + ss7dHeadCount;
@@ -37,6 +65,10 @@ public record iTrainsSummary(
         return carriageTypeCount + lacqueredBoardCount + carriageNoCount + trainSpeedCount
                 + modernMarkingCount + panelTextSlotCount + electronicNumberCount
                 + headTotal() + endFace25gCount + appearanceTotal() + bogeyCount;
+    }
+
+    public double computedConversionLength() {
+        return lengthBlocks <= 0 ? 0.0 : lengthBlocks / iTrainsPresets.CONVERSION_LENGTH_UNIT_METERS;
     }
 
     public int countFor(iTrainsCategory category) {
@@ -74,6 +106,9 @@ public record iTrainsSummary(
         buf.writeBoolean(contraption);
         buf.writeBoolean(usedSuperGlue);
         buf.writeVarInt(scannedBlocks);
+        buf.writeVarInt(lengthBlocks);
+        buf.writeVarInt(widthBlocks);
+        buf.writeVarInt(heightBlocks);
         buf.writeVarInt(carriageTypeCount);
         buf.writeVarInt(lacqueredBoardCount);
         buf.writeVarInt(carriageNoCount);
@@ -94,6 +129,9 @@ public record iTrainsSummary(
         return new iTrainsSummary(
                 buf.readBoolean(),
                 buf.readBoolean(),
+                buf.readVarInt(),
+                buf.readVarInt(),
+                buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),

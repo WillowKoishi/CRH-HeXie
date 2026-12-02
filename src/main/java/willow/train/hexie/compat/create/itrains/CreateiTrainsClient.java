@@ -1,4 +1,4 @@
-package willow.train.hexie.compat.create.panel;
+package willow.train.hexie.compat.create.itrains;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.InteractionHand;
@@ -8,8 +8,9 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import willow.train.hexie.bridge.interaction.ToolOpsBridge.iTrainsItemView;
+import willow.train.hexie.compat.create.panel.CreatePanelInteractionRay;
 
-/** Intercepts right-clicks with the Carriage Management Board on assembled Create contraptions. */
+/** Intercepts right-clicks with the iTrains handheld item on assembled Create contraptions. */
 public final class CreateiTrainsClient {
     private CreateiTrainsClient() {}
 

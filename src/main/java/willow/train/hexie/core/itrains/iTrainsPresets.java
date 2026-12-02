@@ -5,8 +5,12 @@ import java.util.Locale;
 import java.util.Random;
 import net.minecraft.resources.ResourceLocation;
 
+import willow.train.hexie.core.HexieConstants;
+
 /** Pure L0 color presets, font list, text sanitization, and random carriage number generation. */
 public final class iTrainsPresets {
+    public static final ResourceLocation ENDFACE_25G_ID = HexieConstants.asResource("carriage25g_endface_dc600");
+    public static final double CONVERSION_LENGTH_UNIT_METERS = 11.0;
     public static final int YELLOW = 16776961;
     public static final int YELLOW2 = 16776960;
     public static final int RED = 15216648;
@@ -122,5 +126,15 @@ public final class iTrainsPresets {
         int span = bound - min;
         int generated = min + (span == Integer.MAX_VALUE ? random.nextInt(Integer.MAX_VALUE) : random.nextInt(span + 1));
         return Integer.toString(generated);
+    }
+
+    public static String stripPlaceholder(String value, String placeholder) {
+        if (value == null) return "";
+        return placeholder.equals(value) ? "" : value;
+    }
+
+    public static String formatConversionLength(int lengthBlocks) {
+        if (lengthBlocks <= 0) return "0.0";
+        return String.format(Locale.ROOT, "%.1f", lengthBlocks / CONVERSION_LENGTH_UNIT_METERS);
     }
 }
