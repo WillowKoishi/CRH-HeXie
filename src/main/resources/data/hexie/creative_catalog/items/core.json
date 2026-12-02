@@ -3,7 +3,12 @@
     {
       "item": "hexie:harmony_wrench",
       "order": 10,
-      "category": "hexie:utility"
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/purple_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
     },
     {
       "item": "hexie:general_janney_coupler",
@@ -28,7 +33,12 @@
     {
       "item": "hexie:itrains",
       "order": 55,
-      "category": "hexie:utility"
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/purple_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
     },
     {
       "item": "hexie:green_brush",
