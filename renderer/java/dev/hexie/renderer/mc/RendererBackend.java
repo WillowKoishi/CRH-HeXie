@@ -8,10 +8,19 @@ public interface RendererBackend {
     record Submesh(String material,int start,int end,int argb,boolean translucent) {
         public Submesh(String material,int start,int end) { this(material,start,end,0xFFFFFFFF,false); }
     }
-    record Section(StructureRevision revision,List<Triangle> triangles,List<Submesh> submeshes,CompiledMesh compiled) {
-        public Section { triangles=List.copyOf(triangles); submeshes=List.copyOf(submeshes); }
+    record SharedInstance(String geometryId, CompiledMesh mesh, Pose localPose) {}
+    record Section(StructureRevision revision,List<Triangle> triangles,List<Submesh> submeshes,CompiledMesh compiled,
+                   List<SharedInstance> sharedInstances) {
+        public Section {
+            triangles=List.copyOf(triangles);
+            submeshes=List.copyOf(submeshes);
+            sharedInstances=sharedInstances==null?List.of():List.copyOf(sharedInstances);
+        }
+        public Section(StructureRevision revision,List<Triangle> triangles,List<Submesh> submeshes,CompiledMesh compiled) {
+            this(revision,triangles,submeshes,compiled,List.of());
+        }
         public Section(StructureRevision revision,List<Triangle> triangles,List<Submesh> submeshes) {
-            this(revision,triangles,submeshes,CompiledMesh.EMPTY);
+            this(revision,triangles,submeshes,CompiledMesh.EMPTY,List.of());
         }
     }
     record Snapshot(PresentationFrame frame,Map<Long,Section> sections,Map<Long,Pose> world,

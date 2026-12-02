@@ -140,7 +140,10 @@ public final class AssembledVehicleRelocation {
             vehicleMotion.cabControl.controllers.forEach((id, driver) -> vehicleMotion.releaseCabApproach(id.carriage(), driver));
             vehicleMotion.derailedCarriages.clear();
             for (UUID id : vehicleMotion.carriages)
-                if (vehicleMotion.level.getEntity(id) instanceof SnapshotCarriageEntity carrier) vehicleMotion.applyCurrent(carrier);
+                if (vehicleMotion.level.getEntity(id) instanceof SnapshotCarriageEntity carrier) {
+                    vehicleMotion.applyCurrent(carrier);
+                    carrier.snapMotionToCurrent();
+                }
             return;
         }
 
@@ -201,6 +204,7 @@ public final class AssembledVehicleRelocation {
             carrier.setMotionOwner(leader, owner.forward(id));
             carrier.installMotion(id.equals(leader) ? owner : null);
             owner.applyCurrent(carrier);
+            carrier.snapMotionToCurrent();
         }
         owner.lastTick = vehicleMotion.level.getGameTime();
     }

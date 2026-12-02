@@ -67,8 +67,9 @@ public final class MultiLightBackend implements RendererBackend, AutoCloseable {
             var pose = snapshot.world().get(group);
             if (pose == null) continue;
             var origRev = section.revision();
-            var bakedRefs = new ArrayList<StructureRevision.ModelRef>(origRev.models().size());
             var sectionTris = section.triangles();
+            if (sectionTris.isEmpty() || section.submeshes().size() < origRev.models().size()) continue;
+            var bakedRefs = new ArrayList<StructureRevision.ModelRef>(origRev.models().size());
             for (int m = 0; m < origRev.models().size(); m++) {
                 var orig = origRev.models().get(m);
                 var sub = section.submeshes().get(m);

@@ -339,13 +339,31 @@ public final class CreateRouteBinding {
             throw new IllegalArgumentException("Invalid occupied route interval");
         // Release the unused history before checking backend objects: a removed node behind
         // the entire train must not veto movement on its still-present occupied track.
-        int first = forward ? route.segmentIndex(boundDistance(minimumOccupied)) : 0;
-        int end = forward ? segments.size() : route.segmentIndex(boundDistance(maximumOccupied)) + 1;
-        if (first == 0 && end == segments.size()) return extend(forward, choice);
+        // Keep 1 buffer edge behind the tail when possible so solver probes near the trailing
+        // bogey do not clip against route end; fall back to the exact occupied edge on tight loops.
+        int exactFirst = forward ? route.segmentIndex(boundDistance(minimumOccupied)) : 0;
+        int exactEnd = forward ? segments.size() : route.segmentIndex(boundDistance(maximumOccupied)) + 1;
+        int first = forward ? Math.max(0, exactFirst - 1) : 0;
+        int end = forward ? segments.size() : Math.min(segments.size(), exactEnd + 1);
+        if (first == 0 && end == segments.size()) {
+            var direct = extend(forward, choice);
+            if (direct.binding() != this || (exactFirst == 0 && exactEnd == segments.size())) return direct;
+            first = exactFirst;
+            end = exactEnd;
+        }
         double shift = -route.distanceAt(first, 0);
         var window = new CreateRouteBinding(this, nodes.subList(first, end + 1),
                 segments.subList(first, end), route.slice(first, end), shift);
         var continued = window.extend(forward, choice);
+        if (continued.binding() == window && (first != exactFirst || end != exactEnd)) {
+            double exactShift = -route.distanceAt(exactFirst, 0);
+            var exactWindow = new CreateRouteBinding(this, nodes.subList(exactFirst, exactEnd + 1),
+                    segments.subList(exactFirst, exactEnd), route.slice(exactFirst, exactEnd), exactShift);
+            var exactContinued = exactWindow.extend(forward, choice);
+            if (exactContinued.binding() == exactWindow) return new Extension(this, 0);
+            return new Extension(exactContinued.binding, exactShift + exactContinued.distanceOffset);
+        }
+        if (continued.binding() == window) return new Extension(this, 0);
         return new Extension(continued.binding, shift + continued.distanceOffset);
     }
 
@@ -396,20 +414,33 @@ public final class CreateRouteBinding {
 
     /** Refresh only sampled/next-tick edges, not distant history or future selected track. */
     public Extension refresh(double minimumNeeded, double maximumNeeded) {
-        int first = route.segmentIndex(boundDistance(minimumNeeded));
-        int end = route.segmentIndex(boundDistance(maximumNeeded)) + 1;
+        return refresh(minimumNeeded, maximumNeeded, 0);
+    }
+
+    /**
+     * Refresh the mandatory occupied corridor onto the current graph (surviving graph splits/merges)
+     * and greedily retain intact edges up to lookAhead in both directions, truncating cleanly at any
+     * broken track ahead instead of failing while the train is still on intact rail.
+     */
+    public Extension refresh(double minimumOccupied, double maximumOccupied, double lookAhead) {
+        double margin = Math.max(0, lookAhead);
+        int occFirst = route.segmentIndex(boundDistance(minimumOccupied));
+        int occEnd = route.segmentIndex(boundDistance(maximumOccupied)) + 1;
+        int wantFirst = route.segmentIndex(boundDistance(minimumOccupied - margin));
+        int wantEnd = route.segmentIndex(boundDistance(maximumOccupied + margin)) + 1;
         boolean current = CreateTrackCompatibility.currentScope(graph);
-        for (int i = first; i < end; i++) current &= segments.get(i).valid();
+        for (int i = wantFirst; i < wantEnd; i++) current &= segments.get(i).valid();
         if (current) return new Extension(this, 0);
-        var currentGraph = CreateTrackCompatibility.graph(Create.RAILWAYS, segments.get(first).owner.id);
-        var resolved = refreshNodes(currentGraph, first, end);
+
+        var currentGraph = CreateTrackCompatibility.graph(Create.RAILWAYS, segments.get(occFirst).owner.id);
+        var resolved = refreshNodes(currentGraph, occFirst, occEnd);
         if (resolved == null) {
             // A graph merge/split may retire its old UUID while retaining the occupied track.
-            // Match the selected corridor by exact nodes and edges, never by nearby geometry.
+            // Match the occupied corridor by exact nodes and edges, never by nearby geometry.
             currentGraph = null;
             for (var registered : Create.RAILWAYS.trackNetworks.values()) {
                 var candidate = CreateTrackCompatibility.routeGraph(registered);
-                var candidateNodes = refreshNodes(candidate, first, end);
+                var candidateNodes = refreshNodes(candidate, occFirst, occEnd);
                 if (candidateNodes == null) continue;
                 if (currentGraph != null && !CreateTrackCompatibility.sameNetwork(currentGraph, candidate))
                     throw new RouteInvalidException();
@@ -418,8 +449,27 @@ public final class CreateRouteBinding {
             }
             if (resolved == null) throw new RouteInvalidException();
         }
-        double shift = -route.distanceAt(first, 0);
-        var refreshed = new CreateRouteBinding(level, currentGraph, resolved, 0, null, geometryVersion);
+
+        // Best-effort keep surviving contiguous edges behind and ahead up to the requested lookAhead.
+        int validFirst = occFirst;
+        var fullNodes = new LinkedList<>(resolved);
+        for (int i = occFirst - 1; i >= wantFirst; i--) {
+            var node = currentGraph.locateNode(nodes.get(i).getLocation());
+            var next = fullNodes.getFirst();
+            if (node == null || currentGraph.getConnectionsFrom(node).get(next) == null
+                    || currentGraph.getConnectionsFrom(next).get(node) == null) break;
+            fullNodes.addFirst(node);
+            validFirst = i;
+        }
+        for (int i = occEnd + 1; i <= wantEnd; i++) {
+            var prev = fullNodes.getLast();
+            var node = currentGraph.locateNode(nodes.get(i).getLocation());
+            if (node == null || currentGraph.getConnectionsFrom(prev).get(node) == null
+                    || currentGraph.getConnectionsFrom(node).get(prev) == null) break;
+            fullNodes.addLast(node);
+        }
+        double shift = -route.distanceAt(validFirst, 0);
+        var refreshed = new CreateRouteBinding(level, currentGraph, List.copyOf(fullNodes), 0, null, geometryVersion);
         return new Extension(refreshed, shift);
     }
 

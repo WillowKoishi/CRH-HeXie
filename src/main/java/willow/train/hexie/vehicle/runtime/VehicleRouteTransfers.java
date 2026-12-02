@@ -68,7 +68,6 @@ final class VehicleRouteTransfers {
         if (!remapped.brokenConnections().isEmpty())
             throw new VehicleConstraintSolver.ConstraintFailure("Coupling broke during route remap");
         updated.commit(remapped);
-        updated.motionDistances.putAll(mapDistances(runtime.motionDistances, mapDistance));
         updated.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
         updated.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
         updated.consistRevision += runtime.consistRevision;

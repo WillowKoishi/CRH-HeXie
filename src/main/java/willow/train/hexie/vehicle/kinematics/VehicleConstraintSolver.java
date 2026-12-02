@@ -142,7 +142,7 @@ public final class VehicleConstraintSolver {
             for (BogeyDefinition bogey : step.definition().bogeys())
                 if (pinnedDistances.containsKey(bogey.id())) localPins.put(bogey.id(), pinnedDistances.get(bogey.id()));
             FixedEndpoint fixed = step.parent() == null ? null
-                    : new FixedEndpoint(step.parentEndpoint(), bodies.get(step.parent().id()));
+                    : new FixedEndpoint(step.parentEndpoint(), bodies.get(step.parent().id()), step.parent());
             Solution part = solveCarriage(step.definition(),
                     step.connection() == null ? List.of() : List.of(step.connection()),
                     proposedDistances, localPins, previous, fixed);
@@ -156,7 +156,7 @@ public final class VehicleConstraintSolver {
                                    Map<UUID, Double> proposed, Map<UUID, Double> pinned,
                                    Solution previous, FixedEndpoint fixed) {
         if (pinned.size() == 1 && fixed == null || pinned.isEmpty() && fixed != null)
-            return new RigidCarriageSolver(path).solve(definition, connections, proposed, pinned, fixed);
+            return new RigidCarriageSolver(path).solve(definition, connections, proposed, pinned, previous, fixed);
         return simultaneous.solve(List.of(definition), connections, proposed, pinned, previous, fixed);
     }
 
@@ -255,7 +255,9 @@ public final class VehicleConstraintSolver {
                 axis.scale(axis.dot(value) * (1 - cosine)));
     }
 
-    record FixedEndpoint(CouplingEndpoint definition, BodyPose body) {}
+    record FixedEndpoint(CouplingEndpoint definition, BodyPose body, CarriageDefinition parent) {
+        FixedEndpoint(CouplingEndpoint definition, BodyPose body) { this(definition, body, null); }
+    }
     record SolveStep(CarriageDefinition definition, CarriageDefinition parent,
                              VehicleRuntime.Connection connection, CouplingEndpoint parentEndpoint) {}
 

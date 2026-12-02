@@ -14,6 +14,11 @@ public record Pose(Vec translation, double x, double y, double z, double w) {
         Vec t = q.cross(point).times(2);
         return translation.plus(point.plus(t.times(w)).plus(q.cross(t)));
     }
+    public Vec rotate(Vec dir) {
+        Vec q = new Vec(x,y,z);
+        Vec t = q.cross(dir).times(2);
+        return dir.plus(t.times(w)).plus(q.cross(t));
+    }
     public Pose compose(Pose p) {
         return new Pose(apply(p.translation), w*p.x+x*p.w+y*p.z-z*p.y,
             w*p.y-x*p.z+y*p.w+z*p.x, w*p.z+x*p.y-y*p.x+z*p.w, w*p.w-x*p.x-y*p.y-z*p.z);

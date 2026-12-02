@@ -45,7 +45,7 @@ public final class CreateTrainSignalAndStationEvents {
         var back = requested > 0 ? train.carriages.getLast().getTrailingPoint() : train.carriages.getFirst().getLeadingPoint();
         var leading = trainBridge.binding(front); var trailing = trainBridge.binding(back);
         double committedTarget = trainBridge.currentDistance(leading);
-        double requestedTarget = trainBridge.motion.runtime().motionDistance(leading.bogey) + leading.offset;
+        double requestedTarget = committedTarget + trainBridge.motion.runtime().failedTravel(train.carriageIds.getFirst());
         Double trackEnd = trainBridge.nativeTrackEnd(train, leading, requestedTarget);
         // A rejected solve alone does not authorize movement or a stop. Only Create's
         // blocked travelling point can recover that rejected interval at its exact rail end.

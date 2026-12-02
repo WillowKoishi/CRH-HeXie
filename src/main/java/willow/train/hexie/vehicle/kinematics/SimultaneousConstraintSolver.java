@@ -296,18 +296,9 @@ final class SimultaneousConstraintSolver {
                     endpointPoses.put(link.second().id(), VehicleConstraintSolver.orientedEndpoint(b, direction.scale(-1),
                             endpointBody(link.second(), bodyPoses)));
                 }
-                Vector headGap = endpointPoses.get(link.first().id()).complete()
-                        .subtract(endpointPoses.get(link.second().id()).complete());
-                Vector meanUp = VehicleConstraintSolver.add(
-                        endpointBody(link.first(), bodyPoses).rotate(new Point3(0, 1, 0)),
-                        endpointBody(link.second(), bodyPoses).rotate(new Point3(0, 1, 0)));
-                double upLen = VehicleConstraintSolver.length(meanUp);
-                double verticalGap = upLen > 1e-8 ? Math.abs(headGap.dot(meanUp.scale(1.0 / upLen))) : 0;
-                Vector planarGap = upLen > 1e-8
-                        ? headGap.subtract(meanUp.scale(headGap.dot(meanUp) / (upLen * upLen))) : headGap;
-                double allowedPlanar = Math.max(link.first().maxExtension() + link.second().maxExtension(), 0.5)
-                        + VehicleConstraintSolver.POSITION_TOLERANCE;
-                if (VehicleConstraintSolver.length(planarGap) > allowedPlanar || verticalGap > 0.8)
+                if (VehicleConstraintSolver.length(endpointPoses.get(link.first().id()).complete()
+                        .subtract(endpointPoses.get(link.second().id()).complete()))
+                        > link.first().maxExtension() + link.second().maxExtension() + VehicleConstraintSolver.POSITION_TOLERANCE)
                     throw new ConstraintFailure("Coupled heads exceed their extension after vertical-axis rotation");
             }
             return new Solution(bodyPoses, bogeyPositions, endpointPoses);

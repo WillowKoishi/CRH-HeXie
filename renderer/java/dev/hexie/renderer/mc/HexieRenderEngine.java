@@ -97,13 +97,47 @@ public final class HexieRenderEngine implements RenderBridge {
             sectionsVersion++;
             return;
         }
-        // Build unculled LOD0 compiled mesh across all model refs
+        // Fast zero-copy shared-instance path for high-poly ModelRefs with no openings:
+        // preserves exact CompiledMesh identity across all groups/carriages/chunks so StandardGeometry and
+        // GpuShadowMap share ONE indexed VBO+IBO+LOD per unique high-poly model instead of cloning triangles on CPU!
+        if (revision.openings().isEmpty() && !revision.models().isEmpty()) {
+            boolean allRegistered = true;
+            for (var model : revision.models()) {
+                if (!registeredCompiled.containsKey(model.geometryId())) {
+                    allRegistered = false;
+                    break;
+                }
+            }
+            if (allRegistered) {
+                var instances = new ArrayList<RendererBackend.SharedInstance>(revision.models().size());
+                for (var model : revision.models()) {
+                    CompiledMesh cm = registeredCompiled.get(model.geometryId());
+                    if (cm != null && !cm.isEmpty()) {
+                        instances.add(new RendererBackend.SharedInstance(model.geometryId(), cm, model.localTransform()));
+                    }
+                }
+                if (instances.size() == 1 && instances.getFirst().localPose().equals(Pose.IDENTITY)) {
+                    CompiledMesh single = instances.getFirst().mesh();
+                    var submeshes = new ArrayList<RendererBackend.Submesh>(single.submeshes().size());
+                    for (var s : single.submeshes()) {
+                        submeshes.add(new RendererBackend.Submesh(s.materialId(), s.start(), s.end(), s.argb(), s.translucent()));
+                    }
+                    sections.put(revision.groupId(), new RendererBackend.Section(revision, List.of(), submeshes, single, instances));
+                } else {
+                    sections.put(revision.groupId(), new RendererBackend.Section(revision, List.of(), List.of(), CompiledMesh.EMPTY, instances));
+                }
+                sectionsSnapshot = null;
+                sectionsVersion++;
+                return;
+            }
+        }
+        // Build unculled LOD0 compiled mesh across all model refs (required when openings/CSG cut into host geometry)
         var baseParts = new ArrayList<CompiledMesh>(revision.models().size());
         for (var model : revision.models()) {
             CompiledMesh part = resolveCompiled(model);
             baseParts.add(part.transform(model.localTransform()));
         }
-        CompiledMesh host = CompiledMesh.merge(baseParts);
+        CompiledMesh host = baseParts.size() == 1 ? baseParts.getFirst() : CompiledMesh.merge(baseParts);
         var overlayParts = new ArrayList<CompiledMesh>();
         boolean overlayOnly = !revision.openings().isEmpty();
 
@@ -135,10 +169,15 @@ public final class HexieRenderEngine implements RenderBridge {
             }
         }
 
-        var allParts = new ArrayList<CompiledMesh>(1 + overlayParts.size());
-        if (!overlayOnly) allParts.add(host);
-        allParts.addAll(overlayParts);
-        CompiledMesh baked = CompiledMesh.merge(allParts);
+        CompiledMesh baked;
+        if (!overlayOnly && overlayParts.isEmpty()) {
+            baked = host;
+        } else {
+            var allParts = new ArrayList<CompiledMesh>(1 + overlayParts.size());
+            if (!overlayOnly) allParts.add(host);
+            allParts.addAll(overlayParts);
+            baked = allParts.size() == 1 ? allParts.getFirst() : CompiledMesh.merge(allParts);
+        }
 
         List<Triangle> triangles = baked.toRendererTriangles(revision.groupId() << 20);
         var submeshes = new ArrayList<RendererBackend.Submesh>(baked.submeshes().size());

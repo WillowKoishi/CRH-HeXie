@@ -32,7 +32,15 @@ public final class CreateTrainPlacement {
                 // native point changes as an explicit wrench placement.
                 var occupied = train.carriageIds.stream().flatMap(carriage -> trainBridge.trackPoints.carriagePoints.get(carriage).stream())
                         .map(point -> point.point).toList();
-                var route = CreateRouteBinding.fromPoints(trainBridge.motion.level(), train.graph, binding.point, occupied, false);
+                var anchor = train.carriages.getFirst().getLeadingPoint();
+                if (anchor == null || anchor.edge == null) anchor = binding.point;
+                var route = CreateRouteBinding.fromPoints(trainBridge.motion.level(), train.graph, anchor, occupied, false);
+                CreateRouteBinding.RouteChoice choice = (graph, preview, extendingForward, choices) ->
+                        CreateRouteBinding.manualExit(graph, preview, !extendingForward, train.manualSteer, choices);
+                try { route = route.extend(true, choice).binding(); }
+                catch (CreateRouteBinding.RouteInvalidException | IllegalArgumentException ignored) {}
+                try { route = route.extend(false, choice).binding(); }
+                catch (CreateRouteBinding.RouteInvalidException | IllegalArgumentException ignored) {}
                 double oldDistance = Math.clamp(binding.distance, trainBridge.motion.route().path().minimumDistance(),
                         trainBridge.motion.route().path().maximumDistance());
                 if (trainBridge.motion.rebindRoute(route, route.distanceOf(binding.point) - oldDistance)) {
@@ -47,12 +55,13 @@ public final class CreateTrainPlacement {
                     var nativeCar = trainBridge.carriages.get(carriage);
                     var bogey = nativeCar.leadingBogey();
                     var rear = nativeCar.trailingBogey();
-                    if (trainBridge.binding(rear.leading()).bogey.equals(car.bogeys().getFirst().id())) bogey = rear;
+                    if (rear != null && trainBridge.binding(rear.leading()).bogey.equals(car.bogeys().getFirst().id())) bogey = rear;
                     var representedId = trainBridge.binding(bogey.leading()).bogey;
                     var represented = car.bogeys().stream().filter(b -> b.id().equals(representedId)).findFirst().orElseThrow();
                     target.put(carriage, CreateTrainTrackPoints.wheelCentre(route, bogey) - represented.offset() - represented.mount().trackPivot().z());
                 }
                 trainBridge.motion.relocate(route, target);
+                trainBridge.routeUpdates.extensionAttempts.clear();
                 finishRelocation();
                 return true;
             }
@@ -65,8 +74,16 @@ public final class CreateTrainPlacement {
         for (var train : trainBridge.trains.values()) {
             if (train.graph == null) continue;
             train.graph = trainBridge.motion.route().graph();
+            train.speed = CreateTrainBridge.nativeSpeed(trainBridge.motion.runtime().speed(train.carriageIds.getFirst()));
+            train.speedBeforeStall = null;
             trainBridge.sync(train);
             train.updateSignalBlocks = true;
+            for (UUID id : train.carriageIds) {
+                if (trainBridge.motion.level().getEntity(id) instanceof willow.train.hexie.compat.create.motion.SnapshotCarriageEntity entity
+                        && !entity.isRemoved()) {
+                    entity.sync.syncCarriage();
+                }
+            }
         }
     }
 

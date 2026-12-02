@@ -553,6 +553,21 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
         if (motion() != null) motion().reportActorStall(getUUID(), false);
     }
 
+    /** Discard prior velocity history and force an immediate client Snap frame (e.g. wrench relocation). */
+    public void snapMotionToCurrent() {
+        if (level().isClientSide) return;
+        previousMotionPosition = null;
+        olderMotionPosition = null;
+        continuousMotionSamples = false;
+        motionSampleTick = Long.MIN_VALUE;
+        motionSamplePosition = position();
+        motionVelocity = Vec3.ZERO;
+        xo = getX(); yo = getY(); zo = getZ();
+        prevYaw = yaw; prevPitch = pitch; prevRoll = roll;
+        sync.requestPoseSnap();
+        sync.syncCarriage();
+    }
+
     /** Body origin is the centre of snapshot.origin; source geometry remains in its original axes. */
     public void applyMotion(VehicleConstraintSolverBodyPoseView body, Direction forward, VehicleConstraintSolverBodyPoseView planarWorkPose) {
         applyMotion(body, forward, planarWorkPose, forward);
@@ -667,7 +682,8 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
         if (movement.lengthSqr() > 1e-10)
             // Create's lever animation uses the opposite sign to our route's assembly-forward axis.
             movingBackwards = reverseRotation(movement, 1).dot(Vec3.atLowerCornerOf(originalForward.getNormal())) > 0;
-        if (!level().isClientSide && tickCount % Math.max(1, getType().updateInterval()) == 0) syncCarriage();
+        if (!level().isClientSide && (motion() == null || motion().compatibility() == null)
+                && tickCount % Math.max(1, getType().updateInterval()) == 0) syncCarriage();
         tickActors();
         if (level().isClientSide) CarriagePlayerSupport.advance(this);
     }

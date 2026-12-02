@@ -401,6 +401,13 @@ public final class CreateTrainBridge {
                         && !entity.isRemoved()) {
                     // The logical tick runs after entity ticks, including outside active chunks.
                     motion.applyCurrent(entity);
+                    // Broadcast all carriages of the consist in lockstep on the same poseTick phase
+                    // so front and rear carriages never interpolate staggered or 1-tick skewed windows.
+                    long poseTick = motion.poseTick();
+                    int interval = Math.max(1, entity.getType().updateInterval());
+                    if (entity.motionFrameTick == Long.MIN_VALUE || poseTick % interval == 0) {
+                        entity.sync.syncCarriage();
+                    }
                     for (var passenger : entity.getPassengers())
                         if (passenger instanceof net.minecraft.world.entity.player.Player)
                             entity.positionRider(passenger);

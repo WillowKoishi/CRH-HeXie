@@ -120,11 +120,18 @@ public final class SnapshotCarriageSync {
     public void syncCarriage() {
         if (carriageEntity.level().isClientSide) return;
         long now = carriageEntity.level().getGameTime();
+        var owner = carriageEntity.motion();
+        // Always stamp SampleTick with the authoritative solved poseTick, never gameTime, so
+        // carriages synced in Entity.tick vs ServerTickEvent.Post can never skew by 1 tick at high speed.
+        long sampleTick = owner != null && owner.poseTick() != Long.MIN_VALUE ? owner.poseTick() : now;
+        int interval = Math.max(1, carriageEntity.getType().updateInterval());
         boolean snapNow = poseSnapPending;
-        if (snapNow || carriageEntity.motionFrameTick == Long.MIN_VALUE || now - carriageEntity.motionFrameTick >= Math.max(1, carriageEntity.getType().updateInterval())) {
+        boolean alignedPhase = owner != null && owner.compatibility() != null
+                && sampleTick % interval == 0 && sampleTick > carriageEntity.motionFrameTick;
+        if (snapNow || carriageEntity.motionFrameTick == Long.MIN_VALUE
+                || alignedPhase || sampleTick - carriageEntity.motionFrameTick >= interval) {
             // Native lifecycle alignment changes the body before calling this method.
             // Refresh every animated part from that same authoritative solution first.
-            var owner = carriageEntity.motion();
             if (owner != null) owner.applyCurrent(carriageEntity);
             var frame = new CompoundTag();
             if (snapNow) {
@@ -134,7 +141,7 @@ public final class SnapshotCarriageSync {
             }
             // Boarding history can reuse a stopped pose's stamp. SampleTick below is
             // the real sampling time, and advances only when a changed frame is sent.
-            frame.putLong("PoseTick", carriageEntity.boarding.boardingHistory.record(now,
+            frame.putLong("PoseTick", carriageEntity.boarding.boardingHistory.record(sampleTick,
                     carriageEntity.position(), carriageEntity.motionVelocity, SnapshotCarriagePlayback.motionFrameRotation(carriageEntity.yaw, carriageEntity.pitch, carriageEntity.roll, carriageEntity.originalForward)));
             var normalDisplay = CreateCabDisplaySource.read(owner, carriageEntity.getUUID(), false);
             frame.put("CabDisplay", CabDisplayStateNbt.write(normalDisplay));
@@ -157,14 +164,14 @@ public final class SnapshotCarriageSync {
             }
             frame.put("BogeySettings", settings);
             var previousFrame = carriageEntity.getEntityData().get(MOTION_FRAME);
-            boolean changed = previousFrame.size() != frame.size() + 1 || !previousFrame.contains("SampleTick");
+            boolean changed = snapNow || previousFrame.size() != frame.size() + 1 || !previousFrame.contains("SampleTick");
             if (!changed) for (var key : frame.getAllKeys())
                 if (!java.util.Objects.equals(frame.get(key), previousFrame.get(key))) { changed = true; break; }
             if (changed) {
-                frame.putLong("SampleTick", now);
+                frame.putLong("SampleTick", sampleTick);
                 carriageEntity.getEntityData().set(MOTION_FRAME, frame);
             }
-            carriageEntity.motionFrameTick = now;
+            carriageEntity.motionFrameTick = sampleTick;
         }
         if (compatibilityCarriage == null) return;
         var train = compatibilityCarriage.train;

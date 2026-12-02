@@ -256,9 +256,10 @@ final class CreateContraptionCasters {
 
             if (state.getRenderShape() == RenderShape.INVISIBLE) continue;
 
-            // Blocks owned by CreateContraptionGroups (StaticShells + window-cut blocks) already cast exact cut shadows
-            // straight from HexieRenderEngine scene.sections() at the contraption's live Pose!
+            // Blocks owned by CreateContraptionGroups (StaticShells + window-cut blocks + hierarchical carriage doors)
+            // already cast exact dynamic shadows straight from HexieRenderEngine scene.sections()!
             if (CreateContraptionGroups.shouldHideFromContraptionMesh(contraption, pos, state)) continue;
+            if (DoorGroups.isActive() && willow.train.hexie.render.door.CarriageDoorParts.isShellDoor(state)) continue;
 
             // 1. StaticShell carriage parts (CRH1/CRH2 panels, floors, roofs, heads): exact opaque OBJ mesh!
             if (HexieRendererAdapter.isShellBlock(block)) {

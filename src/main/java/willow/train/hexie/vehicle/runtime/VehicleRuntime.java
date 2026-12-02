@@ -428,7 +428,7 @@ public final class VehicleRuntime implements VehicleRuntimeView {
         bogeys.set(index, new BogeyDefinition(previous.id(), previous.modelId(), -point.z(),
                 previous.geometry(), previous.parameters(), new BogeyMount(point, mount.trackPivot(), mount.type(), mount.lateralLimit())));
         var updated = new CarriageDefinition(old.id(), bogeys, old.couplings(), old.rearExtent(), old.frontExtent(), old.floorOffset());
-        var proposed = new LinkedHashMap<>(motionDistances);
+        var proposed = distances(placement);
         proposed.compute(previous.id(), (id, distance) -> distance - shift.z());
         car.definition = updated;
         try {
@@ -602,15 +602,12 @@ public final class VehicleRuntime implements VehicleRuntimeView {
     }
 
     void commit(Solution solved) {
-        Solution previous = placement;
         // The solver reports unavailable connections; only this independent topology owner removes them.
         if (!solved.brokenConnections().isEmpty()) {
             if (connections.removeAll(solved.brokenConnections())) consistRevision++;
             placement = new Solution(solved.bodyPoses(), solved.bogeyPositions(), solved.endpointPoses());
         } else placement = solved;
-        solved.bogeyPositions().forEach((id, position) -> {
-            if (position != previous.bogeyPositions().get(id)) motionDistances.put(id, position.distance());
-        });
+        solved.bogeyPositions().forEach((id, position) -> motionDistances.put(id, position.distance()));
         for (Car car : cars.values()) {
             var reference = car.definition.bogeys().getFirst();
             // A diagnostic reference coordinate, not the world position of the carriage origin.
