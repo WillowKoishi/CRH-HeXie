@@ -92,8 +92,8 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
 
     public iTrainsScreen(iTrainsMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
-        this.imageWidth = 424;
-        this.imageHeight = menu.isAssembledTrain() ? 250 + iTrainsConsistBar.BAR_H : 250;
+        this.imageWidth = menu.isAssembledTrain() ? 468 : 424;
+        this.imageHeight = menu.isAssembledTrain() ? 316 + iTrainsConsistBar.BAR_H : 250;
         this.carriageStates = new iTrainsDraftState[menu.carriages.size()];
         for (int i = 0; i < menu.carriages.size(); i++) {
             this.carriageStates[i] = new iTrainsDraftState(menu.carriages.get(i));
@@ -131,13 +131,18 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
         colorPicker = null;
         windowDragging = false;
         consistBar.cancelDrag();
+        overviewPane.onClose();
+        for (iTrainsCategoryPane pane : categoryPanes.values()) {
+            pane.onClose();
+        }
         super.removed();
     }
 
     @Override
     protected void init() {
-        int preferredH = hasTrainBar() ? 250 + iTrainsConsistBar.BAR_H : 250;
-        this.imageWidth = Math.min(424, Math.max(320, this.width - 8));
+        int preferredW = hasTrainBar() ? 468 : 424;
+        int preferredH = hasTrainBar() ? 316 + iTrainsConsistBar.BAR_H : 250;
+        this.imageWidth = Math.min(preferredW, Math.max(320, this.width - 8));
         this.imageHeight = Math.min(preferredH, Math.max(204, this.height - 6));
         super.init();
         if (hasCustomWindowPos) {
@@ -403,6 +408,7 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
                     HexieBridges.sync().sendiTrainsUpdate(
                             menu.containerId, activeCarriageIndex, iTrainsAction.APPLY,
                             payload, state.applyMask & state.visibleCategoryMask);
+                    overviewPane.onApplied();
                     if (multiCarTrain) {
                         showStatusFeedback(
                                 Component.translatable("gui.hexie.itrains.applied_toast", activeCarriageIndex + 1),
@@ -421,7 +427,7 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (colorPicker != null) return true;
+        if (colorPicker != null || activePane().hasActiveOverlay()) return true;
         if (hasTrainBar() && consistBar.mouseScrolled(mouseX, mouseY, scrollY)) return true;
 
         int topH = topAreaH();
@@ -465,6 +471,9 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
             consistBar.cancelDrag();
             return true;
         }
+        if (activePane().keyPressed(this, keyCode, scanCode, modifiers)) {
+            return true;
+        }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
@@ -472,6 +481,9 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (colorPicker != null) {
             return colorPicker.mouseClicked(mouseX, mouseY, button);
+        }
+        if (activePane().hasActiveOverlay() && activePane().mouseClicked(this, mouseX, mouseY, button)) {
+            return true;
         }
         if (button == 1 && consistBar.isDragActive()) {
             consistBar.cancelDrag();
@@ -524,6 +536,9 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
         if (hasTrainBar() && consistBar.mouseDragged(mouseX, mouseY, button)) {
             return true;
         }
+        if (activePane().mouseDragged(this, mouseX, mouseY, button, dragX, dragY)) {
+            return true;
+        }
         if (button == 0 && isDragging() && getFocused() != null
                 && getFocused().mouseDragged(mouseX, mouseY, button, dragX, dragY)) {
             return true;
@@ -542,6 +557,9 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
             return true;
         }
         if (hasTrainBar() && consistBar.mouseReleased(button)) {
+            return true;
+        }
+        if (activePane().mouseReleased(this, mouseX, mouseY, button)) {
             return true;
         }
         boolean wasDragging = isDragging();
@@ -609,14 +627,18 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
 
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        int bgMouseX = colorPicker == null ? mouseX : -1000;
-        int bgMouseY = colorPicker == null ? mouseY : -1000;
+        boolean modalOverlay = colorPicker != null || activePane().hasActiveOverlay();
+        int bgMouseX = modalOverlay ? -1000 : mouseX;
+        int bgMouseY = modalOverlay ? -1000 : mouseY;
         super.render(gui, bgMouseX, bgMouseY, partialTick);
 
         activePane().renderOverlay(gui, this, mouseX, mouseY);
 
         if (colorPicker != null) {
             colorPicker.render(gui, font, mouseX, mouseY);
+            return;
+        }
+        if (activePane().hasActiveOverlay()) {
             return;
         }
         for (ColorSwatchSpot spot : colorSwatchSpots) {
@@ -739,6 +761,11 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
     @Override
     public int activeCarriageIndex() {
         return activeCarriageIndex;
+    }
+
+    @Override
+    public int menuContainerId() {
+        return menu.containerId;
     }
 
     @Override

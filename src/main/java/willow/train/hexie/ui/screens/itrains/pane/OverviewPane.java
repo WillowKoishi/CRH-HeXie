@@ -15,6 +15,7 @@ import willow.train.hexie.core.itrains.data.EndFace25gData;
 import willow.train.hexie.core.itrains.data.LacqueredBoardData;
 import willow.train.hexie.ui.screens.itrains.iTrainsDraftState;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaTheme;
+import willow.train.hexie.ui.screens.itrains.carriageflow.iTrainsCarriageFlowViewport;
 
 /**
  * Always-available "当前车厢总体状态" (Carriage Overview) dashboard pane.
@@ -27,6 +28,7 @@ public final class OverviewPane implements iTrainsCategoryPane {
     private static final int CARD_GAP_X = 4;
     private static final int CARD_GAP_Y = 4;
     private static final int SCROLL_STEP = 18;
+    private static final int VIEWPORT_GAP = 4;
 
     private record StatCard(
             Component label,
@@ -46,17 +48,41 @@ public final class OverviewPane implements iTrainsCategoryPane {
         }
     }
 
+    private final iTrainsCarriageFlowViewport carriageFlowViewport = new iTrainsCarriageFlowViewport();
     private final List<HitTarget> hitTargets = new ArrayList<>();
     private int lastTotalContentH = 0;
+    private int lastListH = 0;
 
     @Override
     public void build(iTrainsPaneContext ctx, int x, int y, int w) {
-        // Pure custom-rendered Aqua inspector dashboard; no standard EditBox widgets needed.
+        // Pure custom-rendered Aqua inspector dashboard + optional 3D CarriageFlow showcase.
     }
 
     @Override
     public void clearRefs() {
         hitTargets.clear();
+        carriageFlowViewport.dismissPopup();
+    }
+
+    @Override
+    public boolean hasActiveOverlay() {
+        return carriageFlowViewport.hasOpenPopup();
+    }
+
+    @Override
+    public void onWindowMoved(int dx, int dy) {
+        carriageFlowViewport.onWindowMoved(dx, dy);
+    }
+
+    @Override
+    public void onApplied() {
+        carriageFlowViewport.markDirty();
+    }
+
+    @Override
+    public void onClose() {
+        hitTargets.clear();
+        carriageFlowViewport.close();
     }
 
     @Override
@@ -68,12 +94,29 @@ public final class OverviewPane implements iTrainsCategoryPane {
         int cw = ctx.contentW();
         int ch = ctx.contentH();
         Font font = ctx.font();
-        boolean hoverEnabled = !ctx.isColorPickerOpen();
+        boolean popupOpen = carriageFlowViewport.hasOpenPopup();
+        boolean hoverEnabled = !ctx.isColorPickerOpen() && !popupOpen;
+
+        // 0. Live 3D CarriageFlow viewport (assembled dynamic carriages only; expanded showcase above cards)
+        boolean hasCarriageFlow = carriageFlowViewport.ensureLoaded(ctx);
+        int listY = cy;
+        int listH = ch;
+        if (hasCarriageFlow && ch >= 120) {
+            int viewportH = Mth.clamp((ch * 64) / 100, 100, 156);
+            carriageFlowViewport.render(gui, ctx, cx, cy, cw, viewportH,
+                    ctx.isColorPickerOpen() ? -1 : mouseX,
+                    ctx.isColorPickerOpen() ? -1 : mouseY);
+            listY = cy + viewportH + VIEWPORT_GAP;
+            listH = Math.max(28, ch - viewportH - VIEWPORT_GAP);
+        } else {
+            carriageFlowViewport.clearFrameState();
+        }
+        this.lastListH = listH;
 
         BoardSource board = findRouteBoard(ctx);
         List<StatCard> cards = buildCards(ctx, board);
 
-        int boardH = board != null ? (ctx.isCompact() ? 30 : 38) : 0;
+        int boardH = board != null ? ((ctx.isCompact() || hasCarriageFlow) ? 30 : 38) : 0;
         int boardBlockH = board != null ? (boardH + 5) : 0;
         int rows = (cards.size() + 1) / 2;
         int cardsH = rows * CARD_H + Math.max(0, rows - 1) * CARD_GAP_Y;
@@ -81,20 +124,20 @@ public final class OverviewPane implements iTrainsCategoryPane {
         int totalH = boardBlockH + cardsH + (emptyHintH > 0 ? emptyHintH + 4 : 0);
         this.lastTotalContentH = totalH;
 
-        int maxScroll = Math.max(0, totalH - ch);
+        int maxScroll = Math.max(0, totalH - listH);
         draft.overviewScroll = Mth.clamp(draft.overviewScroll, 0, maxScroll);
         boolean hasScrollbar = maxScroll > 0;
         int innerW = cw - (hasScrollbar ? 8 : 0);
         int scrollY = draft.overviewScroll;
 
-        gui.enableScissor(cx - 1, cy - 1, cx + innerW + 1, cy + ch + 1);
-        int cursorY = cy - scrollY;
+        gui.enableScissor(cx - 1, listY - 1, cx + innerW + 1, listY + listH + 1);
+        int cursorY = listY - scrollY;
 
         // 1. Live Route Board (水牌) preview card if present on current carriage or train
         if (board != null) {
             boolean hovered = hoverEnabled
                     && mouseX >= cx && mouseX < cx + innerW
-                    && mouseY >= Math.max(cy, cursorY) && mouseY < Math.min(cy + ch, cursorY + boardH);
+                    && mouseY >= Math.max(listY, cursorY) && mouseY < Math.min(listY + listH, cursorY + boardH);
             LacqueredBoardData lb = board.data();
             CarriageSignPreviews.renderLacqueredBoardPreview(
                     gui, font, cx, cursorY, innerW, boardH,
@@ -113,8 +156,8 @@ public final class OverviewPane implements iTrainsCategoryPane {
                 gui.fill(tx, ty, tx + tagW, ty + 10, 0xCC1E3A5F);
                 AquaTheme.drawText(gui, font, tag, tx + 3, ty + 1, 0xFFFFFFFF);
             }
-            int clipTop = Math.max(cy, cursorY);
-            int clipBot = Math.min(cy + ch, cursorY + boardH);
+            int clipTop = Math.max(listY, cursorY);
+            int clipBot = Math.min(listY + listH, cursorY + boardH);
             if (clipBot > clipTop) {
                 Component tip = board.borrowed()
                         ? Component.translatable("gui.hexie.itrains.overview.jump_board_car", board.carriageIndex() + 1)
@@ -136,10 +179,10 @@ public final class OverviewPane implements iTrainsCategoryPane {
             int cardY = cursorY + row * (CARD_H + CARD_GAP_Y);
             int cardW = (col == 1) ? (innerW - colW - CARD_GAP_X) : colW;
 
-            if (cardY + CARD_H < cy || cardY > cy + ch) continue;
+            if (cardY + CARD_H < listY || cardY > listY + listH) continue;
 
-            int clipTop = Math.max(cy, cardY);
-            int clipBot = Math.min(cy + ch, cardY + CARD_H);
+            int clipTop = Math.max(listY, cardY);
+            int clipBot = Math.min(listY + listH, cardY + CARD_H);
             boolean hovered = hoverEnabled && card.clickable()
                     && mouseX >= cardX && mouseX < cardX + cardW
                     && mouseY >= clipTop && mouseY < clipBot;
@@ -198,14 +241,22 @@ public final class OverviewPane implements iTrainsCategoryPane {
 
         if (hasScrollbar) {
             AquaTheme.drawVerticalScrollbar(
-                    gui, cx + cw - 6, cy, ch,
-                    scrollY, maxScroll, ch, totalH);
+                    gui, cx + cw - 6, listY, listH,
+                    scrollY, maxScroll, listH, totalH);
         }
     }
 
     @Override
     public void renderOverlay(GuiGraphics gui, iTrainsPaneContext ctx, int mouseX, int mouseY) {
         if (ctx.isColorPickerOpen()) return;
+        if (carriageFlowViewport.hasOpenPopup()) {
+            carriageFlowViewport.renderOverlay(gui, ctx, mouseX, mouseY);
+            return;
+        }
+        if (carriageFlowViewport.isInsideViewport(mouseX, mouseY)) {
+            carriageFlowViewport.renderOverlay(gui, ctx, mouseX, mouseY);
+            return;
+        }
         for (HitTarget target : hitTargets) {
             if (target.contains(mouseX, mouseY)) {
                 gui.renderTooltip(ctx.font(), target.tooltip(), mouseX, mouseY);
@@ -216,7 +267,11 @@ public final class OverviewPane implements iTrainsCategoryPane {
 
     @Override
     public boolean mouseClicked(iTrainsPaneContext ctx, double mouseX, double mouseY, int button) {
-        if (button != 0 || ctx.isColorPickerOpen()) return false;
+        if (ctx.isColorPickerOpen()) return false;
+        if (carriageFlowViewport.mouseClicked(ctx, mouseX, mouseY, button)) {
+            return true;
+        }
+        if (button != 0) return false;
         for (HitTarget target : hitTargets) {
             if (target.contains(mouseX, mouseY)) {
                 ctx.jumpToCarriageCategory(target.carriageIndex(), target.category());
@@ -227,9 +282,29 @@ public final class OverviewPane implements iTrainsCategoryPane {
     }
 
     @Override
+    public boolean mouseDragged(iTrainsPaneContext ctx, double mouseX, double mouseY, int button,
+            double dragX, double dragY) {
+        return carriageFlowViewport.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(iTrainsPaneContext ctx, double mouseX, double mouseY, int button) {
+        return carriageFlowViewport.mouseReleased(ctx, button);
+    }
+
+    @Override
+    public boolean keyPressed(iTrainsPaneContext ctx, int keyCode, int scanCode, int modifiers) {
+        return carriageFlowViewport.keyPressed(keyCode);
+    }
+
+    @Override
     public boolean mouseScrolled(iTrainsPaneContext ctx, double mouseX, double mouseY, double scrollY) {
         if (scrollY == 0.0) return false;
-        int maxScroll = Math.max(0, lastTotalContentH - ctx.contentH());
+        if (carriageFlowViewport.mouseScrolled(mouseX, mouseY, scrollY)) {
+            return true;
+        }
+        int visibleH = lastListH > 0 ? lastListH : ctx.contentH();
+        int maxScroll = Math.max(0, lastTotalContentH - visibleH);
         if (maxScroll <= 0) return false;
         iTrainsDraftState draft = ctx.draft();
         int delta = scrollY > 0.0 ? -SCROLL_STEP : SCROLL_STEP;

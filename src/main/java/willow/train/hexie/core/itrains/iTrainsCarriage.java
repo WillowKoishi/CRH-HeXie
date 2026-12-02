@@ -9,7 +9,8 @@ public record iTrainsCarriage(
         iTrainsSummary summary,
         iTrainsData initialData,
         iTrainsCouplerEnd leftEnd,
-        iTrainsCouplerEnd rightEnd) {
+        iTrainsCouplerEnd rightEnd,
+        int carrierEntityId) {
 
     public static final int MAX_CARRIAGES = 32;
 
@@ -24,11 +25,16 @@ public record iTrainsCarriage(
     }
 
     public iTrainsCarriage(int index, iTrainsSummary summary, iTrainsData initialData) {
-        this(index, Role.COACH, summary, initialData, iTrainsCouplerEnd.NONE, iTrainsCouplerEnd.NONE);
+        this(index, Role.COACH, summary, initialData, iTrainsCouplerEnd.NONE, iTrainsCouplerEnd.NONE, -1);
     }
 
     public iTrainsCarriage(int index, Role role, iTrainsSummary summary, iTrainsData initialData) {
-        this(index, role, summary, initialData, iTrainsCouplerEnd.NONE, iTrainsCouplerEnd.NONE);
+        this(index, role, summary, initialData, iTrainsCouplerEnd.NONE, iTrainsCouplerEnd.NONE, -1);
+    }
+
+    public iTrainsCarriage(int index, Role role, iTrainsSummary summary, iTrainsData initialData,
+            iTrainsCouplerEnd leftEnd, iTrainsCouplerEnd rightEnd) {
+        this(index, role, summary, initialData, leftEnd, rightEnd, -1);
     }
 
     public iTrainsCarriage {
@@ -38,6 +44,7 @@ public record iTrainsCarriage(
         initialData = initialData == null ? iTrainsData.DEFAULT : initialData.sanitized();
         leftEnd = leftEnd == null ? iTrainsCouplerEnd.NONE : leftEnd;
         rightEnd = rightEnd == null ? iTrainsCouplerEnd.NONE : rightEnd;
+        carrierEntityId = carrierEntityId < 0 ? -1 : carrierEntityId;
     }
 
     public void writeBuf(FriendlyByteBuf buf) {
@@ -47,6 +54,7 @@ public record iTrainsCarriage(
         initialData.writeBuf(buf);
         leftEnd.writeBuf(buf);
         rightEnd.writeBuf(buf);
+        buf.writeVarInt(carrierEntityId);
     }
 
     public static iTrainsCarriage readBuf(FriendlyByteBuf buf) {
@@ -56,6 +64,7 @@ public record iTrainsCarriage(
                 iTrainsSummary.readBuf(buf),
                 iTrainsData.readBuf(buf),
                 iTrainsCouplerEnd.readBuf(buf),
-                iTrainsCouplerEnd.readBuf(buf));
+                iTrainsCouplerEnd.readBuf(buf),
+                buf.readVarInt());
     }
 }

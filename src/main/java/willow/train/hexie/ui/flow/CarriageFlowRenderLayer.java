@@ -15,13 +15,13 @@ import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.render.DisplayRenderBridge.SignTextRendererTextureOwnerView;
 
 /** Preserve native materials/formats, then apply screen-door fading to the completed image. */
-final class CarriageFlowRenderLayer implements AutoCloseable {
+public final class CarriageFlowRenderLayer implements AutoCloseable {
     private record Batch(RenderType type, VertexBuffer buffer) {}
     private final List<Batch> batches = new ArrayList<>();
     private static RenderTarget target;
     private final Set<net.minecraft.resources.ResourceLocation> signTextures = new HashSet<>();
 
-    static CarriageFlowRenderLayer capture(Consumer<MultiBufferSource> render) {
+    public static CarriageFlowRenderLayer capture(Consumer<MultiBufferSource> render) {
         var result = new CarriageFlowRenderLayer();
         Map<RenderType, ByteBufferBuilder> memory = new LinkedHashMap<>();
         Map<RenderType, BufferBuilder> builders = new LinkedHashMap<>();
@@ -54,7 +54,7 @@ final class CarriageFlowRenderLayer implements AutoCloseable {
         }
     }
 
-    void drawNative(Matrix4f transform) {
+    public void drawNative(Matrix4f transform) {
         for (Batch batch : batches) {
             batch.type.setupRenderState();
             try {
@@ -73,7 +73,7 @@ final class CarriageFlowRenderLayer implements AutoCloseable {
         }
     }
 
-    static void composite(float opacity, Runnable draw) {
+    public static void composite(float opacity, Runnable draw) {
         if (opacity <= .001f || CarriageFlowPreview.shader == null) return;
         Minecraft mc = Minecraft.getInstance();
         RenderTarget main = mc.getMainRenderTarget();

@@ -51,7 +51,7 @@ import net.neoforged.neoforge.client.model.data.ModelData;
 import willow.train.hexie.core.api.carriage.CarriageFlowRegistry;
 
 /** One carriage at its structure coordinates. Rendering can query neighbours and chunks without loading terrain. */
-final class CarriagePreviewWorld extends Level implements CarriageFlowRegistry.PreviewLevel {
+public final class CarriagePreviewWorld extends Level implements CarriageFlowRegistry.PreviewLevel {
     private final ClientLevel client;
     private final int height;
     private final Map<BlockPos, BlockState> blocks = new HashMap<>();
@@ -60,7 +60,7 @@ final class CarriagePreviewWorld extends Level implements CarriageFlowRegistry.P
     private final LevelEntityGetter<Entity> entities = new LevelEntityGetterAdapter<>(new EntityLookup<>(),
             new EntitySectionStorage<>(Entity.class, ignored -> Visibility.HIDDEN));
 
-    CarriagePreviewWorld(ClientLevel client, int modelHeight) {
+    public CarriagePreviewWorld(ClientLevel client, int modelHeight) {
         super(client.getLevelData(), client.dimension(), client.registryAccess(), client.dimensionTypeRegistration(),
                 client.getProfilerSupplier(), true, false, 0, 0);
         this.client = client;
@@ -102,7 +102,7 @@ final class CarriagePreviewWorld extends Level implements CarriageFlowRegistry.P
         return entity == null ? ModelData.EMPTY : entity.getModelData();
     }
 
-    void clear() {
+    public void clear() {
         blocks.clear();
         blockEntities.clear();
         chunks.loaded.clear();

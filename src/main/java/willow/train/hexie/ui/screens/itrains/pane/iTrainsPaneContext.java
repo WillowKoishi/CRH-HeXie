@@ -19,6 +19,8 @@ public interface iTrainsPaneContext {
 
     int activeCarriageIndex();
 
+    int menuContainerId();
+
     String trainName();
 
     boolean isAssembledTrain();

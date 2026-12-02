@@ -68,7 +68,8 @@ public abstract class MixinStructureTemplateStickers {
         hexie$stickerImages = loaded.images();
     }
 
-    @Inject(method = "placeInWorld", at = @At("TAIL"))
+    // The final return in 1.21.1 is the failure branch; observe every return and check success below.
+    @Inject(method = "placeInWorld", at = @At("RETURN"), require = 1)
     private void hexie$placeStickers(ServerLevelAccessor serverLevel, BlockPos offset, BlockPos pos,
                                      StructurePlaceSettings settings, RandomSource random, int flags,
                                      CallbackInfoReturnable<Boolean> cir) {

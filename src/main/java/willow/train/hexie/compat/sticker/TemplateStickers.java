@@ -1,6 +1,7 @@
 package willow.train.hexie.compat.sticker;
 
 import java.util.*;
+import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -29,8 +30,10 @@ public final class TemplateStickers {
     public static final String NBT_KEY = "HexieStickers";
     public static final String IMAGES_NBT_KEY = "HexieStickerImages";
     private static final int MAX_SINGLE_IMAGE_BYTES = 2 * 1024 * 1024;
-    // Keep embedded schematic decal images bounded so Create's schematic uploader remains lightweight.
-    private static final int MAX_EMBEDDED_TOTAL_BYTES = 512 * 1024;
+    // Include neighboring anchor chunks: offsets and rotated decals can reach beyond their anchor cell.
+    private static final int MAX_STICKER_REACH = (int) Math.ceil(Math.max(
+            WindowStickerParams.MAX_OFFSET + WindowStickerParams.MAX_SIZE * 0.5,
+            DecalStickerParams.MAX_OFFSET + DecalStickerParams.MAX_SIZE / Math.sqrt(2.0)));
 
     public record Captured(List<StickerEntry> entries, Map<String, byte[]> images) {
         public static final Captured EMPTY = new Captured(List.of(), Map.of());
@@ -43,53 +46,64 @@ public final class TemplateStickers {
 
     private TemplateStickers() {}
 
-    /** Captures all stickers anchored inside [minPos, maxPos] in template-local coordinates. */
+    /** Captures stickers anchored in or covering [minPos, maxPos] in template-local coordinates. */
     public static Captured capture(Level level, BlockPos minPos, BlockPos maxPos) {
         if (level == null || minPos == null || maxPos == null) return Captured.EMPTY;
-        int minCx = minPos.getX() >> 4, maxCx = maxPos.getX() >> 4;
-        int minCz = minPos.getZ() >> 4, maxCz = maxPos.getZ() >> 4;
+        int minCx = (minPos.getX() - MAX_STICKER_REACH) >> 4;
+        int maxCx = (maxPos.getX() + MAX_STICKER_REACH) >> 4;
+        int minCz = (minPos.getZ() - MAX_STICKER_REACH) >> 4;
+        int maxCz = (maxPos.getZ() + MAX_STICKER_REACH) >> 4;
 
-        var seen = new LinkedHashMap<StickerEntry.AnchorKey, StickerEntry>();
+        var candidates = new ArrayList<StickerEntry>();
         for (int cx = minCx; cx <= maxCx; cx++) {
             for (int cz = minCz; cz <= maxCz; cz++) {
-                if (!level.hasChunk(cx, cz)) continue;
-                for (StickerEntry e : HexieBridges.sticker().entriesInChunk(level, cx, cz)) {
-                    BlockPos p = e.anchorPos();
-                    if (p.getX() >= minPos.getX() && p.getX() <= maxPos.getX()
-                            && p.getY() >= minPos.getY() && p.getY() <= maxPos.getY()
-                            && p.getZ() >= minPos.getZ() && p.getZ() <= maxPos.getZ()) {
-                        seen.putIfAbsent(e.anchorKey(), e);
-                    }
+                if (level.hasChunk(cx, cz)) {
+                    candidates.addAll(HexieBridges.sticker().entriesInChunk(level, cx, cz));
                 }
+            }
+        }
+        return capture(candidates, minPos, maxPos, hash -> level instanceof ServerLevel serverLevel
+                ? HexieBridges.sticker().loadImageServer(serverLevel, hash)
+                : HexieBridges.sticker().clientImage(hash));
+    }
+
+    static Captured capture(Collection<StickerEntry> candidates, BlockPos minPos, BlockPos maxPos,
+                            Function<String, Optional<byte[]>> imageLoader) {
+        var seen = new LinkedHashMap<StickerEntry.AnchorKey, StickerEntry>();
+        for (StickerEntry e : candidates) {
+            if (inside(e.anchorPos(), minPos, maxPos)
+                    || e.affectedPositions().stream().anyMatch(pos -> inside(pos, minPos, maxPos))) {
+                seen.putIfAbsent(e.anchorKey(), e);
             }
         }
         if (seen.isEmpty()) return Captured.EMPTY;
 
         var localEntries = new ArrayList<StickerEntry>(seen.size());
         var images = new LinkedHashMap<String, byte[]>();
-        int embeddedBytes = 0;
-
+        var requestedImages = new HashSet<String>();
         for (StickerEntry e : seen.values()) {
             BlockPos localAnchor = e.anchorPos().subtract(minPos).immutable();
             localEntries.add(new StickerEntry(
                     e.id(), localAnchor, e.facing(), e.mode(), e.window(), e.decal(), e.revision()));
             if (e.mode() == StickerMode.DECAL && e.decal().hasImage()) {
                 String hash = e.decal().imageHash();
-                if (!images.containsKey(hash)) {
-                    Optional<byte[]> bytesOpt = level instanceof ServerLevel serverLevel
-                            ? HexieBridges.sticker().loadImageServer(serverLevel, hash)
-                            : HexieBridges.sticker().clientImage(hash);
-                    if (bytesOpt.isPresent()) {
-                        byte[] bytes = bytesOpt.get();
-                        if (bytes.length > 0 && embeddedBytes + bytes.length <= MAX_EMBEDDED_TOTAL_BYTES) {
+                if (requestedImages.add(hash)) {
+                    imageLoader.apply(hash).ifPresent(bytes -> {
+                        // Preserve every valid image. Create enforces its own compressed upload size limit.
+                        if (bytes.length > 0 && bytes.length <= MAX_SINGLE_IMAGE_BYTES) {
                             images.put(hash, bytes.clone());
-                            embeddedBytes += bytes.length;
                         }
-                    }
+                    });
                 }
             }
         }
         return new Captured(List.copyOf(localEntries), images.isEmpty() ? Map.of() : Collections.unmodifiableMap(images));
+    }
+
+    private static boolean inside(BlockPos pos, BlockPos minPos, BlockPos maxPos) {
+        return pos.getX() >= minPos.getX() && pos.getX() <= maxPos.getX()
+                && pos.getY() >= minPos.getY() && pos.getY() <= maxPos.getY()
+                && pos.getZ() >= minPos.getZ() && pos.getZ() <= maxPos.getZ();
     }
 
     public static void writeToTag(CompoundTag root, List<StickerEntry> entries, Map<String, byte[]> images) {
@@ -155,11 +169,10 @@ public final class TemplateStickers {
     private static void applyToServerLevel(ServerLevel level, List<StickerEntry> worldEntries,
                                            Map<String, byte[]> images) {
         if (images != null && !images.isEmpty()) {
-            for (var entry : images.entrySet()) {
-                String hash = entry.getKey();
-                byte[] bytes = entry.getValue();
-                if (bytes != null && bytes.length > 0 && !HexieBridges.sticker().hasImageServer(level, hash)) {
+            for (byte[] bytes : images.values()) {
+                if (bytes != null && bytes.length > 0) {
                     try {
+                        // Persist into this world even when another world already populated the shared image cache.
                         HexieBridges.sticker().saveImageServer(level, bytes);
                     } catch (IllegalArgumentException ignored) {}
                 }

@@ -92,7 +92,8 @@ final class CreateiTrainsConsistController {
             CouplerPair pair = motion != null
                     ? readCouplerPair(e.carrier.getUUID(), motion, uiOrderReversed)
                     : new CouplerPair(iTrainsCouplerEnd.NONE, iTrainsCouplerEnd.NONE);
-            snapshots.add(new iTrainsCarriage(i, e.role, e.summary, e.initialData, pair.leftEnd(), pair.rightEnd()));
+            snapshots.add(new iTrainsCarriage(
+                    i, e.role, e.summary, e.initialData, pair.leftEnd(), pair.rightEnd(), e.carrier.getId()));
         }
         return List.copyOf(snapshots);
     }

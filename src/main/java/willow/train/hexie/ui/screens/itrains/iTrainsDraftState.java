@@ -27,6 +27,7 @@ import willow.train.hexie.core.itrains.data.TrainSpeedData;
 public final class iTrainsDraftState {
     public final iTrainsCarriage.Role role;
     public final iTrainsSummary summary;
+    public final int carrierEntityId;
     public final List<iTrainsCategory> visibleCategories;
     public final int visibleCategoryMask;
 
@@ -64,6 +65,7 @@ public final class iTrainsDraftState {
     public iTrainsDraftState(iTrainsCarriage carriage) {
         this.role = carriage.role();
         this.summary = carriage.summary();
+        this.carrierEntityId = carriage.carrierEntityId();
         this.visibleCategories = computeVisibleCategories(this.summary);
         int mask = 0;
         for (iTrainsCategory cat : this.visibleCategories) {

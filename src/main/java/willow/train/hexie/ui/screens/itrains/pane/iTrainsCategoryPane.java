@@ -21,9 +21,30 @@ public interface iTrainsCategoryPane {
         return false;
     }
 
+    default boolean mouseDragged(iTrainsPaneContext ctx, double mouseX, double mouseY, int button,
+            double dragX, double dragY) {
+        return false;
+    }
+
+    default boolean mouseReleased(iTrainsPaneContext ctx, double mouseX, double mouseY, int button) {
+        return false;
+    }
+
     default boolean mouseScrolled(iTrainsPaneContext ctx, double mouseX, double mouseY, double scrollY) {
         return false;
     }
 
+    default boolean keyPressed(iTrainsPaneContext ctx, int keyCode, int scanCode, int modifiers) {
+        return false;
+    }
+
+    default boolean hasActiveOverlay() {
+        return false;
+    }
+
     default void onWindowMoved(int dx, int dy) {}
+
+    default void onApplied() {}
+
+    default void onClose() {}
 }
