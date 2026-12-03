@@ -386,4 +386,44 @@ final class PacketDispatch implements SyncBridge {
         PacketDistributor.sendToServer(new willow.train.hexie.sync.freeplace.FreePlacePlacePacket(placePos, hand, config));
     }
 
+    @Override
+    public void sendPaintSyncAck(long manifestVersion, java.util.List<String> missingHashes) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.PaintSyncAckC2SPacket(manifestVersion, missingHashes));
+    }
+
+    @Override
+    public void sendPaintBatchRequest(java.util.List<String> hashes) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.PaintBatchRequestC2SPacket(hashes));
+    }
+
+    @Override
+    public void sendFreePaintApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintConfig config,
+                                   byte[] frontPngOrNull, byte[] backPngOrNull) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintApplyC2SPacket(
+                pos, config, frontPngOrNull, backPngOrNull));
+    }
+
+    @Override
+    public void sendFreePaintPresetSave(String presetId, String presetName,
+                                        willow.train.hexie.core.paint.FreePaintConfig config,
+                                        byte[] frontPngOrNull, byte[] backPngOrNull) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintPresetSaveC2SPacket(
+                presetId, presetName, config, frontPngOrNull, backPngOrNull));
+    }
+
+    @Override
+    public void sendFreePaintPresetDelete(String presetId) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintPresetDeleteC2SPacket(presetId));
+    }
+
+    @Override
+    public void broadcastPaintDelta(net.minecraft.server.MinecraftServer server, long manifestVersion,
+                                    java.util.List<String> addedHashes, java.util.List<String> removedHashes,
+                                    java.util.List<willow.train.hexie.core.paint.PaintPresetEntry> upsertedPresets,
+                                    java.util.List<String> removedPresetIds,
+                                    java.util.Map<String, byte[]> pushedBlobs) {
+        willow.train.hexie.sync.paint.PaintSyncEvents.broadcastDelta(
+                server, manifestVersion, addedHashes, removedHashes, upsertedPresets, removedPresetIds, pushedBlobs);
+    }
+
 }

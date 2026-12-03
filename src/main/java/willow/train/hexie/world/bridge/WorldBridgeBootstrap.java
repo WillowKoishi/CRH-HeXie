@@ -11,6 +11,7 @@ public final class WorldBridgeBootstrap {
         HexieBridges.registerWorldRegistry(new WorldRegistryPorts());
         HexieBridges.registerWorldBlock(new WorldBlockPorts());
         HexieBridges.registerSticker(new StickerWorldStore());
+        HexieBridges.registerFreePaint(new willow.train.hexie.world.paint.FreePaintWorldStore());
     }
 
     public static void installClient() {

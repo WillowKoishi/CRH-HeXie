@@ -1477,6 +1477,12 @@ public static final DeferredHolder<Block, DF11GPanel3Wide> DF11G_PANEL_CR = regi
             "free_place_soft_seat", () -> HexieBridges.itemFactory().createFreePlaceItem(FREE_PLACE.get(),
                     new Item.Properties(), willow.train.hexie.core.freeplace.FreePlaceModel.SOFT_SEAT));
 
+    public static final DeferredHolder<Block, willow.train.hexie.world.blocks.paint.FreePaintPanelBlock> FREE_PAINT_PANEL = register(
+            "free_paint_panel",
+            () -> new willow.train.hexie.world.blocks.paint.FreePaintPanelBlock(
+                    BlockBehaviour.Properties.of().mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion()),
+            obj -> () -> HexieBridges.itemFactory().createFreePaintPanelItem(obj.get(), new Item.Properties()));
+
     static <T extends Block> DeferredHolder<Block, T> registerBlock(final String name,
                                                                      final Supplier<? extends T> block) {
         return BLOCKS.register(name, block);

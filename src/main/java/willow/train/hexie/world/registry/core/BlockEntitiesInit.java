@@ -199,4 +199,11 @@ public class BlockEntitiesInit {
                     BuiltInRegistries.BLOCK.stream().filter(block -> block instanceof willow.train.hexie.world.blocks.freeplace.FreePlaceBlock)
                             .toArray(Block[]::new)).build(null));
 
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<willow.train.hexie.world.blockentity.paint.FreePaintPanelBlockEntity>>
+            FREE_PAINT_PANEL = BLOCK_ENTITIES.register(
+            "free_paint_panel",
+            () -> BlockEntityType.Builder.of(
+                    willow.train.hexie.world.blockentity.paint.FreePaintPanelBlockEntity::new,
+                    BlockInit.FREE_PAINT_PANEL.get()).build(null));
+
 }

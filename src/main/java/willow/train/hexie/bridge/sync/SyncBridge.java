@@ -153,6 +153,24 @@ public interface SyncBridge {
 
     void sendFreePlacePlace(BlockPos placePos, InteractionHand hand, willow.train.hexie.core.freeplace.FreePlaceConfig config);
 
+    void sendPaintSyncAck(long manifestVersion, java.util.List<String> missingHashes);
+
+    void sendPaintBatchRequest(java.util.List<String> hashes);
+
+    void sendFreePaintApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintConfig config,
+                            byte[] frontPngOrNull, byte[] backPngOrNull);
+
+    void sendFreePaintPresetSave(String presetId, String presetName, willow.train.hexie.core.paint.FreePaintConfig config,
+                                 byte[] frontPngOrNull, byte[] backPngOrNull);
+
+    void sendFreePaintPresetDelete(String presetId);
+
+    void broadcastPaintDelta(net.minecraft.server.MinecraftServer server, long manifestVersion,
+                             java.util.List<String> addedHashes, java.util.List<String> removedHashes,
+                             java.util.List<willow.train.hexie.core.paint.PaintPresetEntry> upsertedPresets,
+                             java.util.List<String> removedPresetIds,
+                             java.util.Map<String, byte[]> pushedBlobs);
+
 
 
     void sendExtendedBlockInteract(BlockPos pos, Direction face, Vec3 location, InteractionHand hand, boolean inside);

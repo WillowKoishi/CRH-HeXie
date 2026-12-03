@@ -412,6 +412,7 @@ final class FullInstancedGeometry {
 
     private static final class LayerCache {
         long sectionsVersion = Long.MIN_VALUE;
+        long paintTexRevision = Long.MIN_VALUE;
         int totalSharedEntries;
         final Map<Long, GroupContrib> liveGroups = new HashMap<>();
         final Map<ResourceLocation, TexBucket> bucketMap = new LinkedHashMap<>();
@@ -427,6 +428,7 @@ final class FullInstancedGeometry {
             buckets = new TexBucket[0];
             totalSharedEntries = 0;
             sectionsVersion = Long.MIN_VALUE;
+            paintTexRevision = Long.MIN_VALUE;
             bucketsDirty = false;
         }
     }
@@ -516,19 +518,23 @@ final class FullInstancedGeometry {
 
     private static void syncLayerCache(LayerCache cache, Pass pass, RendererBackend.Snapshot scene, float defaultSky) {
         long ver = ClientRenderState.engine().sectionsVersion();
-        if (cache.sectionsVersion == ver) return;
+        long paintRev = BakedPaintTextureCache.revision();
+        boolean paintChanged = cache.paintTexRevision != paintRev;
+        if (cache.sectionsVersion == ver && !paintChanged) return;
         cache.sectionsVersion = ver;
+        cache.paintTexRevision = paintRev;
         int layerIdx = layerIndex(pass);
         Map<Long, StandardGeometry.GroupBucketCache> groupMap = StandardGeometry.groupBucketsView(scene);
 
-        // 1. Remove departed or modified groups
+        // 1. Remove departed, modified, or paint-texture-invalidated groups
         if (!cache.liveGroups.isEmpty()) {
             var it = cache.liveGroups.entrySet().iterator();
             while (it.hasNext()) {
                 var e = it.next();
                 StandardGeometry.GroupBucketCache cur = groupMap.get(e.getKey());
                 GroupContrib prev = e.getValue();
-                if (cur == null || cur.section != prev.section) {
+                if (cur == null || cur.section != prev.section
+                        || (paintChanged && hasPaintMaterial(cur.entriesForLayer(layerIdx)))) {
                     removeContrib(cache, e.getKey(), prev);
                     it.remove();
                 }
@@ -573,6 +579,16 @@ final class FullInstancedGeometry {
             cache.buckets = cache.bucketMap.values().toArray(TexBucket[]::new);
             cache.bucketsDirty = false;
         }
+    }
+
+    private static boolean hasPaintMaterial(StandardGeometry.PassEntry[] entries) {
+        if (entries == null) return false;
+        for (int i = 0; i < entries.length; i++) {
+            if (BakedPaintTextureCache.isPaintMaterial(entries[i].mesh().material())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static GroupContrib buildGroupContrib(Long boxedGid, RendererBackend.Section section,

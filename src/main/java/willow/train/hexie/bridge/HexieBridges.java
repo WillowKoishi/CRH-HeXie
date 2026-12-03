@@ -96,6 +96,8 @@ public final class HexieBridges {
     private static final ServiceSlot<WorldBlockBridge> WORLD_BLOCK = new ServiceSlot<>("WorldBlockBridge");
     private static final ServiceSlot<WorldRegistryBridge> WORLD_REGISTRY = new ServiceSlot<>("WorldRegistryBridge");
     private static final ServiceSlot<StickerBridge> STICKER = new ServiceSlot<>("StickerBridge");
+    private static final ServiceSlot<willow.train.hexie.bridge.paint.FreePaintBridge> FREE_PAINT =
+            new ServiceSlot<>("FreePaintBridge");
 
     public static void registerModBootstrap(ModBootstrapBridge service) {
         MOD_BOOTSTRAP.register(service);
@@ -243,6 +245,11 @@ public final class HexieBridges {
     }
     public static StickerBridge sticker() { return STICKER.get(); }
 
+    public static void registerFreePaint(willow.train.hexie.bridge.paint.FreePaintBridge service) {
+        FREE_PAINT.register(service);
+    }
+    public static willow.train.hexie.bridge.paint.FreePaintBridge freePaint() { return FREE_PAINT.get(); }
+
     public static MenuBridge menu() { return ui().menus(); }
 
     public static CarriageBlockBridge carriageBlock() { return worldBlock().carriage(); }
@@ -274,6 +281,8 @@ public final class HexieBridges {
         private static final ServiceSlot<StickerMeshCutterBridge> STICKER_MESH_CUTTER = new ServiceSlot<>("StickerMeshCutterBridge");
         private static final ServiceSlot<willow.train.hexie.bridge.freeplace.FreePlaceClientBridge> FREE_PLACE_CLIENT =
                 new ServiceSlot<>("FreePlaceClientBridge");
+        private static final ServiceSlot<willow.train.hexie.bridge.paint.FreePaintClientBridge> FREE_PAINT_CLIENT =
+                new ServiceSlot<>("FreePaintClientBridge");
 
         public static void registerIris(IrisBridge service) {
             IRIS.register(service);
@@ -363,6 +372,13 @@ public final class HexieBridges {
         }
         public static willow.train.hexie.bridge.freeplace.FreePlaceClientBridge freePlaceClient() {
             return FREE_PLACE_CLIENT.get();
+        }
+
+        public static void registerFreePaintClient(willow.train.hexie.bridge.paint.FreePaintClientBridge service) {
+            FREE_PAINT_CLIENT.register(service);
+        }
+        public static willow.train.hexie.bridge.paint.FreePaintClientBridge freePaintClient() {
+            return FREE_PAINT_CLIENT.isPresent() ? FREE_PAINT_CLIENT.get() : null;
         }
 
         public static BlockEntityRenderBridge blockEntityRender() { return render().blockEntityRender(); }

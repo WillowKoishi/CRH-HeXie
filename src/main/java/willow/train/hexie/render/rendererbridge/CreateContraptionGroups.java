@@ -114,11 +114,14 @@ final class CreateContraptionGroups {
         List<CompiledMesh> baseRigidMeshes = List.of();
         CompiledMesh boardMesh = CompiledMesh.EMPTY;
         CompiledMesh fpMesh = CompiledMesh.EMPTY;
+        CompiledMesh paintMesh = CompiledMesh.EMPTY;
 
         List<BlockPos> boardPositions = List.of();
         Set<BlockPos> boardPosSet = Set.of();
         List<BlockPos> fpPositions = List.of();
         Set<BlockPos> fpPosSet = Set.of();
+        List<BlockPos> paintPositions = List.of();
+        Set<BlockPos> paintPosSet = Set.of();
         Set<BlockPos> headBolsterPosSet = Set.of();
         Object cachedRenderLevel;
         final Map<BlockPos, ContraptionDoorChild> doorChildren = new LinkedHashMap<>();
@@ -126,6 +129,7 @@ final class CreateContraptionGroups {
 
         long boardSig = Long.MIN_VALUE;
         long fpSig = Long.MIN_VALUE;
+        long paintSig = Long.MIN_VALUE;
         long lastDynamicCheckTick = Long.MIN_VALUE;
         long contentSig = Long.MIN_VALUE;
         boolean decalsReady = true;
@@ -235,6 +239,7 @@ final class CreateContraptionGroups {
         if (info == null || info.state() == null || info.state().isAir()) return null;
         BlockState state = info.state();
         if (HexieRendererAdapter.isShellBlock(state.getBlock())) return null;
+        if (FreePaintGroups.isFreePaintBlock(state)) return raw.immutable();
         if (state.getRenderShape() != RenderShape.INVISIBLE) return raw.immutable();
         for (var sb : shellBounds) {
             if (sb.coversCell(raw)) return null;
@@ -249,6 +254,29 @@ final class CreateContraptionGroups {
             }
         }
         return null;
+    }
+
+    static boolean isFreePaintManaged(HexieRenderEngine engine, BlockEntity be) {
+        if (engine == null || be == null || ACTIVE.isEmpty() || engine.snapshot() == null) return false;
+        long clearGen = engine.clearGeneration();
+        BlockPos pos = be.getBlockPos();
+        var level = be.getLevel();
+        if (level != null) {
+            ContraptionEntry fast = ACTIVE_BY_RENDER_LEVEL.get(level);
+            if (fast != null) {
+                return fast.emittedOnce && fast.registeredClearGen == clearGen && fast.paintPosSet.contains(pos);
+            }
+        }
+        for (var e : ACTIVE.entrySet()) {
+            ContraptionEntry entry = e.getValue();
+            if (!entry.emittedOnce || entry.registeredClearGen != clearGen || entry.paintPosSet.isEmpty()) continue;
+            if (!entry.paintPosSet.contains(pos)) continue;
+            var client = e.getKey().getOrCreateClientContraptionLazy();
+            if (client != null && (client.getBlockEntity(pos) == be || (level != null && client.getRenderLevel() == level))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isFreePlaceManaged(HexieRenderEngine engine, BlockEntity be) {
@@ -370,9 +398,10 @@ final class CreateContraptionGroups {
                 var shells = collectShellOwnerBounds(blocks);
                 var boardPosList = scanBoardPositions(blocks);
                 var fpPosList = scanFreePlacePositions(blocks);
+                var paintPosList = scanFreePaintPositions(blocks);
                 var doorPosList = scanDoorPositions(contraption, blocks);
                 if (shells.isEmpty() && stickers.isEmpty() && boardPosList.isEmpty()
-                        && fpPosList.isEmpty() && doorPosList.isEmpty()) {
+                        && fpPosList.isEmpty() && paintPosList.isEmpty() && doorPosList.isEmpty()) {
                     if (entry != null) {
                         evictEntry(engine, entry);
                         ACTIVE.remove(contraption);
@@ -390,9 +419,13 @@ final class CreateContraptionGroups {
                 entry.boardPosSet = boardPosList.isEmpty() ? Set.of() : new HashSet<>(boardPosList);
                 entry.fpPositions = fpPosList;
                 entry.fpPosSet = fpPosList.isEmpty() ? Set.of() : new HashSet<>(fpPosList);
+                entry.paintPositions = paintPosList;
+                entry.paintPosSet = paintPosList.isEmpty() ? Set.of() : new HashSet<>(paintPosList);
                 syncDoorPosList(engine, entry, doorPosList);
                 entry.doorsScanned = true;
 
+                // FreePaint panels resolve BEFORE sticker window cuts & decal projection
+                entry.paintMesh = computeFreePaintMesh(contraption, blocks, stickers, entry);
                 entry.baseRigidMeshes = buildBaseRigidMeshes(engine, contraption, blocks, shells, stickers, entry);
                 entry.boardMesh = computeBoardMesh(engine, contraption, blocks, entry);
                 entry.fpMesh = computeFreePlaceMesh(contraption, blocks, entry);
@@ -406,8 +439,9 @@ final class CreateContraptionGroups {
                     syncDoorPosList(engine, entry, doorPosList);
                     entry.doorsScanned = true;
                 }
-                if ((!entry.boardPositions.isEmpty() || !entry.fpPositions.isEmpty())
-                        && (entry.lastDynamicCheckTick != nowTick || entry.boardSig == Long.MIN_VALUE || entry.fpSig == Long.MIN_VALUE)) {
+                if ((!entry.boardPositions.isEmpty() || !entry.fpPositions.isEmpty() || !entry.paintPositions.isEmpty())
+                        && (entry.lastDynamicCheckTick != nowTick || entry.boardSig == Long.MIN_VALUE
+                        || entry.fpSig == Long.MIN_VALUE || entry.paintSig == Long.MIN_VALUE)) {
                     entry.lastDynamicCheckTick = nowTick;
                     boolean rigidDirty = false;
                     if (!entry.boardPositions.isEmpty()) {
@@ -423,6 +457,19 @@ final class CreateContraptionGroups {
                         CompiledMesh nextFp = computeFreePlaceMesh(contraption, blocks, entry);
                         if (entry.fpSig != prevSig) {
                             entry.fpMesh = nextFp;
+                            rigidDirty = true;
+                        }
+                    }
+                    if (!entry.paintPositions.isEmpty()) {
+                        long prevSig = entry.paintSig;
+                        CompiledMesh nextPaint = computeFreePaintMesh(contraption, blocks, stickers, entry);
+                        if (entry.paintSig != prevSig) {
+                            entry.paintMesh = nextPaint;
+                            // Re-project decals / re-cut windows if any stickers touch FreePaint panels
+                            if (!stickers.isEmpty()) {
+                                var shells = collectShellOwnerBounds(blocks);
+                                entry.baseRigidMeshes = buildBaseRigidMeshes(engine, contraption, blocks, shells, stickers, entry);
+                            }
                             rigidDirty = true;
                         }
                     }
@@ -627,6 +674,57 @@ final class CreateContraptionGroups {
             child.cachedPoses = out;
             child.emittedOnce = true;
         }
+    }
+
+    private static List<BlockPos> scanFreePaintPositions(Map<BlockPos, StructureBlockInfo> blocks) {
+        List<BlockPos> out = null;
+        for (var info : blocks.values()) {
+            BlockState st = info.state();
+            if (st == null || st.isAir()) continue;
+            if (FreePaintGroups.isFreePaintBlock(st)) {
+                if (out == null) out = new ArrayList<>(8);
+                out.add(info.pos().immutable());
+            }
+        }
+        if (out == null) return List.of();
+        out.sort(Comparator.comparingLong(BlockPos::asLong));
+        return List.copyOf(out);
+    }
+
+    private static CompiledMesh computeFreePaintMesh(Contraption contraption,
+                                                     Map<BlockPos, StructureBlockInfo> blocks,
+                                                     List<StickerEntry> stickers,
+                                                     ContraptionEntry entry) {
+        if (entry.paintPositions.isEmpty()) {
+            entry.paintSig = 0L;
+            return CompiledMesh.EMPTY;
+        }
+        // Skip any FreePaint blocks already compiled into a window-cut cluster so they aren't double-rendered
+        Set<BlockPos> cutSet = stickers.isEmpty() ? Set.of() : computeCutNonShellBlocks(blocks, stickers);
+        var client = contraption.getOrCreateClientContraptionLazy();
+        var items = new ArrayList<FreePaintGroups.Placement>(entry.paintPositions.size());
+        for (BlockPos bp : entry.paintPositions) {
+            if (cutSet.contains(bp)) continue;
+            StructureBlockInfo info = blocks.get(bp);
+            if (info == null || info.state() == null || info.state().isAir()) continue;
+            BlockEntity be = client != null ? client.getBlockEntity(bp) : null;
+            var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view)
+                    ? view.config()
+                    : willow.train.hexie.core.paint.FreePaintConfig.readNbt(info.nbt());
+            items.add(new FreePaintGroups.Placement(bp, FreePaintGroups.facingOf(info.state()), cfg));
+        }
+        if (items.isEmpty()) {
+            entry.paintSig = 0L;
+            return CompiledMesh.EMPTY;
+        }
+        var fpc = HexieBridges.Client.freePaintClient();
+        long cacheRev = fpc != null ? fpc.textureCacheRevision() : 0L;
+        long sig = FreePaintGroups.computeSignature(items) * 31L + cacheRev;
+        if (entry.paintSig == sig && entry.paintMesh != null) {
+            return entry.paintMesh;
+        }
+        entry.paintSig = sig;
+        return FreePaintGroups.buildMesh(items);
     }
 
     private static List<BlockPos> scanFreePlacePositions(Map<BlockPos, StructureBlockInfo> blocks) {
@@ -914,7 +1012,8 @@ final class CreateContraptionGroups {
      * plus a single compact merged ModelRef for any cut blocks / boards / decals / free-place extras. */
     private static void publishUnifiedCarriageRigidGroup(HexieRenderEngine engine, Contraption contraption,
                                                          ContraptionEntry entry) {
-        var allParts = new ArrayList<CompiledMesh>(entry.baseRigidMeshes.size() + 2);
+        var allParts = new ArrayList<CompiledMesh>(entry.baseRigidMeshes.size() + 3);
+        if (entry.paintMesh != null && !entry.paintMesh.isEmpty()) allParts.add(entry.paintMesh);
         allParts.addAll(entry.baseRigidMeshes);
         if (entry.boardMesh != null && !entry.boardMesh.isEmpty()) allParts.add(entry.boardMesh);
         if (entry.fpMesh != null && !entry.fpMesh.isEmpty()) allParts.add(entry.fpMesh);

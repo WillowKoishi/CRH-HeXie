@@ -457,6 +457,7 @@ final class StandardGeometry {
             else if (c.texture != null) c.texture.close();
         }
         IMAGE_CACHE.clear();
+        BakedPaintTextureCache.disposeAll();
     }
 
     /** Incrementally syncs per-group pass buckets (O(changed groups) instead of rebuilding all 99k+ entries!). */
@@ -715,6 +716,11 @@ final class StandardGeometry {
     }
 
     static ResourceLocation resolveTexture(String material, Pass layer) {
+        if (BakedPaintTextureCache.isPaintMaterial(material)) {
+            ResourceLocation baked = BakedPaintTextureCache.resolve(BakedPaintTextureCache.extractPaintId(material));
+            if (baked != null) return baked;
+            return WHITE;
+        }
         if (material.startsWith("decal:")) {
             String id = material.substring("decal:".length());
             var srcOpt = engine().imageSource(id);

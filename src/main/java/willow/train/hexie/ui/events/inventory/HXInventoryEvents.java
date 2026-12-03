@@ -155,6 +155,35 @@ public class HXInventoryEvents {
         CreativeModeInventoryScreen.ItemPickerMenu menu = screen.getMenu();
         menu.items.clear();
         menu.items.addAll(sectionedTab.getLayoutItems());
+        if (tab == HexieBridges.modBootstrap().hexieMain().getId()) {
+            appendSavedFreePaintPresets(menu);
+        }
+    }
+
+    private static void appendSavedFreePaintPresets(CreativeModeInventoryScreen.ItemPickerMenu menu) {
+        var client = HexieBridges.Client.freePaintClient();
+        if (client == null) return;
+        List<ItemStack> presets = client.buildPresetItemStacks();
+        if (presets.isEmpty()) return;
+        // Pad to the start of a fresh 9-column row so saved custom panels align cleanly at the bottom
+        int rem = menu.items.size() % SectionedGridLayout.COLUMNS;
+        if (rem != 0) {
+            for (int i = rem; i < SectionedGridLayout.COLUMNS; i++) {
+                menu.items.add(ItemStack.EMPTY);
+            }
+        }
+        for (ItemStack preset : presets) {
+            boolean dup = false;
+            for (ItemStack existing : menu.items) {
+                if (ItemStack.isSameItemSameComponents(existing, preset)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                menu.items.add(preset);
+            }
+        }
     }
 
     public static boolean isSectionBannerSlot(Screen screen, @Nullable Slot slot) {
@@ -921,7 +950,24 @@ public class HXInventoryEvents {
             syncMenu(screen);
             if (currentCreativeTab == HexieBridges.modBootstrap().hexieMain().getId()) {
                 addSchematicToTab(screen.getMenu());
+                syncFreePaintPresetsInMenu(screen);
             }
+        }
+    }
+
+    private int lastPresetSyncHash = 0;
+
+    private void syncFreePaintPresetsInMenu(CreativeModeInventoryScreen screen) {
+        var client = HexieBridges.Client.freePaintClient();
+        if (client == null) return;
+        List<ItemStack> presets = client.buildPresetItemStacks();
+        int hash = presets.size() * 31 + Long.hashCode(client.textureCacheRevision());
+        if (hash == lastPresetSyncHash) return;
+        lastPresetSyncHash = hash;
+        CreativeModeTab tab = CreativeModeInventoryScreen.selectedTab;
+        if (tab instanceof SectionedCreativeTab) {
+            applySectionedTabLayout(screen, tab);
+            screen.getMenu().scrollTo(screen.scrollOffs);
         }
     }
 

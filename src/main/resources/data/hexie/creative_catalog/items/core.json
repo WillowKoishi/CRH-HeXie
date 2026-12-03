@@ -86,6 +86,26 @@
       }
     },
     {
+      "item": "hexie:free_paint_panel",
+      "order": 97,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:free_paint_brush",
+      "order": 98,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
       "item": "hexie:free_place_soft_seat",
       "order": 96,
       "category": "hexie:utility",

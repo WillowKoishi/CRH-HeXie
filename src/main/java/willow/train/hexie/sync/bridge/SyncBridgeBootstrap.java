@@ -18,6 +18,7 @@ public final class SyncBridgeBootstrap {
         HexieBridges.registerSync(new PacketDispatch(server));
         VehicleSyncEvents.install(server);
         StickerSyncEvents.install();
+        willow.train.hexie.sync.paint.PaintSyncEvents.install();
     }
 
     public static void installClient() {
@@ -46,5 +47,21 @@ public final class SyncBridgeBootstrap {
                 willow.train.hexie.sync.freeplace.FreePlaceUpdatePacket.CODEC, (p, c) -> p.handle(c));
         channel.playToServer(willow.train.hexie.sync.freeplace.FreePlacePlacePacket.TYPE,
                 willow.train.hexie.sync.freeplace.FreePlacePlacePacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToClient(willow.train.hexie.sync.paint.PaintManifestS2CPacket.TYPE,
+                willow.train.hexie.sync.paint.PaintManifestS2CPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.PaintSyncAckC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.PaintSyncAckC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToClient(willow.train.hexie.sync.paint.PaintManifestDeltaS2CPacket.TYPE,
+                willow.train.hexie.sync.paint.PaintManifestDeltaS2CPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.PaintBatchRequestC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.PaintBatchRequestC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToClient(willow.train.hexie.sync.paint.PaintBatchDataS2CPacket.TYPE,
+                willow.train.hexie.sync.paint.PaintBatchDataS2CPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.FreePaintApplyC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.FreePaintApplyC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.FreePaintPresetSaveC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.FreePaintPresetSaveC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.FreePaintPresetDeleteC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.FreePaintPresetDeleteC2SPacket.CODEC, (p, c) -> p.handle(c));
     }
 }

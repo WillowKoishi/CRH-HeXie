@@ -80,6 +80,9 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         @Override public BlockEntityType<? extends BlockEntity> freePlace() {
             return BlockEntitiesInit.FREE_PLACE.get();
         }
+        @Override public BlockEntityType<? extends BlockEntity> freePaintPanel() {
+            return BlockEntitiesInit.FREE_PAINT_PANEL.get();
+        }
     };
     @Override public BlockEntitiesInitOperations blockEntitiesInit() { return BLOCK_ENTITIES_INIT; }
 
@@ -145,6 +148,9 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         @Override public Block window25zLevel() {
             return BlockInit.ORIGINAL_COLOR_WINDOW_25Z_LEVEL.get();
         }
+        @Override public Block freePaintPanel() {
+            return BlockInit.FREE_PAINT_PANEL.get();
+        }
     };
     @Override public BlockInitOperations blockInit() { return BLOCK_INIT; }
 
@@ -157,6 +163,9 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         }
         @Override public Item itrains() {
             return EditablePanelItemInit.ITRAINS.get();
+        }
+        @Override public Item freePaintBrush() {
+            return EditablePanelItemInit.FREE_PAINT_BRUSH.get();
         }
     };
     @Override public EditablePanelItemInitOperations editablePanelItemInit() { return EDITABLE_PANEL_ITEM_INIT; }

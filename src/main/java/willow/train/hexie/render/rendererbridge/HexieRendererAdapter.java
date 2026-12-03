@@ -155,6 +155,10 @@ final class HexieRendererAdapter {
         }
     }
 
+    static void markCutGroupsDirty() {
+        cutGroupsDirty = true;
+    }
+
     static boolean isShellBlock(Block block) {
         return SHELL_BLOCKS.contains(block);
     }
@@ -395,6 +399,7 @@ final class HexieRendererAdapter {
         IMAGE_REQUEST_TIMES.clear();
         LacqueredBoardGroups.onLevelUnload(engine);
         FreePlaceGroups.onLevelUnload(engine);
+        FreePaintGroups.onLevelUnload(engine);
         DoorGroups.onLevelUnload(engine);
         BakedModelMeshCompiler.clearShadowCache();
         if (net.neoforged.fml.ModList.get().isLoaded("create")) {
@@ -410,6 +415,14 @@ final class HexieRendererAdapter {
 
     static boolean handleFreePlaceRender(willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView view) {
         return FreePlaceGroups.handleRender(view);
+    }
+
+    static boolean handleFreePaintRender(willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view) {
+        return FreePaintGroups.handleRender(view);
+    }
+
+    static void evictBakedPaintHash(String hash) {
+        FreePaintGroups.evictBakedHash(hash);
     }
 
     static boolean handleDoorRender(willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView view) {
@@ -748,6 +761,14 @@ final class HexieRendererAdapter {
                 BlockState st = level.getBlockState(bp);
                 sig = sig * 31L + bp.asLong();
                 sig = sig * 31L + System.identityHashCode(st);
+                if (FreePaintGroups.isFreePaintBlock(st)) {
+                    var be = level.getBlockEntity(bp);
+                    if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView fpv) {
+                        sig = sig * 31L + fpv.config().renderSignature();
+                    }
+                    var fpc = HexieBridges.Client.freePaintClient();
+                    if (fpc != null) sig = sig * 31L + fpc.textureCacheRevision();
+                }
                 for (Direction d : Direction.values()) {
                     BlockPos np = bp.relative(d);
                     if (level.hasChunk(np.getX() >> 4, np.getZ() >> 4)) {
@@ -843,6 +864,8 @@ final class HexieRendererAdapter {
         BlockState state = level.getBlockState(pos);
         if (state.isAir()) return null;
         if (SHELL_BLOCKS.contains(state.getBlock())) return null;
+        // FreePaint panels are standard cuttable panels even though their vanilla RenderShape is INVISIBLE
+        if (FreePaintGroups.isFreePaintBlock(state)) return pos.immutable();
         if (state.getRenderShape() != RenderShape.INVISIBLE) return pos.immutable();
         // Invisible multi-block member cell (e.g. tall 25-series panel): locate non-StaticShell root below
         for (int dy = 1; dy <= 2; dy++) {
@@ -951,8 +974,9 @@ final class HexieRendererAdapter {
             poses.add(gp);
         }
 
-        // 4. Static world lacquered destination boards (水牌), free-placed models (随心放), & carriage doors
+        // 4. Static world FreePaint panels (BEFORE sticker overlays), lacquered boards, free-placed models, & doors
         if (mc != null && mc.level != null && engine != null) {
+            FreePaintGroups.collectHostFrame(mc.level, engine, poses);
             LacqueredBoardGroups.collectHostFrame(mc.level, engine, poses);
             FreePlaceGroups.collectHostFrame(mc.level, engine, poses);
             DoorGroups.collectHostFrame(mc.level, engine, partialTick, poses);

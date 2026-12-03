@@ -67,6 +67,10 @@ public interface ItemFactoryBridge {
 
     BlockItem createFreePlaceItem(Block block, Item.Properties properties, FreePlaceModel model);
 
+    BlockItem createFreePaintPanelItem(Block block, Item.Properties properties);
+
+    Item createFreePaintBrushItem(Item.Properties properties);
+
     Item createiTrainsItem(Item.Properties properties);
 
 }

@@ -43,4 +43,9 @@ public class EditablePanelItemInit {
             AllItemsInit.register(
                     "itrains",
                     () -> HexieBridges.itemFactory().createiTrainsItem(new Item.Properties().stacksTo(1)));
+
+    public static final DeferredHolder<Item, Item> FREE_PAINT_BRUSH =
+            AllItemsInit.register(
+                    "free_paint_brush",
+                    () -> HexieBridges.itemFactory().createFreePaintBrushItem(new Item.Properties().stacksTo(1)));
 }

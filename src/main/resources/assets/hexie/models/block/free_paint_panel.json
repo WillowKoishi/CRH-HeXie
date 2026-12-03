@@ -1,0 +1,21 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "particle": "hexie:block/carriage25/25g/carriage25g_panel_bottom",
+    "front": "hexie:block/carriage25/25g/carriage25g_panel_bottom"
+  },
+  "elements": [
+    {
+      "from": [0, 0, 14],
+      "to": [16, 16, 16],
+      "faces": {
+        "north": { "uv": [0, 0, 16, 16], "texture": "#front" },
+        "south": { "uv": [0, 0, 16, 16], "texture": "#front" },
+        "east":  { "uv": [0, 0, 2, 16], "texture": "#front" },
+        "west":  { "uv": [0, 0, 2, 16], "texture": "#front" },
+        "up":    { "uv": [0, 0, 16, 2], "texture": "#front" },
+        "down":  { "uv": [0, 0, 16, 2], "texture": "#front" }
+      }
+    }
+  ]
+}

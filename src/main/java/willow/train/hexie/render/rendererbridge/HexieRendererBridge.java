@@ -64,6 +64,15 @@ public final class HexieRendererBridge {
         return HexieRendererAdapter.handleFreePlaceRender(view);
     }
 
+    public static boolean handleFreePaintRender(
+            willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view) {
+        return HexieRendererAdapter.handleFreePaintRender(view);
+    }
+
+    public static void evictBakedPaintHash(String hash) {
+        HexieRendererAdapter.evictBakedPaintHash(hash);
+    }
+
     public static boolean handleDoorRender(
             willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView view) {
         return HexieRendererAdapter.handleDoorRender(view);

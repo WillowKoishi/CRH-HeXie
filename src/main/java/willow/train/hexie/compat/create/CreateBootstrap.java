@@ -90,6 +90,12 @@ public final class CreateBootstrap {
             var registrar = event.registrar("16");
             registrar.playToServer(TrackBallastPacket.TYPE, TrackBallastPacket.CODEC, TrackBallastPacket::handle);
             registrar.playToServer(SignalPlacementFacingPacket.TYPE, SignalPlacementFacingPacket.CODEC, SignalPlacementFacingPacket::handle);
+            registrar.playToServer(willow.train.hexie.compat.create.paint.CreateFreePaintApplyC2SPacket.TYPE,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintApplyC2SPacket.CODEC,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintApplyC2SPacket::handle);
+            registrar.playToClient(willow.train.hexie.compat.create.paint.CreateFreePaintSyncS2CPacket.TYPE,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintSyncS2CPacket.CODEC,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintSyncS2CPacket::handle);
         }
 
         private static void registerCarriageAlias(RegisterEvent event) {
@@ -106,6 +112,7 @@ public final class CreateBootstrap {
             NeoForge.EVENT_BUS.register(CreatePanelClipboardClient.class);
             NeoForge.EVENT_BUS.register(CreatePanelEditorClient.class);
             NeoForge.EVENT_BUS.register(CreateiTrainsClient.class);
+            NeoForge.EVENT_BUS.register(willow.train.hexie.compat.create.paint.CreateFreePaintClient.class);
             if (ModList.get().isLoaded("railx")) modBus.register(RailxBallastModels.class);
         }
     }

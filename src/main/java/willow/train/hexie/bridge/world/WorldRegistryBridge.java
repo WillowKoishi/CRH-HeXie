@@ -41,6 +41,7 @@ public interface WorldRegistryBridge {
         BlockEntityType<? extends BlockEntity> cr200jFrontBlockEntity();
         BlockEntityType<? extends BlockEntity> customRenderedDoorEntity();
         BlockEntityType<? extends BlockEntity> freePlace();
+        BlockEntityType<? extends BlockEntity> freePaintPanel();
     }
 
     BlockInitOperations blockInit();
@@ -69,6 +70,7 @@ public interface WorldRegistryBridge {
         Block panelCr200jMarshalledBottom();
         Block panel25zOriginalMid();
         Block window25zLevel();
+        Block freePaintPanel();
     }
 
     EditablePanelItemInitOperations editablePanelItemInit();
@@ -77,6 +79,7 @@ public interface WorldRegistryBridge {
         Item brush();
         Item coloredBrush();
         Item itrains();
+        Item freePaintBrush();
     }
 
     EntityInitOperations entityInit();

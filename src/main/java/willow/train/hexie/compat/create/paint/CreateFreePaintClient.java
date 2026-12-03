@@ -1,0 +1,98 @@
+package willow.train.hexie.compat.create.paint;
+
+import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
+import com.simibubi.create.content.contraptions.Contraption;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
+import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
+import willow.train.hexie.compat.create.panel.CreatePanelInteractionRay;
+import willow.train.hexie.core.paint.FreePaintConfig;
+
+/**
+ * Enables in-place editing & quick-stamping of FreePaint panels on assembled Create / Snapshot contraptions.
+ * Right-click with empty hand, FreePaint brush, harmony wrench, or colored brush to open the editor;
+ * Shift + Right-Click with FreePaint brush to quick-stamp the active livery directly onto the moving carriage.
+ */
+public final class CreateFreePaintClient {
+    private CreateFreePaintClient() {}
+
+    @SubscribeEvent(priority = EventPriority.HIGH)
+    public static void onInteract(InputEvent.InteractionKeyMappingTriggered event) {
+        var mc = Minecraft.getInstance();
+        var player = mc.player;
+        if (!event.isUseItem() || player == null || mc.level == null || mc.screen != null
+                || player.isSpectator() || !player.mayBuild()) {
+            return;
+        }
+        ItemStack held = player.getItemInHand(event.getHand());
+        boolean isBrush = held.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().freePaintBrush();
+        boolean isEditTool = isBrush
+                || (event.getHand() == InteractionHand.MAIN_HAND && held.isEmpty() && !player.isShiftKeyDown())
+                || held.getItem() == HexieBridges.worldRegistry().allItemsInit().harmonyWrench()
+                || held.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().coloredBrush();
+        if (!isEditTool) return;
+
+        var picked = CreatePanelInteractionRay.pick(player);
+        if (picked == null) return;
+        AbstractContraptionEntity carrier = picked.carrier();
+        Contraption contraption = carrier.getContraption();
+        if (contraption == null) return;
+
+        BlockPos localPos = picked.hit().getBlockPos().immutable();
+        StructureBlockInfo info = contraption.getBlocks().get(localPos);
+        if (info == null || info.state() == null
+                || !CreateFreePaintApplyC2SPacket.FREE_PAINT_BLOCK_ID.equals(
+                        BuiltInRegistries.BLOCK.getKey(info.state().getBlock()))) {
+            return;
+        }
+
+        var client = HexieBridges.Client.freePaintClient();
+        if (client == null) return;
+
+        event.setCanceled(true);
+        event.setSwingHand(true);
+
+        var clientBe = contraption.getBlockEntityClientSide(localPos);
+        FreePaintConfig initial = (clientBe instanceof FreePaintPanelBlockEntityView view)
+                ? view.config()
+                : FreePaintConfig.readNbt(info.nbt());
+
+        if (isBrush && player.isShiftKeyDown()) {
+            FreePaintConfig active = client.activeStampConfig();
+            if (active != null && (active.hasFrontTexture() || active.hasBackTexture())) {
+                sendApply(carrier, localPos, active);
+                player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
+            } else {
+                client.setActiveStampConfig(initial);
+                player.displayClientMessage(Component.translatable("message.hexie.free_paint.sampled"), true);
+            }
+            return;
+        }
+
+        client.openCustomEditor(
+                initial,
+                Component.translatable("gui.hexie.free_paint.contraption_suffix").getString(),
+                updated -> sendApply(carrier, localPos, updated));
+    }
+
+    private static void sendApply(AbstractContraptionEntity carrier, BlockPos localPos, FreePaintConfig cfg) {
+        var client = HexieBridges.Client.freePaintClient();
+        byte[] front = (client != null && cfg.hasFrontTexture() && !client.serverKnowsHash(cfg.frontHash()))
+                ? client.getCachedBlob(cfg.frontHash()) : null;
+        byte[] back = (client != null && cfg.hasBackTexture() && !client.serverKnowsHash(cfg.backHash()))
+                ? client.getCachedBlob(cfg.backHash()) : null;
+        PacketDistributor.sendToServer(new CreateFreePaintApplyC2SPacket(
+                carrier.getId(), carrier.getUUID(), localPos, cfg, front, back));
+    }
+}

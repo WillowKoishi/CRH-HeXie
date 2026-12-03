@@ -815,11 +815,13 @@ final class IrisInstancedGeometry {
                                      Map<RenderType, CompiledGroup> byType,
                                      int entryCount,
                                      boolean hasEntityLight,
-                                     boolean hasDecal) {}
+                                     boolean hasDecal,
+                                     boolean hasPaint) {}
 
     private static final class CompiledPassCache {
         long sectionsVersion = Long.MIN_VALUE;
         long dynamicTexRev = Long.MIN_VALUE;
+        long paintTexRev = Long.MIN_VALUE;
         String[] dynamicDecalMaterials = new String[0];
         boolean eligible = true;
         int entityLightGroupCount;
@@ -1085,6 +1087,7 @@ final class IrisInstancedGeometry {
         Map<RenderType, List<CompiledMesh>> compiledByType = null;
         boolean hasEntityLight = false;
         boolean hasDecal = false;
+        boolean hasPaint = false;
         int validEntries = 0;
 
         for (int i = 0; i < entries.length; i++) {
@@ -1096,6 +1099,8 @@ final class IrisInstancedGeometry {
             if (mat.startsWith("decal:")) {
                 hasDecal = true;
                 if (decalMatsOut != null) decalMatsOut.add(mat);
+            } else if (BakedPaintTextureCache.isPaintMaterial(mat)) {
+                hasPaint = true;
             }
             ResourceLocation texLoc = StandardGeometry.resolveTexture(mat, basePass);
             boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc);
@@ -1126,7 +1131,7 @@ final class IrisInstancedGeometry {
         }
         cache.totalEntries += validEntries;
         if (hasEntityLight) cache.entityLightGroupCount++;
-        return new GroupContribution(gbc.section, groupByType, validEntries, hasEntityLight, hasDecal);
+        return new GroupContribution(gbc.section, groupByType, validEntries, hasEntityLight, hasDecal, hasPaint);
     }
 
     /**
@@ -1140,13 +1145,16 @@ final class IrisInstancedGeometry {
         Pass basePass = basePassForLayer(layerIdx);
         CompiledPassCache cache = LAYER_CACHES[layerIdx];
         long ver = engine().sectionsVersion();
+        long paintRev = BakedPaintTextureCache.revision();
+        boolean paintRefreshed = cache.paintTexRev != paintRev;
         boolean decalRefreshed = cache.dynamicDecalMaterials.length > 0
                 && (StandardGeometry.refreshDynamicDecals(cache.dynamicDecalMaterials, basePass)
                 || cache.dynamicTexRev != StandardGeometry.dynamicTextureRevision());
-        if (cache.sectionsVersion == ver && !decalRefreshed) {
+        if (cache.sectionsVersion == ver && !decalRefreshed && !paintRefreshed) {
             return cache;
         }
         cache.sectionsVersion = ver;
+        cache.paintTexRev = paintRev;
         cache.eligible = true;
 
         if (groupBuckets.isEmpty()) {
@@ -1157,7 +1165,7 @@ final class IrisInstancedGeometry {
             return cache;
         }
 
-        // 1. Remove departed, replaced, or decal-invalidated groups in O(liveGroups) (zero GPU uploads!)
+        // 1. Remove departed, replaced, decal-invalidated, or paint-invalidated groups in O(liveGroups)
         if (!cache.liveGroups.isEmpty()) {
             var it = cache.liveGroups.entrySet().iterator();
             while (it.hasNext()) {
@@ -1165,7 +1173,8 @@ final class IrisInstancedGeometry {
                 StandardGeometry.GroupBucketCache gbc = groupBuckets.get(e.getKey());
                 GroupContribution gc = e.getValue();
                 if (gbc == null || gbc.section != gc.section || gbc.entriesForLayer(layerIdx).length == 0
-                        || (decalRefreshed && gc.hasDecal)) {
+                        || (decalRefreshed && gc.hasDecal)
+                        || (paintRefreshed && gc.hasPaint)) {
                     removeContribution(cache, gc);
                     it.remove();
                 }

@@ -253,4 +253,10 @@ public interface BlockEntityViews {
         default BlockEntity asBlockEntity() { return (BlockEntity) this; }
     }
 
+    interface FreePaintPanelBlockEntityView {
+        willow.train.hexie.core.paint.FreePaintConfig config();
+        void setConfig(willow.train.hexie.core.paint.FreePaintConfig config);
+        default BlockEntity asBlockEntity() { return (BlockEntity) this; }
+    }
+
 }
