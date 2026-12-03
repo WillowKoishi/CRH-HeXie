@@ -104,14 +104,16 @@ public final class PaintRegistrySavedData extends SavedData {
 
     public synchronized void retainConfig(FreePaintConfig cfg) {
         if (cfg == null) return;
-        if (cfg.hasFrontTexture()) retainHash(cfg.frontHash());
-        if (cfg.hasBackTexture()) retainHash(cfg.backHash());
+        for (String hash : cfg.allReferencedHashes()) {
+            retainHash(hash);
+        }
     }
 
     public synchronized void releaseConfig(FreePaintConfig cfg) {
         if (cfg == null) return;
-        if (cfg.hasFrontTexture()) releaseHash(cfg.frontHash());
-        if (cfg.hasBackTexture()) releaseHash(cfg.backHash());
+        for (String hash : cfg.allReferencedHashes()) {
+            releaseHash(hash);
+        }
     }
 
     public synchronized long upsertPreset(PaintPresetEntry entry) {
@@ -171,7 +173,7 @@ public final class PaintRegistrySavedData extends SavedData {
 
     private boolean isReferencedByAnyPreset(String hash) {
         for (PaintPresetEntry p : presets.values()) {
-            if (hash.equals(p.config().frontHash()) || hash.equals(p.config().backHash())) {
+            if (p.config().allReferencedHashes().contains(hash)) {
                 return true;
             }
         }
@@ -181,8 +183,7 @@ public final class PaintRegistrySavedData extends SavedData {
     private Set<String> collectPresetHashes() {
         Set<String> set = new HashSet<>();
         for (PaintPresetEntry p : presets.values()) {
-            if (p.config().hasFrontTexture()) set.add(p.config().frontHash());
-            if (p.config().hasBackTexture()) set.add(p.config().backHash());
+            set.addAll(p.config().allReferencedHashes());
         }
         return set;
     }

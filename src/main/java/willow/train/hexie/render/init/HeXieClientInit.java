@@ -35,6 +35,8 @@ public class HeXieClientInit {
         bus.addListener(registerScreens);
         bus.addListener(HexieBridges.Client.surfaceInputClient().surfaceControlCaption()::register);
         bus.addListener(ClientRendererRegistration::registerRenderers);
+        bus.addListener(FreePaintClientExtensions::registerItemExtensions);
+        willow.train.hexie.render.paint.FreePaintGhostPreviewRenderer.install();
         // Bind the self-registered seat after the legacy Create seat listener.
         bus.addListener(EventPriority.LOW, ClientRendererRegistration::registerSeatRenderer);
         bus.addListener(ClientVisualRegistration::registerEntityVisuals);

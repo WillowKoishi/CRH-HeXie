@@ -158,10 +158,10 @@ public interface SyncBridge {
     void sendPaintBatchRequest(java.util.List<String> hashes);
 
     void sendFreePaintApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintConfig config,
-                            byte[] frontPngOrNull, byte[] backPngOrNull);
+                            java.util.Map<String, byte[]> newBlobs);
 
     void sendFreePaintPresetSave(String presetId, String presetName, willow.train.hexie.core.paint.FreePaintConfig config,
-                                 byte[] frontPngOrNull, byte[] backPngOrNull);
+                                 java.util.Map<String, byte[]> newBlobs);
 
     void sendFreePaintPresetDelete(String presetId);
 

@@ -105,6 +105,16 @@ public final class CreatePanelPlacementHelper implements IPlacementHelper {
         }
         if (!offset.isSuccessful()) return ItemInteractionResult.FAIL;
         offset.placeInWorld(level, (BlockItem) stack.getItem(), player, hand, hit);
+        // Copy FreePaintConfig from item (or source panel if held item is an unpainted blank panel) onto the placed panel
+        if (level.getBlockEntity(offset.getBlockPos()) instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView placedView) {
+            if (willow.train.hexie.core.util.general.ItemData.getTagElement(stack, willow.train.hexie.core.paint.FreePaintConfig.NBT_KEY) != null) {
+                placedView.setConfig(willow.train.hexie.core.paint.FreePaintConfig.readNbt(
+                        willow.train.hexie.core.util.general.ItemData.getTag(stack)));
+            } else if (level.getBlockEntity(pos) instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView sourceView
+                    && sourceView.config().hasAnyTexture()) {
+                placedView.setConfig(sourceView.config());
+            }
+        }
         return ItemInteractionResult.SUCCESS;
     }
 
@@ -145,7 +155,11 @@ public final class CreatePanelPlacementHelper implements IPlacementHelper {
         var targetBounds = aligned.getBlock() instanceof CRH2PartBlockView targetBlock ? targetBlock.placementBounds(aligned) : aligned.getShape(level,pos).bounds();
         // A multiblock panel has one set of outer edges, not a separate selection area per cell.
         var localHit = hit.getLocation().subtract(Vec3.atLowerCornerOf(pos));
-        var normal = state.getValue(HorizontalDirectionalBlock.FACING).getAxis();
+        var normal = state.hasProperty(HorizontalDirectionalBlock.FACING)
+                ? state.getValue(HorizontalDirectionalBlock.FACING).getAxis()
+                : state.hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.FACING)
+                        ? state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.FACING).getAxis()
+                        : Direction.Axis.Z;
         var directions = Arrays.stream(Direction.values())
                 .filter(direction -> direction.getAxis() != normal)
                 .sorted(Comparator.comparingDouble(direction -> {
@@ -168,6 +182,11 @@ public final class CreatePanelPlacementHelper implements IPlacementHelper {
             if (initial == null) continue;
             var placed = HexieBridges.partBlock().alignPanelForPlacement(initial, state);
             if (item instanceof ToolOpsBridge.PartBlockItemView crhItem && !crhItem.canFit(context,target,placed)) continue;
+            // For free_paint_panel, render our own custom translucent 6-face painted ghost preview instead of
+            // Catnip's static BakedModel ghost (which cannot show custom FreePaint textures, thickness, or offset).
+            if (placed.getBlock() == HexieBridges.worldRegistry().blockInit().freePaintPanel()) {
+                return PlacementOffset.success(target, ignored -> placed).withGhostState(net.minecraft.world.level.block.Blocks.AIR.defaultBlockState());
+            }
             return PlacementOffset.success(target, ignored -> placed).withGhostState(placed);
         }
         return PlacementOffset.fail();

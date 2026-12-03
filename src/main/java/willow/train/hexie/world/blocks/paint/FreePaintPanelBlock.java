@@ -30,6 +30,7 @@ import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.paint.FreePaintConfig;
 import willow.train.hexie.core.util.general.ItemData;
 import willow.train.hexie.world.blockentity.paint.FreePaintPanelBlockEntity;
+import willow.train.hexie.world.placement.TrainPanelPlacement;
 
 /**
  * Free Paint Panel Block (随心涂方块):
@@ -142,7 +143,9 @@ public class FreePaintPanelBlock extends BaseEntityBlock {
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                Player player, BlockHitResult hit) {
-        if (player.isShiftKeyDown()) return InteractionResult.PASS;
+        // Only crouch + right-click opens the Free Paint studio on a placed panel, so plain right-clicking
+        // never accidentally steals focus during building / placement.
+        if (!player.isShiftKeyDown()) return InteractionResult.PASS;
         if (level.isClientSide()) {
             var client = HexieBridges.Client.freePaintClient();
             if (client != null) {
@@ -158,13 +161,18 @@ public class FreePaintPanelBlock extends BaseEntityBlock {
         if (stack.isEmpty()) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
-        // Let the FreePaintBrushItem handle its own Shift-stamp / Alt-sample / open-editor interactions
+        // Assist-extend placement (same as all other carriage panels: extend along the panel's plane when not crouching)
+        var placement = TrainPanelPlacement.place(stack, state, level, pos, player, hand, hit);
+        if (placement != null) {
+            return placement;
+        }
+        // Let the FreePaintBrushItem handle its own Shift-stamp / open-editor interactions
         if (stack.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().freePaintBrush()) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
-        // Allow right-clicking with a wrench or colored brush to open the editor as well
-        if (stack.getItem() == HexieBridges.worldRegistry().allItemsInit().harmonyWrench()
-                || stack.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().coloredBrush()) {
+        // Crouch + right-click with wrench / colored brush also opens the Free Paint editor
+        if (player.isShiftKeyDown() && (stack.getItem() == HexieBridges.worldRegistry().allItemsInit().harmonyWrench()
+                || stack.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().coloredBrush())) {
             if (level.isClientSide()) {
                 var client = HexieBridges.Client.freePaintClient();
                 if (client != null) client.openWorldEditor(pos);

@@ -112,6 +112,10 @@ final class CarriageTexturePickerPopup {
     }
 
     void render(GuiGraphics gui, Font font, int mouseX, int mouseY) {
+        gui.flush();
+        gui.pose().pushPose();
+        gui.pose().translate(0.0f, 0.0f, 600.0f);
+
         gui.fill(x - 4, y - 4, x + width + 4, y + height + 4, 0x88000000);
         gui.fill(x, y, x + width, y + height, AquaTheme.WINDOW_BG_A);
         gui.fillGradient(x, y, x + width, y + 20, AquaTheme.TITLEBAR_TOP, AquaTheme.TITLEBAR_BOT);
@@ -124,7 +128,7 @@ final class CarriageTexturePickerPopup {
         boolean closeHover = mouseX >= cx && mouseX < cx + 14 && mouseY >= cy && mouseY < cy + 14;
         gui.fill(cx, cy, cx + 14, cy + 14, closeHover ? 0xFFE05A5A : 0xFFCBD2DC);
         gui.renderOutline(cx, cy, 14, 14, AquaTheme.BORDER_OUTER);
-        gui.drawCenteredString(font, "X", cx + 7, cy + 3, closeHover ? 0xFFFFFFFF : AquaTheme.TEXT_PRIMARY);
+        AquaTheme.drawTextCentered(gui, font, "X", cx + 7, cy + 3, closeHover ? 0xFFFFFFFF : AquaTheme.TEXT_PRIMARY);
 
         // Search box
         int sx = x + 8, sy = y + 25, sw = width - 16, sh = 16;
@@ -133,8 +137,8 @@ final class CarriageTexturePickerPopup {
         String displaySearch = searchQuery.isEmpty()
                 ? Component.translatable("gui.hexie.free_paint.search_hint").getString()
                 : searchQuery + "_";
-        gui.drawString(font, font.plainSubstrByWidth(displaySearch, sw - 8), sx + 4, sy + 4,
-                searchQuery.isEmpty() ? AquaTheme.TEXT_DISABLED : AquaTheme.TEXT_PRIMARY, false);
+        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, displaySearch, sw - 8), sx + 4, sy + 4,
+                searchQuery.isEmpty() ? AquaTheme.TEXT_DISABLED : AquaTheme.TEXT_PRIMARY);
 
         // Grid of panel items
         int gx = x + 12, gy = y + 47;
@@ -162,7 +166,9 @@ final class CarriageTexturePickerPopup {
         String foot = hovered != null
                 ? hovered.displayName + " (" + hovered.blockId.getPath() + ")"
                 : Component.translatable("gui.hexie.free_paint.extract_count", filtered.size()).getString();
-        gui.drawString(font, font.plainSubstrByWidth(foot, width - 16), x + 8, fy + 3, AquaTheme.TEXT_SECONDARY, false);
+        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, foot, width - 16), x + 8, fy + 3, AquaTheme.TEXT_SECONDARY);
+        gui.flush();
+        gui.pose().popPose();
     }
 
     boolean mouseClicked(double mx, double my, int button) {

@@ -1,0 +1,59 @@
+package willow.train.hexie.core.paint;
+
+import java.util.Objects;
+
+/**
+ * Explicit panel type identifier stored in the {@code PTYP} critical chunk of {@code .crhpanel} files.
+ * Allows future panel shapes (curved roofs, sloped nose panels, doors, windows, corner trims, or
+ * third-party add-on panel types) to coexist inside the same binary container format without breaking
+ * existing files.
+ */
+public record CrhPanelType(int typeId, int subVersion, String customId) {
+    /** Reserved ID for namespaced third-party / custom panel types (accompanied by {@link #customId}). */
+    public static final int ID_CUSTOM = 0;
+    /** Standard Free Paint flat carriage panel (1x1 sheet, 6 faces, configurable thickness & depth offset). */
+    public static final int ID_FLAT_PANEL = 1;
+
+    public static final int CURRENT_FLAT_SUB_VERSION = 1;
+
+    public static final CrhPanelType FLAT_PANEL = new CrhPanelType(ID_FLAT_PANEL, CURRENT_FLAT_SUB_VERSION, "");
+
+    public CrhPanelType {
+        if (typeId < 0) {
+            throw new IllegalArgumentException("typeId must be >= 0");
+        }
+        subVersion = Math.max(1, subVersion);
+        customId = customId != null ? customId.trim() : "";
+        if (typeId == ID_CUSTOM && customId.isEmpty()) {
+            throw new IllegalArgumentException("Custom panel type requires non-empty customId");
+        }
+    }
+
+    public static CrhPanelType ofBuiltIn(int typeId, int subVersion) {
+        if (typeId == ID_FLAT_PANEL && subVersion == CURRENT_FLAT_SUB_VERSION) {
+            return FLAT_PANEL;
+        }
+        return new CrhPanelType(typeId, subVersion, "");
+    }
+
+    public static CrhPanelType ofCustom(String customId, int subVersion) {
+        return new CrhPanelType(ID_CUSTOM, subVersion, Objects.requireNonNull(customId));
+    }
+
+    public boolean isFlatPanel() {
+        return typeId == ID_FLAT_PANEL;
+    }
+
+    public String displayKey() {
+        if (typeId == ID_FLAT_PANEL) {
+            return "gui.hexie.free_paint.panel_type.flat";
+        }
+        return "gui.hexie.free_paint.panel_type.unknown";
+    }
+
+    public String wireLabel() {
+        if (typeId == ID_FLAT_PANEL) return "FLAT_PANEL";
+        if (typeId == ID_CUSTOM) return "CUSTOM(" + customId + ")";
+        return "TYPE#" + typeId;
+    }
+}

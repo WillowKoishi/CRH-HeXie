@@ -12,7 +12,7 @@ public final class PaintLimits {
     public static final int MAX_THICKNESS = 16;
     public static final int DEFAULT_THICKNESS = 2; // Matches 25G carriage panel (2/16 block)
     public static final int MIN_DEPTH_OFFSET = -8;
-    public static final int MAX_DEPTH_OFFSET = 8;
+    public static final int MAX_DEPTH_OFFSET = 15;
     public static final int DEFAULT_DEPTH_OFFSET = 0;
     public static final int MAX_BATCH_REQUEST = 16;
     public static final int MAX_PRESET_NAME_LENGTH = 32;

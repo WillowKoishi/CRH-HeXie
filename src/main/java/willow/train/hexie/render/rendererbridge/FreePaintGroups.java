@@ -160,7 +160,8 @@ final class FreePaintGroups {
 
     /**
      * Compiles a single FreePaint panel into standard block {@link CompiledMesh} geometry in world/contraption
-     * coordinates at {@code pos}, honoring all 6 facings, thickness (1..16), depthOffset, and back-face mode.
+     * coordinates at {@code pos}, honoring all 6 facings, thickness (1..16), depthOffset, back-face mode,
+     * and custom painted side faces (TOP, BOTTOM, LEFT, RIGHT) with canonical UV mapping matching the 3D editor.
      * Called both by chunk-batched world rendering AND directly by {@link BakedModelMeshCompiler} so window cuts
      * and sticker decal projection parse FreePaint panels identically to standard blocks (FreePaint BEFORE Sticker).
      */
@@ -170,116 +171,65 @@ final class FreePaintGroups {
         double minN = cfg.minAlongNormal();
         double maxN = cfg.maxAlongNormal();
 
-        // Compute box extents [x0..x1, y0..y1, z0..z1] matching FreePaintPanelBlock.computeShape
-        double x0 = 0.0, y0 = 0.0, z0 = 0.0, x1 = 1.0, y1 = 1.0, z1 = 1.0;
-        switch (facing) {
-            case SOUTH -> { z0 = minN; z1 = maxN; }
-            case NORTH -> { z0 = 1.0 - maxN; z1 = 1.0 - minN; }
-            case EAST -> { x0 = minN; x1 = maxN; }
-            case WEST -> { x0 = 1.0 - maxN; x1 = 1.0 - minN; }
-            case UP -> { y0 = minN; y1 = maxN; }
-            case DOWN -> { y0 = 1.0 - maxN; y1 = 1.0 - minN; }
-        }
-
-        // Resolve front material (baked paint:<hash> or fallback 25G panel texture)
-        String frontMat = DEFAULT_25G_FRONT_MAT;
-        if (cfg.hasFrontTexture() && ensureBakedTexture(cfg.frontHash())) {
-            frontMat = BakedPaintTextureCache.MATERIAL_PREFIX + cfg.frontHash() + ":cutout";
-        }
-
-        // Resolve back material (INDEPENDENT baked hash, MIRROR_FRONT baked hash, or 25G default interior back)
-        String backHash = cfg.effectiveBackHash();
-        boolean mirrorBackU = cfg.backMode() == willow.train.hexie.core.paint.PaintBackMode.MIRROR_FRONT;
-        String backMat;
-        if (!backHash.isEmpty() && ensureBakedTexture(backHash)) {
-            backMat = BakedPaintTextureCache.MATERIAL_PREFIX + backHash + ":cutout";
-        } else {
-            ensureDefault25GBackBaked();
-            backMat = BakedPaintTextureCache.MATERIAL_PREFIX + DEFAULT_25G_BACK_ID;
-        }
-
-        // Edge material: uses solid tinted white (0xFFRRGGBB) so thin edges match the livery trim cleanly
         int edgeArgb = 0xFF000000 | (cfg.edgeColorRgb() & 0xFFFFFF);
-        String edgeMat = "solid";
+        boolean mirrorBackU = cfg.backMode() == willow.train.hexie.core.paint.PaintBackMode.MIRROR_FRONT;
 
         var tris = new ArrayList<CompiledMesh.Tri>(12);
         int faceId = 0;
 
-        // Emit all 6 faces of the panel slab; front gets frontMat, back gets backMat, 4 sides get edgeMat
-        for (Direction face : Direction.values()) {
+        for (willow.train.hexie.core.paint.PaintFace localFace : willow.train.hexie.core.paint.PaintFace.values()) {
+            Direction worldDir = willow.train.hexie.core.paint.PaintFaceMath.worldDirection(facing, localFace);
             String mat;
             int argb = 0xFFFFFFFF;
-            boolean mirrorU = false;
-            if (face == facing) {
-                mat = frontMat;
-            } else if (face == facing.getOpposite()) {
-                mat = backMat;
-                mirrorU = mirrorBackU;
+            float u0 = 0.0f, u1 = localFace.maxU(cfg.thickness());
+            float v0 = 0.0f, v1 = localFace.maxV(cfg.thickness());
+
+            if (localFace == willow.train.hexie.core.paint.PaintFace.FRONT) {
+                if (cfg.hasFrontTexture() && ensureBakedTexture(cfg.frontHash())) {
+                    mat = BakedPaintTextureCache.MATERIAL_PREFIX + cfg.frontHash() + ":cutout";
+                } else {
+                    mat = DEFAULT_25G_FRONT_MAT;
+                }
+            } else if (localFace == willow.train.hexie.core.paint.PaintFace.BACK) {
+                String backHash = cfg.effectiveBackHash();
+                if (!backHash.isEmpty() && ensureBakedTexture(backHash)) {
+                    mat = BakedPaintTextureCache.MATERIAL_PREFIX + backHash + ":cutout";
+                } else {
+                    ensureDefault25GBackBaked();
+                    mat = BakedPaintTextureCache.MATERIAL_PREFIX + DEFAULT_25G_BACK_ID;
+                }
+                if (mirrorBackU) {
+                    u0 = 1.0f;
+                    u1 = 0.0f;
+                }
             } else {
-                mat = edgeMat;
-                argb = edgeArgb;
+                String sideHash = cfg.effectiveHash(localFace);
+                if (!sideHash.isEmpty() && ensureBakedTexture(sideHash)) {
+                    mat = BakedPaintTextureCache.MATERIAL_PREFIX + sideHash + ":cutout";
+                } else {
+                    mat = "solid";
+                    argb = edgeArgb;
+                    u1 = 1.0f;
+                    v1 = 1.0f;
+                }
             }
-            faceId = emitBoxFace(tris, faceId, ox + x0, oy + y0, oz + z0, ox + x1, oy + y1, oz + z1,
-                    face, mat, argb, mirrorU);
+
+            double[] c = willow.train.hexie.core.paint.PaintFaceMath.localQuadCorners(facing, localFace, minN, maxN);
+            Vec n = new Vec(worldDir.getStepX(), worldDir.getStepY(), worldDir.getStepZ());
+            var p0 = new Vec(ox + c[0], oy + c[1], oz + c[2]);   // TL
+            var p1 = new Vec(ox + c[3], oy + c[4], oz + c[5]);   // BL
+            var p2 = new Vec(ox + c[6], oy + c[7], oz + c[8]);   // BR
+            var p3 = new Vec(ox + c[9], oy + c[10], oz + c[11]); // TR
+            var vert0 = new CompiledMesh.Vertex(p0, n, u0, v0);
+            var vert1 = new CompiledMesh.Vertex(p1, n, u0, v1);
+            var vert2 = new CompiledMesh.Vertex(p2, n, u1, v1);
+            var vert3 = new CompiledMesh.Vertex(p3, n, u1, v0);
+            tris.add(new CompiledMesh.Tri(faceId, vert0, vert1, vert2, mat, argb, false));
+            tris.add(new CompiledMesh.Tri(faceId, vert0, vert2, vert3, mat, argb, false));
+            faceId++;
         }
 
         return CompiledMesh.of(tris);
-    }
-
-    private static int emitBoxFace(List<CompiledMesh.Tri> out, int faceId,
-                                   double x0, double y0, double z0,
-                                   double x1, double y1, double z1,
-                                   Direction face, String mat, int argb, boolean mirrorU) {
-        Vec n = new Vec(face.getStepX(), face.getStepY(), face.getStepZ());
-        // Counter-clockwise winding viewed from outside along +n; top-left=(u0,v0=0), bottom-right=(u1,v1=1)
-        Vec p0, p1, p2, p3; // TL, BL, BR, TR
-        switch (face) {
-            case NORTH -> { // -Z, viewer looking +Z: left is +X, right is -X, up is +Y
-                p0 = new Vec(x1, y1, z0);
-                p1 = new Vec(x1, y0, z0);
-                p2 = new Vec(x0, y0, z0);
-                p3 = new Vec(x0, y1, z0);
-            }
-            case SOUTH -> { // +Z, viewer looking -Z: left is -X, right is +X, up is +Y
-                p0 = new Vec(x0, y1, z1);
-                p1 = new Vec(x0, y0, z1);
-                p2 = new Vec(x1, y0, z1);
-                p3 = new Vec(x1, y1, z1);
-            }
-            case WEST -> { // -X, viewer looking +X: left is -Z, right is +Z, up is +Y
-                p0 = new Vec(x0, y1, z0);
-                p1 = new Vec(x0, y0, z0);
-                p2 = new Vec(x0, y0, z1);
-                p3 = new Vec(x0, y1, z1);
-            }
-            case EAST -> { // +X, viewer looking -X: left is +Z, right is -Z, up is +Y
-                p0 = new Vec(x1, y1, z1);
-                p1 = new Vec(x1, y0, z1);
-                p2 = new Vec(x1, y0, z0);
-                p3 = new Vec(x1, y1, z0);
-            }
-            case UP -> { // +Y, viewer looking -Y: left is -X, right is +X, up is -Z
-                p0 = new Vec(x0, y1, z0);
-                p1 = new Vec(x0, y1, z1);
-                p2 = new Vec(x1, y1, z1);
-                p3 = new Vec(x1, y1, z0);
-            }
-            default -> { // DOWN (-Y), viewer looking +Y: left is -X, right is +X, up is +Z
-                p0 = new Vec(x0, y0, z1);
-                p1 = new Vec(x0, y0, z0);
-                p2 = new Vec(x1, y0, z0);
-                p3 = new Vec(x1, y0, z1);
-            }
-        }
-        float uL = mirrorU ? 1.0f : 0.0f;
-        float uR = mirrorU ? 0.0f : 1.0f;
-        var v0 = new CompiledMesh.Vertex(p0, n, uL, 0.0f);
-        var v1 = new CompiledMesh.Vertex(p1, n, uL, 1.0f);
-        var v2 = new CompiledMesh.Vertex(p2, n, uR, 1.0f);
-        var v3 = new CompiledMesh.Vertex(p3, n, uR, 0.0f);
-        out.add(new CompiledMesh.Tri(faceId, v0, v1, v2, mat, argb, false));
-        out.add(new CompiledMesh.Tri(faceId, v0, v2, v3, mat, argb, false));
-        return faceId + 1;
     }
 
     static boolean handleRender(FreePaintPanelBlockEntityView view) {

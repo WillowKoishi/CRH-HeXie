@@ -20,15 +20,16 @@ import willow.train.hexie.core.paint.FreePaintConfig;
 import willow.train.hexie.core.paint.PaintLimits;
 
 /**
- * C2S packet applying an edited {@link FreePaintConfig} to a world FreePaint panel block.
- * Carries optional front/back PNG bytes ONLY if the server manifest does not already contain those hashes.
+ * C2S packet applying an edited 6-face {@link FreePaintConfig} to a world FreePaint panel block.
+ * Carries {@code newBlobs} (up to 6 PNGs) ONLY for hashes not already known to the server manifest.
  */
 public record FreePaintApplyC2SPacket(
         BlockPos pos,
         FreePaintConfig config,
-        byte[] frontPng,
-        byte[] backPng
+        Map<String, byte[]> newBlobs
 ) implements CustomPacketPayload {
+    private static final int MAX_UPLOAD_BLOBS = 6;
+
     public static final Type<FreePaintApplyC2SPacket> TYPE =
             new Type<>(HexieConstants.asResource("free_paint_apply"));
 
@@ -36,17 +37,31 @@ public record FreePaintApplyC2SPacket(
             (buf, pkt) -> {
                 buf.writeBlockPos(pkt.pos);
                 pkt.config.encode(buf);
-                buf.writeBoolean(pkt.frontPng != null && pkt.frontPng.length > 0);
-                if (pkt.frontPng != null && pkt.frontPng.length > 0) buf.writeByteArray(pkt.frontPng);
-                buf.writeBoolean(pkt.backPng != null && pkt.backPng.length > 0);
-                if (pkt.backPng != null && pkt.backPng.length > 0) buf.writeByteArray(pkt.backPng);
+                int count = pkt.newBlobs == null ? 0 : Math.min(pkt.newBlobs.size(), MAX_UPLOAD_BLOBS);
+                buf.writeVarInt(count);
+                if (count > 0) {
+                    int written = 0;
+                    for (var e : pkt.newBlobs.entrySet()) {
+                        if (written >= count) break;
+                        buf.writeUtf(e.getKey(), 64);
+                        buf.writeByteArray(e.getValue());
+                        written++;
+                    }
+                }
             },
             buf -> {
                 BlockPos p = buf.readBlockPos();
                 FreePaintConfig cfg = FreePaintConfig.decode(buf);
-                byte[] front = buf.readBoolean() ? buf.readByteArray(PaintLimits.MAX_PNG_BYTES) : null;
-                byte[] back = buf.readBoolean() ? buf.readByteArray(PaintLimits.MAX_PNG_BYTES) : null;
-                return new FreePaintApplyC2SPacket(p, cfg, front, back);
+                int count = Math.min(buf.readVarInt(), MAX_UPLOAD_BLOBS);
+                Map<String, byte[]> blobs = new LinkedHashMap<>(count);
+                for (int i = 0; i < count; i++) {
+                    String h = buf.readUtf(64);
+                    byte[] bytes = buf.readByteArray(PaintLimits.MAX_PNG_BYTES);
+                    if (PaintLimits.isValidHash(h) && bytes.length > 0) {
+                        blobs.put(h, bytes);
+                    }
+                }
+                return new FreePaintApplyC2SPacket(p, cfg, Map.copyOf(blobs));
             }
     );
 
@@ -68,34 +83,26 @@ public record FreePaintApplyC2SPacket(
             var server = sp.getServer();
             if (server == null) return;
             var store = HexieBridges.freePaint();
-            List<String> newlyAdded = new ArrayList<>(2);
-            Map<String, byte[]> pushedBlobs = new LinkedHashMap<>(2);
-            FreePaintConfig resolved = config;
+            List<String> newlyAdded = new ArrayList<>(6);
+            Map<String, byte[]> pushedBlobs = new LinkedHashMap<>(6);
             long manifestVer = store.manifestSnapshot(server).version();
 
-            if (frontPng != null && frontPng.length > 0) {
-                FreePaintBridge.SaveBlobResult res = store.saveBlob(server, frontPng);
-                if (res == null) return; // Invalid PNG
-                resolved = resolved.withFrontHash(res.hash());
-                manifestVer = res.manifestVersion();
-                if (res.newlyAdded()) {
-                    newlyAdded.add(res.hash());
-                    pushedBlobs.put(res.hash(), frontPng);
-                }
-            }
-            if (backPng != null && backPng.length > 0) {
-                FreePaintBridge.SaveBlobResult res = store.saveBlob(server, backPng);
-                if (res == null) return;
-                resolved = resolved.withBackHash(res.hash());
-                manifestVer = res.manifestVersion();
-                if (res.newlyAdded() && !pushedBlobs.containsKey(res.hash())) {
-                    newlyAdded.add(res.hash());
-                    pushedBlobs.put(res.hash(), backPng);
+            if (newBlobs != null && !newBlobs.isEmpty()) {
+                for (var e : newBlobs.entrySet()) {
+                    byte[] png = e.getValue();
+                    if (png == null || png.length == 0) continue;
+                    FreePaintBridge.SaveBlobResult res = store.saveBlob(server, png);
+                    if (res == null) return; // Reject invalid PNG
+                    manifestVer = res.manifestVersion();
+                    if (res.newlyAdded() && !pushedBlobs.containsKey(res.hash())) {
+                        newlyAdded.add(res.hash());
+                        pushedBlobs.put(res.hash(), png);
+                    }
                 }
             }
 
-            view.setConfig(resolved);
-            PaintSyncEvents.markPlayerHasHashes(sp, resolved.frontHash(), resolved.backHash());
+            view.setConfig(config);
+            PaintSyncEvents.markPlayerHasHashes(sp, config.allReferencedHashes().toArray(String[]::new));
 
             if (!newlyAdded.isEmpty()) {
                 HexieBridges.sync().broadcastPaintDelta(

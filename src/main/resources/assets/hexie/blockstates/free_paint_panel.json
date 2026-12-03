@@ -1,7 +1,10 @@
 {
   "variants": {
-    "": {
-      "model": "hexie:block/free_paint_panel"
-    }
+    "facing=north": { "model": "hexie:block/free_paint_panel" },
+    "facing=south": { "model": "hexie:block/free_paint_panel", "y": 180 },
+    "facing=west":  { "model": "hexie:block/free_paint_panel", "y": 270 },
+    "facing=east":  { "model": "hexie:block/free_paint_panel", "y": 90 },
+    "facing=up":    { "model": "hexie:block/free_paint_panel", "x": 90 },
+    "facing=down":  { "model": "hexie:block/free_paint_panel", "x": 270 }
   }
 }

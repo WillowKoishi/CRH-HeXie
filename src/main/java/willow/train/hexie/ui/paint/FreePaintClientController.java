@@ -19,7 +19,9 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import org.joml.Matrix4f;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.paint.FreePaintClientBridge;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
@@ -86,6 +88,15 @@ public final class FreePaintClientController implements FreePaintClientBridge {
     }
 
     @SubscribeEvent
+    public void onRenderLevelCameraCapture(RenderLevelStageEvent event) {
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL) return;
+        FreePaintEntranceAnimator.recordWorldCamera(
+                event.getModelViewMatrix(),
+                event.getProjectionMatrix(),
+                event.getCamera().getPosition());
+    }
+
+    @SubscribeEvent
     public void onDisconnectEvent(ClientPlayerNetworkEvent.LoggingOut event) {
         onDisconnect();
     }
@@ -97,13 +108,17 @@ public final class FreePaintClientController implements FreePaintClientBridge {
         BlockEntity be = mc.level.getBlockEntity(pos);
         FreePaintConfig initial = (be instanceof FreePaintPanelBlockEntityView view)
                 ? view.config() : FreePaintConfig.DEFAULT;
-        mc.setScreen(new FreePaintScreen(initial, "", updated -> {
+        var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromBlock(pos);
+        mc.setScreen(new FreePaintScreen(initial, "", anchor, updated -> {
             activeStampConfig = updated;
-            byte[] front = updated.hasFrontTexture() && !serverKnowsHash(updated.frontHash())
-                    ? diskCache.get(updated.frontHash()) : null;
-            byte[] back = updated.hasBackTexture() && !serverKnowsHash(updated.backHash())
-                    ? diskCache.get(updated.backHash()) : null;
-            HexieBridges.sync().sendFreePaintApply(pos, updated, front, back);
+            Map<String, byte[]> blobs = new LinkedHashMap<>();
+            for (String h : updated.allReferencedHashes()) {
+                if (!serverKnowsHash(h)) {
+                    byte[] data = diskCache.get(h);
+                    if (data != null && data.length > 0) blobs.put(h, data);
+                }
+            }
+            HexieBridges.sync().sendFreePaintApply(pos, updated, blobs);
         }));
     }
 
@@ -111,9 +126,11 @@ public final class FreePaintClientController implements FreePaintClientBridge {
     public void openCustomEditor(FreePaintConfig initialConfig, String titleSuffix, Consumer<FreePaintConfig> onApply) {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null) return;
+        var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromHit();
         mc.setScreen(new FreePaintScreen(
                 initialConfig != null ? initialConfig : FreePaintConfig.DEFAULT,
                 titleSuffix != null ? titleSuffix : "",
+                anchor,
                 updated -> {
                     activeStampConfig = updated;
                     if (onApply != null) onApply.accept(updated);
@@ -218,12 +235,11 @@ public final class FreePaintClientController implements FreePaintClientBridge {
                 for (PaintPresetEntry p : upsertedPresets) {
                     savedPresets.put(p.id(), p);
                     presetsChanged = true;
-                    // Queue missing preset textures lazily
-                    if (p.config().hasFrontTexture() && !diskCache.hasHash(p.config().frontHash())) {
-                        queuedBatchHashes.add(p.config().frontHash());
-                    }
-                    if (p.config().hasBackTexture() && !diskCache.hasHash(p.config().backHash())) {
-                        queuedBatchHashes.add(p.config().backHash());
+                    // Queue missing preset textures lazily across all 6 faces
+                    for (String h : p.config().allReferencedHashes()) {
+                        if (!diskCache.hasHash(h)) {
+                            queuedBatchHashes.add(h);
+                        }
                     }
                 }
             }

@@ -27,7 +27,7 @@ import willow.train.hexie.core.paint.FreePaintConfig;
 import willow.train.hexie.core.paint.PaintLimits;
 
 /**
- * C2S packet for editing a FreePaint panel directly inside an assembled Create / Snapshot contraption.
+ * C2S packet for editing a 6-face FreePaint panel directly inside an assembled Create / Snapshot contraption.
  * Updates all 3 Create persisted copies (blocks map, IndexedContraptionActors, updateTags), updates server
  * blob refcounts, and broadcasts {@link CreateFreePaintSyncS2CPacket} to tracking players.
  */
@@ -36,9 +36,9 @@ public record CreateFreePaintApplyC2SPacket(
         UUID entityUuid,
         BlockPos localPos,
         FreePaintConfig config,
-        byte[] frontPng,
-        byte[] backPng
+        Map<String, byte[]> newBlobs
 ) implements CustomPacketPayload {
+    private static final int MAX_UPLOAD_BLOBS = 6;
     public static final ResourceLocation FREE_PAINT_BLOCK_ID = HexieConstants.asResource("free_paint_panel");
     public static final Type<CreateFreePaintApplyC2SPacket> TYPE =
             new Type<>(HexieConstants.asResource("create_free_paint_apply"));
@@ -49,19 +49,33 @@ public record CreateFreePaintApplyC2SPacket(
                 buf.writeUUID(pkt.entityUuid);
                 buf.writeBlockPos(pkt.localPos);
                 pkt.config.encode(buf);
-                buf.writeBoolean(pkt.frontPng != null && pkt.frontPng.length > 0);
-                if (pkt.frontPng != null && pkt.frontPng.length > 0) buf.writeByteArray(pkt.frontPng);
-                buf.writeBoolean(pkt.backPng != null && pkt.backPng.length > 0);
-                if (pkt.backPng != null && pkt.backPng.length > 0) buf.writeByteArray(pkt.backPng);
+                int count = pkt.newBlobs == null ? 0 : Math.min(pkt.newBlobs.size(), MAX_UPLOAD_BLOBS);
+                buf.writeVarInt(count);
+                if (count > 0) {
+                    int written = 0;
+                    for (var e : pkt.newBlobs.entrySet()) {
+                        if (written >= count) break;
+                        buf.writeUtf(e.getKey(), 64);
+                        buf.writeByteArray(e.getValue());
+                        written++;
+                    }
+                }
             },
             buf -> {
                 int eid = buf.readVarInt();
                 UUID uuid = buf.readUUID();
                 BlockPos pos = buf.readBlockPos();
                 FreePaintConfig cfg = FreePaintConfig.decode(buf);
-                byte[] front = buf.readBoolean() ? buf.readByteArray(PaintLimits.MAX_PNG_BYTES) : null;
-                byte[] back = buf.readBoolean() ? buf.readByteArray(PaintLimits.MAX_PNG_BYTES) : null;
-                return new CreateFreePaintApplyC2SPacket(eid, uuid, pos, cfg, front, back);
+                int count = Math.min(buf.readVarInt(), MAX_UPLOAD_BLOBS);
+                Map<String, byte[]> blobs = new LinkedHashMap<>(count);
+                for (int i = 0; i < count; i++) {
+                    String h = buf.readUtf(64);
+                    byte[] bytes = buf.readByteArray(PaintLimits.MAX_PNG_BYTES);
+                    if (PaintLimits.isValidHash(h) && bytes.length > 0) {
+                        blobs.put(h, bytes);
+                    }
+                }
+                return new CreateFreePaintApplyC2SPacket(eid, uuid, pos, cfg, Map.copyOf(blobs));
             }
     );
 
@@ -92,37 +106,29 @@ public record CreateFreePaintApplyC2SPacket(
             var server = sp.getServer();
             if (server == null) return;
             var store = HexieBridges.freePaint();
-            List<String> newlyAdded = new ArrayList<>(2);
-            Map<String, byte[]> pushedBlobs = new LinkedHashMap<>(2);
-            FreePaintConfig resolved = config;
+            List<String> newlyAdded = new ArrayList<>(6);
+            Map<String, byte[]> pushedBlobs = new LinkedHashMap<>(6);
             long manifestVer = store.manifestSnapshot(server).version();
 
-            if (frontPng != null && frontPng.length > 0) {
-                FreePaintBridge.SaveBlobResult res = store.saveBlob(server, frontPng);
-                if (res == null) return;
-                resolved = resolved.withFrontHash(res.hash());
-                manifestVer = res.manifestVersion();
-                if (res.newlyAdded()) {
-                    newlyAdded.add(res.hash());
-                    pushedBlobs.put(res.hash(), frontPng);
-                }
-            }
-            if (backPng != null && backPng.length > 0) {
-                FreePaintBridge.SaveBlobResult res = store.saveBlob(server, backPng);
-                if (res == null) return;
-                resolved = resolved.withBackHash(res.hash());
-                manifestVer = res.manifestVersion();
-                if (res.newlyAdded() && !pushedBlobs.containsKey(res.hash())) {
-                    newlyAdded.add(res.hash());
-                    pushedBlobs.put(res.hash(), backPng);
+            if (newBlobs != null && !newBlobs.isEmpty()) {
+                for (var e : newBlobs.entrySet()) {
+                    byte[] png = e.getValue();
+                    if (png == null || png.length == 0) continue;
+                    FreePaintBridge.SaveBlobResult res = store.saveBlob(server, png);
+                    if (res == null) return;
+                    manifestVer = res.manifestVersion();
+                    if (res.newlyAdded() && !pushedBlobs.containsKey(res.hash())) {
+                        newlyAdded.add(res.hash());
+                        pushedBlobs.put(res.hash(), png);
+                    }
                 }
             }
 
             FreePaintConfig oldCfg = FreePaintConfig.readNbt(prev.nbt());
-            store.onConfigApplied(sp.level(), oldCfg, resolved);
+            store.onConfigApplied(sp.level(), oldCfg, config);
 
             CompoundTag data = prev.nbt() == null ? new CompoundTag() : prev.nbt().copy();
-            data.put(FreePaintConfig.NBT_KEY, resolved.writeNbt());
+            data.put(FreePaintConfig.NBT_KEY, config.writeNbt());
             writeToContraption(contraption, localPos, prev, data);
 
             if (!newlyAdded.isEmpty()) {
@@ -130,7 +136,7 @@ public record CreateFreePaintApplyC2SPacket(
                         server, manifestVer, newlyAdded, List.of(), List.of(), List.of(), pushedBlobs);
             }
             PacketDistributor.sendToPlayersTrackingEntity(carrier,
-                    new CreateFreePaintSyncS2CPacket(carrier.getId(), carrier.getUUID(), localPos, resolved));
+                    new CreateFreePaintSyncS2CPacket(carrier.getId(), carrier.getUUID(), localPos, config));
         });
     }
 

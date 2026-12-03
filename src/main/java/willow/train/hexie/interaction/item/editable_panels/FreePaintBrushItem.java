@@ -44,12 +44,15 @@ public class FreePaintBrushItem extends Item {
             if (client != null) {
                 if (player.isShiftKeyDown()) {
                     FreePaintConfig active = client.activeStampConfig();
-                    if (active != null && (active.hasFrontTexture() || active.hasBackTexture())) {
-                        byte[] front = active.hasFrontTexture() && !client.serverKnowsHash(active.frontHash())
-                                ? client.getCachedBlob(active.frontHash()) : null;
-                        byte[] back = active.hasBackTexture() && !client.serverKnowsHash(active.backHash())
-                                ? client.getCachedBlob(active.backHash()) : null;
-                        HexieBridges.sync().sendFreePaintApply(pos, active, front, back);
+                    if (active != null && active.hasAnyTexture()) {
+                        java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
+                        for (String h : active.allReferencedHashes()) {
+                            if (!client.serverKnowsHash(h)) {
+                                byte[] data = client.getCachedBlob(h);
+                                if (data != null && data.length > 0) blobs.put(h, data);
+                            }
+                        }
+                        HexieBridges.sync().sendFreePaintApply(pos, active, blobs);
                         player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
                     } else {
                         client.setActiveStampConfig(view.config());

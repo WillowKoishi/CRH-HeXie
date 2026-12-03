@@ -139,6 +139,9 @@
     "extension": "SIDE",
     "thin_only": true
   },
+  "hexie:free_paint_panel": {
+    "extension": "SIDE"
+  },
   "hexie:panel_25g_original_mid": {
     "extension": "SIDE",
     "thin_only": true

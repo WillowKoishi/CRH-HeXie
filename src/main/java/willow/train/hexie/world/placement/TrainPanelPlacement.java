@@ -37,17 +37,34 @@ public final class TrainPanelPlacement {
         return PartDefinitions.get(block.defaultBlockState()).reverseFacing();
     }
 
+    private static Direction facingOf(BlockState state) {
+        if (state.hasProperty(SideMirrorBlockBase.FACING)) {
+            return state.getValue(SideMirrorBlockBase.FACING);
+        }
+        if (state.hasProperty(BlockStateProperties.FACING)) {
+            return state.getValue(BlockStateProperties.FACING);
+        }
+        return Direction.NORTH;
+    }
+
     public static BlockState align(BlockState placed, BlockState source) {
-        Direction facing = source.getValue(SideMirrorBlockBase.FACING);
+        Direction facing = facingOf(source);
         if (reverseFacing(source.getBlock()) != reverseFacing(placed.getBlock())) facing = facing.getOpposite();
-        placed = placed.setValue(SideMirrorBlockBase.FACING, facing);
+        if (placed.hasProperty(SideMirrorBlockBase.FACING)) {
+            if (facing.getAxis().isHorizontal()) {
+                placed = placed.setValue(SideMirrorBlockBase.FACING, facing);
+            }
+        } else if (placed.hasProperty(BlockStateProperties.FACING)) {
+            placed = placed.setValue(BlockStateProperties.FACING, facing);
+        }
         boolean hasMirror = source.hasProperty(SideMirrorBlockBase.HINGE) || reverseFacing(source.getBlock());
         boolean left = source.hasProperty(SideMirrorBlockBase.HINGE)
                 ? source.getValue(SideMirrorBlockBase.HINGE) == DoorHingeSide.LEFT
-                : reverseFacing(source.getBlock()) && source.getValue(BlockStateProperties.HALF) == Half.TOP;
+                : reverseFacing(source.getBlock()) && source.hasProperty(BlockStateProperties.HALF)
+                        && source.getValue(BlockStateProperties.HALF) == Half.TOP;
         if (hasMirror && placed.hasProperty(SideMirrorBlockBase.HINGE))
             placed = placed.setValue(SideMirrorBlockBase.HINGE, left ? DoorHingeSide.LEFT : DoorHingeSide.RIGHT);
-        if (hasMirror && reverseFacing(placed.getBlock()))
+        if (hasMirror && reverseFacing(placed.getBlock()) && placed.hasProperty(BlockStateProperties.HALF))
             placed = placed.setValue(BlockStateProperties.HALF, left ? Half.TOP : Half.BOTTOM);
         if (!reverseFacing(source.getBlock()) && !reverseFacing(placed.getBlock())
                 && source.hasProperty(BlockStateProperties.OPEN) && placed.hasProperty(BlockStateProperties.OPEN))

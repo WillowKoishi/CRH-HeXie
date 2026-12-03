@@ -398,17 +398,17 @@ final class PacketDispatch implements SyncBridge {
 
     @Override
     public void sendFreePaintApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintConfig config,
-                                   byte[] frontPngOrNull, byte[] backPngOrNull) {
+                                   java.util.Map<String, byte[]> newBlobs) {
         PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintApplyC2SPacket(
-                pos, config, frontPngOrNull, backPngOrNull));
+                pos, config, newBlobs == null ? java.util.Map.of() : newBlobs));
     }
 
     @Override
     public void sendFreePaintPresetSave(String presetId, String presetName,
                                         willow.train.hexie.core.paint.FreePaintConfig config,
-                                        byte[] frontPngOrNull, byte[] backPngOrNull) {
+                                        java.util.Map<String, byte[]> newBlobs) {
         PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintPresetSaveC2SPacket(
-                presetId, presetName, config, frontPngOrNull, backPngOrNull));
+                presetId, presetName, config, newBlobs == null ? java.util.Map.of() : newBlobs));
     }
 
     @Override

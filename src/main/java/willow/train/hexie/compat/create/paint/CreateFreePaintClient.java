@@ -38,9 +38,9 @@ public final class CreateFreePaintClient {
         ItemStack held = player.getItemInHand(event.getHand());
         boolean isBrush = held.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().freePaintBrush();
         boolean isEditTool = isBrush
-                || (event.getHand() == InteractionHand.MAIN_HAND && held.isEmpty() && !player.isShiftKeyDown())
-                || held.getItem() == HexieBridges.worldRegistry().allItemsInit().harmonyWrench()
-                || held.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().coloredBrush();
+                || (event.getHand() == InteractionHand.MAIN_HAND && held.isEmpty() && player.isShiftKeyDown())
+                || (player.isShiftKeyDown() && (held.getItem() == HexieBridges.worldRegistry().allItemsInit().harmonyWrench()
+                        || held.getItem() == HexieBridges.worldRegistry().editablePanelItemInit().coloredBrush()));
         if (!isEditTool) return;
 
         var picked = CreatePanelInteractionRay.pick(player);
@@ -70,7 +70,7 @@ public final class CreateFreePaintClient {
 
         if (isBrush && player.isShiftKeyDown()) {
             FreePaintConfig active = client.activeStampConfig();
-            if (active != null && (active.hasFrontTexture() || active.hasBackTexture())) {
+            if (active != null && active.hasAnyTexture()) {
                 sendApply(carrier, localPos, active);
                 player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
             } else {
@@ -88,11 +88,16 @@ public final class CreateFreePaintClient {
 
     private static void sendApply(AbstractContraptionEntity carrier, BlockPos localPos, FreePaintConfig cfg) {
         var client = HexieBridges.Client.freePaintClient();
-        byte[] front = (client != null && cfg.hasFrontTexture() && !client.serverKnowsHash(cfg.frontHash()))
-                ? client.getCachedBlob(cfg.frontHash()) : null;
-        byte[] back = (client != null && cfg.hasBackTexture() && !client.serverKnowsHash(cfg.backHash()))
-                ? client.getCachedBlob(cfg.backHash()) : null;
+        java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
+        if (client != null) {
+            for (String h : cfg.allReferencedHashes()) {
+                if (!client.serverKnowsHash(h)) {
+                    byte[] data = client.getCachedBlob(h);
+                    if (data != null && data.length > 0) blobs.put(h, data);
+                }
+            }
+        }
         PacketDistributor.sendToServer(new CreateFreePaintApplyC2SPacket(
-                carrier.getId(), carrier.getUUID(), localPos, cfg, front, back));
+                carrier.getId(), carrier.getUUID(), localPos, cfg, blobs));
     }
 }
