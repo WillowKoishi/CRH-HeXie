@@ -1,6 +1,10 @@
 package willow.train.hexie.compat.sticker;
 
+import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -45,6 +49,32 @@ public final class TemplateStickers {
             Collections.synchronizedMap(new WeakHashMap<>());
 
     private TemplateStickers() {}
+
+    /** Captures a complete export snapshot, using the server thread when single-player client sync is incomplete. */
+    public static Captured captureForExport(Level level, BlockPos minPos, BlockPos maxPos) throws IOException {
+        Level source = level.isClientSide() ? HexieBridges.Client.stickerClient().schematicExportSource(level) : level;
+        Captured captured;
+        if (source instanceof ServerLevel serverLevel && !serverLevel.getServer().isSameThread()) {
+            try {
+                captured = serverLevel.getServer().submit(() -> capture(serverLevel, minPos, maxPos))
+                        .get(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Interrupted while collecting schematic stickers from the integrated server", e);
+            } catch (ExecutionException | TimeoutException e) {
+                throw new IOException("Could not collect schematic stickers from the integrated server", e);
+            }
+        } else {
+            captured = capture(source, minPos, maxPos);
+        }
+        for (StickerEntry entry : captured.entries()) {
+            if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()
+                    && !captured.images().containsKey(entry.decal().imageHash())) {
+                throw new IOException("Schematic decal image is not available: " + entry.decal().imageHash());
+            }
+        }
+        return captured;
+    }
 
     /** Captures stickers anchored in or covering [minPos, maxPos] in template-local coordinates. */
     public static Captured capture(Level level, BlockPos minPos, BlockPos maxPos) {
@@ -107,7 +137,10 @@ public final class TemplateStickers {
     }
 
     public static void writeToTag(CompoundTag root, List<StickerEntry> entries, Map<String, byte[]> images) {
-        if (root == null || entries == null || entries.isEmpty()) return;
+        if (root == null) return;
+        root.remove(NBT_KEY);
+        root.remove(IMAGES_NBT_KEY);
+        if (entries == null || entries.isEmpty()) return;
         ListTag list = new ListTag();
         for (StickerEntry e : entries) list.add(e.save());
         root.put(NBT_KEY, list);
@@ -156,6 +189,11 @@ public final class TemplateStickers {
         } else {
             PENDING_BY_LEVEL.put(levelAccessor, new Captured(transformed, images == null ? Map.of() : images));
         }
+    }
+
+    /** Read-only access for schematic previews; reading never consumes the printer's staged data. */
+    public static Captured stagedForLevel(Object level) {
+        return level == null ? Captured.EMPTY : PENDING_BY_LEVEL.getOrDefault(level, Captured.EMPTY);
     }
 
     /** Applies any stickers staged on a Create SchematicLevel into the target ServerLevel. */

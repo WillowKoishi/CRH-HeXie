@@ -22,7 +22,7 @@ public abstract class MixinBlockOcclusionCut {
             BlockState state, BlockGetter level, BlockPos pos, Direction face, BlockPos neighborPos,
             CallbackInfoReturnable<Boolean> cir) {
         var cutter = HexieBridges.Client.stickerMeshCutter();
-        if (cutter != null && cutter.shouldExposeFaceIntoCut(pos, face, neighborPos)) {
+        if (cutter != null && cutter.forLevel(level).shouldExposeFaceIntoCut(pos, face, neighborPos)) {
             cir.setReturnValue(true);
         }
     }

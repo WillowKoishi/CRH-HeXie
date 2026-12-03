@@ -8,6 +8,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
@@ -44,6 +45,15 @@ public final class StickerClientController implements StickerClientBridge {
         if (player == null) return null;
         StickerMode main = StickerMode.fromItem(player.getMainHandItem());
         return main != null ? main : StickerMode.fromItem(player.getOffhandItem());
+    }
+
+    @Override
+    public Level schematicExportSource(Level sourceLevel) {
+        var mc = Minecraft.getInstance();
+        var server = mc.getSingleplayerServer();
+        if (sourceLevel != mc.level || server == null) return sourceLevel;
+        var serverLevel = server.getLevel(sourceLevel.dimension());
+        return serverLevel == null ? sourceLevel : serverLevel;
     }
 
     @Override

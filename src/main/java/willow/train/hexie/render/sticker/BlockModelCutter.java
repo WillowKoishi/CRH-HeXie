@@ -20,6 +20,8 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.level.BlockAndTintGetter;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -62,7 +64,30 @@ public final class BlockModelCutter implements StickerMeshCutterBridge {
 
     public static final BlockModelCutter INSTANCE = new BlockModelCutter();
 
+    private final Map<BlockGetter, BlockModelCutter> previewCutters = Collections.synchronizedMap(new WeakHashMap<>());
+
     private BlockModelCutter() {}
+
+    @Override
+    public StickerMeshCutterBridge forLevel(BlockGetter level) {
+        return previewCutters.getOrDefault(level, this);
+    }
+
+    @Override
+    public SchematicPreview createSchematicPreview(Level level, BlockPos anchor, Iterable<BlockPos> localPositions,
+                                                   List<StickerEntry> entries, Map<String, byte[]> images) {
+        var cutter = new BlockModelCutter();
+        cutter.chunkWindows.put(0L, entries.stream().filter(entry -> entry.mode() == StickerMode.WINDOW).toList());
+        cutter.rebuildBlockIndex();
+        previewCutters.put(level, cutter);
+        try {
+            return new SchematicStickerPreview(level, anchor, localPositions, entries, images, cutter,
+                    () -> previewCutters.remove(level, cutter));
+        } catch (RuntimeException | Error e) {
+            previewCutters.remove(level, cutter);
+            throw e;
+        }
+    }
 
     public void addCutChangedListener(java.util.function.Consumer<Set<BlockPos>> listener) {
         cutChangedListeners.add(listener);
@@ -74,6 +99,7 @@ public final class BlockModelCutter implements StickerMeshCutterBridge {
 
     public synchronized void clearAll() {
         chunkWindows.clear();
+        previewCutters.clear();
         blockWindows = Map.of();
         nearBlockWindows = Map.of();
         externallyRenderedCuts = Set.of();

@@ -3,19 +3,35 @@ package willow.train.hexie.bridge.sticker;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.block.BlockRenderDispatcher;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import willow.train.hexie.core.sticker.StickerEntry;
 
 /** Thread-safe client chunk-meshing cutter contract used by vanilla SectionCompiler & occlusion mixins. */
 public interface StickerMeshCutterBridge {
+    /** Selects an isolated cutter for a virtual preview world instead of the real-world index. */
+    default StickerMeshCutterBridge forLevel(BlockGetter level) { return this; }
+
+    SchematicPreview createSchematicPreview(Level level, BlockPos anchor, Iterable<BlockPos> localPositions,
+                                            List<StickerEntry> entries, Map<String, byte[]> images);
+
+    interface SchematicPreview {
+        boolean replaces(BlockPos pos);
+        void render(PoseStack pose, MultiBufferSource buffers);
+        void close();
+    }
+
     /** Updates the lock-free client mirror for chunk meshing and triggers chunk section rebuilds. */
     void onChunkSynced(int chunkX, int chunkZ, List<StickerEntry> entries);
 
