@@ -11,6 +11,7 @@ public final class HexieRenderEngine implements RenderBridge {
     private final Map<Long,RendererBackend.Section> sections = new LinkedHashMap<>();
     private Map<Long,RendererBackend.Section> sectionsSnapshot = Map.of();
     private long sectionsVersion = 1L;
+    private volatile long clearGen = 1L;
     private final Map<String,ImageSource> imageSources = new ConcurrentHashMap<>();
     private final Map<String,CompiledMesh> registeredCompiled = new ConcurrentHashMap<>();
     private final Map<String,List<Triangle>> registeredTriangles = new ConcurrentHashMap<>();
@@ -45,8 +46,14 @@ public final class HexieRenderEngine implements RenderBridge {
     }
 
     public void registerCompiledModel(String geometryId, CompiledMesh mesh) {
-        if (mesh == null) registeredCompiled.remove(geometryId);
-        else registeredCompiled.put(geometryId, mesh);
+        if (mesh == null) {
+            registeredCompiled.remove(geometryId);
+        } else {
+            CompiledMesh prev = registeredCompiled.put(geometryId, mesh);
+            if (prev != mesh) {
+                IndexedLodMesh.prewarmAsync(mesh);
+            }
+        }
     }
 
     public void registerModel(String geometryId, List<Triangle> triangles) {
@@ -76,6 +83,10 @@ public final class HexieRenderEngine implements RenderBridge {
 
     public synchronized long sectionsVersion() {
         return sectionsVersion;
+    }
+
+    public long clearGeneration() {
+        return clearGen;
     }
 
     @Override public synchronized void structure(StructureRevision revision) {
@@ -259,6 +270,7 @@ public final class HexieRenderEngine implements RenderBridge {
         sections.clear();
         sectionsSnapshot = Map.of();
         sectionsVersion++;
+        clearGen++;
         ownership.beginFrame();
     }
     public RendererBackend.Snapshot snapshot() { return snapshot; }

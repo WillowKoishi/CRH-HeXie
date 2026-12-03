@@ -22,8 +22,12 @@ import net.neoforged.neoforge.client.model.BakedModelWrapper;
 import net.neoforged.neoforge.client.model.data.ModelData;
 
 /** Reflect each face and reverse its winding so it remains visible from outside. */
-final class BogeyMirror extends BakedModelWrapper<BakedModel> {
+public final class BogeyMirror extends BakedModelWrapper<BakedModel> {
     private BogeyMirror(PartialModel source) { super(source.get()); }
+
+    public static BakedModel mirroredBakedModel(PartialModel source) {
+        return new BogeyMirror(source);
+    }
 
     static final RendererReloadCache<PartialModel, SuperByteBuffer> BUFFERS = new RendererReloadCache<>(part ->
             SuperBufferFactory.getInstance().createForBlock(new BogeyMirror(part), Blocks.AIR.defaultBlockState()));

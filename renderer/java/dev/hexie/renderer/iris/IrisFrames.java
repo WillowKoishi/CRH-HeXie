@@ -35,6 +35,7 @@ public final class IrisFrames {
         String key=name+"/"+world;
         if (!key.equals(lastKey)) {
             lastKey=key;
+            PassTarget.resetProbe();
             dev.hexie.renderer.mc.ForwardLight.invalidatePrograms();
             ClientRenderState.pack=describe(Iris.getShaderpacksDirectory(),name,world);
         }
@@ -42,6 +43,7 @@ public final class IrisFrames {
     }
     public static void invalidate() {
         lastKey=null;
+        PassTarget.resetProbe();
         dev.hexie.renderer.mc.ForwardLight.invalidatePrograms();
     }
     public static boolean isShaderPackActive() { return IrisApi.getInstance().isShaderPackInUse(); }

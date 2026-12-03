@@ -93,6 +93,7 @@ final class HexieRendererAdapter {
     private static final Map<Long, Long> ACTIVE_CUT_SIGS = new ConcurrentHashMap<>();
     private static volatile boolean cutGroupsDirty = true;
     private static long lastCutSyncTick = Long.MIN_VALUE;
+    private static long lastCutSectionRev = Long.MIN_VALUE;
 
     private HexieRendererAdapter() {}
 
@@ -395,6 +396,7 @@ final class HexieRendererAdapter {
         DoorGroups.onLevelUnload(engine);
         BakedModelMeshCompiler.clearShadowCache();
         if (net.neoforged.fml.ModList.get().isLoaded("create")) {
+            BogeyGroups.onLevelUnload(engine);
             CreateContraptionGroups.onLevelUnload(engine);
             CreateContraptionCasters.clearCache();
         }
@@ -416,9 +418,71 @@ final class HexieRendererAdapter {
         return DoorGroups.isActive();
     }
 
+    static boolean handleWorldBogeyVisual(net.minecraft.core.Vec3i renderOrigin, com.mojang.blaze3d.vertex.PoseStack poseStack) {
+        return net.neoforged.fml.ModList.get().isLoaded("create")
+                && BogeyGroups.handleWorldBogeyVisual(renderOrigin, poseStack);
+    }
+
+    static boolean handleWorldBogeyRender(com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity bogey) {
+        return net.neoforged.fml.ModList.get().isLoaded("create")
+                && BogeyGroups.handleWorldBogeyRender(bogey);
+    }
+
+    static boolean handleHeadBogeyRender(willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
+        return net.neoforged.fml.ModList.get().isLoaded("create")
+                && BogeyGroups.handleHeadBogeyRender(head);
+    }
+
+    static boolean isHeadBolsterManaged(willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
+        if (head == null || !net.neoforged.fml.ModList.get().isLoaded("create")) return false;
+        HexieRenderEngine engine = safeEngine();
+        if (engine == null) return false;
+        if (head.isCarriageView()) {
+            return CreateContraptionGroups.isHeadBolsterManaged(engine, head.asBlockEntity());
+        }
+        return BogeyGroups.handleHeadBogeyRender(head);
+    }
+
+    static boolean isContraptionDoorManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        HexieRenderEngine engine = safeEngine();
+        return engine != null && net.neoforged.fml.ModList.get().isLoaded("create")
+                && CreateContraptionGroups.isDoorManaged(engine, be);
+    }
+
+    static boolean isContraptionBoardManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        HexieRenderEngine engine = safeEngine();
+        return engine != null && net.neoforged.fml.ModList.get().isLoaded("create")
+                && CreateContraptionGroups.isBoardManaged(engine, be);
+    }
+
+    static boolean isIrisShadowPass() {
+        return ClientRenderState.isIrisShadowPass();
+    }
+
+    static boolean isContraptionFreePlaceManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        HexieRenderEngine engine = safeEngine();
+        return engine != null && net.neoforged.fml.ModList.get().isLoaded("create")
+                && CreateContraptionGroups.isFreePlaceManaged(engine, be);
+    }
+
+    static boolean isContraptionBogeyManaged(com.simibubi.create.content.trains.entity.CarriageContraptionEntity entity,
+                                             com.simibubi.create.content.trains.entity.CarriageBogey bogey) {
+        return net.neoforged.fml.ModList.get().isLoaded("create")
+                && BogeyGroups.isContraptionBogeyManaged(entity, bogey);
+    }
+
+    static boolean isSnapshotBogeyManaged(com.simibubi.create.content.trains.entity.CarriageContraptionEntity entity,
+                                          int bogeyIndex) {
+        return net.neoforged.fml.ModList.get().isLoaded("create")
+                && BogeyGroups.isSnapshotBogeyManaged(entity, bogeyIndex);
+    }
+
     static void onSignResourcesReloaded() {
         LacqueredBoardGroups.onSignResourcesReloaded();
         DoorGroups.clearModelCaches();
+        if (net.neoforged.fml.ModList.get().isLoaded("create")) {
+            BogeyGroups.clearModelCaches();
+        }
     }
 
     static void publishChunkStickers(Level level, int chunkX, int chunkZ, List<StickerEntry> entries) {
@@ -596,6 +660,7 @@ final class HexieRendererAdapter {
         HexieRenderEngine engine = safeEngine();
         if (engine == null || level == null) return;
         cutGroupsDirty = false;
+        lastCutSectionRev = ClientRenderState.sectionRevision;
 
         List<StickerEntry> windows = BlockModelCutter.INSTANCE.snapshotActiveWindowEntries();
         if (windows.isEmpty()) {
@@ -808,7 +873,8 @@ final class HexieRendererAdapter {
         var mc = Minecraft.getInstance();
         if (mc != null && mc.level != null) {
             long tick = mc.level.getGameTime();
-            if (cutGroupsDirty || (!ACTIVE_CUT_GROUPS.isEmpty() && tick != lastCutSyncTick)) {
+            boolean sectionChanged = ClientRenderState.sectionRevision != lastCutSectionRev;
+            if (cutGroupsDirty || (!ACTIVE_CUT_GROUPS.isEmpty() && sectionChanged && Math.abs(tick - lastCutSyncTick) >= 10L)) {
                 lastCutSyncTick = tick;
                 syncCutWindowGroups(mc.level);
             }
@@ -866,8 +932,9 @@ final class HexieRendererAdapter {
             DoorGroups.collectHostFrame(mc.level, engine, partialTick, poses);
         }
 
-        // 5. Assembled Create trains & contraptions (StaticShell carriage shells, window-cut blocks, decals, and boards)
+        // 5. Assembled Create trains & contraptions (StaticShell carriage shells, window-cut blocks, decals, boards, & bogeys)
         if (mc != null && mc.level != null && engine != null && net.neoforged.fml.ModList.get().isLoaded("create")) {
+            BogeyGroups.collectWorldHostFrame(mc.level, engine, partialTick, poses);
             CreateContraptionGroups.collectHostFrame(mc.level, engine, partialTick, poses);
         }
     }

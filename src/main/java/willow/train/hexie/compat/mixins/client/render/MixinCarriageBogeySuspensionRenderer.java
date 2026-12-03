@@ -23,6 +23,9 @@ public abstract class MixinCarriageBogeySuspensionRenderer {
             PoseStack pose, MultiBufferSource buffers, int light, int overlay, float angle, CompoundTag data,
             boolean inContraption, Operation<Void> original,
             @Local(argsOnly = true) CarriageContraptionEntity entity, @Local(argsOnly = true) CarriageBogey bogey) {
+        if (HexieBridges.Client.bogeyRender().isContraptionBogeyManaged(entity, bogey)) {
+            return;
+        }
         try (var scope = HexieBridges.Client.bogeyRender().bogeySuspensionPose().push(HexieBridges.Client.bogeyRender().createBogeySuspensionPose().relative(entity, bogey, partialTick))) {
             original.call(style, size, partialTick, pose, buffers, light, overlay, angle, data, inContraption);
         }

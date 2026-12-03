@@ -861,6 +861,12 @@ public final class CoplanarLayerCutter {
 
     private static int addTriIfValid(List<Tri> out, int fid, Vec a, Vec b, Vec c, Vec n,
                                      String mat, int argb, boolean translucent) {
+        Vec fn = b.minus(a).cross(c.minus(a));
+        if (fn.dot(n) < 0.0) {
+            Vec tmp = b;
+            b = c;
+            c = tmp;
+        }
         Tri t = new Tri(fid, new Vertex(a, n, 0, 0), new Vertex(b, n, 1, 0), new Vertex(c, n, 1, 1),
                 mat, argb, translucent);
         if (t.area2() > 1e-11) {

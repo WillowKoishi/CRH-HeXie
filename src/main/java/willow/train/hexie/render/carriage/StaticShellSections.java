@@ -56,6 +56,7 @@ final class StaticShellSections {
     private final Map<BlockPos, Map<BlockPos, BlockState>> observed = new HashMap<>();
     private final Map<BlockPos, Map<BlockPos, String>> rendererSections = new HashMap<>();
     private final Set<BlockPos> dirtyRendererSections = new HashSet<>();
+    private long lastObservedReconcileTick = Long.MIN_VALUE;
 
     // Fallback section-geometry index (used only for moving Sable plots without Flywheel or with cuts).
     final Set<BlockPos> dirty = new HashSet<>();
@@ -353,30 +354,46 @@ final class StaticShellSections {
         flushDirtyRendererSections();
     }
 
+    private int reconcileCursor;
+
     private void tick(ClientTickEvent.Post event) {
         var mc = Minecraft.getInstance();
         if (mc.level == null) { clear(); return; }
         select(mc.level);
-        var iterator = observed.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            Map<BlockPos, BlockState> replacement = null;
-            for (var root : entry.getValue().entrySet()) {
-                var actual = mc.level.getBlockState(root.getKey());
-                if (actual == root.getValue()) continue;
-                index(root.getKey(), actual);
-                if (replacement == null) replacement = new HashMap<>(entry.getValue());
-                replacement.remove(root.getKey());
-                if (owner(actual)) {
-                    replacement.put(root.getKey(), actual);
+        long gameTick = mc.level.getGameTime();
+        if (Math.abs(gameTick - lastObservedReconcileTick) >= 20L) {
+            lastObservedReconcileTick = gameTick;
+            // Time-sliced rolling reconcile (max 16 sections per second) eliminates 1 Hz tick spikes on huge train depots!
+            int total = observed.size();
+            if (total > 0) {
+                int skip = reconcileCursor % total;
+                int checked = 0;
+                var iterator = observed.entrySet().iterator();
+                int idx = 0;
+                while (iterator.hasNext()) {
+                    var entry = iterator.next();
+                    if (idx++ < skip) continue;
+                    Map<BlockPos, BlockState> replacement = null;
+                    for (var root : entry.getValue().entrySet()) {
+                        var actual = mc.level.getBlockState(root.getKey());
+                        if (actual == root.getValue()) continue;
+                        index(root.getKey(), actual);
+                        if (replacement == null) replacement = new HashMap<>(entry.getValue());
+                        replacement.remove(root.getKey());
+                        if (owner(actual)) {
+                            replacement.put(root.getKey(), actual);
+                        }
+                    }
+                    if (replacement != null) {
+                        if (replacement.isEmpty()) iterator.remove();
+                        else entry.setValue(Map.copyOf(replacement));
+                    }
+                    if (++checked >= 16) break;
                 }
-            }
-            if (replacement != null) {
-                if (replacement.isEmpty()) iterator.remove();
-                else entry.setValue(Map.copyOf(replacement));
+                reconcileCursor = (skip + checked >= total) ? 0 : (skip + checked);
+                flushDirtyRendererSections();
             }
         }
-        flushDirtyRendererSections();
         if (dirty.isEmpty()) return;
         var pending = Set.copyOf(dirty); dirty.clear();
         for (var section : pending)

@@ -11,31 +11,49 @@ public record PresentationFrame(long frameId, float partialTick, List<GroupPose>
     public Map<Long,Pose> worldPoses() {
         int n = poses.size();
         if (n == 0) return Map.of();
-        boolean anyAttached = false;
+        int cap = Math.max(16, (int) (n / 0.75f) + 1);
+        Map<Long,Pose> world = new HashMap<>(cap);
+        List<GroupPose> attached = null;
         for (int i = 0; i < n; i++) {
-            if (poses.get(i).attachParentId() != GroupPose.ROOT) {
-                anyAttached = true;
-                break;
+            var p = poses.get(i);
+            long gid = p.groupId();
+            if (gid == GroupPose.ROOT) throw new IllegalArgumentException("invalid group");
+            if (p.attachParentId() == GroupPose.ROOT) {
+                if (world.put(gid, p.localAt(partialTick)) != null)
+                    throw new IllegalArgumentException("invalid group");
+            } else {
+                if (attached == null) attached = new ArrayList<>();
+                attached.add(p);
             }
         }
-        if (!anyAttached) {
-            Map<Long,Pose> world = new HashMap<>(Math.max(16, (int) (n / 0.75f) + 1));
-            for (int i = 0; i < n; i++) {
-                var p = poses.get(i);
-                if (p.groupId() == GroupPose.ROOT || world.put(p.groupId(), p.localAt(partialTick)) != null)
-                    throw new IllegalArgumentException("invalid group");
-            }
+        if (attached == null) {
             return Collections.unmodifiableMap(world);
         }
-        Map<Long,GroupPose> byId = new HashMap<>(Math.max(16, (int) (n / 0.75f) + 1));
-        for (var p : poses)
-            if (p.groupId() == GroupPose.ROOT || byId.put(p.groupId(),p) != null)
-                throw new IllegalArgumentException("invalid group");
-        Map<Long,Pose> world = new HashMap<>(Math.max(16, (int) (n / 0.75f) + 1));
-        Set<Long> active = new HashSet<>();
-        for (var p : poses) {
-            active.clear();
-            resolve(p, byId, world, active);
+        // Fast depth-1 pass (100% of carriage doors & bogeys): zero byId HashMap, zero active HashSet, zero recursion!
+        List<GroupPose> deep = null;
+        for (int i = 0, sz = attached.size(); i < sz; i++) {
+            var p = attached.get(i);
+            Pose parentPose = world.get(p.attachParentId());
+            if (parentPose != null) {
+                if (world.put(p.groupId(), parentPose.compose(p.localAt(partialTick))) != null)
+                    throw new IllegalArgumentException("invalid group");
+            } else {
+                if (deep == null) deep = new ArrayList<>();
+                deep.add(p);
+            }
+        }
+        if (deep != null) {
+            Map<Long,GroupPose> byId = new HashMap<>(cap);
+            for (int i = 0; i < n; i++) {
+                var p = poses.get(i);
+                if (byId.put(p.groupId(), p) != null)
+                    throw new IllegalArgumentException("invalid group");
+            }
+            Set<Long> active = new HashSet<>();
+            for (int i = 0, sz = deep.size(); i < sz; i++) {
+                active.clear();
+                resolve(deep.get(i), byId, world, active);
+            }
         }
         return Collections.unmodifiableMap(world);
     }

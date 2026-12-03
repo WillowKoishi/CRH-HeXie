@@ -36,6 +36,7 @@ public final class HexieMixinPlugin implements IMixinConfigPlugin {
             case "track.MixinTrackBallastData", "render.MixinClientContraptionDoor",
                     "render.MixinClientContraptionStickers",
                     "render.MixinCRH2DoorRenderContext",
+                    "render.MixinContraptionRenderActors",
                     "input.MixinCarriageInteraction",
                     "collision.MixinCarriagePlayerCollision", "collision.MixinCarriageCollisionChunks",
                     "ui.MixinSchematicEditScreen", "ui.MixinSchematicPromptScreen" -> loaded("create");

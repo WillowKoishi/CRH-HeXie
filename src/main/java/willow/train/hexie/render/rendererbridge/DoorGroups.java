@@ -51,6 +51,7 @@ final class DoorGroups {
 
     private static final class WorldDoorEntry {
         final BlockPos pos;
+        CustomRenderedDoorEntityView cachedDoor;
         BlockState lastState;
         boolean lastFramed;
         boolean lastReversed;
@@ -66,6 +67,8 @@ final class DoorGroups {
     }
 
     private static final Map<BlockPos, WorldDoorEntry> TRACKED_WORLD = new ConcurrentHashMap<>();
+    private static ClientLevel lastWorldLevel;
+    private static long lastWorldCheckTick = Long.MIN_VALUE;
 
     private DoorGroups() {}
 
@@ -194,23 +197,34 @@ final class DoorGroups {
     static void collectHostFrame(ClientLevel level, HexieRenderEngine engine, float partialTick, List<GroupPose> poses) {
         if (level == null || engine == null || TRACKED_WORLD.isEmpty()) return;
         String dim = level.dimension().location().toString();
+        long tick = level.getGameTime();
+        boolean validateWorld = (level != lastWorldLevel) || (tick != lastWorldCheckTick);
+        if (validateWorld) {
+            lastWorldLevel = level;
+            lastWorldCheckTick = tick;
+        }
         var it = TRACKED_WORLD.entrySet().iterator();
         while (it.hasNext()) {
             var e = it.next();
             BlockPos pos = e.getKey();
             WorldDoorEntry entry = e.getValue();
-            if (!level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
-                evictWorldEntry(engine, entry);
-                it.remove();
-                continue;
+            CustomRenderedDoorEntityView door = entry.cachedDoor;
+            if (validateWorld || door == null || door.asBlockEntity().isRemoved()) {
+                if (!level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
+                    evictWorldEntry(engine, entry);
+                    it.remove();
+                    continue;
+                }
+                BlockEntity be = level.getBlockEntity(pos);
+                if (!(be instanceof CustomRenderedDoorEntityView liveDoor) || be.isRemoved()) {
+                    evictWorldEntry(engine, entry);
+                    it.remove();
+                    continue;
+                }
+                door = liveDoor;
+                entry.cachedDoor = liveDoor;
             }
-            BlockEntity be = level.getBlockEntity(pos);
-            if (!(be instanceof CustomRenderedDoorEntityView door) || be.isRemoved()) {
-                evictWorldEntry(engine, entry);
-                it.remove();
-                continue;
-            }
-            BlockState state = be.getBlockState();
+            BlockState state = door.asBlockEntity().getBlockState();
             if (!door.isLowerSide(state)) {
                 evictWorldEntry(engine, entry);
                 it.remove();
@@ -294,6 +308,8 @@ final class DoorGroups {
     static void onLevelUnload(HexieRenderEngine engine) {
         for (var e : TRACKED_WORLD.values()) evictWorldEntry(engine, e);
         TRACKED_WORLD.clear();
+        lastWorldLevel = null;
+        lastWorldCheckTick = Long.MIN_VALUE;
     }
 
     static void clearModelCaches() {

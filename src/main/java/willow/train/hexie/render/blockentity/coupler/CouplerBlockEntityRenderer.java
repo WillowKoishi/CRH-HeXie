@@ -42,8 +42,14 @@ public final class CouplerBlockEntityRenderer implements BlockEntityRenderer<Blo
                 || ModList.get().isLoaded("create") && level instanceof com.simibubi.create.foundation.virtualWorld.VirtualRenderWorld) {
             SnapshotCouplerRenderer.renderWorldAttachedParts(
                     state, entity.asBlockEntity(), partialTick, stack, buffers, light, overlay);
-            SnapshotCouplerRenderer.renderWorldOverlay(
-                    state, entity.asBlockEntity(), partialTick, stack, buffers, light, overlay);
+            if (!willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) {
+                var m = stack.last().pose();
+                float distSq = m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32();
+                if (distSq <= 48f * 48f) {
+                    SnapshotCouplerRenderer.renderWorldOverlay(
+                            state, entity.asBlockEntity(), partialTick, stack, buffers, light, overlay);
+                }
+            }
         }
         if (adapter == null || !(state.getBlock() instanceof CouplerBlockView hook)
                 || hook.assembled(state)) return;

@@ -27,7 +27,19 @@ final class CarriageRenderServices implements CarriageRenderBridge {
         }
     };
 
-    private final CarriageBlockVisualOperations carriageBlockVisual = CarriageBlockVisual::replacesRenderer;
+    private final CarriageBlockVisualOperations carriageBlockVisual = new CarriageBlockVisualOperations() {
+        @Override public boolean replacesRenderer(net.minecraft.world.level.block.entity.BlockEntity blockEntity) {
+            return CarriageBlockVisual.replacesRenderer(blockEntity);
+        }
+        @Override public boolean shouldSkipContraptionBlockEntity(
+                net.minecraft.world.level.block.entity.BlockEntity blockEntity,
+                com.mojang.blaze3d.vertex.PoseStack outerPose) {
+            return CarriageBlockVisual.shouldSkipContraptionBlockEntity(blockEntity, outerPose);
+        }
+        @Override public boolean shouldSkipWorldBlockEntity(net.minecraft.world.level.block.entity.BlockEntity blockEntity) {
+            return CarriageBlockVisual.shouldSkipWorldBlockEntity(blockEntity);
+        }
+    };
 
     @Override public CRH1StaticSectionsOperations crh1StaticSections() {
         return crh1StaticSections;

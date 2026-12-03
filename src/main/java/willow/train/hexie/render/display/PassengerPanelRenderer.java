@@ -34,6 +34,10 @@ public final class PassengerPanelRenderer implements BlockEntityRenderer<BlockEn
     /** The supplied pose is block-local; layout already includes facing, handedness and shell slope. */
     public static void draw(BlockEntity entity, PoseStack pose, MultiBufferSource buffers, float partialTick, int light) {
         if (!(entity instanceof PassengerDisplayHost host) || entity.getLevel() == null) return;
+        if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) return;
+        var m = pose.last().pose();
+        float distSq = m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32();
+        if (distSq > 48f * 48f) return;
         var state = entity.getBlockState();
         if (!state.hasProperty(HexieBridges.signBlock().panelDisplayMount().property())
                 || state.getValue(HexieBridges.signBlock().panelDisplayMount().property()) == PanelDisplayMount.NONE) return;
@@ -109,7 +113,7 @@ public final class PassengerPanelRenderer implements BlockEntityRenderer<BlockEn
                 : text.substring(0, text.offsetByCodePoints(0, codePoints - 1)) + "…";
     }
 
-    @Override public boolean shouldRenderOffScreen(BlockEntity entity) { return true; }
+    @Override public boolean shouldRenderOffScreen(BlockEntity entity) { return false; }
 
     @Override public AABB getRenderBoundingBox(BlockEntity entity) {
         AABB bounds = new AABB(entity.getBlockPos());

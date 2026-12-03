@@ -103,15 +103,39 @@ final class VehicleRuntimeCheckpoints {
                 close(saved.track().cantRadians(), current.cantRadians());
             }
         } catch (RuntimeException failure) { throw new RouteMismatchException(failure); }
-        var validated = runtime.solver.solve(runtime.definitions(), runtime.connections, savedDistances,
-                runtime.pins(savedDistances), runtime.placement);
-        if (!validated.brokenConnections().isEmpty())
-            throw new IllegalArgumentException(checkpoint.legacyCouplerAxes()
-                    ? "Legacy coupling cannot be restored on its vertical axes"
-                    : "Saved coupling could not close on the supplied route");
-        if (upgradePlacement) runtime.commit(validated);
-        else requireSamePlacement(runtime.placement, validated);
+        if (upgradePlacement) {
+            var validated = runtime.solver.solve(runtime.definitions(), runtime.connections, savedDistances,
+                    runtime.pins(savedDistances), runtime.placement);
+            if (!validated.brokenConnections().isEmpty())
+                throw new IllegalArgumentException(checkpoint.legacyCouplerAxes()
+                        ? "Legacy coupling cannot be restored on its vertical axes"
+                        : "Saved coupling could not close on the supplied route");
+            runtime.commit(validated);
+        } else {
+            validateSavedPlacement(runtime, path);
+        }
         return runtime;
+    }
+
+    /**
+     * Validate a saved/rebound placement directly without re-running bounded fixed-step iteration
+     * (which intentionally permits small interior residuals inside coupler maxExtension).
+     */
+    private static void validateSavedPlacement(VehicleRuntime runtime, TrackPathView path) {
+        for (Car car : runtime.cars.values()) {
+            var body = runtime.placement.bodyPoses().get(car.definition.id());
+            for (BogeyDefinition bogey : car.definition.bogeys()) {
+                var saved = runtime.placement.bogeyPositions().get(bogey.id());
+                if (!path.allowsBogeyTravel(bogey.modelId(), saved.distance(), saved.distance()))
+                    throw new VehicleConstraintSolver.ConstraintFailure("Bogey model " + bogey.modelId()
+                            + " is not allowed on the travelled railway. No position was committed.");
+                close(body.transform(bogey.mount().bodyPoint()), saved.attachment());
+            }
+            for (CouplingEndpoint endpoint : car.definition.couplings()) {
+                var saved = runtime.placement.endpointPoses().get(endpoint.id());
+                close(body.transform(endpoint.localPivot()), saved.pivot());
+            }
+        }
     }
 
     /** Restore and validate saved data independently from availability of the old track geometry. */

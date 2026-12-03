@@ -99,7 +99,20 @@ final class ClientRendererRegistration {
         private static void registerBogey(EntityRenderersEvent.RegisterRenderers event, BlockEntityType<?> type) {
             event.registerBlockEntityRenderer(
                     (BlockEntityType<com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity>) type,
-                    com.simibubi.create.content.trains.bogey.BogeyBlockEntityRenderer::new);
+                    ctx -> new com.simibubi.create.content.trains.bogey.BogeyBlockEntityRenderer<>(ctx) {
+                        @Override
+                        protected void renderSafe(
+                                com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity be,
+                                float partialTicks,
+                                com.mojang.blaze3d.vertex.PoseStack ms,
+                                net.minecraft.client.renderer.MultiBufferSource buffer,
+                                int light, int overlay) {
+                            if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleWorldBogeyRender(be)) {
+                                return;
+                            }
+                            super.renderSafe(be, partialTicks, ms, buffer, light, overlay);
+                        }
+                    });
         }
     }
 }

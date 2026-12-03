@@ -176,12 +176,17 @@ final class BakedModelMeshCompiler {
     }
 
     static CompiledMesh compileBlockStateModel(BakedModel model, BlockState state) {
+        return compileBlockStateModel(model, state, ModelData.EMPTY);
+    }
+
+    static CompiledMesh compileBlockStateModel(BakedModel model, BlockState state, ModelData modelData) {
         if (model == null || state == null) return CompiledMesh.EMPTY;
+        ModelData data = modelData != null ? modelData : ModelData.EMPTY;
         var rand = RandomSource.create(42L);
         var tris = new ArrayList<CompiledMesh.Tri>(64);
         int faceId = 0;
 
-        for (RenderType layer : model.getRenderTypes(state, rand, ModelData.EMPTY)) {
+        for (RenderType layer : model.getRenderTypes(state, rand, data)) {
             String mat = materialForRenderType(layer);
             boolean translucent = mat.endsWith(":translucent");
             // Never chop high-poly visual meshes on CPU: StandardGeometry and GpuShadowMap both evaluate
@@ -189,7 +194,7 @@ final class BakedModelMeshCompiler {
             for (int side = -1; side < 6; side++) {
                 rand.setSeed(42L);
                 Direction dir = side < 0 ? null : Direction.values()[side];
-                for (BakedQuad q : model.getQuads(state, dir, rand, ModelData.EMPTY, layer)) {
+                for (BakedQuad q : model.getQuads(state, dir, rand, data, layer)) {
                     faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, 0, faceId, tris);
                 }
             }

@@ -52,8 +52,24 @@ public final class SignTextRenderer {
     }
 
     /** Maps lettering coordinates onto a model surface, before the caller's pose transform. */
-    public interface Surface { net.minecraft.world.phys.Vec3 point(float x, float y); }
-    public static final Surface FLAT_SURFACE = (x,y) -> new net.minecraft.world.phys.Vec3(x,y,0);
+    public interface Surface {
+        net.minecraft.world.phys.Vec3 point(float x, float y);
+        default int columns() { return 6; }
+        default int rows() { return 4; }
+    }
+    public static final Surface FLAT_SURFACE = new Surface() {
+        @Override public net.minecraft.world.phys.Vec3 point(float x, float y) { return new net.minecraft.world.phys.Vec3(x, y, 0); }
+        @Override public int columns() { return 1; }
+        @Override public int rows() { return 1; }
+    };
+
+    public static Surface verticalOnly(Surface delegate) {
+        return new Surface() {
+            @Override public net.minecraft.world.phys.Vec3 point(float x, float y) { return delegate.point(x, y); }
+            @Override public int columns() { return 1; }
+            @Override public int rows() { return 4; }
+        };
+    }
 
     public static void drawLine(ResourceLocation profile, String text, PoseStack pose, MultiBufferSource buffers,
                                 float x, float y, float height, float maxWidth, int color, int light,
@@ -82,24 +98,35 @@ public final class SignTextRenderer {
         float width = entry.inkWidth * scale;
         float left = x - (alignment == Alignment.CENTER ? width / 2 : alignment == Alignment.RIGHT ? width : 0);
         float x0 = left - 2 * scale, x1 = x0 + entry.width * scale, y0 = y + 2 * scale, y1 = y0 - entry.height * scale;
-        var vertex = buffers.getBuffer(surface == null ? entry.renderType(smooth) : entry.surfaceType()); var matrix = pose.last().pose();
+        float au0 = entry.u0, av0 = entry.v0, auSpan = entry.u1 - au0, avSpan = entry.v1 - av0;
+        var vertex = buffers.getBuffer(surface == null ? entry.renderType(smooth) : entry.surfaceType());
+        var matrix = pose.last().pose();
         if (surface == null) {
-            vertex.addVertex(matrix, x0, y1, 0).setColor(color).setUv(0, 1).setLight(light);
-            vertex.addVertex(matrix, x1, y1, 0).setColor(color).setUv(1, 1).setLight(light);
-            vertex.addVertex(matrix, x1, y0, 0).setColor(color).setUv(1, 0).setLight(light);
-            vertex.addVertex(matrix, x0, y0, 0).setColor(color).setUv(0, 0).setLight(light);
+            vertex.addVertex(matrix, x0, y1, 0).setColor(color).setUv(au0, entry.v1).setLight(light);
+            vertex.addVertex(matrix, x1, y1, 0).setColor(color).setUv(entry.u1, entry.v1).setLight(light);
+            vertex.addVertex(matrix, x1, y0, 0).setColor(color).setUv(entry.u1, av0).setLight(light);
+            vertex.addVertex(matrix, x0, y0, 0).setColor(color).setUv(au0, av0).setLight(light);
             return;
         }
-        int columns = surface == FLAT_SURFACE ? 1 : 32;
-        int rows = surface == FLAT_SURFACE ? 1 : 4;
-        for (int row = 0; row < rows; row++) for (int col = 0; col < columns; col++) {
-            float u0 = (float) col / columns, u1 = (float) (col + 1) / columns;
+        int columns = Math.max(1, surface.columns());
+        int rows = Math.max(1, surface.rows());
+        float dx = x1 - x0, dy = y1 - y0;
+        for (int row = 0; row < rows; row++) {
             float v0 = (float) row / rows, v1 = (float) (row + 1) / rows;
-            for (float[] uv : new float[][]{{u0,v1},{u1,v1},{u1,v0},{u0,v0}}) {
-                float px = x0 + (x1 - x0) * uv[0], py = y0 + (y1 - y0) * uv[1];
-                var point = surface == null ? new net.minecraft.world.phys.Vec3(px, py, 0) : surface.point(px, py);
-                vertex.addVertex(matrix, (float) point.x, (float) point.y, (float) point.z)
-                        .setColor(color).setUv(uv[0], uv[1]).setLight(light);
+            float tv0 = av0 + avSpan * v0, tv1 = av0 + avSpan * v1;
+            float py0 = y0 + dy * v0, py1 = y0 + dy * v1;
+            for (int col = 0; col < columns; col++) {
+                float u0 = (float) col / columns, u1 = (float) (col + 1) / columns;
+                float tu0 = au0 + auSpan * u0, tu1 = au0 + auSpan * u1;
+                float px0 = x0 + dx * u0, px1 = x0 + dx * u1;
+                var p0 = surface.point(px0, py1);
+                var p1 = surface.point(px1, py1);
+                var p2 = surface.point(px1, py0);
+                var p3 = surface.point(px0, py0);
+                vertex.addVertex(matrix, (float) p0.x, (float) p0.y, (float) p0.z).setColor(color).setUv(tu0, tv1).setLight(light);
+                vertex.addVertex(matrix, (float) p1.x, (float) p1.y, (float) p1.z).setColor(color).setUv(tu1, tv1).setLight(light);
+                vertex.addVertex(matrix, (float) p2.x, (float) p2.y, (float) p2.z).setColor(color).setUv(tu1, tv0).setLight(light);
+                vertex.addVertex(matrix, (float) p3.x, (float) p3.y, (float) p3.z).setColor(color).setUv(tu0, tv0).setLight(light);
             }
         }
     }

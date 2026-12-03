@@ -252,7 +252,7 @@ final class LacqueredBoardGroups {
         if (TRACKED_WORLD.isEmpty() && WORLD_CHUNKS.isEmpty()) return;
 
         long tick = level.getGameTime();
-        boolean scanLive = worldDirty || tick != lastWorldScanTick;
+        boolean scanLive = worldDirty || Math.abs(tick - lastWorldScanTick) >= 10L;
         if (scanLive) {
             lastWorldScanTick = tick;
             worldDirty = false;

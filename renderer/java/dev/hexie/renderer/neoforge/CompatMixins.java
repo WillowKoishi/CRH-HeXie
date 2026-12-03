@@ -28,6 +28,9 @@ public final class CompatMixins implements IMixinConfigPlugin {
         if (mixin.contains(".sable.mixin.")) {
             return !MAC_OS && hasSodium && mods.getModFileById("sable") != null;
         }
+        if (mixin.endsWith(".IrisInstancedMixin") || mixin.endsWith(".IrisFallbackInstancedMixin")) {
+            return !MAC_OS && mods.getModFileById("iris") != null;
+        }
         return mods.getModFileById("iris") != null
                 && (!mixin.endsWith(".VeilWrapperMixin") || mods.getModFileById("veil") != null);
     }

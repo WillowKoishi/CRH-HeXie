@@ -110,13 +110,21 @@ public final class SnapshotCarriageVisual extends ContraptionVisual<CarriageCont
         var client = entity.getContraption().getOrCreateClientContraptionLazy();
         var animation = snapshot.bogeyAnimation();
         for (int i = 0; i < animation.frames().size(); i++) {
+            boolean managed = willow.train.hexie.render.rendererbridge.HexieRendererBridge.isSnapshotBogeyManaged(entity, i);
+            Entry entry = i < bogeys.size() ? bogeys.get(i) : null;
+            if (managed) {
+                if (entry != null && entry.visual != null) {
+                    entry.visual.delete();
+                    bogeys.set(i, new Entry(entry.position, entry.source, entry.state, entry.style, null));
+                }
+                continue;
+            }
             var frame = animation.frame(i, partialTick);
             var bogey = BogeyRenderData.resolve(client.getRenderLevel(), frame.position());
             var source = bogey == null ? null : bogey.source();
             var state = bogey == null ? null : bogey.state();
             BogeyStyle style = bogey == null ? null : bogey.style();
-            Entry entry = i < bogeys.size() ? bogeys.get(i) : null;
-            if (entry == null || !entry.position.equals(frame.position()) || entry.source != source
+            if (entry == null || entry.visual == null || !entry.position.equals(frame.position()) || entry.source != source
                     || entry.state != state || entry.style != style) {
                 if (entry != null && entry.visual != null) entry.visual.delete();
                 BogeyVisual visual = bogey == null ? null

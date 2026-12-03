@@ -26,6 +26,12 @@ public interface CarriageRenderBridge {
 
     interface CarriageBlockVisualOperations {
         boolean replacesRenderer(BlockEntity blockEntity);
+        default boolean shouldSkipContraptionBlockEntity(BlockEntity blockEntity, com.mojang.blaze3d.vertex.PoseStack outerPose) {
+            return replacesRenderer(blockEntity);
+        }
+        default boolean shouldSkipWorldBlockEntity(BlockEntity blockEntity) {
+            return false;
+        }
     }
 
     interface CarriageBlockVisualView extends SimpleDynamicVisual {

@@ -229,6 +229,8 @@ public final class CarriagePoseInterpolation<T> {
     }
 
     public static Quaternionf rotation(Window<?> window) {
+        if (window.from == window.to || window.fraction <= 0f) return new Quaternionf(window.from.rotation);
+        if (window.fraction >= 1f) return new Quaternionf(window.to.rotation);
         return new Quaternionf(window.from.rotation).slerp(window.to.rotation, window.fraction);
     }
 

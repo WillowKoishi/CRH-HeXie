@@ -33,10 +33,16 @@ public final class CarriageMarkingRenderer implements BlockEntityRenderer<BlockE
 
     @Override public void render(BlockEntity blockEntity, float partialTick, PoseStack pose, MultiBufferSource buffers, int light, int overlay) {
         if (!(blockEntity instanceof CRH2PartEntityView entity)) return;
+        if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) return;
+        var m = pose.last().pose();
+        float distSq = m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32();
+        if (distSq > 72f * 72f) return;
         var state = entity.asBlockEntity().getBlockState();
         if (!(state.getBlock() instanceof VehicleMarkingSurfaceView block)
                 || !block.markingRoot(entity.asBlockEntity().getLevel(), entity.asBlockEntity().getBlockPos(), state).equals(entity.asBlockEntity().getBlockPos())) return;
-        PassengerPanelRenderer.draw(entity.asBlockEntity(), pose, buffers, partialTick, light);
+        if (distSq <= 48f * 48f) {
+            PassengerPanelRenderer.draw(entity.asBlockEntity(), pose, buffers, partialTick, light);
+        }
         boolean hasMarkingText = entity.hasAnyMarkingText();
         if (!hasMarkingText && entity.harmony(0) == 0 && entity.harmony(1) == 0
                 && entity.panelText(0).text().isEmpty() && entity.panelText(1).text().isEmpty()) return;
@@ -84,7 +90,7 @@ public final class CarriageMarkingRenderer implements BlockEntityRenderer<BlockE
         var profile = ResourceLocation.parse(label.font());
         SignTextRenderer.drawLine(profile, label.text(), pose, buffers, x, y, label.size() / 16f,
                 Float.MAX_VALUE, 0xff171717, light, SignTextRenderer.Alignment.CENTER, true,
-                (px, py) -> new Vec3(px, py, block.markingDepth(py) + .003),
+                SignTextRenderer.verticalOnly((px, py) -> new Vec3(px, py, block.markingDepth(py) + .003)),
                 label.spacing() / 100f);
     }
 
@@ -126,11 +132,11 @@ public final class CarriageMarkingRenderer implements BlockEntityRenderer<BlockE
             float sy = part.scaleY() * SERIES25_UNIT;
             SignTextRenderer.drawLine(series25Profile(i), fields[i], pose, buffers, 0, 0, 8, 180,
                     argb, light, SignTextRenderer.Alignment.LEFT, true,
-                    (lx, ly) -> {
+                    SignTextRenderer.verticalOnly((lx, ly) -> {
                         double px = partX + lx * sx;
                         double py = partTopY + ly * sy;
                         return new Vec3(px, py, block.markingDepth(py) + .002);
-                    });
+                    }));
         }
     }
 
@@ -152,5 +158,5 @@ public final class CarriageMarkingRenderer implements BlockEntityRenderer<BlockE
         return new AABB(entity.getBlockPos());
     }
 
-    @Override public boolean shouldRenderOffScreen(BlockEntity entity) { return true; }
+    @Override public boolean shouldRenderOffScreen(BlockEntity entity) { return false; }
 }

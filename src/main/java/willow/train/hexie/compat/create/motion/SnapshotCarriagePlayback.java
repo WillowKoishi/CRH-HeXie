@@ -114,23 +114,44 @@ public final class SnapshotCarriagePlayback {
                 .rotateY((float) SnapshotCarriageEntity.sourceYaw(forward));
     }
 
+    private Vec3 lastAppliedPos;
+    private org.joml.Quaternionf lastAppliedRot;
+    private ClientAnimation lastAppliedPrevAnim;
+    private ClientAnimation lastAppliedCurrAnim;
+
     public ClientAnimation animationAt(float partial) {
         var window = poseInterpolation.window(partial);
+        if (window.from() == window.to() || window.fraction() <= 0f) return window.from().payload();
+        if (window.fraction() >= 1f) return window.to().payload();
         return window.from().payload().interpolate(window.to().payload(), window.fraction());
     }
 
     public void applyClientPose() {
-        carriageEntity.setPos(poseInterpolation.position(1));
-        var angles = poseInterpolation.rotation(1).rotateY((float) -carriageEntity.sourceYaw()).getEulerAnglesYXZ(new org.joml.Vector3f());
+        Vec3 pos = poseInterpolation.position(1);
+        org.joml.Quaternionf rot = poseInterpolation.rotation(1);
+        var previous = animationAt(0);
+        var current = animationAt(1);
+        if (lastAppliedPrevAnim == previous && lastAppliedCurrAnim == current
+                && pos.equals(lastAppliedPos) && rot.equals(lastAppliedRot)
+                && carriageEntity.getX() == pos.x && carriageEntity.getY() == pos.y && carriageEntity.getZ() == pos.z) {
+            return;
+        }
+        lastAppliedPos = pos;
+        lastAppliedRot = new org.joml.Quaternionf(rot);
+        lastAppliedPrevAnim = previous;
+        lastAppliedCurrAnim = current;
+
+        carriageEntity.setPos(pos);
+        var angles = new org.joml.Quaternionf(rot).rotateY((float) -carriageEntity.sourceYaw()).getEulerAnglesYXZ(new org.joml.Vector3f());
         carriageEntity.yaw = (float) Math.toDegrees(angles.y);
         carriageEntity.pitch = (float) Math.toDegrees(angles.x);
         carriageEntity.roll = (float) Math.toDegrees(angles.z);
         var beforeBogeys = carriageEntity.bogeyAnimation.frames();
         var beforeCouplers = carriageEntity.couplerAnimation.frames();
-        var visuals = carriageEntity.couplerAnimation.parameters().stream().map(SnapshotCouplerAnimation.Parameters::visual).toList();
+        var params = carriageEntity.couplerAnimation.parameters();
+        var visuals = new java.util.ArrayList<CouplingEndpointVisualView>(params.size());
+        for (int i = 0, sz = params.size(); i < sz; i++) visuals.add(params.get(i).visual());
         double oldFloor = carriageEntity.couplerAnimation.floorOffset();
-        var previous = animationAt(0);
-        var current = animationAt(1);
         carriageEntity.bogeyAnimation.playback(previous.bogeys, current.bogeys);
         carriageEntity.couplerAnimation.playback(previous.couplers, current.couplers);
         updateBogeyStructure(beforeBogeys);

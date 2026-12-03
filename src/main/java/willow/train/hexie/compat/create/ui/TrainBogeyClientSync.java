@@ -3,8 +3,8 @@ package willow.train.hexie.compat.create.ui;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageBogey;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
-import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.Direction;
@@ -20,8 +20,8 @@ import willow.train.hexie.core.datafix.Constants;
 
 public final class TrainBogeyClientSync {
 
-    private static final Set<CarriageContraptionEntity> LOADED_CARRIAGES = new HashSet<>();
-    private static ClientLevel trackedLevel;
+    private static final Set<CarriageContraptionEntity> LOADED_CARRIAGES = ConcurrentHashMap.newKeySet();
+    private static volatile ClientLevel trackedLevel;
 
     private TrainBogeyClientSync() {}
 
@@ -39,6 +39,8 @@ public final class TrainBogeyClientSync {
 
     @SubscribeEvent
     public static void onEntityLeave(EntityLeaveLevelEvent event) {
+        if (!(event.getLevel() instanceof ClientLevel))
+            return;
         if (event.getEntity() instanceof CarriageContraptionEntity entity)
             LOADED_CARRIAGES.remove(entity);
     }
