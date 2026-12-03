@@ -18,6 +18,19 @@ public final class CreateAddonBogeyClient {
 
     public static void registerRenderers(EntityRenderersEvent.RegisterRenderers event) {
         CreateBogeyBackend.blockEntityTypes().forEach(type ->
-                event.registerBlockEntityRenderer(type, BogeyBlockEntityRenderer::new));
+                event.registerBlockEntityRenderer(type, ctx -> new BogeyBlockEntityRenderer<>(ctx) {
+                    @Override
+                    protected void renderSafe(
+                            RegisteredBogeyBlockEntity be,
+                            float partialTicks,
+                            com.mojang.blaze3d.vertex.PoseStack ms,
+                            net.minecraft.client.renderer.MultiBufferSource buffer,
+                            int light, int overlay) {
+                        if (HexieBridges.Client.bogeyRender().handleWorldBogeyRender(be)) {
+                            return;
+                        }
+                        super.renderSafe(be, partialTicks, ms, buffer, light, overlay);
+                    }
+                }));
     }
 }

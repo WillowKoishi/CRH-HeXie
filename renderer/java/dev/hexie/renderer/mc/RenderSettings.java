@@ -16,7 +16,20 @@ public record RenderSettings(Preset preset, Map<Field,Integer> values, boolean f
         EXACT_RAYS(32768,81920,163840), DDA_STEPS(2097152,4194304,8388608),
         ACTIVE_LIGHTS(2048,4096,8192), CLUSTER_INDICES(262144,1048576,4194304),
         CELL_WIDTH_1024(512,512,256), CSM_LEVELS(2,3,4), CSM_RES(1024,1536,2048),
-        CSM_DISTANCE(48,80,128), GPU_MICROSECONDS(3500,5000,6000), MEMORY_MIB(256,512,1024);
+        CSM_DISTANCE(64,96,128), GPU_MICROSECONDS(3500,5000,6000), MEMORY_MIB(256,512,1024),
+        // Visual look & shader-style controls (FULL tier)
+        SKY_ENABLED(1,1,1),
+        CLOUDS(1,2,2),                // 0=Off, 1=Fast, 2=Volumetric
+        FOG_DENSITY(80,100,100),      // % aerial perspective & horizon haze
+        SHADOW_SOFTNESS(80,100,115),  // % PCSS penumbra softness
+        BLOCK_SHAPE_SHADOWS(1,1,1),   // 0=Box AABB only, 1=Exact vanilla & modded BakedModel shapes
+        AMBIENT_BRIGHTNESS(100,100,100), // % sky/shadow ambient fill
+        REFLECTION_QUALITY(1,2,2),    // 0=Off, 1=Sky IBL, 2=SSR + Sky IBL
+        WET_REFLECTIONS(1,1,1),       // 0=Off, 1=Rain wet specular reflections
+        POST_PROCESS(1,1,1),          // 0=Off, 1=On (bloom, aerial haze, tone mapping)
+        BLOOM_STRENGTH(60,100,100),   // % multi-scale mip bloom
+        EXPOSURE(100,100,100),        // % overall exposure
+        VIBRANCE(100,100,100);        // % color clarity & vibrance
 
         private final int[] defaults;
         Field(int low,int medium,int high) { defaults = new int[]{low,medium,high}; }
@@ -27,9 +40,10 @@ public record RenderSettings(Preset preset, Map<Field,Integer> values, boolean f
 
     public RenderSettings {
         Objects.requireNonNull(preset);
+        Map<Field,Integer> src = values == null ? Map.of() : values;
         var copy = new EnumMap<Field,Integer>(Field.class);
         for (var field : Field.values()) {
-            int value = values.getOrDefault(field,field.defaultValue(preset));
+            int value = src.getOrDefault(field,field.defaultValue(preset));
             if (value < 0 || field == Field.POINT_LIGHTS && value > 1)
                 throw new IllegalArgumentException(field.name());
             copy.put(field,value);
@@ -47,7 +61,10 @@ public record RenderSettings(Preset preset, Map<Field,Integer> values, boolean f
     public int effective(Field field,Tier tier) {
         if (isDisabled() || tier != Tier.FULL) return 0;
         return switch (field) {
-            case MEMORY_MIB, GPU_MICROSECONDS, MAP_FACES -> get(field);
+            case MEMORY_MIB, GPU_MICROSECONDS, MAP_FACES,
+                    SKY_ENABLED, CLOUDS, FOG_DENSITY, SHADOW_SOFTNESS, BLOCK_SHAPE_SHADOWS,
+                    AMBIENT_BRIGHTNESS, REFLECTION_QUALITY, WET_REFLECTIONS,
+                    POST_PROCESS, BLOOM_STRENGTH, EXPOSURE, VIBRANCE -> get(field);
             case CSM_LEVELS, CSM_RES, CSM_DISTANCE -> get(Field.CSM_LEVELS)* (long)get(Field.CSM_RES) == 0
                     || get(Field.CSM_DISTANCE)==0 || get(Field.MAP_FACES)==0 ? 0 : get(field);
             default -> {

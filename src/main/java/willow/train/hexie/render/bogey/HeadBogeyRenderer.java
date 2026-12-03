@@ -19,21 +19,28 @@ public final class HeadBogeyRenderer {
                               MultiBufferSource buffers, int light, int overlay) {
         var bogey = BogeyRenderData.head(head);
         if (bogey == null) return;
-        var offset = bogey.position().subtract(head.asBlockEntity().getBlockPos());
         boolean moving = head.isCarriageView();
         boolean physical = head.asBlockEntity().getBlockState().getBlock() instanceof CRH2HeadBlockView headBlock
                 && headBlock.hasPhysicalBogey();
+        boolean bolsterManaged = willow.train.hexie.render.rendererbridge.HexieRendererBridge.isHeadBolsterManaged(head);
+        boolean wheelsManaged = moving || physical
+                || willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleHeadBogeyRender(head);
+        if (bolsterManaged && wheelsManaged) return;
+
+        var offset = bogey.position().subtract(head.asBlockEntity().getBlockPos());
         if (!moving && head.asBlockEntity().getLevel() != null)
             light = LevelRenderer.getLightColor(head.asBlockEntity().getLevel(), bogey.position());
         pose.pushPose();
         try {
             pose.translate(offset.getX(), offset.getY(), offset.getZ());
-            var modelData = BogeyTopModel.withBogeyData(ModelData.EMPTY, bogey.state(), bogey.data(), moving);
-            Minecraft.getInstance().getBlockRenderer().renderSingleBlock(
-                    bogey.state(), pose, buffers, light, overlay, modelData, null);
+            if (!bolsterManaged) {
+                var modelData = BogeyTopModel.withBogeyData(ModelData.EMPTY, bogey.state(), bogey.data(), moving);
+                Minecraft.getInstance().getBlockRenderer().renderSingleBlock(
+                        bogey.state(), pose, buffers, light, overlay, modelData, null);
+            }
             // Physical wheels belong to the rear control's independently moving Simurail pivot.
             // A Create Snapshot instead uses its own support animation for either head variant.
-            if (!moving && !physical) {
+            if (!wheelsManaged) {
                 pose.translate(.5, .5, .5);
                 if (bogey.state().getValue(BlockStateProperties.HORIZONTAL_AXIS) == Direction.Axis.X)
                     pose.mulPose(Axis.YP.rotationDegrees(90));

@@ -573,7 +573,29 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
         applyMotion(body, forward, planarWorkPose, forward);
     }
 
+    private long lastAppliedPoseTick = Long.MIN_VALUE;
+    private Object lastAppliedBody;
+    private Object lastAppliedWorkPose;
+    private Direction lastAppliedForward;
+    private Direction lastAppliedModelForward;
+
     void applyMotion(VehicleConstraintSolverBodyPoseView body, Direction forward, VehicleConstraintSolverBodyPoseView planarWorkPose, Direction modelForward) {
+        if (!level().isClientSide) {
+            var ownerCheck = motion();
+            long poseTickCheck = ownerCheck == null ? level().getGameTime() : ownerCheck.poseTick();
+            if (poseTickCheck == lastAppliedPoseTick
+                    && body == lastAppliedBody
+                    && planarWorkPose == lastAppliedWorkPose
+                    && forward == lastAppliedForward
+                    && modelForward == lastAppliedModelForward) {
+                return;
+            }
+            lastAppliedPoseTick = poseTickCheck;
+            lastAppliedBody = body;
+            lastAppliedWorkPose = planarWorkPose;
+            lastAppliedForward = forward;
+            lastAppliedModelForward = modelForward;
+        }
         setCoordinateBasis(forward);
         if (!level().isClientSide) entityData.set(BASIS_FORWARD, forward);
         workPose = planarWorkPose;
@@ -688,14 +710,163 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
         if (level().isClientSide) CarriagePlayerSupport.advance(this);
     }
 
+    private org.joml.Quaternionf cachedActorTickRot;
+    private boolean hasActorTickMatrix;
+    private double ar00, ar01, ar02, ar10, ar11, ar12, ar20, ar21, ar22;
+    private double actorAnchorX, actorAnchorY, actorAnchorZ;
+
+    // Client-side partitioned actor cache: avoids 6,000+ MovementBehaviour.REGISTRY.get() & Vec3/BlockPos allocs/tick
+    private java.util.List<?> clientActorsListRef;
+    private int clientActorsListSize = -1;
+    private MovementContext[] passiveDisplayContexts = new MovementContext[0];
+    private MovementBehaviour passiveDisplayBehaviour;
+    private Object lastDisplayBindClient;
+    private int lastDisplayBindStructVer = Integer.MIN_VALUE;
+    private StructureBlockInfo[] activeClientInfos = new StructureBlockInfo[0];
+    private MovementContext[] activeClientContexts = new MovementContext[0];
+    private MovementBehaviour[] activeClientBehaviours = new MovementBehaviour[0];
+    private int activeClientCount;
+    private final java.util.function.UnaryOperator<Vec3> cachedActorRotationOp = v -> applyRotation(v, 1f);
+
+    private double lastBoundsX = Double.NaN, lastBoundsY, lastBoundsZ, lastBoundsFloor = Double.NaN;
+    private float lastBoundsYaw, lastBoundsPitch, lastBoundsRoll;
+    private AABB lastBoundsSource;
+
+    private void rebuildClientActorCache(java.util.List<org.apache.commons.lang3.tuple.MutablePair<StructureBlockInfo, MovementContext>> actors) {
+        int n = actors.size();
+        var passive = new java.util.ArrayList<MovementContext>(n);
+        var activeI = new java.util.ArrayList<StructureBlockInfo>(8);
+        var activeC = new java.util.ArrayList<MovementContext>(8);
+        var activeB = new java.util.ArrayList<MovementBehaviour>(8);
+        MovementBehaviour displayBeh = null;
+        for (int i = 0; i < n; i++) {
+            var pair = actors.get(i);
+            var info = pair.left;
+            var ctx = pair.right;
+            if (info == null || ctx == null) continue;
+            MovementBehaviour beh = MovementBehaviour.REGISTRY.get(info.state());
+            if (beh == null) continue;
+            if (beh instanceof willow.train.hexie.compat.create.interaction.CreatePassengerDisplayMovement) {
+                displayBeh = beh;
+                passive.add(ctx);
+            } else {
+                activeI.add(info);
+                activeC.add(ctx);
+                activeB.add(beh);
+            }
+        }
+        passiveDisplayContexts = passive.toArray(MovementContext[]::new);
+        passiveDisplayBehaviour = displayBeh;
+        lastDisplayBindClient = null;
+        lastDisplayBindStructVer = Integer.MIN_VALUE;
+        activeClientCount = activeI.size();
+        activeClientInfos = activeI.toArray(StructureBlockInfo[]::new);
+        activeClientContexts = activeC.toArray(MovementContext[]::new);
+        activeClientBehaviours = activeB.toArray(MovementBehaviour[]::new);
+        clientActorsListRef = actors;
+        clientActorsListSize = n;
+    }
+
+    private void tickClientActorsFast() {
+        var actors = contraption.getActors();
+        if (actors != clientActorsListRef || actors.size() != clientActorsListSize) {
+            rebuildClientActorCache(actors);
+        }
+        // 1. Passive passenger display bindings: run ONLY when ClientContraption is created/rebuilt (zero per-tick work!)
+        if (passiveDisplayContexts.length > 0 && passiveDisplayBehaviour != null) {
+            var client = contraption.getOrCreateClientContraptionLazy();
+            int structVer = client != null ? client.structureVersion() : -1;
+            if (client != lastDisplayBindClient || structVer != lastDisplayBindStructVer) {
+                for (int i = 0, len = passiveDisplayContexts.length; i < len; i++) {
+                    passiveDisplayBehaviour.tick(passiveDisplayContexts[i]);
+                }
+                lastDisplayBindClient = client;
+                lastDisplayBindStructVer = structVer;
+            }
+        }
+        // 2. Active client actors (doors, couplers, pantographs, Create actors): exact Create tickActors semantics
+        if (activeClientCount == 0) return;
+        boolean stalledPreviously = contraption.stalled;
+        for (int i = 0; i < activeClientCount; i++) {
+            StructureBlockInfo info = activeClientInfos[i];
+            MovementContext context = activeClientContexts[i];
+            MovementBehaviour actor = activeClientBehaviours[i];
+            Vec3 oldMotion = context.motion;
+            Vec3 offset = actor.getActiveAreaOffset(context);
+            BlockPos bp = info.pos();
+            Vec3 localCenter = (offset.x == 0.0 && offset.y == 0.0 && offset.z == 0.0)
+                    ? new Vec3(bp.getX() + 0.5, bp.getY() + 0.5, bp.getZ() + 0.5)
+                    : new Vec3(bp.getX() + 0.5 + offset.x, bp.getY() + 0.5 + offset.y, bp.getZ() + 0.5 + offset.z);
+            Vec3 actorPosition = toGlobalVector(localCenter, 1f);
+            BlockPos gridPosition = BlockPos.containing(actorPosition);
+            boolean newPosVisited = !context.stall && shouldActorTrigger(context, info, actor, actorPosition, gridPosition);
+            context.rotation = cachedActorRotationOp;
+            context.position = actorPosition;
+            if (!isActorActive(context, actor) && !actor.mustTickWhileDisabled()) continue;
+            if (newPosVisited && !context.stall) {
+                actor.visitNewPosition(context, gridPosition);
+                if (!isAlive()) break;
+                context.firstMovement = false;
+            }
+            if (!oldMotion.equals(context.motion)) {
+                actor.onSpeedChanged(context, oldMotion, context.motion);
+                if (!isAlive()) break;
+            }
+            actor.tick(context);
+            if (!isAlive()) break;
+            contraption.stalled |= context.stall;
+        }
+        if (!isAlive()) {
+            contraption.stop(level());
+            return;
+        }
+        if (!stalledPreviously && contraption.stalled) onContraptionStalled();
+    }
+
     @Override public void tickActors() {
         if (!canRunBehaviours()) return;
-        var train = !level().isClientSide && sync.compatibilityCarriage != null
+        if (contraption == null || contraption.getActors().isEmpty()) return;
+        boolean client = level().isClientSide;
+        var train = !client && sync.compatibilityCarriage != null
                 && sync.compatibilityCarriage.train instanceof CompatibilityTrain current ? current : null;
         double speedBeforeActors = train == null ? 0 : train.speed;
         usingWorkPose = workPose != null;
-        try { super.tickActors(); }
-        finally { usingWorkPose = false; }
+        if (!usingWorkPose) {
+            org.joml.Quaternionf q = bodyRotation(1f);
+            cachedActorTickRot = q;
+            double qx = q.x, qy = q.y, qz = q.z, qw = q.w;
+            double xx = qx * qx, yy = qy * qy, zz = qz * qz;
+            double xy = qx * qy, xz = qx * qz, yz = qy * qz;
+            double wx = qw * qx, wy = qw * qy, wz = qw * qz;
+            ar00 = 1.0 - 2.0 * (yy + zz); ar01 = 2.0 * (xy - wz);       ar02 = 2.0 * (xz + wy);
+            ar10 = 2.0 * (xy + wz);       ar11 = 1.0 - 2.0 * (xx + zz); ar12 = 2.0 * (yz - wx);
+            ar20 = 2.0 * (xz - wy);       ar21 = 2.0 * (yz + wx);       ar22 = 1.0 - 2.0 * (xx + yy);
+            actorAnchorX = getX() + 0.5;
+            actorAnchorY = getY() + 0.5;
+            actorAnchorZ = getZ() + 0.5;
+            hasActorTickMatrix = true;
+        } else {
+            cachedActorTickRot = null;
+            hasActorTickMatrix = false;
+        }
+        try {
+            boolean canFastClient = client;
+            if (canFastClient) {
+                var passengers = getPassengers();
+                for (int i = 0, sz = passengers.size(); i < sz; i++) {
+                    if (passengers.get(i) instanceof com.simibubi.create.content.contraptions.OrientedContraptionEntity) {
+                        canFastClient = false;
+                        break;
+                    }
+                }
+            }
+            if (canFastClient) tickClientActorsFast();
+            else super.tickActors();
+        } finally {
+            usingWorkPose = false;
+            cachedActorTickRot = null;
+            hasActorTickMatrix = false;
+        }
         var owner = level().isClientSide ? null : motion();
         if (owner != null) {
             owner.reportActorStall(getUUID(), contraption.stalled);
@@ -716,7 +887,18 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
         if (context.position == null) return false;
         // AbstractContraptionEntity rescales carriage motion from its Train.speed. Our train
         // is only a compatibility mirror; actual work-pose displacement remains authoritative.
-        context.motion = actorPosition.subtract(context.position);
+        double dx = actorPosition.x - context.position.x;
+        double dy = actorPosition.y - context.position.y;
+        double dz = actorPosition.z - context.position.z;
+        if (dx == 0.0 && dy == 0.0 && dz == 0.0) {
+            context.motion = Vec3.ZERO;
+            context.relativeMotion = Vec3.ZERO;
+            boolean firstMayBeStationary = context.contraption instanceof CarriageContraption
+                    || actor instanceof PortableStorageInterfaceMovement;
+            return !BlockPos.containing(context.position).equals(gridPosition)
+                    || (firstMayBeStationary && context.firstMovement);
+        }
+        context.motion = new Vec3(dx, dy, dz);
         context.relativeMotion = reverseRotation(context.motion, 1);
         boolean firstMayBeStationary = context.contraption instanceof CarriageContraption
                 || actor instanceof PortableStorageInterfaceMovement;
@@ -732,6 +914,13 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
         if (usingWorkPose) {
             Vec3 rotated = rotateAt(workPose, local.subtract(.5, .5, .5));
             return rotated.add(workPose.position().x(), workPose.position().y(), workPose.position().z());
+        }
+        if (hasActorTickMatrix && partialTicks == 1f && !previousAnchor) {
+            double lx = local.x - 0.5, ly = local.y - 0.5, lz = local.z - 0.5;
+            return new Vec3(
+                    ar00 * lx + ar01 * ly + ar02 * lz + actorAnchorX,
+                    ar10 * lx + ar11 * ly + ar12 * lz + actorAnchorY,
+                    ar20 * lx + ar21 * ly + ar22 * lz + actorAnchorZ);
         }
         return super.toGlobalVector(local, partialTicks, previousAnchor);
     }
@@ -763,6 +952,7 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
     }
 
     public org.joml.Quaternionf bodyRotation(float partialTicks) {
+        if (cachedActorTickRot != null && partialTicks == 1f) return cachedActorTickRot;
         if (level().isClientSide && playback.poseInterpolation.initialized()) return playback.poseInterpolation.rotation(partialTicks);
         return new org.joml.Quaternionf().rotationY((float) Math.toRadians(AngleHelper.angleLerp(partialTicks, prevYaw, yaw)))
                 .rotateX((float) Math.toRadians(AngleHelper.angleLerp(partialTicks, prevPitch, pitch)))
@@ -772,15 +962,29 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
 
     @Override public Vec3 applyRotation(Vec3 local, float partialTicks) {
         if (usingWorkPose) return rotateAt(workPose, local);
+        if (hasActorTickMatrix && partialTicks == 1f) {
+            double lx = local.x, ly = local.y, lz = local.z;
+            return new Vec3(
+                    ar00 * lx + ar01 * ly + ar02 * lz,
+                    ar10 * lx + ar11 * ly + ar12 * lz,
+                    ar20 * lx + ar21 * ly + ar22 * lz);
+        }
         var result = bodyRotation(partialTicks).transform(new org.joml.Vector3f((float) local.x, (float) local.y, (float) local.z));
         return new Vec3(result.x, result.y, result.z);
     }
 
     @Override public Vec3 reverseRotation(Vec3 world, float partialTicks) {
+        if (hasActorTickMatrix && partialTicks == 1f) {
+            double wx = world.x, wy = world.y, wz = world.z;
+            return new Vec3(
+                    ar00 * wx + ar10 * wy + ar20 * wz,
+                    ar01 * wx + ar11 * wy + ar21 * wz,
+                    ar02 * wx + ar12 * wy + ar22 * wz);
+        }
         org.joml.Quaternionf rotation = usingWorkPose
                 ? new org.joml.Quaternionf().rotationY((float) workPose.yaw()).rotateX((float) workPose.pitch())
                     .rotateZ((float) workPose.roll()).rotateY((float) sourceYaw())
-                : bodyRotation(partialTicks);
+                : new org.joml.Quaternionf(bodyRotation(partialTicks));
         var result = rotation.conjugate().transform(new org.joml.Vector3f((float) world.x, (float) world.y, (float) world.z));
         return new Vec3(result.x, result.y, result.z);
     }
@@ -804,6 +1008,14 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
 
     public void updateRotatedBounds() {
         if (contraption == null || contraption.bounds == null) return;
+        double x = getX(), y = getY(), z = getZ();
+        double floor = couplerAnimation.floorOffset();
+        if (lastBoundsSource == contraption.bounds
+                && lastBoundsX == x && lastBoundsY == y && lastBoundsZ == z
+                && lastBoundsYaw == yaw && lastBoundsPitch == pitch && lastBoundsRoll == roll
+                && lastBoundsFloor == floor) {
+            return;
+        }
         AABB b = localFloorBounds();
         var rotation = bodyRotation(1);
         var point = new org.joml.Vector3f();
@@ -817,8 +1029,12 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
             minX = Math.min(minX, point.x); minY = Math.min(minY, point.y); minZ = Math.min(minZ, point.z);
             maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y); maxZ = Math.max(maxZ, point.z);
         }
-        setBoundingBox(new AABB(minX + getX(), minY + getY() + .5, minZ + getZ(),
-                maxX + getX(), maxY + getY() + .5, maxZ + getZ()));
+        setBoundingBox(new AABB(minX + x, minY + y + .5, minZ + z,
+                maxX + x, maxY + y + .5, maxZ + z));
+        lastBoundsSource = contraption.bounds;
+        lastBoundsX = x; lastBoundsY = y; lastBoundsZ = z;
+        lastBoundsYaw = yaw; lastBoundsPitch = pitch; lastBoundsRoll = roll;
+        lastBoundsFloor = floor;
     }
 
     /** Rebuild only when the floor changes, so broad-phase collision still contains the lowered hooks. */

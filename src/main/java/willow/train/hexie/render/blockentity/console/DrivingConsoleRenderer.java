@@ -49,13 +49,17 @@ public final class DrivingConsoleRenderer implements BlockEntityRenderer<BlockEn
     @Override public void render(BlockEntity blockEntity, float partial, PoseStack pose, MultiBufferSource buffers,
                                  int light, int overlay) {
         if (!(blockEntity instanceof DrivingConsoleEntityView cab)) return;
+        boolean drawGeometry = !CarriageBlockVisual.ownsParts(cab.asBlockEntity());
+        var m = pose.last().pose();
+        float distSq = m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32();
+        boolean drawDmi = !willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass() && distSq <= 28f * 28f;
+        if (!drawGeometry && !drawDmi) return;
         var state = cab.asBlockEntity().getBlockState();
         if (!(state.getBlock() instanceof CabSurfaceHost host)) return;
         var surface = host.surfaceGeometry(state);
         if (surface == ControlSurface.EMPTY) return;
         pose.pushPose();
         orient(pose, host.cabFacing(state));
-        boolean drawGeometry = !CarriageBlockVisual.ownsParts(cab.asBlockEntity());
         if (state.getBlock() instanceof TestDrivingConsoleBlockView)
             TestDrivingConsoleRenderer.renderPanel(cab, pose, buffers, light, drawGeometry);
         if (drawGeometry) visitModels(cab, surface, (model, transform, layer) -> {
@@ -66,9 +70,11 @@ public final class DrivingConsoleRenderer implements BlockEntityRenderer<BlockEn
                     mc.getModelManager().getModel(model), 1, 1, 1, light, overlay, ModelData.EMPTY, layer);
             pose.popPose();
         });
-        for (var mount : surface.mounts()) {
-            if (mount.module() == HexieBridges.cabControl().ctcs2Panel().instance())
-                Ctcs2DmiDisplay.INSTANCE.renderOnShell(cab, mount.transform(), pose, buffers);
+        if (drawDmi) {
+            for (var mount : surface.mounts()) {
+                if (mount.module() == HexieBridges.cabControl().ctcs2Panel().instance())
+                    Ctcs2DmiDisplay.INSTANCE.renderOnShell(cab, mount.transform(), pose, buffers);
+            }
         }
         pose.popPose();
     }
@@ -98,7 +104,7 @@ public final class DrivingConsoleRenderer implements BlockEntityRenderer<BlockEn
         }
     }
 
-    @Override public boolean shouldRenderOffScreen(BlockEntity cab) { return true; }
+    @Override public boolean shouldRenderOffScreen(BlockEntity cab) { return false; }
     @Override public AABB getRenderBoundingBox(BlockEntity cab) {
         return new AABB(cab.getBlockPos()).inflate(2);
     }

@@ -19,6 +19,13 @@ public final class CRH2DoorMovement implements CRH2DoorMovementView {
 
     private static final String PROGRESS = "DoorProgress";
 
+    private static final class SettledCache {
+        boolean open;
+        float progress;
+        Object client;
+        int structVer;
+    }
+
     @Override
     public void startMoving(MovementContext context) {
         if (context.state.getValue(DoorBlock.HALF) == DoubleBlockHalf.LOWER)
@@ -66,9 +73,31 @@ public final class CRH2DoorMovement implements CRH2DoorMovementView {
         float current = duration > 0 ? HexieBridges.worldBlock().customRenderedDoorEntity().tickProgress(previous, open, duration)
                 : LerpedFloat.Chaser.LINEAR.chase(previous, CRH2DoorBlockOperations.ANIMATION_SPEED, open ? 1 : 0);
         if (current != previous) context.data.putFloat(PROGRESS, current);
-        if (context.world.isClientSide
-                && context.contraption.getBlockEntityClientSide(context.localPos) instanceof CustomRenderedDoorEntityView display)
-            display.setCarriageAnimation(open, previous, current);
+        if (context.world.isClientSide) {
+            var client = context.contraption.getOrCreateClientContraptionLazy();
+            int structVer = client != null ? client.structureVersion() : -1;
+            SettledCache cache = context.temporaryData instanceof SettledCache c ? c : null;
+            if (current == previous && cache != null
+                    && cache.open == open && cache.progress == current
+                    && cache.client == client && cache.structVer == structVer) {
+                return;
+            }
+            if (context.contraption.getBlockEntityClientSide(context.localPos) instanceof CustomRenderedDoorEntityView display) {
+                display.setCarriageAnimation(open, previous, current);
+                if (current == previous) {
+                    if (cache == null) {
+                        cache = new SettledCache();
+                        context.temporaryData = cache;
+                    }
+                    cache.open = open;
+                    cache.progress = current;
+                    cache.client = client;
+                    cache.structVer = structVer;
+                } else {
+                    context.temporaryData = null;
+                }
+            }
+        }
         // Closing already rebuilds colliders when OPEN changes. Opening needs one more rebuild at the endpoint.
         if (open && previous < 1 && current >= 1) context.contraption.invalidateColliders();
     }

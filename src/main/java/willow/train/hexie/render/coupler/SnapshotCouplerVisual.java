@@ -38,7 +38,33 @@ public final class SnapshotCouplerVisual implements CouplerModelParts.Sink {
                 return material == null ? null : SimpleMaterial.builderOf(material).light(LightShaders.SMOOTH)
                         .cardinalLightingMode(CardinalLightingMode.OFF).ambientOcclusion(false).build();
             }).build());
-    private record Part(Model model, PosedInstance instance) {}
+    private static final class Part {
+        Model model;
+        final PosedInstance instance;
+        final org.joml.Matrix4f prevPose = new org.joml.Matrix4f();
+        final org.joml.Matrix3f prevNormal = new org.joml.Matrix3f();
+        int prevLight = Integer.MIN_VALUE;
+        boolean dirty = true;
+
+        Part(Model model, PosedInstance instance) {
+            this.model = model;
+            this.instance = instance;
+        }
+
+        void commitIfChanged(int light) {
+            if (!dirty && prevLight == light
+                    && instance.pose.equals(prevPose)
+                    && instance.normal.equals(prevNormal)) {
+                return;
+            }
+            prevPose.set(instance.pose);
+            prevNormal.set(instance.normal);
+            prevLight = light;
+            dirty = false;
+            instance.light(light);
+            instance.setChanged();
+        }
+    }
     private record Moving(BlockState state, Model model) {}
     private final VisualizationContext context;
     private final PoseStack pose = new PoseStack();
@@ -95,9 +121,9 @@ public final class SnapshotCouplerVisual implements CouplerModelParts.Sink {
             stack.popPose();
         } else {
             for (var face : BellowsTriangles.forModel(model)) {
-                PosedInstance instance = acquire(face.model());
-                face.deform(instance, stack.last(), deformation, normalScratch);
-                instance.setChanged();
+                Part part = acquirePart(face.model());
+                face.deform(part.instance, stack.last(), deformation, normalScratch);
+                part.commitIfChanged(light);
             }
         }
     }
@@ -107,18 +133,20 @@ public final class SnapshotCouplerVisual implements CouplerModelParts.Sink {
     }
 
     private void emit(Model model, PoseStack stack) {
-        acquire(model).setTransform(stack).setChanged();
+        Part part = acquirePart(model);
+        part.instance.setTransform(stack);
+        part.commitIfChanged(light);
     }
 
     @Override public void cable(PartialModel model, PoseStack stack, CableDeformation deformation) {
         for (var face : CableTriangles.forModel(model)) {
-            PosedInstance instance = acquire(face.model());
-            face.deform(instance, stack.last(), deformation, normalScratch);
-            instance.setChanged();
+            Part part = acquirePart(face.model());
+            face.deform(part.instance, stack.last(), deformation, normalScratch);
+            part.commitIfChanged(light);
         }
     }
 
-    private PosedInstance acquire(Model model) {
+    private Part acquirePart(Model model) {
         Part part;
         if (used >= instances.size()) {
             part = new Part(model, context.instancerProvider().instancer(InstanceTypes.POSED, model).createInstance());
@@ -127,13 +155,12 @@ public final class SnapshotCouplerVisual implements CouplerModelParts.Sink {
             part = instances.get(used);
             if (part.model != model) {
                 context.instancerProvider().instancer(InstanceTypes.POSED, model).stealInstance(part.instance);
-                part = new Part(model, part.instance);
-                instances.set(used, part);
+                part.model = model;
+                part.dirty = true;
             }
         }
         used++;
-        part.instance.light(light);
-        return part.instance;
+        return part;
     }
 
     public void delete() {

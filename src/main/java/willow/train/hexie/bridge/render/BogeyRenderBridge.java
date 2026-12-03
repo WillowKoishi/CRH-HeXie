@@ -52,6 +52,14 @@ public interface BogeyRenderBridge {
         Matrix4f relative(CarriageContraptionEntity entity, CarriageBogey bogey, float partialTick);
     }
 
+    default boolean isContraptionBogeyManaged(CarriageContraptionEntity entity, CarriageBogey bogey) {
+        return false;
+    }
+
+    default boolean handleWorldBogeyRender(com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity bogey) {
+        return false;
+    }
+
     DF11GBogeyRendererBackwardDF11GBogeyRendererView createDF11GBogeyRendererBackwardDF11GBogeyRenderer();
 
     DF11GBogeyRendererQJBackwardBogeyRendererView createDF11GBogeyRendererQJBackwardBogeyRenderer();

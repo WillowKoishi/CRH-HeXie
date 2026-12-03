@@ -44,6 +44,7 @@ public final class HexieClient {
         engine().settings(RenderSettings.load(config));
         if (iris) {
             ClientRenderState.setIrisShaderPackCheck(IrisFrames::isShaderPackActive);
+            ClientRenderState.setIrisShadowPassCheck(IrisFrames::inShadow);
             IrisFrames.geometry=(view,pass,camera,matrix)->draw(view,pass,camera,matrix,IrisFrames.shadowProjection());
             IrisFrames.expectShadow=(view,transparent)->StandardGeometry.expect(view,true,transparent);
         }
@@ -58,6 +59,7 @@ public final class HexieClient {
         event.registerReloadListener((ResourceManagerReloadListener)manager->{
             backend.reload();
             StandardGeometry.dispose();
+            HexiePostProcess.dispose();
             if (iris) IrisFrames.invalidate();
         });
     }
@@ -75,9 +77,13 @@ public final class HexieClient {
             } else {
                 demo.clearDemoOnly();
             }
-            if (level!=null) backend.reload();
+            if (level!=null) {
+                backend.reload();
+                HexiePostProcess.dispose();
+            }
             level=mc.level;
         }
+        HexiePostProcess.beginFrame();
         boolean full=sodium && GL.getCapabilities().OpenGL45 && !Minecraft.ON_OSX;
         var tier=engine().route().begin(++frame,()->iris && IrisFrames.sample(),full);
         reason=switch(tier) {
@@ -87,7 +93,9 @@ public final class HexieClient {
             case FULL -> "multi-light full tier";
         };
         terrainBatches=shipBatches=wrapperMismatches=0;
+        long presStart = System.nanoTime();
         presentAll(frame,event.getPartialTick().getGameTimeDeltaPartialTick(false));
+        timings.presentNs += System.nanoTime() - presStart;
         var snap = engine().snapshot();
         if (level != null && (snap == null || (snap.sections().isEmpty() && snap.frame().lights().isEmpty()))) {
             backend.prepareWorldIfIdle(level, engine().settings());
@@ -95,8 +103,23 @@ public final class HexieClient {
     }
     private record View(Object renderer, Camera camera,net.minecraft.world.phys.Vec3 origin,Matrix4f matrix,Matrix4f projection) {}
     private void stage(RenderLevelStageEvent event) {
-        if (level==null || engine().snapshot()==null || engine().snapshot().sections().isEmpty() || iris && IrisFrames.inShadow()) return;
+        if (level==null || (iris && IrisFrames.inShadow())) return;
         var s=event.getStage();
+        boolean fullActive = engine().route().tier() == RenderSettings.Tier.FULL && ForwardLight.isActive();
+        if (s == RenderLevelStageEvent.Stage.AFTER_BLOCK_ENTITIES) {
+            if (fullActive && engine().settings().get(RenderSettings.Field.REFLECTION_QUALITY) >= 2) {
+                HexiePostProcess.captureOpaqueSnapshot(event.getModelViewMatrix(), event.getProjectionMatrix());
+            }
+            return;
+        }
+        if (s == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
+            if (fullActive) {
+                HexiePostProcess.applyPostProcess(event.getCamera(), event.getModelViewMatrix(), event.getProjectionMatrix(),
+                        engine().settings());
+            }
+            return;
+        }
+        if (engine().snapshot()==null || engine().snapshot().sections().isEmpty()) return;
         var view=new View(event.getLevelRenderer(),event.getCamera(),event.getCamera().getPosition(),
                 new Matrix4f(event.getModelViewMatrix()),new Matrix4f(event.getProjectionMatrix()));
         if (s==RenderLevelStageEvent.Stage.AFTER_SKY) { StandardGeometry.expect(view,false,true); return; }
@@ -135,6 +158,17 @@ public final class HexieClient {
             return reply(c.getSource(),"preset="+p);
         }));
         root.then(preset);
+        var setCmd = Commands.literal("set");
+        for (var f : RenderSettings.Field.values()) {
+            String key = f.name().toLowerCase(java.util.Locale.ROOT);
+            setCmd.then(Commands.literal(key).then(Commands.argument("value", IntegerArgumentType.integer(0, 8192)).executes(c -> {
+                int v = IntegerArgumentType.getInteger(c, "value");
+                engine().settings(engine().settings().with(f, v));
+                save();
+                return reply(c.getSource(), key + "=" + v);
+            })));
+        }
+        root.then(setCmd);
         root.then(Commands.literal("stats").executes(c->reply(c.getSource(),stats())));
         root.then(Commands.literal("clear").executes(c->{ demo.clear(); return reply(c.getSource(),"cleared"); }));
         event.getDispatcher().register(root);

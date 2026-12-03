@@ -59,6 +59,17 @@ final class BogeyRenderServices implements BogeyRenderBridge {
 
     private final CreateBogeySuspensionPoseOperations createBogeySuspensionPose = CreateBogeySuspensionPose::relative;
 
+    @Override public boolean isContraptionBogeyManaged(
+            com.simibubi.create.content.trains.entity.CarriageContraptionEntity entity,
+            com.simibubi.create.content.trains.entity.CarriageBogey bogey) {
+        return willow.train.hexie.render.rendererbridge.HexieRendererBridge.isContraptionBogeyManaged(entity, bogey);
+    }
+
+    @Override public boolean handleWorldBogeyRender(
+            com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity bogey) {
+        return willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleWorldBogeyRender(bogey);
+    }
+
     private final DF11GBogeyRendererQJBogeyRendererOperations df11GBogeyRendererQJBogeyRenderer = new DF11GBogeyRendererQJBogeyRendererOperations() {
         @Override public DF11GBogeyRendererQJBogeyRendererView create() {
             return new QJRunningGear.QJBogeyRenderer();

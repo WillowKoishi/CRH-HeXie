@@ -58,6 +58,7 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
     @Override public PartBlockBridge.PanelTextView panelText(int slot) { return labels[slot]; }
     @Override public void setPanelText(int slot, PartBlockBridge.PanelTextView text) {
         labels[slot] = text;
+        overlayDirty = true;
         setChanged();
         sendData();
     }
@@ -66,9 +67,13 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
     @Override public void setHarmony(int slot, int direction) {
         if (slot < 0 || slot >= harmony.length || direction < 0 || direction > 2 || harmony[slot] == direction) return;
         harmony[slot] = direction;
+        overlayDirty = true;
         setChanged();
         sendData();
     }
+    private boolean overlayDirty = true;
+    private boolean cachedHasVisualOverlay;
+    private BlockState cachedOverlayState;
     public void attachHarmony(int slot) { setHarmony(slot, 1); }
     public void toggleHarmony(int slot) { if(harmony[slot]!=0) setHarmony(slot, 3-harmony[slot]); }
     public CRH2PartEntity(BlockPos pos, BlockState state) {
@@ -91,15 +96,45 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
     @Override public boolean descriptionLeft() { return descriptionLeft; }
     @Override public boolean hasAnyMarkingText() {
         String[] active = markingStyle() == PanelMarkingStyle.SERIES_25 ? series25Fields : fields;
-        return Arrays.stream(active).anyMatch(value -> !value.isBlank());
+        for (int i = 0; i < active.length; i++) {
+            String v = active[i];
+            if (v != null && !v.isBlank()) return true;
+        }
+        return false;
     }
+
+    @Override public boolean hasVisualOverlay() {
+        BlockState state = getBlockState();
+        if (!overlayDirty && cachedOverlayState == state) {
+            return cachedHasVisualOverlay;
+        }
+        boolean result = harmony[0] != 0 || harmony[1] != 0
+                || !labels[0].text().isEmpty() || !labels[1].text().isEmpty()
+                || hasAnyMarkingText();
+        if (!result && state != null) {
+            var mountProp = HexieBridges.signBlock().panelDisplayMount().property();
+            if (state.hasProperty(mountProp)
+                    && state.getValue(mountProp) != willow.train.hexie.bridge.world.SignBlockBridge.PanelDisplayMount.NONE) {
+                result = true;
+            }
+        }
+        cachedOverlayState = state;
+        cachedHasVisualOverlay = result;
+        overlayDirty = false;
+        return result;
+    }
+
     @Override public void update(String[] values, boolean left) {
         if (values == null || values.length != fields.length) return;
         for (int i=0; i<fields.length; i++) fields[i]=GroundStationSignEntity.clean(values[i]);
         descriptionLeft=left;
-        if (Arrays.stream(fields).anyMatch(value -> !value.isBlank())) {
-            markingStyle = PanelMarkingStyle.EMU_3;
+        for (int i = 0; i < fields.length; i++) {
+            if (!fields[i].isBlank()) {
+                markingStyle = PanelMarkingStyle.EMU_3;
+                break;
+            }
         }
+        overlayDirty = true;
         setChanged(); sendData();
     }
     @Override public void updateFull(PanelMarkingStyle style, String[] values, int color, boolean left) {
@@ -114,6 +149,7 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
         markingStyle = target;
         markingColor = color & 0xFFFFFF;
         descriptionLeft = left;
+        overlayDirty = true;
         setChanged();
         sendData();
     }
@@ -123,15 +159,17 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
         descriptionLeft = false;
         markingStyle = defaultStyle(getBlockState());
         markingColor = defaultColor(getBlockState());
+        overlayDirty = true;
         setChanged();
         sendData();
     }
-    @Override public void toggleDescription() { descriptionLeft=!descriptionLeft; setChanged(); sendData(); }
+    @Override public void toggleDescription() { descriptionLeft=!descriptionLeft; overlayDirty = true; setChanged(); sendData(); }
     public boolean hasMarkings() {
-        return Arrays.stream(fields).anyMatch(value -> !value.isBlank())
-                || Arrays.stream(series25Fields).anyMatch(value -> !value.isBlank())
-                || Arrays.stream(harmony).anyMatch(value -> value != 0)
-                || Arrays.stream(labels).anyMatch(value -> !value.text().isEmpty());
+        for (int i = 0; i < fields.length; i++) if (!fields[i].isBlank()) return true;
+        for (int i = 0; i < series25Fields.length; i++) if (!series25Fields[i].isBlank()) return true;
+        for (int i = 0; i < harmony.length; i++) if (harmony[i] != 0) return true;
+        for (int i = 0; i < labels.length; i++) if (!labels[i].text().isEmpty()) return true;
+        return false;
     }
     /** Remove user-applied content while keeping the panel and its passenger data source. */
     public void clearMarkings() {
@@ -143,6 +181,7 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
         markingSlot = 0;
         markingStyle = defaultStyle(getBlockState());
         markingColor = defaultColor(getBlockState());
+        overlayDirty = true;
         setChanged();
         sendData();
     }
@@ -194,6 +233,7 @@ public final class CRH2PartEntity extends HexieBlockEntity implements MenuProvid
             labels[i] = tag.contains("PanelText" + i) ? PanelText.load(tag.getCompound("PanelText" + i)) : PanelText.EMPTY;
         var logos=tag.getIntArray("HarmonyLogos");
         for(int i=0;i<2;i++) harmony[i]=i<logos.length && logos[i]>=1 && logos[i]<=2 ? logos[i] : 0;
+        overlayDirty = true;
     }
     @Override public Component getDisplayName() { return Component.translatable("gui.hexie.carriage_marking.title"); }
     @Override public AbstractContainerMenu createMenu(int id, Inventory inventory, Player player) {

@@ -47,7 +47,9 @@ public final class HeadNumberRenderer implements BlockEntityRenderer<BlockEntity
                                  MultiBufferSource buffers, int light, int overlay) {
         if (!(blockEntity instanceof CRH2HeadEntityView head)) return;
         HeadBogeyRenderer.render(head, partialTick, pose, buffers, light, overlay);
-        if (head.number().isBlank()) return;
+        if (head.number().isBlank() || willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) return;
+        var m = pose.last().pose();
+        if (m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32() > 80f * 80f) return;
         pose.pushPose();
         pose.translate(.5, 0, .5);
         float rotation = switch (head.asBlockEntity().getBlockState().getValue(HexieBridges.carriageBlock().crh2HeadBlock().facing())) {
@@ -76,5 +78,5 @@ public final class HeadNumberRenderer implements BlockEntityRenderer<BlockEntity
         return ((CRH2HeadEntityView) head).bogeyEnabled()
                 ? bounds.minmax(new AABB(HexieBridges.carriageBlock().headBogey().mount(head.getBlockPos(), facing)).inflate(2)) : bounds;
     }
-    @Override public boolean shouldRenderOffScreen(BlockEntity head) { return true; }
+    @Override public boolean shouldRenderOffScreen(BlockEntity head) { return false; }
 }

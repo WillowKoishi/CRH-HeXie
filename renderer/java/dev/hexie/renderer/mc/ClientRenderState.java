@@ -77,6 +77,7 @@ public final class ClientRenderState {
     private static final Map<String, DynamicMeshProvider> DYNAMIC_MESH_PROVIDERS = new ConcurrentHashMap<>();
     private static volatile CeilingEmitterChecker CEILING_EMITTER_CHECKER;
     private static volatile java.util.function.BooleanSupplier IRIS_SHADER_PACK_CHECK;
+    private static volatile java.util.function.BooleanSupplier IRIS_SHADOW_PASS_CHECK;
     private static final Set<Long> DIRTY_CASTER_SECTIONS = ConcurrentHashMap.newKeySet();
     private static final Set<Long> DIRTY_VOLUME_SECTIONS = ConcurrentHashMap.newKeySet();
     private static final Map<Long, Long> REGION_REVISIONS = new ConcurrentHashMap<>();
@@ -125,6 +126,15 @@ public final class ClientRenderState {
 
     public static void setIrisShaderPackCheck(java.util.function.BooleanSupplier check) {
         IRIS_SHADER_PACK_CHECK = check;
+    }
+
+    public static void setIrisShadowPassCheck(java.util.function.BooleanSupplier check) {
+        IRIS_SHADOW_PASS_CHECK = check;
+    }
+
+    public static boolean isIrisShadowPass() {
+        var c = IRIS_SHADOW_PASS_CHECK;
+        return c != null && c.getAsBoolean();
     }
 
     public static boolean isIrisShaderPackActive() {
@@ -178,8 +188,10 @@ public final class ClientRenderState {
         private final long[] sorted = new long[frameNanos.length];
         private long lastFrameNs = Long.MIN_VALUE;
         private int next, count;
-        public long prepareNs, terrainDrawNs, geomDrawNs, volumeNs, terrainScans;
-        private long prepareUs, terrainDrawUs, geomDrawUs, volumeUs;
+        public long presentNs, prepareNs, terrainDrawNs, geomDrawNs, volumeNs, lastCompletedGpuNs, terrainScans;
+        public int mdiCommands, mdiBuckets;
+        private long presentUs, prepareUs, terrainDrawUs, geomDrawUs, volumeUs, gpuUs;
+        private int lastMdiCommands, lastMdiBuckets;
 
         public void begin(long now) {
             if (lastFrameNs != Long.MIN_VALUE) {
@@ -189,11 +201,17 @@ public final class ClientRenderState {
             }
             lastFrameNs = now;
             // Commands can arrive before terrain draws. Report the last completed frame.
+            presentUs = presentNs / 1000;
             prepareUs = prepareNs / 1000;
             terrainDrawUs = terrainDrawNs / 1000;
             geomDrawUs = geomDrawNs / 1000;
             volumeUs = volumeNs / 1000;
-            prepareNs = terrainDrawNs = geomDrawNs = volumeNs = 0;
+            lastMdiCommands = mdiCommands;
+            lastMdiBuckets = mdiBuckets;
+            gpuUs = lastMdiCommands > 0 ? lastCompletedGpuNs / 1000 : 0;
+            presentNs = prepareNs = terrainDrawNs = geomDrawNs = volumeNs = 0;
+            mdiCommands = 0;
+            mdiBuckets = 0;
         }
 
         String stats() {
@@ -203,8 +221,10 @@ public final class ClientRenderState {
             long p50 = count == 0 ? 0 : sorted[(count * 50 - 1) / 100];
             long p95 = count == 0 ? 0 : sorted[(count * 95 - 1) / 100];
             long max = count == 0 ? 0 : sorted[count - 1];
-            return String.format(Locale.ROOT, "frame P50/P95/Max=%.1f/%.1f/%.1fms | hexie(us) prep=%d terr=%d geom=%d vol=%d scans=%d",
-                    p50 / 1e6, p95 / 1e6, max / 1e6, prepareUs, terrainDrawUs, geomDrawUs, volumeUs, terrainScans);
+            return String.format(Locale.ROOT,
+                    "frame P50/P95/Max=%.1f/%.1f/%.1fms | hexie(us) pres=%d prep=%d terr=%d geom=%d gpu=%d vol=%d mdi=%d/%dbkt scans=%d",
+                    p50 / 1e6, p95 / 1e6, max / 1e6, presentUs, prepareUs, terrainDrawUs, geomDrawUs, gpuUs, volumeUs,
+                    lastMdiCommands, lastMdiBuckets, terrainScans);
         }
     }
 

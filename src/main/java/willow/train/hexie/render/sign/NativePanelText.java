@@ -19,6 +19,21 @@ import willow.train.hexie.bridge.HexieBridges;
 /** Native font atlas quads, uniformly scaled and clipped to a recessed display row. */
 public final class NativePanelText {
     public static final int MAX_CODE_POINTS = 256;
+    private static final boolean IRIS_LOADED = ModList.get().isLoaded("iris");
+    private static final Matrix4f IDENTITY_MATRIX = new Matrix4f();
+
+    private record CachedLayout(Quad[] quads, float minX, float maxX, float minY, float maxY) {}
+
+    private static final java.util.LinkedHashMap<String, CachedLayout> LAYOUT_CACHE =
+            new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, CachedLayout> eldest) {
+                    return size() > 256;
+                }
+            };
+
+    public static void clearCache() {
+        LAYOUT_CACHE.clear();
+    }
 
     /** Coordinates are screen-local with +Y up. Height describes the visible glyph quad bounds. */
     public static void drawLine(String text, PoseStack pose, MultiBufferSource buffers,
@@ -32,25 +47,59 @@ public final class NativePanelText {
         draw(text, pose, buffers, centerY, width, height, color, 0, true);
     }
 
-    private static void draw(String text, PoseStack pose, MultiBufferSource buffers,
-                             float centerY, float width, float height, int color, double seconds, boolean fit) {
-        String plain = text == null ? "" : text.codePoints()
-                .filter(cp -> !Character.isISOControl(cp) && cp != 0xA7).limit(MAX_CODE_POINTS)
-                .collect(StringBuilder::new, StringBuilder::appendCodePoint, StringBuilder::append).toString().strip();
-        if (plain.isEmpty() || width <= 0 || height <= 0) return;
+    private static CachedLayout resolveLayout(String text) {
+        CachedLayout cached = LAYOUT_CACHE.get(text);
+        if (cached != null) return cached;
+        StringBuilder sb = new StringBuilder(text.length());
+        int count = 0;
+        for (int i = 0; i < text.length() && count < MAX_CODE_POINTS; ) {
+            int cp = text.codePointAt(i);
+            i += Character.charCount(cp);
+            if (!Character.isISOControl(cp) && cp != 0xA7) {
+                sb.appendCodePoint(cp);
+                count++;
+            }
+        }
+        String plain = sb.toString().strip();
+        if (plain.isEmpty()) {
+            CachedLayout empty = new CachedLayout(new Quad[0], 0, 0, 0, 0);
+            LAYOUT_CACHE.put(text, empty);
+            return empty;
+        }
         var capture = new Capture();
         // Minecraft owns font selection, Unicode shaping, atlas uploads and resource reloads.
-        // Capture only this draw's native vertices; no font pixels or derived textures are cached.
-        Minecraft.getInstance().font.drawInBatch(Component.literal(plain), 0, 0, color, false,
-                new Matrix4f(), capture, Font.DisplayMode.NORMAL, 0, LightTexture.FULL_BRIGHT);
-        if (capture.quads.isEmpty()) return;
+        // Capture only this draw's native glyph quad geometry (color is applied at vertex emit time).
+        Minecraft.getInstance().font.drawInBatch(Component.literal(plain), 0, 0, 0xFFFFFF, false,
+                IDENTITY_MATRIX, capture, Font.DisplayMode.NORMAL, 0, LightTexture.FULL_BRIGHT);
+        if (capture.quads.isEmpty()) {
+            CachedLayout empty = new CachedLayout(new Quad[0], 0, 0, 0, 0);
+            LAYOUT_CACHE.put(text, empty);
+            return empty;
+        }
         float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
         float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
-        for (Quad quad : capture.quads) {
-            minX = Math.min(minX, quad.left); maxX = Math.max(maxX, quad.right);
-            minY = Math.min(minY, quad.top); maxY = Math.max(maxY, quad.bottom);
+        Quad[] arr = new Quad[capture.quads.size()];
+        for (int i = 0; i < arr.length; i++) {
+            Quad q = capture.quads.get(i);
+            RenderType emitType = IRIS_LOADED ? HexieBridges.Client.iris().passengerPanelTextLayer().of(q.type) : q.type;
+            arr[i] = new Quad(emitType, q.left, q.top, q.right, q.bottom, q.u0, q.v0, q.u1, q.v1);
+            if (q.left < minX) minX = q.left;
+            if (q.right > maxX) maxX = q.right;
+            if (q.top < minY) minY = q.top;
+            if (q.bottom > maxY) maxY = q.bottom;
         }
-        if (maxY <= minY) return;
+        CachedLayout built = new CachedLayout(arr, minX, maxX, minY, maxY);
+        LAYOUT_CACHE.put(text, built);
+        return built;
+    }
+
+    private static void draw(String text, PoseStack pose, MultiBufferSource buffers,
+                             float centerY, float width, float height, int color, double seconds, boolean fit) {
+        if (text == null || text.isEmpty() || width <= 0 || height <= 0) return;
+        CachedLayout layout = resolveLayout(text);
+        Quad[] quads = layout.quads;
+        if (quads.length == 0 || layout.maxY <= layout.minY) return;
+        float minX = layout.minX, maxX = layout.maxX, minY = layout.minY, maxY = layout.maxY;
         float scale = height / (maxY - minY);
         if (fit && maxX > minX) scale = Math.min(scale, width / (maxX - minX));
         float textWidth = (maxX - minX) * scale;
@@ -58,8 +107,10 @@ public final class NativePanelText {
                 : -width / 2 - scroll(textWidth - width, height, seconds);
         float top = centerY + (maxY - minY) * scale / 2;
         Matrix4f matrix = pose.last().pose();
-        boolean iris = ModList.get().isLoaded("iris");
-        for (Quad quad : capture.quads) {
+        RenderType lastType = null;
+        VertexConsumer out = null;
+        for (int i = 0; i < quads.length; i++) {
+            Quad quad = quads[i];
             float x0 = left + (quad.left - minX) * scale, x1 = left + (quad.right - minX) * scale;
             float y0 = top - (quad.top - minY) * scale, y1 = top - (quad.bottom - minY) * scale;
             float clippedLeft = Math.max(x0, -width / 2), clippedRight = Math.min(x1, width / 2);
@@ -70,7 +121,10 @@ public final class NativePanelText {
             float u1 = lerp(quad.u0, quad.u1, (clippedRight - x0) / (x1 - x0));
             float v0 = lerp(quad.v0, quad.v1, (y0 - clippedTop) / (y0 - y1));
             float v1 = lerp(quad.v0, quad.v1, (y0 - clippedBottom) / (y0 - y1));
-            VertexConsumer out = buffers.getBuffer(iris ? HexieBridges.Client.iris().passengerPanelTextLayer().of(quad.type) : quad.type);
+            if (quad.type != lastType) {
+                lastType = quad.type;
+                out = buffers.getBuffer(lastType);
+            }
             // Flipping the native font's downward Y also gives the panel its outward winding.
             vertex(out, matrix, clippedLeft, clippedTop, u0, v0, color);
             vertex(out, matrix, clippedLeft, clippedBottom, u0, v1, color);

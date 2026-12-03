@@ -109,7 +109,7 @@ final class FreePlaceGroups {
         if (TRACKED_WORLD.isEmpty() && WORLD_CHUNKS.isEmpty()) return;
 
         long tick = level.getGameTime();
-        if (worldDirty || tick != lastWorldScanTick) {
+        if (worldDirty || Math.abs(tick - lastWorldScanTick) >= 10L) {
             lastWorldScanTick = tick;
             worldDirty = false;
             syncWorldChunks(level, engine);

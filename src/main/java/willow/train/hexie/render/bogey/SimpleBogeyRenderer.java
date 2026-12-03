@@ -35,9 +35,24 @@ public abstract class SimpleBogeyRenderer implements SimpleBogeyRendererView {
     // Flywheel may update different visuals using the same renderer concurrently.
     private final ThreadLocal<BiConsumer<Part, Matrix4f>> instanceOutput = new ThreadLocal<>();
     private final ThreadLocal<Matrix4f> instanceTransform = ThreadLocal.withInitial(Matrix4f::new);
-    private record Part(PartialModel model, boolean reversed) {}
+    public record Part(PartialModel model, boolean reversed) {}
     private final ThreadLocal<Boolean> reversedPass = new ThreadLocal<>();
     private int overlay;
+
+    /** Evaluates animated part transforms without emitting Flywheel instances or CPU vertices. */
+    public final void collectParts(CompoundTag bogeyData, float wheelAngle, PoseStack poseStack,
+                                   boolean inContraption, BiConsumer<Part, Matrix4f> sink) {
+        BiConsumer<Part, Matrix4f> previousOutput = instanceOutput.get();
+        instanceOutput.set(sink);
+        poseStack.pushPose();
+        try {
+            renderParts(bogeyData, wheelAngle, poseStack, 0, null, inContraption);
+        } finally {
+            poseStack.popPose();
+            if (previousOutput == null) instanceOutput.remove();
+            else instanceOutput.set(previousOutput);
+        }
+    }
 
     public abstract BogeySizes.BogeySize getSize();
 
@@ -161,6 +176,12 @@ public abstract class SimpleBogeyRenderer implements SimpleBogeyRendererView {
 
         @Override
         public void update(CompoundTag bogeyData, float wheelAngle, PoseStack poseStack) {
+            if (!inContraption
+                    && willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleWorldBogeyVisual(
+                            context.renderOrigin(), poseStack)) {
+                hide();
+                return;
+            }
             instances.values().forEach(group -> group.used = 0);
             BiConsumer<Part, Matrix4f> previousOutput = instanceOutput.get();
             instanceOutput.set(output);

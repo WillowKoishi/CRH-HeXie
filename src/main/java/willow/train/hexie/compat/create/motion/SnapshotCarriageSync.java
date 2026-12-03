@@ -45,6 +45,12 @@ public final class SnapshotCarriageSync {
     private boolean compatibilitySyncPending;
     private boolean poseSnapPending;
     private int poseSnapSequence;
+    private UUID lastCompatTrainId;
+    private int lastCompatCarriageIndex = Integer.MIN_VALUE;
+    private Object lastCompatGraph;
+    private float lastCompatSpeed = Float.NaN;
+    private boolean lastCompatDerailed;
+    private boolean compatPointsSynced;
 
     public void requestPoseSnap() {
         poseSnapPending = true;
@@ -102,6 +108,7 @@ public final class SnapshotCarriageSync {
     }
 
     public void bindClientCompatibility() {
+        if (compatibilityCarriage != null && !compatibilitySyncPending && (carriageEntity.tickCount & 31) != 0) return;
         var syncedTrain = carriageEntity.getEntityData().get(COMPATIBILITY_TRAIN);
         if (syncedTrain.isPresent()) {
             carriageEntity.trainId = syncedTrain.get();
@@ -128,6 +135,7 @@ public final class SnapshotCarriageSync {
         boolean snapNow = poseSnapPending;
         boolean alignedPhase = owner != null && owner.compatibility() != null
                 && sampleTick % interval == 0 && sampleTick > carriageEntity.motionFrameTick;
+        boolean motionChanged = false;
         if (snapNow || carriageEntity.motionFrameTick == Long.MIN_VALUE
                 || alignedPhase || sampleTick - carriageEntity.motionFrameTick >= interval) {
             // Native lifecycle alignment changes the body before calling this method.
@@ -170,26 +178,46 @@ public final class SnapshotCarriageSync {
             if (changed) {
                 frame.putLong("SampleTick", sampleTick);
                 carriageEntity.getEntityData().set(MOTION_FRAME, frame);
+                motionChanged = true;
             }
             carriageEntity.motionFrameTick = sampleTick;
         }
         if (compatibilityCarriage == null) return;
         var train = compatibilityCarriage.train;
-        carriageEntity.getEntityData().set(COMPATIBILITY_TRAIN, Optional.of(train.id));
-        carriageEntity.getEntityData().set(COMPATIBILITY_INDEX, carriageEntity.carriageIndex);
-        carriageEntity.getEntityData().set(COMPATIBILITY_GRAPH, Optional.ofNullable(train.graph).map(graph -> graph.id));
-        var graphTag = new CompoundTag();
-        var graphIds = new ListTag();
-        for (var id : CreateTrackCompatibility.graphIds(train.graph)) {
-            var entry = new CompoundTag(); entry.putUUID("Id", id); graphIds.add(entry);
+        boolean compatMetaChanged = !compatPointsSynced
+                || !java.util.Objects.equals(train.id, lastCompatTrainId)
+                || carriageEntity.carriageIndex != lastCompatCarriageIndex
+                || train.graph != lastCompatGraph
+                || Float.compare((float) train.speed, lastCompatSpeed) != 0
+                || train.derailed != lastCompatDerailed;
+        if (compatMetaChanged) {
+            carriageEntity.getEntityData().set(COMPATIBILITY_TRAIN, Optional.of(train.id));
+            carriageEntity.getEntityData().set(COMPATIBILITY_INDEX, carriageEntity.carriageIndex);
+            carriageEntity.getEntityData().set(COMPATIBILITY_GRAPH, Optional.ofNullable(train.graph).map(graph -> graph.id));
+            if (train.graph != lastCompatGraph || !compatPointsSynced) {
+                var graphTag = new CompoundTag();
+                var graphIds = new ListTag();
+                for (var id : CreateTrackCompatibility.graphIds(train.graph)) {
+                    var entry = new CompoundTag(); entry.putUUID("Id", id); graphIds.add(entry);
+                }
+                graphTag.put("Graphs", graphIds);
+                carriageEntity.getEntityData().set(COMPATIBILITY_GRAPHS, graphTag);
+            }
+            carriageEntity.getEntityData().set(COMPATIBILITY_SPEED, (float) train.speed);
+            carriageEntity.getEntityData().set(COMPATIBILITY_DERAILED, train.derailed);
+            lastCompatTrainId = train.id;
+            lastCompatCarriageIndex = carriageEntity.carriageIndex;
+            lastCompatGraph = train.graph;
+            lastCompatSpeed = (float) train.speed;
+            lastCompatDerailed = train.derailed;
         }
-        graphTag.put("Graphs", graphIds);
-        carriageEntity.getEntityData().set(COMPATIBILITY_GRAPHS, graphTag);
-        carriageEntity.getEntityData().set(COMPATIBILITY_SPEED, (float) train.speed);
-        carriageEntity.getEntityData().set(COMPATIBILITY_DERAILED, train.derailed);
-        var data = new CarriageSyncData();
-        data.update(carriageEntity, compatibilityCarriage);
-        carriageEntity.getEntityData().set(COMPATIBILITY_POINTS, data);
+        boolean moving = Math.abs(train.speed) > 1e-6 || carriageEntity.motionVelocity.lengthSqr() > 1e-10;
+        if (motionChanged || compatMetaChanged || moving || snapNow) {
+            var data = new CarriageSyncData();
+            data.update(carriageEntity, compatibilityCarriage);
+            carriageEntity.getEntityData().set(COMPATIBILITY_POINTS, data);
+            compatPointsSynced = true;
+        }
     }
 
     public void applyCompatibilityPoints() {

@@ -60,6 +60,34 @@ public final class BallastRegionRendering {
         // Same maximum range as Create's track renderer. Measure to bounds, including long turns.
         double range = Math.min(192, mc.options.getEffectiveRenderDistance() * 16.0);
         double rangeSq = range * range;
+        if (visuals != null) {
+            // Colorwheel's ClrwlMeshPool.uploadAll() re-writes & re-uploads EVERY pooled mesh in the world
+            // whenever even 1 new CurveBedEffect is added. Coalesce chunk-streamed additions on a 400ms cadence
+            // (while flushing immediately on first load) so moving trains trigger 1 batched upload instead of 1/frame!
+            if (!pending.isEmpty()) {
+                long now = System.nanoTime();
+                boolean initial = lastCamera == null;
+                boolean movedFar = !initial && lastCamera.distanceToSqr(camera) >= 256.0;
+                boolean shouldCheck = initial || lastRange != range || pending.size() >= 64
+                        || ((refreshQueue || movedFar) && now >= nextViewCheck);
+                if (shouldCheck) {
+                    refreshQueue = false;
+                    lastCamera = camera;
+                    lastRange = range;
+                    nextViewCheck = now + 400_000_000L;
+                    var batch = new ArrayList<Entry>();
+                    for (var entry : pending) {
+                        if (entry.bounds.distanceToSqr(camera) <= rangeSq) batch.add(entry);
+                    }
+                    for (int i = 0, sz = batch.size(); i < sz; i++) {
+                        var entry = batch.get(i);
+                        if (pending.remove(entry)) entry.build(cachedLevel);
+                    }
+                    ready.clear();
+                }
+            }
+            return;
+        }
         boolean viewChanged = false;
         long now = System.nanoTime();
         if (!pending.isEmpty() && now >= nextViewCheck) {
@@ -95,7 +123,7 @@ public final class BallastRegionRendering {
                 if (System.nanoTime() - start >= 2_000_000L) break;
             }
         }
-        if (visuals != null || REGIONS.isEmpty()) return;
+        if (REGIONS.isEmpty()) return;
         var layer = RenderType.cutoutMipped();
         int previousTexture = RenderSystem.getShaderTexture(0);
         ResourceLocation boundTexture = null;

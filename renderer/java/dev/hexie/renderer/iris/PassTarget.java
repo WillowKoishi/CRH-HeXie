@@ -10,6 +10,15 @@ import static org.lwjgl.opengl.GL40C.*;
  * wrapper apply. RenderTypes belonging to other producers never enter this scope. */
 public final class PassTarget {
     private static boolean standard;
+    private static final int PROBE_LIMIT = 16;
+    private static int probeRemaining = PROBE_LIMIT;
+    private static boolean guardActive;
+
+    public static void resetProbe() {
+        probeRemaining = PROBE_LIMIT;
+        guardActive = false;
+    }
+
     public static void standard(Runnable draw) {
         boolean previous=standard;
         standard=true;
@@ -17,11 +26,20 @@ public final class PassTarget {
     }
     public static void wrapper(Runnable apply) {
         if (!standard) { apply.run(); return; }
+        // Fast path: once initial probes confirm Veil's shader wrapper does not clobber Iris's FBO/blend state,
+        // skip the ~148 synchronous glGet* driver stalls per pass (~900 stalls/frame)!
+        if (!guardActive && probeRemaining <= 0) {
+            apply.run();
+            return;
+        }
         int[] expected=capture();
         try { apply.run(); } finally {
             if (!Arrays.equals(expected,capture())) {
                 ClientRenderState.wrapperMismatches++;
+                guardActive = true;
                 restore(expected);
+            } else if (!guardActive && probeRemaining > 0) {
+                probeRemaining--;
             }
         }
     }

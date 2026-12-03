@@ -62,6 +62,7 @@ public interface BlockEntityViews {
         int harmony(int slot);
         String[] fields();
         boolean descriptionLeft();
+        default boolean hasVisualOverlay() { return true; }
         default BlockEntity asBlockEntity() { return (BlockEntity) this; }
     }
 
