@@ -12,6 +12,7 @@ import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.ui.screens.itrains.aqua.iTrainsGenieEffect;
 
 public final class CarriageFlowClient {
     public static volatile int resourceGeneration;
@@ -106,6 +107,7 @@ public final class CarriageFlowClient {
         CarriageFlowSchematicIcons.register(bus);
         if (!ModList.get().isLoaded("create")) bus.addListener(CarriageFlowModels::register);
         bus.addListener(CarriageFlowPreviewCache::shaders);
+        bus.addListener(iTrainsGenieEffect::registerShader);
         bus.addListener(CarriageFlowPreviewCache::reloads);
         NeoForge.EVENT_BUS.addListener(CarriageFlowPreviewCache::tickCache);
         NeoForge.EVENT_BUS.addListener(CarriageFlowClient::initScreen);

@@ -1,0 +1,53 @@
+{
+  "vertex": "hexie:itrains_genie",
+  "fragment": "hexie:itrains_genie",
+  "samplers": [
+    {
+      "name": "Sampler0"
+    }
+  ],
+  "uniforms": [
+    {
+      "name": "ModelViewMat",
+      "type": "matrix4x4",
+      "count": 16,
+      "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ]
+    },
+    {
+      "name": "ProjMat",
+      "type": "matrix4x4",
+      "count": 16,
+      "values": [ 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 ]
+    },
+    {
+      "name": "ColorModulator",
+      "type": "float",
+      "count": 4,
+      "values": [ 1.0, 1.0, 1.0, 1.0 ]
+    },
+    {
+      "name": "GenieCapRect",
+      "type": "float",
+      "count": 4,
+      "values": [ 0.0, 0.0, 1.0, 1.0 ]
+    },
+    {
+      "name": "GenieUvRect",
+      "type": "float",
+      "count": 4,
+      "values": [ 0.0, 1.0, 1.0, 0.0 ]
+    },
+    {
+      "name": "GenieVertical",
+      "type": "float",
+      "count": 4,
+      "values": [ 0.0, 1.0, 0.0, 1.0 ]
+    },
+    {
+      "name": "GenieDock",
+      "type": "float",
+      "count": 4,
+      "values": [ 0.0, 1.0, 0.0, 1.0 ]
+    }
+  ]
+}

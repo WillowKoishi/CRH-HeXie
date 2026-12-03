@@ -30,6 +30,7 @@ import willow.train.hexie.ui.screens.itrains.aqua.AquaColorPicker;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaEditBox;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaSidebarRow;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaTheme;
+import willow.train.hexie.ui.screens.itrains.aqua.iTrainsGenieEffect;
 import willow.train.hexie.ui.screens.itrains.consist.iTrainsConsistBar;
 import willow.train.hexie.ui.screens.itrains.pane.AppearancePane;
 import willow.train.hexie.ui.screens.itrains.pane.BogeyPane;
@@ -90,6 +91,12 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
     private @Nullable AquaColorPicker colorPicker;
     private @Nullable AquaButton applyBtn;
 
+    // macOS Dock Genie open/close animation
+    private final iTrainsGenieEffect genieEffect = new iTrainsGenieEffect();
+    private boolean genieOpenTriggered = false;
+    private boolean capturingGenieFrame = false;
+    private boolean closingConfirmed = false;
+
     public iTrainsScreen(iTrainsMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
         this.imageWidth = menu.isAssembledTrain() ? 468 : 424;
@@ -126,7 +133,31 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
     }
 
     @Override
+    public void onClose() {
+        if (closingConfirmed) {
+            super.onClose();
+            return;
+        }
+        if (genieEffect.isClosing()) {
+            finishClosingNow();
+            return;
+        }
+        colorPicker = null;
+        windowDragging = false;
+        consistBar.cancelDrag();
+        clearFocus();
+        genieEffect.startClose();
+    }
+
+    private void finishClosingNow() {
+        closingConfirmed = true;
+        genieEffect.finishImmediately();
+        super.onClose();
+    }
+
+    @Override
     public void removed() {
+        genieEffect.close();
         menu.setConsistResultListener(null);
         colorPicker = null;
         windowDragging = false;
@@ -155,6 +186,14 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
             consistBar.ensureActiveCarriageVisible();
         }
         rebuildAllWidgets();
+        if (!genieOpenTriggered) {
+            genieOpenTriggered = true;
+            genieEffect.startOpen();
+        } else if (genieEffect.isClosing()) {
+            finishClosingNow();
+        } else if (genieEffect.isOpening()) {
+            genieEffect.finishImmediately();
+        }
     }
 
     private boolean hasTrainBar() {
@@ -427,6 +466,7 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (genieEffect.isAnimating()) return true;
         if (colorPicker != null || activePane().hasActiveOverlay()) return true;
         if (hasTrainBar() && consistBar.mouseScrolled(mouseX, mouseY, scrollY)) return true;
 
@@ -456,6 +496,12 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (genieEffect.isAnimating()) {
+            if (keyCode == 256) {
+                onClose();
+            }
+            return true;
+        }
         if (colorPicker != null) {
             if (keyCode == 256) {
                 colorPicker.cancelAndClose();
@@ -478,7 +524,14 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
     }
 
     @Override
+    public boolean charTyped(char codePoint, int modifiers) {
+        if (genieEffect.isAnimating()) return true;
+        return super.charTyped(codePoint, modifiers);
+    }
+
+    @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (genieEffect.isAnimating()) return true;
         if (colorPicker != null) {
             return colorPicker.mouseClicked(mouseX, mouseY, button);
         }
@@ -524,6 +577,7 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (genieEffect.isAnimating()) return true;
         if (colorPicker != null) {
             return colorPicker.mouseDragged(mouseX, mouseY);
         }
@@ -548,6 +602,7 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (genieEffect.isAnimating()) return true;
         if (colorPicker != null) {
             return colorPicker.mouseReleased();
         }
@@ -626,7 +681,32 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
     }
 
     @Override
+    public void renderBackground(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        if (capturingGenieFrame) {
+            this.renderBg(gui, partialTick, mouseX, mouseY);
+            return;
+        }
+        super.renderBackground(gui, mouseX, mouseY, partialTick);
+    }
+
+    @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        if (genieEffect.isAnimating()) {
+            boolean wasClosing = genieEffect.isClosing();
+            boolean stillAnimating = genieEffect.renderFrame(
+                    gui, this.width, this.height,
+                    this.leftPos, this.topPos, this.imageWidth, this.imageHeight,
+                    menu.hand,
+                    () -> renderWindowForGenieCapture(gui, partialTick));
+            if (stillAnimating) {
+                return;
+            }
+            if (wasClosing) {
+                finishClosingNow();
+                return;
+            }
+        }
+
         boolean modalOverlay = colorPicker != null || activePane().hasActiveOverlay();
         int bgMouseX = modalOverlay ? -1000 : mouseX;
         int bgMouseY = modalOverlay ? -1000 : mouseY;
@@ -649,6 +729,15 @@ public final class iTrainsScreen extends TextInputScreen<iTrainsMenu>
         }
         if (hasTrainBar()) {
             consistBar.renderOverlay(gui, mouseX, mouseY);
+        }
+    }
+
+    private void renderWindowForGenieCapture(GuiGraphics gui, float partialTick) {
+        capturingGenieFrame = true;
+        try {
+            super.render(gui, -1000, -1000, partialTick);
+        } finally {
+            capturingGenieFrame = false;
         }
     }
 
