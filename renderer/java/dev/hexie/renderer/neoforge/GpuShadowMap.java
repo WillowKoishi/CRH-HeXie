@@ -214,6 +214,7 @@ final class GpuShadowMap {
         int dirtyFaceMask;    // faces queued for refresh while keeping previous completed cubemap valid
         long lampId;
         double px, py, pz, radius;
+        double renderedPx, renderedPy, renderedPz;
         long lastBoxSig = Long.MIN_VALUE;
         long lastTriSig = Long.MIN_VALUE;
         long lastDynSig = Long.MIN_VALUE;
@@ -258,6 +259,32 @@ final class GpuShadowMap {
     private final float[] cellLampScoreBuf = new float[GRID_W * GRID_H * 4];
     private final int[] cellCountBuf = new int[ForwardLight.GRID_X * ForwardLight.GRID_Y * ForwardLight.GRID_Z];
     private float[] scratch = new float[0];
+    private java.nio.ByteBuffer directUploadBuf;
+    private java.nio.FloatBuffer directUploadFloats;
+
+    private java.nio.ByteBuffer ensureDirectUploadFloats(int floatCount) {
+        int bytes = floatCount * Float.BYTES;
+        if (directUploadBuf == null || directUploadBuf.capacity() < bytes) {
+            if (directUploadBuf != null) org.lwjgl.system.MemoryUtil.memFree(directUploadBuf);
+            directUploadBuf = org.lwjgl.system.MemoryUtil.memAlloc(Math.max(bytes, 262144))
+                    .order(java.nio.ByteOrder.nativeOrder());
+            directUploadFloats = directUploadBuf.asFloatBuffer();
+        }
+        directUploadBuf.clear().limit(bytes);
+        return directUploadBuf;
+    }
+
+    private void uploadFloatSlice(int vbo, float[] src, int floatCount, boolean realloc) {
+        java.nio.ByteBuffer buf = ensureDirectUploadFloats(floatCount);
+        directUploadFloats.clear();
+        directUploadFloats.put(src, 0, floatCount);
+        buf.position(0).limit(floatCount * Float.BYTES);
+        if (realloc) {
+            glNamedBufferData(vbo, buf, GL_DYNAMIC_DRAW);
+        } else {
+            glNamedBufferSubData(vbo, 0L, buf);
+        }
+    }
     private long renderFrame;
     private Vec renderedOrigin = Vec.ZERO;
     private Vec gridOrigin = Vec.ZERO;
@@ -331,11 +358,21 @@ final class GpuShadowMap {
             lastStaticTriSig = staticTriSig;
         }
 
+        int mapFacesBudget = Math.max(0, settings.get(RenderSettings.Field.MAP_FACES));
+        int desiredCsmDist = Math.clamp(settings.get(RenderSettings.Field.CSM_DISTANCE), 0, 160);
+        boolean wantSun = sun != null && !sun.color().equals(Vec.ZERO) && sun.direction().y() > 0.008
+                && desiredCsmRes > 0 && desiredCsmDist > 0 && mapFacesBudget > 0;
+        if (wantSun) sunRadius = desiredCsmDist;
+
         // Upload/resolve persistent local VBOs for moving Create trains once per frame and compute world AABBs
         var activeDynVbos = new ArrayList<CachedDynVbo>(dynamicMeshes == null ? 0 : dynamicMeshes.size());
         var activeDynMats = new ArrayList<float[]>(dynamicMeshes == null ? 0 : dynamicMeshes.size());
         var curDynBounds = new ArrayList<double[]>(dynamicMeshes == null ? 0 : dynamicMeshes.size());
+        double sunBound = sunRadius + 24.0;
+        double sunMinX = ox - sunBound, sunMaxX = ox + sunBound;
+        double sunMinZ = oz - sunBound, sunMaxZ = oz + sunBound;
         long dynSig = 17L;
+        long sunDynSig = 17L;
         if (dynamicMeshes != null && !dynamicMeshes.isEmpty()) {
             for (var dm : dynamicMeshes) {
                 CachedDynVbo cv = getOrUploadDynVbo(dm);
@@ -360,14 +397,13 @@ final class GpuShadowMap {
                 dynSig = dynSig * 31L + dm.meshKey();
                 dynSig = dynSig * 31L + dm.contentRev();
                 dynSig = dynSig * 31L + matSig;
+                if (worldB[3] >= sunMinX && worldB[0] <= sunMaxX && worldB[5] >= sunMinZ && worldB[2] <= sunMaxZ) {
+                    sunDynSig = sunDynSig * 31L + dm.meshKey();
+                    sunDynSig = sunDynSig * 31L + dm.contentRev();
+                    sunDynSig = sunDynSig * 31L + matSig;
+                }
             }
         }
-
-        int mapFacesBudget = Math.max(0, settings.get(RenderSettings.Field.MAP_FACES));
-        int desiredCsmDist = Math.clamp(settings.get(RenderSettings.Field.CSM_DISTANCE), 0, 160);
-        boolean wantSun = sun != null && !sun.color().equals(Vec.ZERO) && sun.direction().y() > 0.008
-                && desiredCsmRes > 0 && desiredCsmDist > 0 && mapFacesBudget > 0;
-        if (wantSun) sunRadius = desiredCsmDist;
 
         int pointFacesBudget = Math.max(0, mapFacesBudget - (wantSun ? 1 : 0));
         boolean allowPoints = settings.get(RenderSettings.Field.POINT_LIGHTS) != 0 && mapFacesBudget > 0;
@@ -453,7 +489,9 @@ final class GpuShadowMap {
             }
 
             // Pass 3: update slot state, invalidate moved/reassigned slots, and queue face jobs strictly within MAP_FACES!
+            // Note: pending is already nearest-first, so urgentSlots & movedRefreshSlots preserve nearest-camera priority!
             var urgentSlots = new ArrayList<Integer>();
+            var movedRefreshSlots = new ArrayList<Integer>();
             var refreshSlots = new ArrayList<Integer>();
             for (int i = 0; i < pending.size(); i++) {
                 int s = matchedSlot[i];
@@ -465,16 +503,18 @@ final class GpuShadowMap {
                 double lr = Math.max(2.0, lamp.source().radius());
                 boolean reassigned = !slot.occupied || slot.lampId != id;
                 double distFromCam = Math.hypot(lx - focus.x(), lz - focus.z());
-                double moveThresh = distFromCam > 24.0 ? 0.32 : 0.16;
-                boolean moved = !reassigned && (Math.abs(slot.px - lx) + Math.abs(slot.py - ly) + Math.abs(slot.pz - lz) > moveThresh
-                        || Math.abs(slot.radius - lr) > 0.08);
+                double moveThresh = distFromCam > 24.0 ? 0.32 : 0.14;
+                double movedDist = reassigned ? 0.0
+                        : Math.abs(slot.renderedPx - lx) + Math.abs(slot.renderedPy - ly) + Math.abs(slot.renderedPz - lz);
+                boolean moved = !reassigned && (movedDist > moveThresh || Math.abs(slot.radius - lr) > 0.08);
                 if (reassigned) {
                     // Brand-new or reassigned slot: never sample an evicted lamp's stale cubemap!
                     slot.rendered = false;
                     slot.renderedFaceMask = 0;
                     slot.dirtyFaceMask = 0x3F;
+                    slot.renderedPx = lx; slot.renderedPy = ly; slot.renderedPz = lz;
                 } else if (moved) {
-                    // Existing moving train lamp: keep last valid cubemap visible (zero flicker!) and refresh smoothly.
+                    // Existing moving train lamp: keep last valid cubemap visible (zero flicker!) and refresh immediately.
                     slot.dirtyFaceMask = 0x3F;
                 }
                 boolean staticWorldDirty = false;
@@ -508,6 +548,8 @@ final class GpuShadowMap {
                 slot.lastUsedFrame = renderFrame;
                 if (!slot.rendered) {
                     urgentSlots.add(s);
+                } else if (moved && movedDist > 1.0) {
+                    movedRefreshSlots.add(s);
                 } else if (slot.dirtyFaceMask != 0) {
                     refreshSlots.add(s);
                 }
@@ -529,15 +571,29 @@ final class GpuShadowMap {
                     }
                 }
             }
-            int refreshBudget = Math.min(remainingFaces, 6);
-            for (int s : refreshSlots) {
-                if (refreshBudget <= 0) break;
+            // Fast-moving train lamps get high priority & dynamic budget so interior/headlight shadows never lag,
+            // while static station-lamp refreshes stay strictly capped at 6 faces/frame so dense stations never lag!
+            int movingBudget = Math.min(remainingFaces, Math.max(18, pointFacesBudget / 2));
+            for (int s : movedRefreshSlots) {
+                if (movingBudget <= 0) break;
                 PointSlot slot = pointSlots[s];
-                int maskToRender = takeFaceBits(slot.dirtyFaceMask & 0x3F, refreshBudget);
+                int maskToRender = takeFaceBits(slot.dirtyFaceMask & 0x3F, movingBudget);
                 int countBits = Integer.bitCount(maskToRender);
                 if (countBits > 0) {
                     faceJobs.add(new FaceJob(s, maskToRender, false));
-                    refreshBudget -= countBits;
+                    movingBudget -= countBits;
+                    remainingFaces -= countBits;
+                }
+            }
+            int staticRefreshBudget = Math.min(remainingFaces, 6);
+            for (int s : refreshSlots) {
+                if (staticRefreshBudget <= 0) break;
+                PointSlot slot = pointSlots[s];
+                int maskToRender = takeFaceBits(slot.dirtyFaceMask & 0x3F, staticRefreshBudget);
+                int countBits = Integer.bitCount(maskToRender);
+                if (countBits > 0) {
+                    faceJobs.add(new FaceJob(s, maskToRender, false));
+                    staticRefreshBudget -= countBits;
                 }
             }
 
@@ -570,7 +626,7 @@ final class GpuShadowMap {
             sunSig = sunSig * 31L + Float.floatToIntBits(sunRadius);
             sunSig = sunSig * 31L + boxSig;
             sunSig = sunSig * 31L + staticTriSig;
-            sunSig = sunSig * 31L + dynSig;
+            sunSig = sunSig * 31L + sunDynSig;
         }
         boolean needSunRender = wantSun && (!sunValid || sunSig != lastSunSig);
         if (!wantSun) sunValid = false;
@@ -648,10 +704,12 @@ final class GpuShadowMap {
                 if (!activeDynVbos.isEmpty()) {
                     glBindVertexArray(triVao);
                     boolean boundOp = false, boundCut = false;
-                    // Pass A: ALL opaque dynamic geometry with zero-discard hardware Z-only shader (2x-4x faster!)
+                    // Pass A: ALL opaque dynamic geometry within sun shadow range (zero-discard hardware Z-only!)
                     for (int i = 0; i < activeDynVbos.size(); i++) {
                         CachedDynVbo cv = activeDynVbos.get(i);
                         if (cv.opaqueVertexCount <= 0) continue;
+                        double[] b = curDynBounds.get(i);
+                        if (b[3] < sunMinX || b[0] > sunMaxX || b[5] < sunMinZ || b[2] > sunMaxZ) continue;
                         if (!boundOp) {
                             glUseProgram(triOpaqueProg);
                             glUniformMatrix4fv(triOpLocSunMat, false, sunMatrixArr);
@@ -662,10 +720,12 @@ final class GpuShadowMap {
                         glVertexArrayVertexBuffer(triVao, 0, cv.vbo, 0L, TRI_STRIDE_BYTES);
                         glDrawArrays(GL_TRIANGLES, 0, cv.opaqueVertexCount);
                     }
-                    // Pass B: ONLY cutout triangles run alpha-tested fragment discard!
+                    // Pass B: ONLY cutout triangles within sun shadow range run alpha-tested fragment discard!
                     for (int i = 0; i < activeDynVbos.size(); i++) {
                         CachedDynVbo cv = activeDynVbos.get(i);
                         if (cv.cutoutVertexCount <= 0) continue;
+                        double[] b = curDynBounds.get(i);
+                        if (b[3] < sunMinX || b[0] > sunMaxX || b[5] < sunMinZ || b[2] > sunMaxZ) continue;
                         if (!boundCut) {
                             glUseProgram(triProg);
                             glUniformMatrix4fv(triLocSunMat, false, sunMatrixArr);
@@ -880,6 +940,9 @@ final class GpuShadowMap {
                         slot.rendered = true;
                     }
                     if (slot.dirtyFaceMask == 0) {
+                        slot.renderedPx = slot.px;
+                        slot.renderedPy = slot.py;
+                        slot.renderedPz = slot.pz;
                         slot.lastBoxSig = boxSig;
                         slot.lastTriSig = staticTriSig;
                         slot.lastDynSig = dynSig;
@@ -1109,26 +1172,13 @@ final class GpuShadowMap {
             }
         }
 
-        int prevPbo = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
-        int prevAlign = glGetInteger(GL_UNPACK_ALIGNMENT);
-        int prevRowLen = glGetInteger(GL_UNPACK_ROW_LENGTH);
-        int prevSkipPx = glGetInteger(GL_UNPACK_SKIP_PIXELS);
-        int prevSkipRows = glGetInteger(GL_UNPACK_SKIP_ROWS);
-        try {
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glTextureSubImage2D(lampDataTex, 0, 0, 0, MAX_POINT_LAMPS, 2, GL_RGBA, GL_FLOAT, lampDataBuf);
-            glTextureSubImage2D(lightGridTex, 0, 0, 0, GRID_W, GRID_H, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, lightGridBuf);
-        } finally {
-            glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, prevRowLen);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, prevSkipPx);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, prevSkipRows);
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevPbo);
-        }
+        // Zero glGetInteger driver stalls! Both RGBA32F (16B/px) and RGBA16UI (8B/px) are 8-byte aligned.
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glTextureSubImage2D(lampDataTex, 0, 0, 0, MAX_POINT_LAMPS, 2, GL_RGBA, GL_FLOAT, lampDataBuf);
+        glTextureSubImage2D(lightGridTex, 0, 0, 0, GRID_W, GRID_H, GL_RGBA_INTEGER, GL_UNSIGNED_SHORT, lightGridBuf);
     }
 
     private CachedDynVbo getOrUploadDynVbo(ClientRenderState.DynamicShadowMesh dm) {
@@ -1200,12 +1250,11 @@ final class GpuShadowMap {
             scratch[o++] = (float) b.high().y();
             scratch[o++] = (float) b.high().z();
         }
-        float[] upload = o == scratch.length ? scratch : Arrays.copyOf(scratch, o);
         if (needed > boxInstanceCap) {
-            glNamedBufferData(boxInstanceVbo, upload, GL_DYNAMIC_DRAW);
+            uploadFloatSlice(boxInstanceVbo, scratch, o, true);
             boxInstanceCap = needed;
         } else {
-            glNamedBufferSubData(boxInstanceVbo, 0L, upload);
+            uploadFloatSlice(boxInstanceVbo, scratch, o, false);
         }
     }
 
@@ -1214,26 +1263,22 @@ final class GpuShadowMap {
         staticOpaqueTriVerts = opVerts;
         if (opVerts > 0 && packed.opaqueVerts() != null) {
             int needed = opVerts * TRI_STRIDE_FLOATS;
-            float[] src = packed.opaqueVerts();
-            float[] upload = src.length == needed ? src : Arrays.copyOf(src, needed);
             if (needed > staticOpaqueTriCap) {
-                glNamedBufferData(staticOpaqueTriVbo, upload, GL_DYNAMIC_DRAW);
+                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, true);
                 staticOpaqueTriCap = needed;
             } else {
-                glNamedBufferSubData(staticOpaqueTriVbo, 0L, upload);
+                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, false);
             }
         }
         int cutVerts = packed.cutoutVertCount();
         staticCutoutTriVerts = cutVerts;
         if (cutVerts > 0 && packed.cutoutVerts() != null) {
             int needed = cutVerts * TRI_STRIDE_FLOATS;
-            float[] src = packed.cutoutVerts();
-            float[] upload = src.length == needed ? src : Arrays.copyOf(src, needed);
             if (needed > staticCutoutTriCap) {
-                glNamedBufferData(staticCutoutTriVbo, upload, GL_DYNAMIC_DRAW);
+                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, true);
                 staticCutoutTriCap = needed;
             } else {
-                glNamedBufferSubData(staticCutoutTriVbo, 0L, upload);
+                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, false);
             }
         }
     }
@@ -1470,6 +1515,11 @@ final class GpuShadowMap {
         if (boxInstanceVbo != 0) glDeleteBuffers(boxInstanceVbo);
         if (staticOpaqueTriVbo != 0) glDeleteBuffers(staticOpaqueTriVbo);
         if (staticCutoutTriVbo != 0) glDeleteBuffers(staticCutoutTriVbo);
+        if (directUploadBuf != null) {
+            org.lwjgl.system.MemoryUtil.memFree(directUploadBuf);
+            directUploadBuf = null;
+            directUploadFloats = null;
+        }
         for (var cv : dynVbos.values()) {
             if (cv.vbo != 0) glDeleteBuffers(cv.vbo);
         }

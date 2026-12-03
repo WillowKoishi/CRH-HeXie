@@ -37,7 +37,7 @@ final class FullInstancedGeometry {
     private static final int INSTANCE_BYTES = 48; // 3 x vec4 (mat3 rot + vec3 camRelOffset)
     private static final int PART_BYTES = 80;     // 4 x vec4 + 1 x uvec4 (std430)
     private static final int CMD_BYTES = 20;      // DrawElementsIndirectCommand (5 x uint32)
-    private static final int RING_SLOTS = 4;
+    private static final int RING_SLOTS = 8;      // 8-deep ring prevents GPU read/write hazards at high FPS/speeds
 
     private static final String CULL_COMPUTE_SHADER = """
             #version 430 core
@@ -107,7 +107,7 @@ final class FullInstancedGeometry {
                 vec3 center = R * p.sphere.xyz + o;
                 float radius = p.sphere.w;
                 if (u_HasFrustum != 0) {
-                    float cullR = radius + 1.5;
+                    float cullR = radius + 2.5;
                     if (dot(u_Planes[0].xyz, center) + u_Planes[0].w < -cullR) return;
                     if (dot(u_Planes[1].xyz, center) + u_Planes[1].w < -cullR) return;
                     if (dot(u_Planes[2].xyz, center) + u_Planes[2].w < -cullR) return;
@@ -441,6 +441,11 @@ final class FullInstancedGeometry {
 
     private static ByteBuffer packBuf;
     private static ByteBuffer groupPoseBuf;
+    private static java.nio.FloatBuffer groupPoseFloatView;
+    private static float[] groupPoseScratch = new float[4096];
+    private static int[] activeBucketIdxScratch = new int[16];
+    private static int[] activeRingSlotsScratch = new int[16];
+    private static int[] activeTexIdsScratch = new int[16];
     private static final float[] GROUP_ROT = new float[9];
     private static final float[] PART_ROT = new float[9];
 
@@ -489,8 +494,16 @@ final class FullInstancedGeometry {
         if (groupPoseBuf == null || groupPoseBuf.capacity() < bytes) {
             if (groupPoseBuf != null) MemoryUtil.memFree(groupPoseBuf);
             groupPoseBuf = MemoryUtil.memAlloc(Math.max(bytes, 16384)).order(ByteOrder.nativeOrder());
+            groupPoseFloatView = groupPoseBuf.asFloatBuffer();
         }
         return groupPoseBuf;
+    }
+
+    private static float[] ensureGroupPoseScratch(int floats) {
+        if (groupPoseScratch.length < floats) {
+            groupPoseScratch = new float[Math.max(floats, groupPoseScratch.length * 2)];
+        }
+        return groupPoseScratch;
     }
 
     private static int layerIndex(Pass pass) {
@@ -666,11 +679,19 @@ final class FullInstancedGeometry {
 
         // 1. Sync persistent SSBOs & run GPU Compute Culling for every active texture bucket
         int activeCount = 0;
-        int[] activeBucketIdx = new int[buckets.length];
-        int[] activeRingSlots = new int[buckets.length];
-        int[] activeTexIds = new int[buckets.length];
+        if (activeBucketIdxScratch.length < buckets.length) {
+            int n = Math.max(buckets.length, 16);
+            activeBucketIdxScratch = new int[n];
+            activeRingSlotsScratch = new int[n];
+            activeTexIdsScratch = new int[n];
+        }
+        int[] activeBucketIdx = activeBucketIdxScratch;
+        int[] activeRingSlots = activeRingSlotsScratch;
+        int[] activeTexIds = activeTexIdsScratch;
         var texManager = Minecraft.getInstance().getTextureManager();
         int totalMdiCmds = 0;
+        final double eyeX = eye.x(), eyeY = eye.y(), eyeZ = eye.z();
+        final boolean hasDeformed = !deformed.isEmpty();
 
         GlStateManager._glUseProgram(cullProgram);
         glUniform1i(locCullHasFrustum, hasFrustum ? 1 : 0);
@@ -685,43 +706,48 @@ final class FullInstancedGeometry {
             if (b.uploadedPartCount <= 0 || b.totalCmdCount <= 0) continue;
 
             int gCount = b.groups.size();
+            int groupPoseFloats = gCount * 12;
             int groupPoseBytes = gCount * INSTANCE_BYTES;
             long cmdBytes = (long) b.totalCmdCount * CMD_BYTES;
             long outInstBytes = (long) b.totalInstSlots * INSTANCE_BYTES;
             int slot = b.ensureRingSlot(groupPoseBytes, cmdBytes, outInstBytes);
 
-            // Upload O(groups) poses (zero per-part CPU loop!)
-            ByteBuffer gpBuf = ensureGroupPoseBuf(groupPoseBytes);
-            gpBuf.clear();
+            // Pack O(groups) poses into aligned float[] + single bulk memcpy (eliminates 30k/frame Unsafe.putIntUnaligned!)
+            float[] arr = ensureGroupPoseScratch(groupPoseFloats);
             int liveVisibleGroups = 0;
+            int off = 0;
             for (int g = 0; g < gCount; g++) {
                 CompiledGroup cg = b.groups.get(g);
-                Pose gp = (cg == null || (!deformed.isEmpty() && deformed.containsKey(cg.boxedGroupId)))
+                Pose gp = (cg == null || (hasDeformed && deformed.containsKey(cg.boxedGroupId)))
                         ? null : worldPoses.get(cg.boxedGroupId);
                 if (gp == null) {
-                    gpBuf.putFloat(0f).putFloat(0f).putFloat(0f).putFloat(0f);
-                    gpBuf.putFloat(0f).putFloat(0f).putFloat(0f).putFloat(0f);
-                    gpBuf.putFloat(0f).putFloat(0f).putFloat(0f).putFloat(0f);
+                    arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
+                    arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
+                    arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
                 } else {
                     liveVisibleGroups++;
                     Vec t = gp.translation();
-                    float tx = (float) (t.x() - eye.x());
-                    float ty = (float) (t.y() - eye.y());
-                    float tz = (float) (t.z() - eye.z());
+                    float tx = (float) (t.x() - eyeX);
+                    float ty = (float) (t.y() - eyeY);
+                    float tz = (float) (t.z() - eyeZ);
                     if (gp == Pose.IDENTITY || (gp.x() == 0.0 && gp.y() == 0.0 && gp.z() == 0.0)) {
-                        gpBuf.putFloat(1f).putFloat(0f).putFloat(0f).putFloat(tx);
-                        gpBuf.putFloat(0f).putFloat(1f).putFloat(0f).putFloat(ty);
-                        gpBuf.putFloat(0f).putFloat(0f).putFloat(1f).putFloat(tz);
+                        arr[off] = 1f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = tx;
+                        arr[off + 4] = 0f; arr[off + 5] = 1f; arr[off + 6] = 0f; arr[off + 7] = ty;
+                        arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 1f; arr[off + 11] = tz;
                     } else {
                         StandardGeometry.poseRotationMatrix(gp, GROUP_ROT);
-                        gpBuf.putFloat(GROUP_ROT[0]).putFloat(GROUP_ROT[1]).putFloat(GROUP_ROT[2]).putFloat(tx);
-                        gpBuf.putFloat(GROUP_ROT[3]).putFloat(GROUP_ROT[4]).putFloat(GROUP_ROT[5]).putFloat(ty);
-                        gpBuf.putFloat(GROUP_ROT[6]).putFloat(GROUP_ROT[7]).putFloat(GROUP_ROT[8]).putFloat(tz);
+                        arr[off] = GROUP_ROT[0]; arr[off + 1] = GROUP_ROT[1]; arr[off + 2] = GROUP_ROT[2]; arr[off + 3] = tx;
+                        arr[off + 4] = GROUP_ROT[3]; arr[off + 5] = GROUP_ROT[4]; arr[off + 6] = GROUP_ROT[5]; arr[off + 7] = ty;
+                        arr[off + 8] = GROUP_ROT[6]; arr[off + 9] = GROUP_ROT[7]; arr[off + 10] = GROUP_ROT[8]; arr[off + 11] = tz;
                     }
                 }
+                off += 12;
             }
             if (liveVisibleGroups == 0) continue;
-            gpBuf.flip();
+            ByteBuffer gpBuf = ensureGroupPoseBuf(groupPoseBytes);
+            groupPoseFloatView.clear();
+            groupPoseFloatView.put(arr, 0, groupPoseFloats);
+            gpBuf.position(0).limit(groupPoseBytes);
             glNamedBufferSubData(b.groupPoseSsbo[slot], 0L, gpBuf);
             glCopyNamedBufferSubData(b.cmdTemplateSsbo, b.cmdBuf[slot], 0L, 0L, cmdBytes);
 

@@ -28,14 +28,9 @@ abstract class TerrainMixin extends ShaderChunkRenderer {
             return;
         }
         ClientRenderState.terrainBatches++;
-        var receiver=new RendererBackend.Receiver(ViewPassOwnership.Owner.WORLD,pass,matrices,
-                new Vec(camera.x,camera.y,camera.z),HEXIE_IDENTITY,TerrainPrograms.veilNormals(vertexFormat));
-        var lighting = ClientRenderState.lighting();
-        if (lighting == RendererBackend.Lighting.OFF) {
-            ForwardLight.draw(receiver.camera(), receiver.rotation(), receiver.packedNormal(),
-                    () -> draw.call(commands, tess, batch));
-        } else {
-            lighting.drawReceiver(receiver, () -> draw.call(commands, tess, batch));
-        }
+        int progId = this.activeProgram != null ? this.activeProgram.handle() : 0;
+        ForwardLight.drawWithProgram(progId, camera.x, camera.y, camera.z, HEXIE_IDENTITY,
+                TerrainPrograms.veilNormals(vertexFormat), ForwardLight.TARGET_WORLD,
+                () -> draw.call(commands, tess, batch));
     }
 }

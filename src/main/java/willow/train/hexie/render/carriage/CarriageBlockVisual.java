@@ -81,11 +81,10 @@ public abstract class CarriageBlockVisual<T extends BlockEntity> implements Bloc
             return false;
         }
         if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView) {
-            if (ownsParts(be)) {
-                if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) return true;
-                float distSq = contraptionDistSq(be, outerPose);
-                if (distSq >= 0f && distSq > 28f * 28f) return true;
-            }
+            if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) return true;
+            float distSq = contraptionDistSq(be, outerPose);
+            float maxDist = ownsParts(be) ? 28f : 48f;
+            if (distSq >= 0f && distSq > maxDist * maxDist) return true;
             return false;
         }
         return replacesRenderer(be);

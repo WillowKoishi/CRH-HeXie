@@ -132,8 +132,8 @@ public final class IrisInstancedPatcher {
                 out.append("            vec3 hCell = hexie_Pos - hexie_VolOrigin;\n");
             }
             out.append("            vec3 hEdge = min(hCell, hexie_VolSize - hCell);\n");
-            out.append("            float hW = smoothstep(0.0, 1.0, min(hEdge.x, min(hEdge.y, hEdge.z)));\n");
-            out.append("            vec2 hLv = texture(hexie_LightVol, clamp(hCell / hexie_VolSize, vec3(0.0), vec3(1.0))).rg;\n");
+            out.append("            float hW = smoothstep(0.0, 4.0, min(hEdge.x, min(hEdge.y, hEdge.z)));\n");
+            out.append("            vec2 hLv = texture(hexie_LightVol, clamp(hCell / hexie_VolSize, vec3(0.004), vec3(0.996))).rg;\n");
             out.append("            vec2 hFinal = mix(vec2(").append(uv2Attr).append(") / 240.0, hLv, hW);\n");
             if ("ivec2".equals(uv2Type)) {
                 out.append("            hexie_UV2 = ivec2(round(hFinal * 240.0));\n");

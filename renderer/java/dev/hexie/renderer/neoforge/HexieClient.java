@@ -108,7 +108,8 @@ public final class HexieClient {
         boolean fullActive = engine().route().tier() == RenderSettings.Tier.FULL && ForwardLight.isActive();
         if (s == RenderLevelStageEvent.Stage.AFTER_BLOCK_ENTITIES) {
             if (fullActive && engine().settings().get(RenderSettings.Field.REFLECTION_QUALITY) >= 2) {
-                HexiePostProcess.captureOpaqueSnapshot(event.getModelViewMatrix(), event.getProjectionMatrix());
+                HexiePostProcess.captureOpaqueSnapshot(event.getCamera(), event.getModelViewMatrix(),
+                        event.getProjectionMatrix(), engine().settings());
             }
             return;
         }

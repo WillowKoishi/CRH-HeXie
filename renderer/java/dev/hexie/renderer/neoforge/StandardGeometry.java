@@ -108,8 +108,8 @@ final class StandardGeometry {
             if (u_VolumeSize.x > 0.0) {
                 vec3 cell = v_Pos + nrm * 0.15 - u_VolumeOrigin;
                 vec3 edge = min(cell, u_VolumeSize - cell);
-                float weight = smoothstep(0.0, 1.0, min(edge.x, min(edge.y, edge.z)));
-                light = mix(light, texture(u_Volume, cell / u_VolumeSize).rg, weight);
+                float weight = smoothstep(0.0, 4.0, min(edge.x, min(edge.y, edge.z)));
+                light = mix(light, texture(u_Volume, clamp(cell / u_VolumeSize, vec3(0.004), vec3(0.996))).rg, weight);
             }
             float hexieLocal = smoothstep(124.0, 108.0, length(v_Pos));
             float blockScale = hexieEnabled != 0 ? mix(1.0, 0.0, hexieLocal) : 1.0;
@@ -1437,8 +1437,8 @@ final class StandardGeometry {
         float rcy = (float) (wy - eye.y());
         float rcz = (float) (wz - eye.z());
         return shadow
-                ? sphereInShadowFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, radius + 2.0f)
-                : sphereInFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, radius + 1.5f);
+                ? sphereInShadowFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, radius + 4.0f)
+                : sphereInFrustum(FRUSTUM_PLANES, rcx, rcy, rcz, radius + 2.5f);
     }
 
     /** Executes ALL draws in a FULL-tier render pass via unified Indexed Arena VBO+IBO + Instance Ring + glMultiDrawElementsIndirect. */
@@ -1584,7 +1584,7 @@ final class StandardGeometry {
             glUniform1f(locFogEnd, fogEnd);
             glUniform4f(locFogColor, fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
 
-            ForwardLight.draw(eye, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, drawCallback);
+            ForwardLight.drawWithProgram(program, eye, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, drawCallback);
         } finally {
             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
             GlStateManager._glUseProgram(0);
@@ -1707,7 +1707,7 @@ final class StandardGeometry {
         }
     }
 
-    private static boolean sphereInFrustum(float[] planes, float cx, float cy, float cz, float radius) {
+    static boolean sphereInFrustum(float[] planes, float cx, float cy, float cz, float radius) {
         for (int i = 0; i < 24; i += 4) {
             if (planes[i] * cx + planes[i + 1] * cy + planes[i + 2] * cz + planes[i + 3] < -radius) {
                 return false;
@@ -1717,7 +1717,7 @@ final class StandardGeometry {
     }
 
     /** Shadow ortho culling: tests Left/Right/Bottom/Top/Far while skipping Near (16) for GL_DEPTH_CLAMP casters. */
-    private static boolean sphereInShadowFrustum(float[] planes, float cx, float cy, float cz, float radius) {
+    static boolean sphereInShadowFrustum(float[] planes, float cx, float cy, float cz, float radius) {
         for (int i = 0; i < 16; i += 4) {
             if (planes[i] * cx + planes[i + 1] * cy + planes[i + 2] * cz + planes[i + 3] < -radius) {
                 return false;

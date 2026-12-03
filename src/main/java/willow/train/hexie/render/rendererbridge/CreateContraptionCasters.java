@@ -120,24 +120,29 @@ final class CreateContraptionCasters {
             LocalAssembly local = getOrBuildLocalAssembly(contraption);
             if (local.packedVerts.length == 0 && local.lamps.isEmpty()) continue;
 
-            Vec3 o = CarriageInteractionCoordinates.toWorld(ace, Vec3.ZERO);
-            Vec3 bx = CarriageInteractionCoordinates.toWorld(ace, new Vec3(1, 0, 0)).subtract(o);
-            Vec3 by = CarriageInteractionCoordinates.toWorld(ace, new Vec3(0, 1, 0)).subtract(o);
-            Vec3 bz = CarriageInteractionCoordinates.toWorld(ace, new Vec3(0, 0, 1)).subtract(o);
+            // Use exact sub-tick interpolated carriage pose so moving train shadows & lamps never lag or jump by 4+ blocks/tick!
+            dev.hexie.renderer.Pose livePose = CreateContraptionGroups.computeLivePose(ace, partialTick);
+            Vec po = livePose.translation();
+            Vec pbx = livePose.rotate(new Vec(1, 0, 0));
+            Vec pby = livePose.rotate(new Vec(0, 1, 0));
+            Vec pbz = livePose.rotate(new Vec(0, 0, 1));
 
             if (local.packedVerts.length >= 9) {
                 // Column-major 4x4 affine matrix for OpenGL uniform mat4
                 float[] mat = new float[]{
-                        (float) bx.x, (float) bx.y, (float) bx.z, 0f,
-                        (float) by.x, (float) by.y, (float) by.z, 0f,
-                        (float) bz.x, (float) bz.y, (float) bz.z, 0f,
-                        (float) o.x,  (float) o.y,  (float) o.z,  1f
+                        (float) pbx.x(), (float) pbx.y(), (float) pbx.z(), 0f,
+                        (float) pby.x(), (float) pby.y(), (float) pby.z(), 0f,
+                        (float) pbz.x(), (float) pbz.y(), (float) pbz.z(), 0f,
+                        (float) po.x(),  (float) po.y(),  (float) po.z(),  1f
                 };
                 outMeshes.add(new ClientRenderState.DynamicShadowMesh(
                         System.identityHashCode(contraption), local.rev, local.packedVerts, mat));
             }
             for (var ll : local.lamps) {
-                Vec wp = xform(o, bx, by, bz, ll.x, ll.y, ll.z);
+                Vec wp = new Vec(
+                        po.x() + pbx.x() * ll.x + pby.x() * ll.y + pbz.x() * ll.z,
+                        po.y() + pbx.y() * ll.x + pby.y() * ll.y + pbz.y() * ll.z,
+                        po.z() + pbx.z() * ll.x + pby.z() * ll.y + pbz.z() * ll.z);
                 outLamps.add(new ForwardLight.Lamp(wp, ll.source,
                         ForwardLight.TARGET_ALL | (ll.ceilingDown ? ForwardLight.TARGET_CEILING_DOWN : 0)));
             }

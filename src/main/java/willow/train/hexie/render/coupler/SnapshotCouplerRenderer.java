@@ -189,7 +189,8 @@ public final class SnapshotCouplerRenderer {
             var renderer = RENDERERS.get(block.state().getBlock());
             var parts = renderer instanceof CouplerModelParts p ? p : null;
             boolean drawRegistered = renderer != null && (instances != null ? parts != null : !instanced || parts == null);
-            boolean drawOverlay = instances == null && renderer != null && renderer.hasOverlay();
+            boolean drawOverlay = instances == null && renderer != null && renderer.hasOverlay()
+                    && !willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass();
             boolean hasMoving = visual != null && visual.moving() != null;
             var movingState = hasMoving ? MOVING_STATES.get(visual.moving()) : null;
             boolean baked = hasMoving && movingState.getRenderShape() == RenderShape.MODEL;

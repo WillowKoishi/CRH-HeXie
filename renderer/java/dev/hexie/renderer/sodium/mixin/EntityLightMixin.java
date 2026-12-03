@@ -13,10 +13,16 @@ import org.spongepowered.asm.mixin.injection.At;
 abstract class EntityLightMixin {
     @ModifyReturnValue(method="getPackedLightCoords(Lnet/minecraft/world/entity/Entity;F)I",at=@At("RETURN"))
     private int hexie$packed(int original,Entity entity,float partial) {
-        if (!(entity instanceof LivingEntity)) return original;
-        var motion=entity.getPosition(partial).subtract(entity.position());
-        var bounds=entity.getBoundingBoxForCulling().move(motion);
-        int light=ClientRenderState.lighting().blockLight(new Vec(bounds.minX,bounds.minY,bounds.minZ),new Vec(bounds.maxX,bounds.maxY,bounds.maxZ));
-        return light<=LightTexture.block(original)?original:LightTexture.pack(light,LightTexture.sky(original));
+        if (!(entity instanceof LivingEntity) || !dev.hexie.renderer.mc.ForwardLight.isActive()) return original;
+        int origBlock = LightTexture.block(original);
+        if (origBlock >= 15) return original;
+        var pos = entity.position();
+        var interp = entity.getPosition(partial);
+        var bounds = entity.getBoundingBoxForCulling();
+        double cx = (bounds.minX + bounds.maxX) * 0.5 + (interp.x - pos.x);
+        double cy = (bounds.minY + bounds.maxY) * 0.5 + (interp.y - pos.y);
+        double cz = (bounds.minZ + bounds.maxZ) * 0.5 + (interp.z - pos.z);
+        int light = dev.hexie.renderer.mc.ForwardLight.blockLightAt(cx, cy, cz);
+        return light <= origBlock ? original : LightTexture.pack(light, LightTexture.sky(original));
     }
 }

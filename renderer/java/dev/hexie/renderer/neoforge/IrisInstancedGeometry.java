@@ -54,7 +54,7 @@ final class IrisInstancedGeometry {
     private static final int INSTANCE_BYTES = 48; // 3 x vec4 (mat3 rot + vec3 camRelOffset)
     private static final int PART_BYTES = 80;     // 4 x vec4 + 1 x uvec4 (std430)
     private static final int CMD_BYTES = 20;      // DrawElementsIndirectCommand (5 x uint32)
-    private static final int RING_SLOTS = 4;      // Quad-buffered ring: zero CPU/GPU stalls even with multi-pass shadows
+    private static final int RING_SLOTS = 8;      // 8-deep ring: 4 full frames in flight even with Shadow + Main passes!
     private static final int GPU_QUERY_SLOTS = 32;
 
     static final String CULL_COMPUTE_SHADER = """
@@ -125,7 +125,7 @@ final class IrisInstancedGeometry {
 
                 if (u_HasFrustum != 0) {
                     vec3 center = R * p.sphere.xyz + o;
-                    float radius = p.sphere.w;
+                    float radius = p.sphere.w + (u_Shadow != 0 ? 4.0 : 2.5);
                     if (dot(u_Planes[0].xyz, center) + u_Planes[0].w < -radius) return;
                     if (dot(u_Planes[1].xyz, center) + u_Planes[1].w < -radius) return;
                     if (dot(u_Planes[2].xyz, center) + u_Planes[2].w < -radius) return;
@@ -885,6 +885,14 @@ final class IrisInstancedGeometry {
 
     private static ByteBuffer packBuf;
     private static ByteBuffer groupPoseBuf;
+    private static java.nio.FloatBuffer groupPoseFloatView;
+    private static float[] groupPoseScratch = new float[0];
+    private static RenderTypeBucket[] activeBucketsScratch = new RenderTypeBucket[8];
+    private static ShaderInstance[] activeShadersScratch = new ShaderInstance[8];
+    private static ProgLocs[] activeLocsScratch = new ProgLocs[8];
+    private static IrisArena[] activeArenasScratch = new IrisArena[8];
+    private static ArenaUploadState[] activeStatesScratch = new ArenaUploadState[8];
+    private static int[] activeRingScratch = new int[8];
     private static String lastPackKey = "";
     private static long lastPatchGen = Long.MIN_VALUE;
     private static long lastVolUpdateFrame = Long.MIN_VALUE;
@@ -911,7 +919,7 @@ final class IrisInstancedGeometry {
         cullCompileFailed = false;
         disposeGpuQueries();
         if (packBuf != null) { MemoryUtil.memFree(packBuf); packBuf = null; }
-        if (groupPoseBuf != null) { MemoryUtil.memFree(groupPoseBuf); groupPoseBuf = null; }
+        if (groupPoseBuf != null) { MemoryUtil.memFree(groupPoseBuf); groupPoseBuf = null; groupPoseFloatView = null; }
         lastPackKey = "";
         lastPatchGen = Long.MIN_VALUE;
         lastVolUpdateFrame = Long.MIN_VALUE;
@@ -1316,96 +1324,122 @@ final class IrisInstancedGeometry {
         WorldLightVolume.Grid grid = volume != null ? volume.grid() : null;
         int volTexId = cachedVolTexId;
 
-        for (int bi = 0; bi < cache.buckets.length; bi++) {
-            RenderTypeBucket bucket = cache.buckets[bi];
-            if (bucket.livePartCount <= 0) continue;
-            if (bucket.shouldCompact()) {
-                bucket.compact();
-            }
+        int bucketLen = cache.buckets.length;
+        if (activeBucketsScratch.length < bucketLen) {
+            int n = Math.max(bucketLen, 16);
+            activeBucketsScratch = new RenderTypeBucket[n];
+            activeShadersScratch = new ShaderInstance[n];
+            activeLocsScratch = new ProgLocs[n];
+            activeArenasScratch = new IrisArena[n];
+            activeStatesScratch = new ArenaUploadState[n];
+            activeRingScratch = new int[n];
+        }
 
-            // Fast CPU pre-pass over G groups BEFORE touching RenderType/GL state:
-            // writes directly via MemoryUtil.memPutFloat (no DirectByteBuffer.putFloat overhead)
-            ArrayList<CompiledGroup> groups = bucket.groups;
-            int gCount = groups.size();
-            if (gCount <= 0) continue;
-            int groupBytes = gCount * INSTANCE_BYTES;
-            ByteBuffer gBuf = ensureGroupPoseBuf(groupBytes);
-            long gAddr = MemoryUtil.memAddress(gBuf);
-            int activeGroups = 0;
-            for (int gi = 0; gi < gCount; gi++) {
-                CompiledGroup cg = groups.get(gi);
-                long p = gAddr + (long) gi * INSTANCE_BYTES;
-                if (cg == null) {
-                    MemoryUtil.memPutFloat(p, 0f);
-                    MemoryUtil.memPutFloat(p + 4L, 0f);
-                    MemoryUtil.memPutFloat(p + 8L, 0f);
-                    continue;
+        // Phase 1: Pack O(groups) poses into aligned float[] + bulk upload + dispatch ALL compute culling under ONE shader bind & ONE barrier!
+        int activeCount = 0;
+        boolean cullBound = false;
+        int qSlot = -1;
+        boolean qStarted = false;
+        try {
+            for (int bi = 0; bi < bucketLen; bi++) {
+                RenderTypeBucket bucket = cache.buckets[bi];
+                if (bucket.livePartCount <= 0) continue;
+                if (bucket.shouldCompact()) {
+                    bucket.compact();
                 }
-                Pose groupPose = worldPoses.get(cg.boxedGroupId);
-                if (groupPose == null || (cg.resolvedArena != null && hasFrustum && cg.hasGroupBounds
-                        && !StandardGeometry.isBatchVisible(
-                                groupPose, Vec.ZERO, cg.groupCenterX, cg.groupCenterY, cg.groupCenterZ, cg.groupRadius, eye, shadow))) {
-                    // Zero col0 signals compute shader to skip all parts in this group immediately
-                    MemoryUtil.memPutFloat(p, 0f);
-                    MemoryUtil.memPutFloat(p + 4L, 0f);
-                    MemoryUtil.memPutFloat(p + 8L, 0f);
-                    continue;
-                }
-                activeGroups++;
-                if (cg.cachedPose != groupPose) {
-                    cg.cachedPose = groupPose;
-                    double qx = groupPose.x(), qy = groupPose.y(), qz = groupPose.z();
-                    if (qx != 0.0 || qy != 0.0 || qz != 0.0) {
-                        double qw = groupPose.w();
-                        double lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
-                        if (lenSq > 1e-12 && Math.abs(lenSq - 1.0) > 1e-6) {
-                            double inv = 1.0 / Math.sqrt(lenSq);
-                            qx *= inv; qy *= inv; qz *= inv; qw *= inv;
-                        }
-                        double xx = qx * qx, yy = qy * qy, zz = qz * qz;
-                        double xy = qx * qy, xz = qx * qz, yz = qy * qz;
-                        double wx = qw * qx, wy = qw * qy, wz = qw * qz;
-                        cg.r00 = (float) (1.0 - 2.0 * (yy + zz));
-                        cg.r10 = (float) (2.0 * (xy + wz));
-                        cg.r20 = (float) (2.0 * (xz - wy));
-                        cg.r01 = (float) (2.0 * (xy - wz));
-                        cg.r11 = (float) (1.0 - 2.0 * (xx + zz));
-                        cg.r21 = (float) (2.0 * (yz + wx));
-                        cg.r02 = (float) (2.0 * (xz + wy));
-                        cg.r12 = (float) (2.0 * (yz - wx));
-                        cg.r22 = (float) (1.0 - 2.0 * (xx + yy));
-                    } else {
-                        cg.r00 = 1f; cg.r10 = 0f; cg.r20 = 0f;
-                        cg.r01 = 0f; cg.r11 = 1f; cg.r21 = 0f;
-                        cg.r02 = 0f; cg.r12 = 0f; cg.r22 = 1f;
+
+                ArrayList<CompiledGroup> groups = bucket.groups;
+                int gCount = groups.size();
+                if (gCount <= 0) continue;
+                int groupFloats = gCount * 12;
+                int groupBytes = gCount * INSTANCE_BYTES;
+                float[] arr = ensureGroupPoseScratch(groupFloats);
+                int activeGroups = 0;
+                int off = 0;
+                final float cullPad = shadow ? 4.0f : 2.5f;
+                for (int gi = 0; gi < gCount; gi++) {
+                    CompiledGroup cg = groups.get(gi);
+                    if (cg == null) {
+                        arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f;
+                        off += 12;
+                        continue;
                     }
-                    Vec gt = groupPose.translation();
-                    cg.tx = gt.x();
-                    cg.ty = gt.y();
-                    cg.tz = gt.z();
+                    Pose groupPose = worldPoses.get(cg.boxedGroupId);
+                    if (groupPose == null) {
+                        arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f;
+                        off += 12;
+                        continue;
+                    }
+                    if (cg.cachedPose != groupPose) {
+                        cg.cachedPose = groupPose;
+                        double qx = groupPose.x(), qy = groupPose.y(), qz = groupPose.z();
+                        if (qx != 0.0 || qy != 0.0 || qz != 0.0) {
+                            double qw = groupPose.w();
+                            double lenSq = qx * qx + qy * qy + qz * qz + qw * qw;
+                            if (lenSq > 1e-12 && Math.abs(lenSq - 1.0) > 1e-6) {
+                                double inv = 1.0 / Math.sqrt(lenSq);
+                                qx *= inv; qy *= inv; qz *= inv; qw *= inv;
+                            }
+                            double xx = qx * qx, yy = qy * qy, zz = qz * qz;
+                            double xy = qx * qy, xz = qx * qz, yz = qy * qz;
+                            double wx = qw * qx, wy = qw * qy, wz = qw * qz;
+                            cg.r00 = (float) (1.0 - 2.0 * (yy + zz));
+                            cg.r10 = (float) (2.0 * (xy + wz));
+                            cg.r20 = (float) (2.0 * (xz - wy));
+                            cg.r01 = (float) (2.0 * (xy - wz));
+                            cg.r11 = (float) (1.0 - 2.0 * (xx + zz));
+                            cg.r21 = (float) (2.0 * (yz + wx));
+                            cg.r02 = (float) (2.0 * (xz + wy));
+                            cg.r12 = (float) (2.0 * (yz - wx));
+                            cg.r22 = (float) (1.0 - 2.0 * (xx + yy));
+                        } else {
+                            cg.r00 = 1f; cg.r10 = 0f; cg.r20 = 0f;
+                            cg.r01 = 0f; cg.r11 = 1f; cg.r21 = 0f;
+                            cg.r02 = 0f; cg.r12 = 0f; cg.r22 = 1f;
+                        }
+                        Vec gt = groupPose.translation();
+                        cg.tx = gt.x();
+                        cg.ty = gt.y();
+                        cg.tz = gt.z();
+                    }
+                    float relX = (float) (cg.tx - eyeX);
+                    float relY = (float) (cg.ty - eyeY);
+                    float relZ = (float) (cg.tz - eyeZ);
+                    if (cg.resolvedArena != null && hasFrustum && cg.hasGroupBounds) {
+                        // Zero-allocation group sphere frustum check using already-cached rotation matrix!
+                        float lx = cg.groupCenterX, ly = cg.groupCenterY, lz = cg.groupCenterZ;
+                        float rcx = cg.r00 * lx + cg.r01 * ly + cg.r02 * lz + relX;
+                        float rcy = cg.r10 * lx + cg.r11 * ly + cg.r12 * lz + relY;
+                        float rcz = cg.r20 * lx + cg.r21 * ly + cg.r22 * lz + relZ;
+                        boolean vis = shadow
+                                ? StandardGeometry.sphereInShadowFrustum(frustumPlanes, rcx, rcy, rcz, cg.groupRadius + cullPad)
+                                : StandardGeometry.sphereInFrustum(frustumPlanes, rcx, rcy, rcz, cg.groupRadius + cullPad);
+                        if (!vis) {
+                            arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f;
+                            off += 12;
+                            continue;
+                        }
+                    }
+                    activeGroups++;
+                    arr[off]      = cg.r00; arr[off + 1]  = cg.r10; arr[off + 2]  = cg.r20; arr[off + 3]  = relX;
+                    arr[off + 4]  = cg.r01; arr[off + 5]  = cg.r11; arr[off + 6]  = cg.r21; arr[off + 7]  = relY;
+                    arr[off + 8]  = cg.r02; arr[off + 9]  = cg.r12; arr[off + 10] = cg.r22; arr[off + 11] = relZ;
+                    off += 12;
                 }
-                MemoryUtil.memPutFloat(p, cg.r00);
-                MemoryUtil.memPutFloat(p + 4L, cg.r10);
-                MemoryUtil.memPutFloat(p + 8L, cg.r20);
-                MemoryUtil.memPutFloat(p + 12L, (float) (cg.tx - eyeX));
-                MemoryUtil.memPutFloat(p + 16L, cg.r01);
-                MemoryUtil.memPutFloat(p + 20L, cg.r11);
-                MemoryUtil.memPutFloat(p + 24L, cg.r21);
-                MemoryUtil.memPutFloat(p + 28L, (float) (cg.ty - eyeY));
-                MemoryUtil.memPutFloat(p + 32L, cg.r02);
-                MemoryUtil.memPutFloat(p + 36L, cg.r12);
-                MemoryUtil.memPutFloat(p + 40L, cg.r22);
-                MemoryUtil.memPutFloat(p + 44L, (float) (cg.tz - eyeZ));
-            }
-            if (activeGroups == 0) continue;
+                if (activeGroups == 0) continue;
 
-            bucket.type.setupRenderState();
-            if (forceNoCull) RenderSystem.disableCull();
-            try {
-                ShaderInstance shader = RenderSystem.getShader();
-                if (shader == null) continue;
-                ProgLocs locs = getProgLocs(shader.getId());
-                if (locs.locInstanced < 0) continue;
+                // Resolve shader & arena for this bucket (cheap RenderType setup/clear; cached in RenderType)
+                ShaderInstance shader;
+                ProgLocs locs;
+                bucket.type.setupRenderState();
+                try {
+                    shader = RenderSystem.getShader();
+                    if (shader == null) continue;
+                    locs = getProgLocs(shader.getId());
+                    if (locs.locInstanced < 0) continue;
+                } finally {
+                    bucket.type.clearRenderState();
+                }
 
                 VertexFormat fmt = shader.getVertexFormat();
                 IrisArena arena = ARENAS.computeIfAbsent(fmt, f -> new IrisArena(f, dsa));
@@ -1420,97 +1454,144 @@ final class IrisInstancedGeometry {
                 int outInstBufId = gpu.visibleInstVbo[ring];
                 int cmdBytes = state.modelCount * CMD_BYTES;
 
-                int qSlot = acquireGpuQuerySlot(frame);
-                boolean qStarted = false;
-                if (qSlot >= 0) {
-                    glQueryCounter(gpuStartQ[qSlot], GL_TIMESTAMP);
-                    qStarted = true;
+                if (!qStarted) {
+                    qSlot = acquireGpuQuerySlot(frame);
+                    if (qSlot >= 0) {
+                        glQueryCounter(gpuStartQ[qSlot], GL_TIMESTAMP);
+                        qStarted = true;
+                    }
                 }
-                try {
-                    // 2. Upload ~26 KB group poses + GPU-to-GPU reset of M template commands (~1.6 KB)
-                    uploadSubData(dsa, gPoseBufId, gBuf, groupBytes);
-                    copyBuffer(dsa, gpu.templateCmdSsbo, cmdBufId, cmdBytes);
 
-                    // 3. GPU Compute: compose groupPose*localPose, per-part frustum/shadow cull, atomic compact into M instanced commands
+                // Single bulk memcpy into direct ByteBuffer + DMA upload + GPU template copy
+                ByteBuffer gBuf = ensureGroupPoseBuf(groupBytes);
+                groupPoseFloatView.clear();
+                groupPoseFloatView.put(arr, 0, groupFloats);
+                gBuf.position(0).limit(groupBytes);
+                uploadSubData(dsa, gPoseBufId, gBuf, groupBytes);
+                copyBuffer(dsa, gpu.templateCmdSsbo, cmdBufId, cmdBytes);
+
+                if (!cullBound) {
                     GlStateManager._glUseProgram(cullProgram);
-                    if (locCullPartCount >= 0) glUniform1ui(locCullPartCount, state.uploadedPartCount);
                     if (locCullHasFrustum >= 0) glUniform1i(locCullHasFrustum, hasFrustum ? 1 : 0);
                     if (locCullShadow >= 0) glUniform1i(locCullShadow, shadow ? 1 : 0);
                     if (locCullPlanes >= 0 && hasFrustum) glUniform4fv(locCullPlanes, frustumPlanes);
+                    cullBound = true;
+                }
+                if (locCullPartCount >= 0) glUniform1ui(locCullPartCount, state.uploadedPartCount);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu.partSsbo);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPoseBufId);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBufId);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, outInstBufId);
+                glDispatchCompute((state.uploadedPartCount + 63) >>> 6, 1, 1);
 
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, gpu.partSsbo);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, gPoseBufId);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, cmdBufId);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, outInstBufId);
+                activeBucketsScratch[activeCount] = bucket;
+                activeShadersScratch[activeCount] = shader;
+                activeLocsScratch[activeCount] = locs;
+                activeArenasScratch[activeCount] = arena;
+                activeStatesScratch[activeCount] = state;
+                activeRingScratch[activeCount] = ring;
+                activeCount++;
+            }
 
-                    glDispatchCompute((state.uploadedPartCount + 63) >>> 6, 1, 1);
+            if (cullBound) {
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, 0);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, 0);
+                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, 0);
+                GlStateManager._glUseProgram(0);
+            }
+            if (activeCount == 0) {
+                engine().ownership().recordFastHexieSubmitted(cache.totalEntries);
+                return true;
+            }
 
-                    // Cleanly unbind SSBOs & compute program before Iris shader.apply()
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, 0);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, 0);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, 0);
-                    GlStateManager._glUseProgram(0);
-                    glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+            // ONE single barrier covers ALL compute dispatches across all buckets in this pass!
+            glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
 
-                    // 4. Bind Iris shader + 3D LightVolume and execute ONE hardware-instanced MDI of M unique models!
-                    shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, activeProj, window);
-                    Uniform rawChunkOffset = shader.CHUNK_OFFSET;
-                    if (rawChunkOffset != null && rawChunkOffset.getLocation() >= 0) {
-                        rawChunkOffset.set(0f, 0f, 0f);
-                    }
-                    shader.apply();
-                    boolean boundVol = false;
-                    int prevActiveTex = GlStateManager._getActiveTexture();
+            // Bind 3D LightVolume texture ONCE per pass instead of per bucket!
+            boolean boundVol = false;
+            int prevActiveTex = GlStateManager._getActiveTexture();
+            if (volTexId != 0 && grid != null) {
+                glActiveTexture(GL_TEXTURE0 + cachedVolUnit);
+                glBindTexture(GL_TEXTURE_3D, volTexId);
+                glBindSampler(cachedVolUnit, 0);
+                glActiveTexture(prevActiveTex);
+                boundVol = true;
+            }
+
+            // Phase 2: Execute all buckets' hardware-instanced MDI draws back-to-back with zero compute bubbles!
+            try {
+                float volOrigX = boundVol ? (float) (grid.x() - eyeX) : 0f;
+                float volOrigY = boundVol ? (float) (grid.y() - eyeY) : 0f;
+                float volOrigZ = boundVol ? (float) (grid.z() - eyeZ) : 0f;
+                float volW = boundVol ? grid.width() : 0f;
+                float volH = boundVol ? grid.height() : 0f;
+                float volD = boundVol ? grid.depth() : 0f;
+
+                for (int ai = 0; ai < activeCount; ai++) {
+                    RenderTypeBucket bucket = activeBucketsScratch[ai];
+                    ShaderInstance shader = activeShadersScratch[ai];
+                    ProgLocs locs = activeLocsScratch[ai];
+                    IrisArena arena = activeArenasScratch[ai];
+                    ArenaUploadState state = activeStatesScratch[ai];
+                    int ring = activeRingScratch[ai];
+                    BucketGpuState gpu = state.gpu;
+
+                    bucket.type.setupRenderState();
+                    if (forceNoCull) RenderSystem.disableCull();
                     try {
-                        glUniform1i(locs.locInstanced, 1);
-                        if (locs.locLightVol >= 0 && volTexId != 0 && grid != null) {
-                            glActiveTexture(GL_TEXTURE0 + cachedVolUnit);
-                            glBindTexture(GL_TEXTURE_3D, volTexId);
-                            glBindSampler(cachedVolUnit, 0);
-                            glActiveTexture(prevActiveTex);
-                            boundVol = true;
-                            glUniform1i(locs.locLightVol, cachedVolUnit);
-                            if (locs.locVolOrigin >= 0) {
-                                glUniform3f(locs.locVolOrigin,
-                                        (float) (grid.x() - eyeX),
-                                        (float) (grid.y() - eyeY),
-                                        (float) (grid.z() - eyeZ));
-                            }
-                            if (locs.locVolSize >= 0) {
-                                glUniform3f(locs.locVolSize, grid.width(), grid.height(), grid.depth());
-                            }
-                        } else if (locs.locVolSize >= 0) {
-                            glUniform3f(locs.locVolSize, 0f, 0f, 0f);
+                        shader.setDefaultUniforms(VertexFormat.Mode.QUADS, modelView, activeProj, window);
+                        Uniform rawChunkOffset = shader.CHUNK_OFFSET;
+                        if (rawChunkOffset != null && rawChunkOffset.getLocation() >= 0) {
+                            rawChunkOffset.set(0f, 0f, 0f);
                         }
+                        shader.apply();
+                        try {
+                            glUniform1i(locs.locInstanced, 1);
+                            if (locs.locLightVol >= 0 && boundVol) {
+                                glUniform1i(locs.locLightVol, cachedVolUnit);
+                                if (locs.locVolOrigin >= 0) glUniform3f(locs.locVolOrigin, volOrigX, volOrigY, volOrigZ);
+                                if (locs.locVolSize >= 0) glUniform3f(locs.locVolSize, volW, volH, volD);
+                            } else if (locs.locVolSize >= 0) {
+                                glUniform3f(locs.locVolSize, 0f, 0f, 0f);
+                            }
 
-                        arena.bindVao(outInstBufId, 0);
-                        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, cmdBufId);
-                        glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, 0L, state.modelCount, CMD_BYTES);
-                        ClientRenderState.timings.mdiCommands += state.modelCount;
-                        ClientRenderState.timings.mdiBuckets++;
-                    } finally {
-                        glUniform1i(locs.locInstanced, 0);
-                        if (boundVol) {
-                            glActiveTexture(GL_TEXTURE0 + cachedVolUnit);
-                            glBindTexture(GL_TEXTURE_3D, 0);
-                            glBindSampler(cachedVolUnit, 0);
-                            glActiveTexture(prevActiveTex);
+                            arena.bindVao(gpu.visibleInstVbo[ring], 0);
+                            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, gpu.activeCmdSsbo[ring]);
+                            glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, 0L, state.modelCount, CMD_BYTES);
+                            ClientRenderState.timings.mdiCommands += state.modelCount;
+                            ClientRenderState.timings.mdiBuckets++;
+                        } finally {
+                            glUniform1i(locs.locInstanced, 0);
+                            glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+                            VertexBuffer.unbind();
+                            shader.clear();
                         }
-                        glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
-                        VertexBuffer.unbind();
-                        shader.clear();
-                    }
-                } finally {
-                    if (qStarted) {
-                        glQueryCounter(gpuEndQ[qSlot], GL_TIMESTAMP);
-                        gpuPending[qSlot] = true;
+                    } finally {
+                        bucket.type.clearRenderState();
+                        if (shadow) RenderSystem.disableCull();
+                        else if (forceNoCull) RenderSystem.enableCull();
                     }
                 }
             } finally {
-                bucket.type.clearRenderState();
-                if (shadow) RenderSystem.disableCull();
-                else if (forceNoCull) RenderSystem.enableCull();
+                if (boundVol) {
+                    glActiveTexture(GL_TEXTURE0 + cachedVolUnit);
+                    glBindTexture(GL_TEXTURE_3D, 0);
+                    glBindSampler(cachedVolUnit, 0);
+                    glActiveTexture(prevActiveTex);
+                }
+            }
+        } finally {
+            for (int ai = 0; ai < activeCount; ai++) {
+                activeBucketsScratch[ai] = null;
+                activeShadersScratch[ai] = null;
+                activeLocsScratch[ai] = null;
+                activeArenasScratch[ai] = null;
+                activeStatesScratch[ai] = null;
+            }
+            if (qStarted) {
+                glQueryCounter(gpuEndQ[qSlot], GL_TIMESTAMP);
+                gpuPending[qSlot] = true;
             }
         }
 
@@ -1627,10 +1708,18 @@ final class IrisInstancedGeometry {
         return packBuf;
     }
 
+    private static float[] ensureGroupPoseScratch(int floats) {
+        if (groupPoseScratch.length < floats) {
+            groupPoseScratch = new float[Math.max(floats, Math.max(8192, groupPoseScratch.length * 2))];
+        }
+        return groupPoseScratch;
+    }
+
     private static ByteBuffer ensureGroupPoseBuf(int bytes) {
         if (groupPoseBuf == null || groupPoseBuf.capacity() < bytes) {
             if (groupPoseBuf != null) MemoryUtil.memFree(groupPoseBuf);
             groupPoseBuf = MemoryUtil.memAlloc(Math.max(bytes, 32768)).order(ByteOrder.nativeOrder());
+            groupPoseFloatView = groupPoseBuf.asFloatBuffer();
         }
         groupPoseBuf.clear().limit(bytes);
         return groupPoseBuf;

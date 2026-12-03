@@ -87,10 +87,23 @@ final class CreateContraptionGroups {
         }
     }
 
+    private static final class SharedRigidEntry {
+        final CompiledMesh mesh;
+        int refCount;
+
+        SharedRigidEntry(CompiledMesh mesh) {
+            this.mesh = mesh;
+        }
+    }
+
+    private static final Map<String, SharedRigidEntry> SHARED_RIGID_MESHES = new HashMap<>();
+
     private static final class ContraptionEntry {
         long carriageGroupId;
         long registeredClearGen = Long.MIN_VALUE;
         boolean emittedOnce;
+        int missingFrames;
+        Pose lastLivePose;
         String carriageGeomId;
         CompiledMesh carriageMesh;
         StructureRevision carriageRevision;
@@ -435,6 +448,8 @@ final class CreateContraptionGroups {
 
             // 1. Emit ONE root GroupPose for the entire carriage
             Pose livePose = computeLivePose(ace, partialTick);
+            entry.missingFrames = 0;
+            entry.lastLivePose = livePose;
             poses.add(new GroupPose(entry.carriageGroupId, GroupPose.ROOT, livePose, Optional.empty()));
             entry.emittedOnce = true;
             if (ace instanceof com.simibubi.create.content.trains.entity.CarriageContraptionEntity cce) {
@@ -450,13 +465,26 @@ final class CreateContraptionGroups {
         // 3. Collect all assembled train bogeys (Create + Snapshot/Simurail) into HeXieRenderer!
         BogeyGroups.collectContraptionBogeys(level, engine, partialTick, poses, carriageGroupIds);
 
-        // Evict groups for removed/unloaded contraptions
+        // Evict groups for removed/unloaded contraptions (with a 3-frame grace window for fast-moving entities
+        // crossing chunk-section tracking boundaries so carriage shells & doors never blink for 1 frame!)
         if (!ACTIVE.isEmpty()) {
             var it = ACTIVE.entrySet().iterator();
             while (it.hasNext()) {
                 var e = it.next();
                 if (!seen.contains(e.getKey())) {
-                    evictEntry(engine, e.getValue());
+                    Contraption c = e.getKey();
+                    ContraptionEntry entry = e.getValue();
+                    boolean entityAlive = c.entity != null && c.entity.isAlive() && !c.entity.isRemoved();
+                    if (entityAlive && entry.lastLivePose != null && ++entry.missingFrames <= 3) {
+                        poses.add(new GroupPose(entry.carriageGroupId, GroupPose.ROOT, entry.lastLivePose, Optional.empty()));
+                        for (var child : entry.doorChildren.values()) {
+                            if (child.cachedPoses != null) {
+                                for (GroupPose gp : child.cachedPoses) poses.add(gp);
+                            }
+                        }
+                        continue;
+                    }
+                    evictEntry(engine, entry);
                     it.remove();
                 }
             }
@@ -910,13 +938,29 @@ final class CreateContraptionGroups {
                 modelRefs.add(sr);
             }
         }
+        String prevGeomId = entry.carriageGeomId;
         String geomId = null;
+        CompiledMesh sharedMesh = null;
         if (hasExtras) {
-            geomId = "hexie:carriage_rigid_" + Long.toUnsignedString(gid, 16);
-            engine.registerCompiledModel(geomId, merged);
+            // Content-addressable cross-carriage deduplication: identical carriages on 8/16-car trains share
+            // ONE CompiledMesh, ONE GPU VBO/IBO slot, and ONE hardware-instanced MDI command across BOTH FULL & IRIS!
+            geomId = computeSharedRigidGeomId(merged);
+            SharedRigidEntry sre = SHARED_RIGID_MESHES.get(geomId);
+            if (sre == null) {
+                sre = new SharedRigidEntry(merged);
+                SHARED_RIGID_MESHES.put(geomId, sre);
+            }
+            if (!geomId.equals(prevGeomId)) {
+                sre.refCount++;
+                if (prevGeomId != null) {
+                    releaseSharedRigidMesh(engine, prevGeomId);
+                }
+            }
+            sharedMesh = sre.mesh;
+            engine.registerCompiledModel(geomId, sharedMesh);
             modelRefs.add(new ModelRef(geomId, "atlas:blocks", Pose.IDENTITY));
-        } else if (entry.carriageGeomId != null) {
-            engine.unregisterModel(entry.carriageGeomId);
+        } else if (prevGeomId != null) {
+            releaseSharedRigidMesh(engine, prevGeomId);
         }
         if (modelRefs.isEmpty()) {
             clearRigidMesh(engine, entry);
@@ -934,8 +978,52 @@ final class CreateContraptionGroups {
         RenderBridge bridge = ClientRenderState.bridge();
         bridge.structure(rev);
         entry.carriageGeomId = geomId;
-        entry.carriageMesh = hasExtras ? merged : null;
+        entry.carriageMesh = sharedMesh;
         entry.carriageRevision = rev;
+    }
+
+    private static String computeSharedRigidGeomId(CompiledMesh mesh) {
+        long h1 = 0xCBF29CE484222325L;
+        long h2 = 0x9E3779B97F4A7C15L;
+        var subs = mesh.submeshes();
+        var tris = mesh.triangles();
+        h1 = (h1 ^ subs.size()) * 0x100000001B3L;
+        h2 = (h2 ^ tris.size()) * 0xBF58476D1CE4E5B9L;
+        for (int i = 0, sz = subs.size(); i < sz; i++) {
+            var s = subs.get(i);
+            h1 = (h1 ^ s.materialId().hashCode()) * 0x100000001B3L;
+            h1 = (h1 ^ s.argb()) * 0x100000001B3L;
+            h2 = (h2 ^ (((long) s.start() << 32) | (s.end() & 0xFFFFFFFFL))) * 0xBF58476D1CE4E5B9L;
+            h2 = (h2 ^ (s.translucent() ? 1L : 0L)) * 0x94D049BB133111EBL;
+        }
+        for (int i = 0, sz = tris.size(); i < sz; i++) {
+            var t = tris.get(i);
+            long k = mixVert(t.a());
+            k = k * 31L + mixVert(t.b());
+            k = k * 31L + mixVert(t.c());
+            k = k * 31L + t.argb();
+            h1 = (h1 ^ k) * 0x100000001B3L;
+            h2 = Long.rotateLeft(h2 ^ k, 17) * 0x94D049BB133111EBL;
+        }
+        return "hexie:carriage_rigid_" + Long.toUnsignedString(h1, 16) + "_" + Long.toUnsignedString(h2, 16);
+    }
+
+    private static long mixVert(CompiledMesh.Vertex v) {
+        long h = Math.round(v.pos().x() * 4096.0);
+        h = h * 31L + Math.round(v.pos().y() * 4096.0);
+        h = h * 31L + Math.round(v.pos().z() * 4096.0);
+        h = h * 31L + Math.round(v.u() * 16384.0);
+        h = h * 31L + Math.round(v.v() * 16384.0);
+        return h;
+    }
+
+    private static void releaseSharedRigidMesh(HexieRenderEngine engine, String geomId) {
+        if (geomId == null) return;
+        SharedRigidEntry sre = SHARED_RIGID_MESHES.get(geomId);
+        if (sre != null && --sre.refCount <= 0) {
+            SHARED_RIGID_MESHES.remove(geomId);
+            if (engine != null) engine.unregisterModel(geomId);
+        }
     }
 
     private static void ensureRegistered(HexieRenderEngine engine, ContraptionEntry entry) {
@@ -1012,8 +1100,8 @@ final class CreateContraptionGroups {
         if (entry.carriageGroupId != 0L && engine != null) {
             engine.removeGroup(entry.carriageGroupId);
         }
-        if (entry.carriageGeomId != null && engine != null) {
-            engine.unregisterModel(entry.carriageGeomId);
+        if (entry.carriageGeomId != null) {
+            releaseSharedRigidMesh(engine, entry.carriageGeomId);
         }
         entry.carriageGeomId = null;
         entry.carriageMesh = null;
@@ -1068,6 +1156,7 @@ final class CreateContraptionGroups {
         }
         ACTIVE.clear();
         ACTIVE_BY_RENDER_LEVEL.clear();
+        SHARED_RIGID_MESHES.clear();
         CUT_MASK_CACHE.clear();
     }
 

@@ -91,6 +91,8 @@ final class HexieRendererAdapter {
     private static final Map<String, CompiledMesh> ACTIVE_CUT_HOST_MESHES = new ConcurrentHashMap<>();
     private static final Map<Long, StructureRevision> ACTIVE_CUT_REVISIONS = new ConcurrentHashMap<>();
     private static final Map<Long, Long> ACTIVE_CUT_SIGS = new ConcurrentHashMap<>();
+    private static final Map<Long, GroupPose> CACHED_STATIC_POSES = new ConcurrentHashMap<>();
+    private static long lastAdapterClearGen = Long.MIN_VALUE;
     private static volatile boolean cutGroupsDirty = true;
     private static long lastCutSyncTick = Long.MIN_VALUE;
     private static long lastCutSectionRev = Long.MIN_VALUE;
@@ -879,11 +881,17 @@ final class HexieRendererAdapter {
                 syncCutWindowGroups(mc.level);
             }
         }
-        // 1. Batched CRH1/CRH2 carriage StaticShell sections (auto-restore if cleared by /hexie_render clear or reload)
+        boolean needReverify = engine != null && lastAdapterClearGen != engine.clearGeneration();
+        if (needReverify) {
+            lastAdapterClearGen = engine.clearGeneration();
+            CACHED_STATIC_POSES.clear();
+        }
+        // 1. Batched CRH1/CRH2 carriage StaticShell sections (auto-restore only when clearGeneration changes!)
         for (var e : ACTIVE_SHELL_POSES.entrySet()) {
-            long groupId = e.getKey();
-            if (engine != null && !engine.hasGroup(groupId)) {
-                StructureRevision rev = ACTIVE_SHELL_REVISIONS.get(groupId);
+            Long boxedId = e.getKey();
+            long groupId = boxedId.longValue();
+            if (needReverify && !engine.hasGroup(groupId)) {
+                StructureRevision rev = ACTIVE_SHELL_REVISIONS.get(boxedId);
                 if (rev != null) {
                     for (var mr : rev.models()) {
                         CompiledMesh cm = SHELL_MODEL_CACHE.get(mr.geometryId());
@@ -892,13 +900,20 @@ final class HexieRendererAdapter {
                     engine.structure(rev);
                 }
             }
-            poses.add(new GroupPose(groupId, GroupPose.ROOT, e.getValue(), Optional.empty()));
+            Pose p = e.getValue();
+            GroupPose gp = CACHED_STATIC_POSES.get(boxedId);
+            if (gp == null || gp.evaluatedOrCurr() != p) {
+                gp = new GroupPose(groupId, GroupPose.ROOT, p, Optional.empty());
+                CACHED_STATIC_POSES.put(boxedId, gp);
+            }
+            poses.add(gp);
         }
 
         // 2. World-space poses for every active custom-sticker decal overlay group
-        for (long groupId : ACTIVE_DECAL_GROUPS.values()) {
-            if (engine != null && !engine.hasGroup(groupId)) {
-                StructureRevision rev = ACTIVE_DECAL_REVISIONS.get(groupId);
+        for (Long boxedId : ACTIVE_DECAL_GROUPS.values()) {
+            long groupId = boxedId.longValue();
+            if (needReverify && !engine.hasGroup(groupId)) {
+                StructureRevision rev = ACTIVE_DECAL_REVISIONS.get(boxedId);
                 if (rev != null) {
                     for (var mr : rev.models()) {
                         CompiledMesh cm = ACTIVE_DECAL_HOST_MESHES.get(mr.geometryId());
@@ -907,13 +922,19 @@ final class HexieRendererAdapter {
                     engine.structure(rev);
                 }
             }
-            poses.add(new GroupPose(groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty()));
+            GroupPose gp = CACHED_STATIC_POSES.get(boxedId);
+            if (gp == null) {
+                gp = new GroupPose(groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty());
+                CACHED_STATIC_POSES.put(boxedId, gp);
+            }
+            poses.add(gp);
         }
 
         // 3. World-space poses for unified non-StaticShell window-cut clusters (removed from Sodium & cached in HeXie)
-        for (long groupId : ACTIVE_CUT_GROUPS.values()) {
-            if (engine != null && !engine.hasGroup(groupId)) {
-                StructureRevision rev = ACTIVE_CUT_REVISIONS.get(groupId);
+        for (Long boxedId : ACTIVE_CUT_GROUPS.values()) {
+            long groupId = boxedId.longValue();
+            if (needReverify && !engine.hasGroup(groupId)) {
+                StructureRevision rev = ACTIVE_CUT_REVISIONS.get(boxedId);
                 if (rev != null) {
                     for (var mr : rev.models()) {
                         CompiledMesh cm = ACTIVE_CUT_HOST_MESHES.get(mr.geometryId());
@@ -922,7 +943,12 @@ final class HexieRendererAdapter {
                     engine.structure(rev);
                 }
             }
-            poses.add(new GroupPose(groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty()));
+            GroupPose gp = CACHED_STATIC_POSES.get(boxedId);
+            if (gp == null) {
+                gp = new GroupPose(groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty());
+                CACHED_STATIC_POSES.put(boxedId, gp);
+            }
+            poses.add(gp);
         }
 
         // 4. Static world lacquered destination boards (水牌), free-placed models (随心放), & carriage doors

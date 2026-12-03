@@ -66,6 +66,9 @@ final class FreePlaceGroups {
 
     private static final Map<BlockPos, Placement> TRACKED_WORLD = new ConcurrentHashMap<>();
     private static final Map<Long, WorldChunkGroup> WORLD_CHUNKS = new ConcurrentHashMap<>();
+    private static final java.util.IdentityHashMap<BlockEntity, FreePlaceConfig> FAST_SKIP_FP = new java.util.IdentityHashMap<>(128);
+    private static long fastSkipClearGen = Long.MIN_VALUE;
+    private static ClientLevel fastSkipLevel;
     private static volatile boolean worldDirty = false;
     private static long lastWorldScanTick = Long.MIN_VALUE;
 
@@ -75,22 +78,37 @@ final class FreePlaceGroups {
         HexieRenderEngine engine = safeEngine();
         if (engine == null) return false;
         BlockEntity be = view.asBlockEntity();
-        Level level = be.getLevel();
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null) return false;
+        long clearGen = engine.clearGeneration();
+        if (fastSkipClearGen != clearGen || fastSkipLevel != mc.level) {
+            FAST_SKIP_FP.clear();
+            fastSkipClearGen = clearGen;
+            fastSkipLevel = mc.level;
+        }
+        FreePlaceConfig cfg = view.config();
+        if (!be.isRemoved()) {
+            FreePlaceConfig cachedCfg = FAST_SKIP_FP.get(be);
+            if (cachedCfg != null && cachedCfg.equals(cfg)) {
+                return true;
+            }
+        }
+        Level level = be.getLevel();
 
         boolean isRealWorld = (level == mc.level) && (mc.level.getBlockEntity(be.getBlockPos()) == be);
         if (!isRealWorld) {
-            if (net.neoforged.fml.ModList.get().isLoaded("create")) {
-                return CreateContraptionGroups.isFreePlaceManaged(engine, be);
+            if (net.neoforged.fml.ModList.get().isLoaded("create") && CreateContraptionGroups.isFreePlaceManaged(engine, be)) {
+                if (!be.isRemoved() && cfg != null) FAST_SKIP_FP.put(be, cfg);
+                return true;
             }
             return false;
         }
 
         BlockPos pos = be.getBlockPos().immutable();
-        Placement placement = new Placement(pos, view.config());
+        Placement placement = new Placement(pos, cfg);
         Placement prev = TRACKED_WORLD.put(pos, placement);
         if (!placement.equals(prev)) {
+            FAST_SKIP_FP.remove(be);
             worldDirty = true;
             return false;
         }
@@ -101,7 +119,11 @@ final class FreePlaceGroups {
             return false;
         }
         var snap = engine.snapshot();
-        return snap != null && snap.sections().containsKey(group.groupId) && snap.world().containsKey(group.groupId);
+        if (snap != null && snap.sections().containsKey(group.groupId) && snap.world().containsKey(group.groupId)) {
+            if (!be.isRemoved() && cfg != null) FAST_SKIP_FP.put(be, cfg);
+            return true;
+        }
+        return false;
     }
 
     static void collectHostFrame(ClientLevel level, HexieRenderEngine engine, List<GroupPose> poses) {
@@ -256,6 +278,9 @@ final class FreePlaceGroups {
         }
         WORLD_CHUNKS.clear();
         TRACKED_WORLD.clear();
+        FAST_SKIP_FP.clear();
+        fastSkipLevel = null;
+        fastSkipClearGen = Long.MIN_VALUE;
         CENTERED_MODEL_CACHE.clear();
         worldDirty = false;
         lastWorldScanTick = Long.MIN_VALUE;
