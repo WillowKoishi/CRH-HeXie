@@ -37,7 +37,7 @@
       "legacy_order": 22,
       "creative_order": 172,
       "gui_background": {
-        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
         "frames": 10,
         "frame_time": 4
       }
@@ -47,7 +47,7 @@
       "order": 96,
       "category": "hexie:utility",
       "gui_background": {
-        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
         "frames": 10,
         "frame_time": 4
       }
@@ -58,7 +58,7 @@
       "legacy_order": 23,
       "creative_order": 173,
       "gui_background": {
-        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
         "frames": 10,
         "frame_time": 4
       }
@@ -68,7 +68,7 @@
       "order": 97,
       "category": "hexie:utility",
       "gui_background": {
-        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
         "frames": 10,
         "frame_time": 4
       }
