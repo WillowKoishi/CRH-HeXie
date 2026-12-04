@@ -142,6 +142,9 @@
   "hexie:free_paint_panel": {
     "extension": "SIDE"
   },
+  "hexie:free_paint_roof": {
+    "extension": "ROOF"
+  },
   "hexie:panel_25g_original_mid": {
     "extension": "SIDE",
     "thin_only": true

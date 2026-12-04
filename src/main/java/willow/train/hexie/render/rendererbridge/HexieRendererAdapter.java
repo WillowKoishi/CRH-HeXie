@@ -429,6 +429,10 @@ final class HexieRendererAdapter {
         return FreePaintGroups.handleRender(view);
     }
 
+    static boolean handleFreePaintRoofRender(willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view) {
+        return FreePaintGroups.handleRoofRender(view);
+    }
+
     static void evictBakedPaintHash(String hash) {
         FreePaintGroups.evictBakedHash(hash);
     }
@@ -919,8 +923,8 @@ final class HexieRendererAdapter {
         BlockState state = level.getBlockState(pos);
         if (state.isAir()) return null;
         if (SHELL_BLOCKS.contains(state.getBlock())) return null;
-        // FreePaint panels are standard cuttable panels even though their vanilla RenderShape is INVISIBLE
-        if (FreePaintGroups.isFreePaintBlock(state)) return pos.immutable();
+        // FreePaint panels & roofs are standard cuttable geometry even though their vanilla RenderShape is INVISIBLE
+        if (FreePaintGroups.isAnyFreePaintBlock(state)) return pos.immutable();
         if (state.getRenderShape() != RenderShape.INVISIBLE) return pos.immutable();
         // Invisible multi-block member cell (e.g. tall 25-series panel): locate non-StaticShell root below
         for (int dy = 1; dy <= 2; dy++) {

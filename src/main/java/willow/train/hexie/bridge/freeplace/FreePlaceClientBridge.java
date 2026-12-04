@@ -24,5 +24,9 @@ public interface FreePlaceClientBridge {
 
     boolean handlePlaceBlock(BlockPos clickedPos, Direction clickedFace, Vec3 hitLocation, InteractionHand hand);
 
+    default boolean handlePlaceAir(InteractionHand hand) {
+        return false;
+    }
+
     PlacementPreview activePreview();
 }

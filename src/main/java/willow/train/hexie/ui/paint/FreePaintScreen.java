@@ -1012,7 +1012,9 @@ public final class FreePaintScreen extends Screen {
                 rx + 6, ry + 5, AquaTheme.TEXT_HEADER_NAVY);
 
         var client = HexieBridges.Client.freePaintClient();
-        List<PaintPresetEntry> presets = client != null ? client.savedPresets() : List.of();
+        List<PaintPresetEntry> presets = client != null
+                ? client.savedPresets().stream().filter(p -> !p.isRoof()).toList()
+                : List.of();
         int rowY = ry + 19;
         int rowH = 22;
         int maxVisible = 6;
@@ -1555,7 +1557,9 @@ public final class FreePaintScreen extends Screen {
         // Right presets list
         int rx = 316, ry = 58, rw = WIN_W - 324;
         var client = HexieBridges.Client.freePaintClient();
-        List<PaintPresetEntry> presets = client != null ? client.savedPresets() : List.of();
+        List<PaintPresetEntry> presets = client != null
+                ? client.savedPresets().stream().filter(p -> !p.isRoof()).toList()
+                : List.of();
         int rowY = ry + 19, rowH = 22;
         for (int i = 0; i < 6; i++) {
             int idx = presetScroll + i;
@@ -1701,7 +1705,9 @@ public final class FreePaintScreen extends Screen {
         int rx = 316, ry = 58, rw = WIN_W - 324;
         if (hit(mx, my, rx, ry, rw, 176)) {
             var client = HexieBridges.Client.freePaintClient();
-            int total = client != null ? client.savedPresets().size() : 0;
+            int total = client != null
+                    ? (int) client.savedPresets().stream().filter(p -> !p.isRoof()).count()
+                    : 0;
             int maxScroll = Math.max(0, total - 6);
             presetScroll = Math.clamp(presetScroll + (scrollY < 0 ? 1 : -1), 0, maxScroll);
             return true;

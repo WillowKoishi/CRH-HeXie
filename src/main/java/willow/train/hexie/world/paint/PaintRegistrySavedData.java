@@ -102,18 +102,28 @@ public final class PaintRegistrySavedData extends SavedData {
         setDirty();
     }
 
-    public synchronized void retainConfig(FreePaintConfig cfg) {
-        if (cfg == null) return;
-        for (String hash : cfg.allReferencedHashes()) {
+    public synchronized void retainHashes(java.util.Collection<String> hashes) {
+        if (hashes == null) return;
+        for (String hash : hashes) {
             retainHash(hash);
         }
     }
 
-    public synchronized void releaseConfig(FreePaintConfig cfg) {
-        if (cfg == null) return;
-        for (String hash : cfg.allReferencedHashes()) {
+    public synchronized void releaseHashes(java.util.Collection<String> hashes) {
+        if (hashes == null) return;
+        for (String hash : hashes) {
             releaseHash(hash);
         }
+    }
+
+    public synchronized void retainConfig(FreePaintConfig cfg) {
+        if (cfg == null) return;
+        retainHashes(cfg.allReferencedHashes());
+    }
+
+    public synchronized void releaseConfig(FreePaintConfig cfg) {
+        if (cfg == null) return;
+        releaseHashes(cfg.allReferencedHashes());
     }
 
     public synchronized long upsertPreset(PaintPresetEntry entry) {
@@ -123,10 +133,10 @@ public final class PaintRegistrySavedData extends SavedData {
             return manifestVersion;
         }
         if (prev != null) {
-            releaseConfig(prev.config());
+            releaseHashes(prev.allReferencedHashes());
         }
         presets.put(entry.id(), entry);
-        retainConfig(entry.config());
+        retainHashes(entry.allReferencedHashes());
         manifestVersion++;
         setDirty();
         return manifestVersion;
@@ -136,7 +146,7 @@ public final class PaintRegistrySavedData extends SavedData {
         if (presetId == null || presetId.isEmpty()) return -1L;
         PaintPresetEntry prev = presets.remove(presetId);
         if (prev == null) return -1L;
-        releaseConfig(prev.config());
+        releaseHashes(prev.allReferencedHashes());
         manifestVersion++;
         setDirty();
         return manifestVersion;
@@ -173,7 +183,7 @@ public final class PaintRegistrySavedData extends SavedData {
 
     private boolean isReferencedByAnyPreset(String hash) {
         for (PaintPresetEntry p : presets.values()) {
-            if (p.config().allReferencedHashes().contains(hash)) {
+            if (p.allReferencedHashes().contains(hash)) {
                 return true;
             }
         }
@@ -183,7 +193,7 @@ public final class PaintRegistrySavedData extends SavedData {
     private Set<String> collectPresetHashes() {
         Set<String> set = new HashSet<>();
         for (PaintPresetEntry p : presets.values()) {
-            set.addAll(p.config().allReferencedHashes());
+            set.addAll(p.allReferencedHashes());
         }
         return set;
     }

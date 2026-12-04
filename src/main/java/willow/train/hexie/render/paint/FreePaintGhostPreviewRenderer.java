@@ -27,13 +27,16 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH2PanelBlockView;
 import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH2PartBlockView;
 import willow.train.hexie.bridge.world.PartBlockBridge.PanelExtension;
 import willow.train.hexie.bridge.world.PartBlockBridge.PartStructureView;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintRoofConfig;
 import willow.train.hexie.core.util.general.ItemData;
 import willow.train.hexie.render.item.FreePaintPanelItemRenderer;
+import willow.train.hexie.render.item.FreePaintRoofItemRenderer;
 
 /**
  * Renders the live translucent 6-face custom-painted ghost preview when assist-extending
@@ -60,20 +63,25 @@ public final class FreePaintGhostPreviewRenderer {
         if (!(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return;
 
         Item panelItem = HexieBridges.worldRegistry().blockInit().freePaintPanel().asItem();
+        Item roofItem = HexieBridges.worldRegistry().blockInit().freePaintRoof().asItem();
         InteractionHand hand = null;
         ItemStack stack = ItemStack.EMPTY;
-        if (player.getMainHandItem().is(panelItem)) {
+        boolean isRoof = false;
+        if (player.getMainHandItem().is(panelItem) || player.getMainHandItem().is(roofItem)) {
             hand = InteractionHand.MAIN_HAND;
             stack = player.getMainHandItem();
-        } else if (player.getOffhandItem().is(panelItem)) {
+            isRoof = stack.is(roofItem);
+        } else if (player.getOffhandItem().is(panelItem) || player.getOffhandItem().is(roofItem)) {
             hand = InteractionHand.OFF_HAND;
             stack = player.getOffhandItem();
+            isRoof = stack.is(roofItem);
         }
         if (hand == null || !(stack.getItem() instanceof BlockItem blockItem)) return;
 
         BlockPos pos = hit.getBlockPos();
         BlockState state = level.getBlockState(pos);
-        if (HexieBridges.partBlock().panelExtension(state) != PanelExtension.SIDE) return;
+        PanelExtension expectedExt = isRoof ? PanelExtension.ROOF : PanelExtension.SIDE;
+        if (HexieBridges.partBlock().panelExtension(state) != expectedExt) return;
 
         BlockState prototype = blockItem.getBlock().getStateForPlacement(
                 new BlockPlaceContext(level, player, hand, stack, hit));
@@ -94,12 +102,15 @@ public final class FreePaintGhostPreviewRenderer {
         Vec3 localHit = hit.getLocation().subtract(Vec3.atLowerCornerOf(rootPos));
         Direction.Axis normal = state.hasProperty(HorizontalDirectionalBlock.FACING)
                 ? state.getValue(HorizontalDirectionalBlock.FACING).getAxis()
-                : state.hasProperty(BlockStateProperties.FACING)
-                        ? state.getValue(BlockStateProperties.FACING).getAxis()
-                        : Direction.Axis.Z;
+                : state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                        ? state.getValue(BlockStateProperties.HORIZONTAL_FACING).getAxis()
+                        : state.hasProperty(BlockStateProperties.FACING)
+                                ? state.getValue(BlockStateProperties.FACING).getAxis()
+                                : Direction.Axis.Z;
 
+        final boolean roofTarget = isRoof;
         var directions = Arrays.stream(Direction.values())
-                .filter(d -> d.getAxis() != normal)
+                .filter(d -> roofTarget ? (d.getAxis().isHorizontal() && d.getAxis() != normal) : (d.getAxis() != normal))
                 .sorted(Comparator.comparingDouble(d -> {
                     var axis = d.getAxis();
                     double edge = d.getAxisDirection() == Direction.AxisDirection.POSITIVE
@@ -126,6 +137,32 @@ public final class FreePaintGhostPreviewRenderer {
             break;
         }
         if (target == null || placed == null) return;
+
+        if (isRoof) {
+            FreePaintRoofConfig rcfg = FreePaintRoofConfig.DEFAULT;
+            if (ItemData.getTagElement(stack, FreePaintRoofConfig.NBT_KEY) != null) {
+                rcfg = FreePaintRoofConfig.readNbt(ItemData.getTag(stack));
+            } else if (level.getBlockEntity(pos) instanceof FreePaintRoofBlockEntityView sourceView) {
+                rcfg = sourceView.config();
+            }
+            Direction facing = placed.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                    ? placed.getValue(BlockStateProperties.HORIZONTAL_FACING) : Direction.NORTH;
+            boolean acOpen = placed.hasProperty(BlockStateProperties.OPEN) && placed.getValue(BlockStateProperties.OPEN);
+            int light = LevelRenderer.getLightColor(level, target);
+            Vec3 cam = event.getCamera().getPosition();
+            PoseStack pose = event.getPoseStack();
+            pose.pushPose();
+            pose.translate(target.getX() - cam.x, target.getY() - cam.y, target.getZ() - cam.z);
+            try (var mem = new ByteBufferBuilder(16384)) {
+                var buffers = MultiBufferSource.immediate(mem);
+                FreePaintRoofItemRenderer.getInstance().renderRoof(
+                        rcfg, facing, acOpen, pose, buffers, light, OverlayTexture.NO_OVERLAY, 155, true);
+                buffers.endBatch();
+            } finally {
+                pose.popPose();
+            }
+            return;
+        }
 
         // Resolve exact FreePaintConfig that will be placed (item preset first, else source panel's config, else default)
         FreePaintConfig cfg = FreePaintConfig.DEFAULT;

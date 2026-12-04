@@ -30,6 +30,9 @@ public final class CreateInteractionBehaviourInit {
                 blocks.ss7dCenterCarport(),
                 new SS7DCenterCarportInteraction());
         MovingInteractionBehaviour.REGISTRY.register(
+                blocks.freePaintRoof(),
+                new willow.train.hexie.compat.create.paint.CreateFreePaintRoofInteraction());
+        MovingInteractionBehaviour.REGISTRY.register(
                 blocks.ss7dFloor(),
                 new SS7DFloorInteraction());
         MovingInteractionBehaviour.REGISTRY.register(

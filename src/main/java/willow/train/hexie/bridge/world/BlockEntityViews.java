@@ -260,6 +260,12 @@ public interface BlockEntityViews {
         default BlockEntity asBlockEntity() { return (BlockEntity) this; }
     }
 
+    interface FreePaintRoofBlockEntityView {
+        willow.train.hexie.core.paint.FreePaintRoofConfig config();
+        void setConfig(willow.train.hexie.core.paint.FreePaintRoofConfig config);
+        default BlockEntity asBlockEntity() { return (BlockEntity) this; }
+    }
+
     interface ModelWorkbenchBlockEntityView {
         willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config();
         void setConfig(willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config);

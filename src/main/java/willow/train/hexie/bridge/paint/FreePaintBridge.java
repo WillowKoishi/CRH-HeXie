@@ -1,5 +1,6 @@
 package willow.train.hexie.bridge.paint;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.server.MinecraftServer;
@@ -34,6 +35,15 @@ public interface FreePaintBridge {
 
     /** Decrements refcounts for a removed block entity. */
     void releaseConfig(MinecraftServer server, FreePaintConfig config);
+
+    /** Adjusts reference counts for arbitrary paint hash sets (e.g., Free Paint Roof). */
+    void onHashesApplied(Level level, Collection<String> previousHashes, Collection<String> nextHashes);
+
+    /** Increments refcounts for a set of hashes. */
+    void retainHashes(MinecraftServer server, Collection<String> hashes);
+
+    /** Decrements refcounts for a set of hashes. */
+    void releaseHashes(MinecraftServer server, Collection<String> hashes);
 
     /** Saves or updates a named livery preset (appears in Creative Mode inventory). Returns updated manifest version. */
     long upsertPreset(MinecraftServer server, PaintPresetEntry preset);

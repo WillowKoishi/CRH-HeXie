@@ -73,6 +73,11 @@ public final class HexieRendererBridge {
         return HexieRendererAdapter.handleFreePaintRender(view);
     }
 
+    public static boolean handleFreePaintRoofRender(
+            willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view) {
+        return HexieRendererAdapter.handleFreePaintRoofRender(view);
+    }
+
     public static void evictBakedPaintHash(String hash) {
         HexieRendererAdapter.evictBakedPaintHash(hash);
     }

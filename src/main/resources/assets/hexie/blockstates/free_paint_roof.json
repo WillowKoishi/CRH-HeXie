@@ -1,0 +1,12 @@
+{
+  "variants": {
+    "facing=north,open=false": { "model": "hexie:block/free_paint_roof" },
+    "facing=south,open=false": { "model": "hexie:block/free_paint_roof", "y": 180 },
+    "facing=west,open=false":  { "model": "hexie:block/free_paint_roof", "y": 270 },
+    "facing=east,open=false":  { "model": "hexie:block/free_paint_roof", "y": 90 },
+    "facing=north,open=true":  { "model": "hexie:block/free_paint_roof" },
+    "facing=south,open=true":  { "model": "hexie:block/free_paint_roof", "y": 180 },
+    "facing=west,open=true":   { "model": "hexie:block/free_paint_roof", "y": 270 },
+    "facing=east,open=true":   { "model": "hexie:block/free_paint_roof", "y": 90 }
+  }
+}

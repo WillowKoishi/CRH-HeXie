@@ -165,6 +165,11 @@ final class InteractionItemFactory implements ItemFactoryBridge {
     }
 
     @Override
+    public BlockItem createFreePaintRoofItem(Block block, Item.Properties properties) {
+        return new willow.train.hexie.interaction.item.editable_panels.FreePaintRoofBlockItem(block, properties);
+    }
+
+    @Override
     public Item createFreePaintBrushItem(Item.Properties properties) {
         return new willow.train.hexie.interaction.item.editable_panels.FreePaintBrushItem(properties);
     }

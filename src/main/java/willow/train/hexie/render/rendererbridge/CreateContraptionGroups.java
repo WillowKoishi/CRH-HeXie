@@ -266,7 +266,7 @@ final class CreateContraptionGroups {
         if (info == null || info.state() == null || info.state().isAir()) return null;
         BlockState state = info.state();
         if (HexieRendererAdapter.isShellBlock(state.getBlock())) return null;
-        if (FreePaintGroups.isFreePaintBlock(state)) return raw.immutable();
+        if (FreePaintGroups.isAnyFreePaintBlock(state)) return raw.immutable();
         if (state.getRenderShape() != RenderShape.INVISIBLE) return raw.immutable();
         for (var sb : shellBounds) {
             if (sb.coversCell(raw)) return null;
@@ -738,7 +738,7 @@ final class CreateContraptionGroups {
         for (var info : blocks.values()) {
             BlockState st = info.state();
             if (st == null || st.isAir()) continue;
-            if (FreePaintGroups.isFreePaintBlock(st)) {
+            if (FreePaintGroups.isAnyFreePaintBlock(st)) {
                 if (out == null) out = new ArrayList<>(8);
                 out.add(info.pos().immutable());
             }
@@ -765,10 +765,18 @@ final class CreateContraptionGroups {
             StructureBlockInfo info = blocks.get(bp);
             if (info == null || info.state() == null || info.state().isAir()) continue;
             BlockEntity be = client != null ? client.getBlockEntity(bp) : null;
-            var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view)
-                    ? view.config()
-                    : willow.train.hexie.core.paint.FreePaintConfig.readNbt(info.nbt());
-            items.add(new FreePaintGroups.Placement(bp, FreePaintGroups.facingOf(info.state()), cfg));
+            if (FreePaintGroups.isFreePaintRoofBlock(info.state())) {
+                var rcfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintRoofConfig.readNbt(info.nbt());
+                items.add(FreePaintGroups.Placement.ofRoof(bp, FreePaintGroups.facingOf(info.state()),
+                        rcfg, FreePaintGroups.isRoofAcOpen(info.state())));
+            } else {
+                var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintConfig.readNbt(info.nbt());
+                items.add(FreePaintGroups.Placement.ofPanel(bp, FreePaintGroups.facingOf(info.state()), cfg));
+            }
         }
         if (items.isEmpty()) {
             entry.paintSig = 0L;
