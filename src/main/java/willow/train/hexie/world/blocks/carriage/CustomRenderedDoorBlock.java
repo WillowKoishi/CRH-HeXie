@@ -106,8 +106,9 @@ public class CustomRenderedDoorBlock extends DoorBlock implements EntityBlock, W
 
     @Override
     public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state, BlockEntityType<T> type) {
-        return type == BlockEntitiesInit.CUSTOM_RENDERED_DOOR_ENTITY.get()
-                ? (world, pos, current, entity) -> ((CustomRenderedDoorEntity) entity).tick() : null;
+        // World door animation is driven lazily on demand via level.getGameTime() inside CustomRenderedDoorEntity,
+        // eliminating ~1,500+ idle BlockEntityTickers in dense stations & depots with zero visual or behavioral change.
+        return null;
     }
 
     public InteractionResult use(BlockState pState, Level pLevel, BlockPos pPos, Player pPlayer, InteractionHand pHand, BlockHitResult pHit) {

@@ -71,6 +71,8 @@ public interface ItemFactoryBridge {
 
     Item createFreePaintBrushItem(Item.Properties properties);
 
+    BlockItem createModelWorkbenchItem(Block block, Item.Properties properties);
+
     Item createiTrainsItem(Item.Properties properties);
 
 }

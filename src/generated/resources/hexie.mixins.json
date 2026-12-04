@@ -92,6 +92,7 @@
     "client.render.MixinRailxTrackVisual",
     "client.render.MixinSectionCompilerCut",
     "client.render.MixinSodiumChunkVertexConsumer",
+    "client.render.MixinWorkbenchCamera",
     "client.sable.MixinSableSingleBlockShell",
     "client.simurail.MixinPhysicalHeadBogeyVisual",
     "client.simurail.MixinPhysicsBogeyBlockEntity",

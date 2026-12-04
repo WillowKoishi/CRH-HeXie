@@ -506,6 +506,16 @@ final class BakedModelMeshCompiler {
         return "atlas:blocks";
     }
 
+    static CompiledMesh compileQuads(List<BakedQuad> quads, String materialId, boolean translucent) {
+        if (quads == null || quads.isEmpty()) return CompiledMesh.EMPTY;
+        var tris = new ArrayList<CompiledMesh.Tri>(quads.size() * 2);
+        int nextFaceId = 0;
+        for (int i = 0, n = quads.size(); i < n; i++) {
+            nextFaceId = unpackQuad(quads.get(i), 0.0, 0.0, 0.0, materialId, translucent, 0, nextFaceId, tris);
+        }
+        return tris.isEmpty() ? CompiledMesh.EMPTY : CompiledMesh.of(tris);
+    }
+
     private static int unpackQuad(BakedQuad q, double ox, double oy, double oz,
                                   String materialId, boolean translucent, int alphaThreshold,
                                   int nextFaceId, List<CompiledMesh.Tri> out) {

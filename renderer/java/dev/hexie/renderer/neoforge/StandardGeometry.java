@@ -106,17 +106,18 @@ final class StandardGeometry {
             vec3 nrm = normalize(gl_FrontFacing ? v_Normal : -v_Normal);
             vec2 light = v_Light;
             if (u_VolumeSize.x > 0.0) {
-                vec3 cell = v_Pos + nrm * 0.15 - u_VolumeOrigin;
+                vec3 cell = v_Pos + nrm * 0.46 - u_VolumeOrigin;
                 vec3 edge = min(cell, u_VolumeSize - cell);
-                float weight = smoothstep(0.0, 4.0, min(edge.x, min(edge.y, edge.z)));
-                light = mix(light, texture(u_Volume, clamp(cell / u_VolumeSize, vec3(0.004), vec3(0.996))).rg, weight);
+                float weight = smoothstep(0.0, 16.0, min(edge.x, min(edge.y, edge.z)));
+                light = mix(light, texture(u_Volume, clamp(cell / u_VolumeSize, vec3(0.002), vec3(0.998))).rg, weight);
             }
             float hexieLocal = smoothstep(124.0, 108.0, length(v_Pos));
             float blockScale = hexieEnabled != 0 ? mix(1.0, 0.0, hexieLocal) : 1.0;
             vec2 uv = (light * vec2(blockScale, 1.0) * 15.0 + 0.5) / 16.0;
             vec3 vanillaLight = texture(u_Lightmap, uv).rgb;
             float baseAlpha = tex.a * v_Color.a;
-            vec4 shaded = u_Translucent != 0
+            if (u_Translucent == 2 && baseAlpha < 0.004) discard;
+            vec4 shaded = u_Translucent == 1
                     ? hexieShadeGlass(v_Pos, albedo, baseAlpha, nrm, vanillaLight, light.y)
                     : vec4(hexieShadeSurface(v_Pos, albedo, nrm, vanillaLight, light.y, 0.30), baseAlpha);
             vec3 color = shaded.rgb;
@@ -263,8 +264,8 @@ final class StandardGeometry {
     private static final List<PassEntry> SOLID_ENTRIES = new ArrayList<>();
     private static final List<PassEntry> CUTOUT_ENTRIES = new ArrayList<>();
     private static final List<PassEntry> TRANSLUCENT_ENTRIES = new ArrayList<>();
-    private static Long[] solidGroupIds = new Long[0], cutoutGroupIds = new Long[0], translucentGroupIds = new Long[0];
-    private static int[] solidGroupCounts = new int[0], cutoutGroupCounts = new int[0], translucentGroupCounts = new int[0];
+    private static Long[] allGroupIds = new Long[0];
+    private static int[] allGroupOpaqueCounts = new int[0], allGroupTransCounts = new int[0];
     private static Map<Long, Pose> lastExpectWorldRef;
     private static long lastExpectSectionsVer = Long.MIN_VALUE;
     private static int lastExpectOpaqueCount;
@@ -429,8 +430,8 @@ final class StandardGeometry {
         SOLID_ENTRIES.clear();
         CUTOUT_ENTRIES.clear();
         TRANSLUCENT_ENTRIES.clear();
-        solidGroupIds = cutoutGroupIds = translucentGroupIds = new Long[0];
-        solidGroupCounts = cutoutGroupCounts = translucentGroupCounts = new int[0];
+        allGroupIds = new Long[0];
+        allGroupOpaqueCounts = allGroupTransCounts = new int[0];
         lastExpectWorldRef = null;
         lastExpectSectionsVer = Long.MIN_VALUE;
         VANILLA_SOLID_ENTRIES.clear();
@@ -476,7 +477,6 @@ final class StandardGeometry {
             GROUP_BUCKET_CACHE.keySet().removeIf(gid -> !sections.containsKey(gid));
         }
 
-        int solidGroups = 0, cutoutGroups = 0, transGroups = 0;
         for (var entry : sections.entrySet()) {
             Long boxedGroup = entry.getKey();
             var section = entry.getValue();
@@ -485,31 +485,18 @@ final class StandardGeometry {
                 cached = buildGroupBucket(boxedGroup, section);
                 GROUP_BUCKET_CACHE.put(boxedGroup, cached);
             }
-            if (cached.solid.length > 0) solidGroups++;
-            if (cached.cutout.length > 0) cutoutGroups++;
-            if (cached.translucent.length > 0) transGroups++;
         }
 
-        solidGroupIds = new Long[solidGroups];
-        solidGroupCounts = new int[solidGroups];
-        cutoutGroupIds = new Long[cutoutGroups];
-        cutoutGroupCounts = new int[cutoutGroups];
-        translucentGroupIds = new Long[transGroups];
-        translucentGroupCounts = new int[transGroups];
-        int si = 0, ci = 0, ti = 0;
+        int totalGroups = GROUP_BUCKET_CACHE.size();
+        allGroupIds = new Long[totalGroups];
+        allGroupOpaqueCounts = new int[totalGroups];
+        allGroupTransCounts = new int[totalGroups];
+        int gi = 0;
         for (var gc : GROUP_BUCKET_CACHE.values()) {
-            if (gc.solid.length > 0) {
-                solidGroupIds[si] = gc.boxedGroupId;
-                solidGroupCounts[si++] = gc.solid.length;
-            }
-            if (gc.cutout.length > 0) {
-                cutoutGroupIds[ci] = gc.boxedGroupId;
-                cutoutGroupCounts[ci++] = gc.cutout.length;
-            }
-            if (gc.translucent.length > 0) {
-                translucentGroupIds[ti] = gc.boxedGroupId;
-                translucentGroupCounts[ti++] = gc.translucent.length;
-            }
+            allGroupIds[gi] = gc.boxedGroupId;
+            allGroupOpaqueCounts[gi] = gc.solid.length + gc.cutout.length;
+            allGroupTransCounts[gi] = gc.translucent.length;
+            gi++;
         }
         lastExpectWorldRef = null;
         lastExpectSectionsVer = Long.MIN_VALUE;
@@ -802,9 +789,18 @@ final class StandardGeometry {
             var world = scene.world();
             long ver = bucketSectionsVersion;
             if (lastExpectWorldRef != world || lastExpectSectionsVer != ver) {
-                lastExpectOpaqueCount = countPresentGroups(solidGroupIds, solidGroupCounts, world)
-                        + countPresentGroups(cutoutGroupIds, cutoutGroupCounts, world);
-                lastExpectTransCount = countPresentGroups(translucentGroupIds, translucentGroupCounts, world);
+                int op = 0, tr = 0;
+                Long[] ids = allGroupIds;
+                int[] opCounts = allGroupOpaqueCounts;
+                int[] trCounts = allGroupTransCounts;
+                for (int i = 0; i < ids.length; i++) {
+                    if (world.containsKey(ids[i])) {
+                        op += opCounts[i];
+                        tr += trCounts[i];
+                    }
+                }
+                lastExpectOpaqueCount = op;
+                lastExpectTransCount = tr;
                 lastExpectWorldRef = world;
                 lastExpectSectionsVer = ver;
             }
@@ -1511,16 +1507,30 @@ final class StandardGeometry {
         int cmdOffset = fullIndirectRing.upload(frame, cmdScratch, cmdBytes, 20);
 
         final int finalCmdOffset = cmdOffset;
+        final int blockAtlasId = Minecraft.getInstance().getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         executeFullPassDraw(layer, eye, volumeId, grid, enableLightmap,
                 modelView, projection, fogStart, fogEnd, fogColor, () -> {
                     glVertexArrayVertexBuffer(vao, 1, fullInstanceRing.currentBuffer(), instOffset, INSTANCE_BYTES);
                     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, fullIndirectRing.currentBuffer());
+                    int lastTrans = layer == Pass.TRANSLUCENT ? 1 : 0;
                     for (int g = 0; g < texGroupCount; g++) {
-                        RenderSystem.bindTexture(texIds[g]);
+                        int tid = texIds[g];
+                        if (layer == Pass.TRANSLUCENT) {
+                            int mode = (tid == blockAtlasId) ? 1 : 2;
+                            if (mode != lastTrans) {
+                                setTranslucentMode(mode);
+                                lastTrans = mode;
+                            }
+                        }
+                        RenderSystem.bindTexture(tid);
                         glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
                                 finalCmdOffset + (long) cmdFirsts[g] * 20L, cmdCounts[g], 20);
                     }
                 });
+    }
+
+    static void setTranslucentMode(int mode) {
+        if (locTranslucent >= 0) glUniform1i(locTranslucent, mode);
     }
 
     static int fullVaoId() {

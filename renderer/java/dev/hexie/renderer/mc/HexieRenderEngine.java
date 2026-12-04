@@ -271,6 +271,7 @@ public final class HexieRenderEngine implements RenderBridge {
         sectionsSnapshot = Map.of();
         sectionsVersion++;
         clearGen++;
+        ClientRenderState.clearFastSkipWorldBes();
         ownership.beginFrame();
     }
     public RendererBackend.Snapshot snapshot() { return snapshot; }

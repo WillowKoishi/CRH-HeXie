@@ -99,7 +99,7 @@ public final class BellowsGeometry {
             return z + fraction * (front(x, y) - frontZ);
         }
 
-        void normal(float x, float y, float z, float nx, float ny, float nz, Vector3f normal) {
+        public void normal(float x, float y, float z, float nx, float ny, float nz, Vector3f normal) {
             double length = frontZ() - baseZ();
             double fraction = Math.max(0, Math.min(1, (z - baseZ()) / length));
             double front = front(x, y);

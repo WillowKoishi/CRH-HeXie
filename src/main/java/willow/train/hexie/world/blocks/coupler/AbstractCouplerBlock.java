@@ -89,8 +89,11 @@ public abstract class AbstractCouplerBlock extends HorizontalDirectionalBlock im
         return CouplerBlockEntity.create(pos, state);
     }
 
+    private static final boolean PHYSICAL_COUPLERS_LOADED =
+            ModList.get().isLoaded("simurail") && ModList.get().isLoaded("sable");
+
     private static boolean physicalCouplersLoaded() {
-        return ModList.get().isLoaded("simurail") && ModList.get().isLoaded("sable");
+        return PHYSICAL_COUPLERS_LOADED;
     }
 
     @Override protected void neighborChanged(BlockState state, Level level, BlockPos pos,
@@ -103,6 +106,9 @@ public abstract class AbstractCouplerBlock extends HorizontalDirectionalBlock im
     @Override public <T extends BlockEntity> BlockEntityTicker<T> getTicker(
             Level level, BlockState state, BlockEntityType<T> type) {
         if (type != BlockEntitiesInit.COUPLER.get()) return null;
+        // Client cover & rescue animations advance lazily on demand in CouplerBlockEntityBase using level.getGameTime(),
+        // avoiding hundreds of idle client BlockEntityTickers in dense yards & depots.
+        if (level != null && level.isClientSide) return null;
         if (geometry() != null && state.hasProperty(BlockStateProperties.OPEN)
                 || physicalCouplersLoaded() && state.is(HexieBridges.worldRegistry().blockInit().crh2aEndFace()))
             return (world, pos, blockState, entity) -> ((BlockEntityViews.CouplerBlockEntityView) entity).tickCoverAnimation();

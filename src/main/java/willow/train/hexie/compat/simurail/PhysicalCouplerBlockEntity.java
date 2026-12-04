@@ -165,7 +165,7 @@ public final class PhysicalCouplerBlockEntity extends CouplerBlockEntityBase
     }
 
     private boolean isPhysicalActor() {
-        return isRealEntity() && !level.isClientSide
+        return level != null && !level.isClientSide && isRealEntity()
                 && Sable.HELPER.getContaining(this) instanceof ServerSubLevel;
     }
 

@@ -170,6 +170,11 @@ final class InteractionItemFactory implements ItemFactoryBridge {
     }
 
     @Override
+    public BlockItem createModelWorkbenchItem(Block block, Item.Properties properties) {
+        return new willow.train.hexie.interaction.item.tools.ModelWorkbenchItem(block, properties);
+    }
+
+    @Override
     public Item createiTrainsItem(Item.Properties properties) {
         return new iTrainsItem(properties);
     }

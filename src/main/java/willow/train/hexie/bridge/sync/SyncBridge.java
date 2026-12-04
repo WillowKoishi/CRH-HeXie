@@ -171,6 +171,12 @@ public interface SyncBridge {
                              java.util.List<String> removedPresetIds,
                              java.util.Map<String, byte[]> pushedBlobs);
 
+    void sendModelWorkbenchApply(BlockPos pos, willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config);
+
+    void sendModelWorkbenchAssetUpload(String hash, byte[] bytes);
+
+    void sendModelWorkbenchAssetRequest(String hash);
+
 
 
     void sendExtendedBlockInteract(BlockPos pos, Direction face, Vec3 location, InteractionHand hand, boolean inside);

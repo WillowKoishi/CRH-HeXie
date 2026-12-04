@@ -195,5 +195,11 @@
   "gui.hexie.render.map_faces": "Shadow Faces / Frame",
   "gui.hexie.render.map_faces.tip": "Per-frame cubemap face refresh budget for moving point lights.",
   "gui.hexie.render.memory_mib": "Caster Memory Budget",
-  "gui.hexie.render.memory_mib.tip": "Memory cap for cached shadow caster geometry."
+  "gui.hexie.render.memory_mib.tip": "Memory cap for cached shadow caster geometry.",
+  "block.hexie.model_workbench": "Wangle (Model Workbench)",
+  "block.hexie.model_workbench_collider": "Wangle Collider Proxy",
+  "item.hexie.model_workbench": "Wangle (Model Workbench)",
+  "gui.hexie.model_workbench.title": "Wangle - 3D Model Workbench",
+  "tooltip.hexie.model_workbench.line1": "Right-click to place and enter 3D modeling view",
+  "tooltip.hexie.model_workbench.line2": "Supports external model import, groups, keyframed doors & cross-block colliders"
 }

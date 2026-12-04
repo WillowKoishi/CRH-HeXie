@@ -78,6 +78,8 @@ public final class ClientRenderState {
     private static volatile CeilingEmitterChecker CEILING_EMITTER_CHECKER;
     private static volatile java.util.function.BooleanSupplier IRIS_SHADER_PACK_CHECK;
     private static volatile java.util.function.BooleanSupplier IRIS_SHADOW_PASS_CHECK;
+    private static volatile java.util.function.Predicate<Object> WORLD_BE_SKIP_CHECK;
+    private static final IdentityHashMap<Object, Boolean> FAST_SKIP_WORLD_BES = new IdentityHashMap<>(2048);
     private static final Set<Long> DIRTY_CASTER_SECTIONS = ConcurrentHashMap.newKeySet();
     private static final Set<Long> DIRTY_VOLUME_SECTIONS = ConcurrentHashMap.newKeySet();
     private static final Map<Long, Long> REGION_REVISIONS = new ConcurrentHashMap<>();
@@ -130,6 +132,31 @@ public final class ClientRenderState {
 
     public static void setIrisShadowPassCheck(java.util.function.BooleanSupplier check) {
         IRIS_SHADOW_PASS_CHECK = check;
+    }
+
+    public static void setWorldBlockEntitySkipCheck(java.util.function.Predicate<Object> check) {
+        WORLD_BE_SKIP_CHECK = check;
+    }
+
+    public static void markFastSkipWorldBe(Object be) {
+        if (be != null) FAST_SKIP_WORLD_BES.put(be, Boolean.TRUE);
+    }
+
+    public static void unmarkFastSkipWorldBe(Object be) {
+        if (be != null) FAST_SKIP_WORLD_BES.remove(be);
+    }
+
+    public static void clearFastSkipWorldBes() {
+        FAST_SKIP_WORLD_BES.clear();
+    }
+
+    public static boolean shouldSkipWorldBlockEntity(Object be) {
+        if (be == null) return true;
+        if (!FAST_SKIP_WORLD_BES.isEmpty() && FAST_SKIP_WORLD_BES.containsKey(be)) {
+            return true;
+        }
+        var c = WORLD_BE_SKIP_CHECK;
+        return c != null && c.test(be);
     }
 
     public static boolean isIrisShadowPass() {

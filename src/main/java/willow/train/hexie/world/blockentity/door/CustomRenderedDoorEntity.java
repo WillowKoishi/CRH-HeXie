@@ -37,17 +37,94 @@ public class CustomRenderedDoorEntity extends HexieBlockEntity implements IContr
         sendData();
     }
     private final DoorAnimation crh2Animation = new DoorAnimation();
-    public float crh2Progress() { return crh2Animation.value(1); }
-    public float crh2Progress(float partial) { return crh2Animation.value(partial); }
+    private boolean contraptionDriven;
+    private long lastAnimTick = Long.MIN_VALUE;
+    private BlockState lastSyncedState;
+    private boolean settled;
+
+    private void syncWorldAnimation() {
+        if (contraptionDriven || level == null) return;
+        BlockState state = getBlockState();
+        if (settled && state == lastSyncedState) return;
+        if (!state.hasProperty(DoorBlock.OPEN)) {
+            lastSyncedState = state;
+            settled = true;
+            return;
+        }
+        boolean stateOpen = state.getValue(DoorBlock.OPEN);
+        long nowTick = level.getGameTime();
+        if (lastAnimTick == Long.MIN_VALUE) {
+            this.open = stateOpen;
+            float v = stateOpen ? 1f : 0f;
+            crh2Animation.reset(v);
+            animation_controller = v;
+            lastAnimTick = nowTick;
+            lastSyncedState = state;
+            settled = true;
+            return;
+        }
+        if (stateOpen != this.open) {
+            // Catch up any elapsed ticks under the previous state, then start transitioning to the new state.
+            advanceElapsedTicks(nowTick - lastAnimTick);
+            this.open = stateOpen;
+            lastAnimTick = nowTick;
+            lastSyncedState = state;
+            settled = false;
+            return;
+        }
+        long elapsed = nowTick - lastAnimTick;
+        if (elapsed > 0) {
+            advanceElapsedTicks(elapsed);
+            lastAnimTick = nowTick;
+        } else if (elapsed < 0) {
+            lastAnimTick = nowTick;
+        }
+        float target = open ? 1f : 0f;
+        lastSyncedState = state;
+        settled = (crh2Animation.value(0) == target && crh2Animation.value(1) == target);
+    }
+
+    private void advanceElapsedTicks(long elapsed) {
+        if (elapsed <= 0) return;
+        float target = open ? 1f : 0f;
+        if (crh2Animation.value(0) == target && crh2Animation.value(1) == target) return;
+        int steps = (int) Math.min(elapsed, 64L);
+        for (int i = 0; i < steps; i++) {
+            advanceAnimation();
+            if (crh2Animation.value(0) == target && crh2Animation.value(1) == target) break;
+        }
+    }
+
+    @Override
+    public void setBlockState(BlockState newState) {
+        if (!contraptionDriven && level != null && newState != null && newState.hasProperty(DoorBlock.OPEN)) {
+            syncWorldAnimation();
+            boolean nextOpen = newState.getValue(DoorBlock.OPEN);
+            if (nextOpen != this.open) {
+                this.open = nextOpen;
+                this.lastAnimTick = level.getGameTime();
+                this.settled = false;
+                this.lastSyncedState = newState;
+            }
+        }
+        super.setBlockState(newState);
+    }
+
+    public float crh2Progress() { syncWorldAnimation(); return crh2Animation.value(1); }
+    public float crh2Progress(float partial) { syncWorldAnimation(); return crh2Animation.value(partial); }
     public float crh2InteractionProgress() {
+        syncWorldAnimation();
         // Every transition uses the closed trigger. Only the fully open state uses the open one.
-        return open && getBlockState().getValue(DoorBlock.OPEN) && crh2Progress() >= 1 ? 1 : 0;
+        return open && getBlockState().getValue(DoorBlock.OPEN) && crh2Animation.value(1) >= 1 ? 1 : 0;
     }
     public void copyAnimationFrom(CustomRenderedDoorEntity source) {
+        source.syncWorldAnimation();
         animation_controller = source.animation_controller;
-        crh2Animation.reset(source.crh2Progress());
+        crh2Animation.reset(source.crh2Animation.value(1));
+        lastAnimTick = level != null ? level.getGameTime() : Long.MIN_VALUE;
     }
     public void setCarriageAnimation(boolean open, float previous, float current) {
+        this.contraptionDriven = true;
         this.open = open;
         crh2Animation.set(previous, current);
         animation_controller = current;
@@ -109,15 +186,15 @@ public class CustomRenderedDoorEntity extends HexieBlockEntity implements IContr
 
     @Override
     public void tick() {
-        if(level == null) return;
-        this.open = getBlockState().getValue(DoorBlock.OPEN);
-        advanceAnimation();
+        syncWorldAnimation();
     }
 
     private void advanceAnimation() {
         if (getBlockState().getBlock() instanceof CustomRenderedDoorBlock door && door.animationDurationTicks() > 0) {
             float previous = crh2Animation.value(1);
-            setCarriageAnimation(open, previous, tickProgress(previous, open, door.animationDurationTicks()));
+            float next = tickProgress(previous, open, door.animationDurationTicks());
+            crh2Animation.set(previous, next);
+            animation_controller = next;
             return;
         }
         float speed = getBlockState().getBlock() instanceof CRH2DoorBlock
@@ -142,6 +219,7 @@ public class CustomRenderedDoorEntity extends HexieBlockEntity implements IContr
     @Override
     public void doMovement(BlockPos blockPos, BlockState blockState, BlockEntity blockEntity) {
         var door = (CustomRenderedDoorEntity) blockEntity;
+        door.contraptionDriven = true;
         door.setOpen(blockState.getValue(DoorBlock.OPEN));
         door.advanceAnimation();
     }

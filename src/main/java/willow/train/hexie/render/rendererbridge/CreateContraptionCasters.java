@@ -47,9 +47,43 @@ final class CreateContraptionCasters {
 
     private record LocalLamp(double x, double y, double z, LightState source, boolean ceilingDown) {}
 
-    private record LocalAssembly(List<LocalTri> tris, float[] packedVerts,
-                                 List<LocalLamp> lamps, long rev, long stickerRev, int blockCount) {
+    private static final class LocalAssembly {
         static final LocalAssembly EMPTY = new LocalAssembly(List.of(), new float[0], List.of(), 0L, 0L, 0);
+        final List<LocalTri> tris;
+        final float[] packedVerts;
+        final List<LocalLamp> lamps;
+        final long rev;
+        final long stickerRev;
+        final int blockCount;
+        // Cached world-space shadow mesh & lamps so stationary contraptions allocate ZERO objects per frame
+        // and stay stationary in GpuShadowMap's staticSunDepthTex!
+        dev.hexie.renderer.Pose cachedPose;
+        boolean hasCachedPose;
+        double cpx, cpy, cpz, cqx, cqy, cqz, cqw;
+        ClientRenderState.DynamicShadowMesh cachedMesh;
+        List<ForwardLight.Lamp> cachedLamps;
+
+        LocalAssembly(List<LocalTri> tris, float[] packedVerts,
+                      List<LocalLamp> lamps, long rev, long stickerRev, int blockCount) {
+            this.tris = tris;
+            this.packedVerts = packedVerts;
+            this.lamps = lamps;
+            this.rev = rev;
+            this.stickerRev = stickerRev;
+            this.blockCount = blockCount;
+        }
+
+        boolean matchesPose(dev.hexie.renderer.Pose p) {
+            if (p == cachedPose) return true;
+            if (!hasCachedPose) return false;
+            Vec t = p.translation();
+            if (t.x() == cpx && t.y() == cpy && t.z() == cpz
+                    && p.x() == cqx && p.y() == cqy && p.z() == cqz && p.w() == cqw) {
+                cachedPose = p;
+                return true;
+            }
+            return false;
+        }
     }
 
     private static final int STRIP_CLUSTER_SPAN = 2;
@@ -110,23 +144,34 @@ final class CreateContraptionCasters {
                                      List<ClientRenderState.DynamicShadowMesh> outMeshes,
                                      List<ForwardLight.Lamp> outLamps) {
         if (!(levelObj instanceof ClientLevel level)) return;
+        final Vec3 focusVec = new Vec3(focus.x(), focus.y(), focus.z());
+        final long gameTime = level.getGameTime();
         for (Entity e : level.entitiesForRendering()) {
             if (!(e instanceof AbstractContraptionEntity ace) || !ace.isAlive()) continue;
             Contraption contraption = ace.getContraption();
             if (contraption == null || contraption.getBlocks().isEmpty()) continue;
             AABB bb = ace.getBoundingBoxForCulling();
-            if (bb.distanceToSqr(new Vec3(focus.x(), focus.y(), focus.z())) > MAX_RANGE_SQ) continue;
+            if (bb.distanceToSqr(focusVec) > MAX_RANGE_SQ) continue;
 
             LocalAssembly local = getOrBuildLocalAssembly(contraption);
             if (local.packedVerts.length == 0 && local.lamps.isEmpty()) continue;
 
-            // Use exact sub-tick interpolated carriage pose so moving train shadows & lamps never lag or jump by 4+ blocks/tick!
-            dev.hexie.renderer.Pose livePose = CreateContraptionGroups.computeLivePose(ace, partialTick);
+            // Reuse exact livePose already computed by CreateContraptionGroups this frame when available!
+            dev.hexie.renderer.Pose livePose = CreateContraptionGroups.cachedLivePose(contraption, gameTime, partialTick);
+            if (livePose == null) {
+                livePose = CreateContraptionGroups.computeLivePose(ace, partialTick);
+            }
+            if (local.matchesPose(livePose)) {
+                if (local.cachedMesh != null) outMeshes.add(local.cachedMesh);
+                if (local.cachedLamps != null && !local.cachedLamps.isEmpty()) outLamps.addAll(local.cachedLamps);
+                continue;
+            }
             Vec po = livePose.translation();
             Vec pbx = livePose.rotate(new Vec(1, 0, 0));
             Vec pby = livePose.rotate(new Vec(0, 1, 0));
             Vec pbz = livePose.rotate(new Vec(0, 0, 1));
 
+            ClientRenderState.DynamicShadowMesh mesh = null;
             if (local.packedVerts.length >= 9) {
                 // Column-major 4x4 affine matrix for OpenGL uniform mat4
                 float[] mat = new float[]{
@@ -135,17 +180,31 @@ final class CreateContraptionCasters {
                         (float) pbz.x(), (float) pbz.y(), (float) pbz.z(), 0f,
                         (float) po.x(),  (float) po.y(),  (float) po.z(),  1f
                 };
-                outMeshes.add(new ClientRenderState.DynamicShadowMesh(
-                        System.identityHashCode(contraption), local.rev, local.packedVerts, mat));
+                mesh = new ClientRenderState.DynamicShadowMesh(
+                        System.identityHashCode(contraption), local.rev, local.packedVerts, mat);
+                outMeshes.add(mesh);
             }
-            for (var ll : local.lamps) {
-                Vec wp = new Vec(
-                        po.x() + pbx.x() * ll.x + pby.x() * ll.y + pbz.x() * ll.z,
-                        po.y() + pbx.y() * ll.x + pby.y() * ll.y + pbz.y() * ll.z,
-                        po.z() + pbx.z() * ll.x + pby.z() * ll.y + pbz.z() * ll.z);
-                outLamps.add(new ForwardLight.Lamp(wp, ll.source,
-                        ForwardLight.TARGET_ALL | (ll.ceilingDown ? ForwardLight.TARGET_CEILING_DOWN : 0)));
+            List<ForwardLight.Lamp> builtLamps = null;
+            if (!local.lamps.isEmpty()) {
+                builtLamps = new ArrayList<>(local.lamps.size());
+                for (int li = 0, ls = local.lamps.size(); li < ls; li++) {
+                    var ll = local.lamps.get(li);
+                    Vec wp = new Vec(
+                            po.x() + pbx.x() * ll.x + pby.x() * ll.y + pbz.x() * ll.z,
+                            po.y() + pbx.y() * ll.x + pby.y() * ll.y + pbz.y() * ll.z,
+                            po.z() + pbx.z() * ll.x + pby.z() * ll.y + pbz.z() * ll.z);
+                    ForwardLight.Lamp lamp = new ForwardLight.Lamp(wp, ll.source,
+                            ForwardLight.TARGET_ALL | (ll.ceilingDown ? ForwardLight.TARGET_CEILING_DOWN : 0));
+                    builtLamps.add(lamp);
+                    outLamps.add(lamp);
+                }
             }
+            local.cachedPose = livePose;
+            local.hasCachedPose = true;
+            local.cpx = po.x(); local.cpy = po.y(); local.cpz = po.z();
+            local.cqx = livePose.x(); local.cqy = livePose.y(); local.cqz = livePose.z(); local.cqw = livePose.w();
+            local.cachedMesh = mesh;
+            local.cachedLamps = builtLamps;
         }
     }
 

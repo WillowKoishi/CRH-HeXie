@@ -32,6 +32,9 @@ public interface CarriageRenderBridge {
         default boolean shouldSkipWorldBlockEntity(BlockEntity blockEntity) {
             return false;
         }
+        default boolean isPermanentlySkippedContraptionBe(BlockEntity blockEntity) {
+            return false;
+        }
     }
 
     interface CarriageBlockVisualView extends SimpleDynamicVisual {

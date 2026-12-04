@@ -146,5 +146,11 @@
   "gui.hexie.sticker.invalid_image_size": "圖片尺寸無效",
   "gui.hexie.sticker.image_too_large": "圖片壓縮後仍超過 768KB 上限",
   "gui.hexie.sticker.read_failed": "讀取失敗：%s",
-  "gui.hexie.sticker.select_image_first": "請先對空氣右鍵選擇本地圖片"
+  "gui.hexie.sticker.select_image_first": "請先對空氣右鍵選擇本地圖片",
+  "block.hexie.model_workbench": "忘了",
+  "block.hexie.model_workbench_collider": "忘了碰撞代理",
+  "item.hexie.model_workbench": "忘了",
+  "gui.hexie.model_workbench.title": "忘了 - 3D建模工作區",
+  "tooltip.hexie.model_workbench.line1": "右鍵放置方塊並入三維建模視角",
+  "tooltip.hexie.model_workbench.line2": "支援匯入外部模型、分組、車門關鍵幀與跨格碰撞箱"
 }

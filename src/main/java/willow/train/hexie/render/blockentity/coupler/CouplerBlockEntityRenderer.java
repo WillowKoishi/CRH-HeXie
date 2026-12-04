@@ -28,6 +28,7 @@ import willow.train.hexie.render.coupler.SnapshotCouplerRenderer;
 
 /** Adds the registered item model at the original hook head, in world and carriage rendering. */
 public final class CouplerBlockEntityRenderer implements BlockEntityRenderer<BlockEntity> {
+    private static final boolean CREATE_LOADED = ModList.get().isLoaded("create");
     private static final Map<String, ItemStack> ADAPTER_ITEMS = new HashMap<>();
 
     public CouplerBlockEntityRenderer(BlockEntityRendererProvider.Context context) {}
@@ -38,11 +39,15 @@ public final class CouplerBlockEntityRenderer implements BlockEntityRenderer<Blo
         var adapter = entity.adapter();
         var state = entity.asBlockEntity().getBlockState();
         var level = blockEntity.getLevel();
-        if (level instanceof net.minecraft.client.multiplayer.ClientLevel || level instanceof CarriageFlowRegistry.PreviewLevel
-                || ModList.get().isLoaded("create") && level instanceof com.simibubi.create.foundation.virtualWorld.VirtualRenderWorld) {
-            SnapshotCouplerRenderer.renderWorldAttachedParts(
-                    state, entity.asBlockEntity(), partialTick, stack, buffers, light, overlay);
-            if (!willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) {
+        boolean isClientLevel = level instanceof net.minecraft.client.multiplayer.ClientLevel;
+        if (isClientLevel || level instanceof CarriageFlowRegistry.PreviewLevel
+                || CREATE_LOADED && level instanceof com.simibubi.create.foundation.virtualWorld.VirtualRenderWorld) {
+            if (!isClientLevel || !willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleWorldCouplerRender(entity)) {
+                SnapshotCouplerRenderer.renderWorldAttachedParts(
+                        state, entity.asBlockEntity(), partialTick, stack, buffers, light, overlay);
+            }
+            if (SnapshotCouplerRenderer.hasWorldOverlay(state)
+                    && !willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) {
                 var m = stack.last().pose();
                 float distSq = m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32();
                 if (distSq <= 48f * 48f) {

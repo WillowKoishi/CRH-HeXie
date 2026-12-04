@@ -48,6 +48,7 @@ public final class HeadNumberRenderer implements BlockEntityRenderer<BlockEntity
         if (!(blockEntity instanceof CRH2HeadEntityView head)) return;
         HeadBogeyRenderer.render(head, partialTick, pose, buffers, light, overlay);
         if (head.number().isBlank() || willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass()) return;
+        if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleHeadNumberRender(head)) return;
         var m = pose.last().pose();
         if (m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32() > 80f * 80f) return;
         pose.pushPose();

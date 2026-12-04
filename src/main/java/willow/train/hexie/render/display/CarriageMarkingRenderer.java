@@ -43,6 +43,7 @@ public final class CarriageMarkingRenderer implements BlockEntityRenderer<BlockE
         if (distSq <= 48f * 48f) {
             PassengerPanelRenderer.draw(entity.asBlockEntity(), pose, buffers, partialTick, light);
         }
+        if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.handlePanelMarkingRender(entity)) return;
         boolean hasMarkingText = entity.hasAnyMarkingText();
         if (!hasMarkingText && entity.harmony(0) == 0 && entity.harmony(1) == 0
                 && entity.panelText(0).text().isEmpty() && entity.panelText(1).text().isEmpty()) return;

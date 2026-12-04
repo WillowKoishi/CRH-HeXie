@@ -35,6 +35,11 @@ public final class CreateInteractionBehaviourInit {
         MovingInteractionBehaviour.REGISTRY.register(
                 blocks.ss7dDoor(),
                 new SS7DDoorInteraction());
+        var wbDoorInteraction = new willow.train.hexie.compat.create.interaction.ModelWorkbenchDoorInteraction();
+        MovingInteractionBehaviour.REGISTRY.register(blocks.modelWorkbench(), wbDoorInteraction);
+        MovingInteractionBehaviour.REGISTRY.register(blocks.modelWorkbenchCollider(), wbDoorInteraction);
+        MovementBehaviour.REGISTRY.register(blocks.modelWorkbench(),
+                new willow.train.hexie.compat.create.interaction.ModelWorkbenchDoorMovement());
         var passengerDisplays = HexieBridges.createCarriage().createPassengerDisplayInteraction();
         MovingInteractionBehaviour.REGISTRY.registerProvider(block ->
                 HexieBridges.signBlock().passengerDisplayPanel().supports(block)

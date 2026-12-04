@@ -174,6 +174,8 @@ public abstract class SimpleBogeyRenderer implements SimpleBogeyRendererView {
             this.inContraption = inContraption;
         }
 
+        private boolean hidden;
+
         @Override
         public void update(CompoundTag bogeyData, float wheelAngle, PoseStack poseStack) {
             if (!inContraption
@@ -182,6 +184,7 @@ public abstract class SimpleBogeyRenderer implements SimpleBogeyRendererView {
                 hide();
                 return;
             }
+            hidden = false;
             instances.values().forEach(group -> group.used = 0);
             BiConsumer<Part, Matrix4f> previousOutput = instanceOutput.get();
             instanceOutput.set(output);
@@ -197,33 +200,47 @@ public abstract class SimpleBogeyRenderer implements SimpleBogeyRendererView {
                     instanceOutput.set(previousOutput);
             }
             instances.values().forEach(group -> {
-                for (int i = group.used; i < group.instances.size(); i++)
-                    group.instances.get(i).setZeroTransform().setChanged();
+                for (int i = group.used; i < group.instances.size(); i++) {
+                    TransformedInstance inst = group.instances.get(i);
+                    if (inst.pose.m00() != 0f || inst.pose.m11() != 0f || inst.pose.m22() != 0f || inst.pose.m33() != 0f) {
+                        inst.setZeroTransform().setChanged();
+                    }
+                }
             });
         }
 
         private void emit(Part model, Matrix4f transform) {
             ModelInstances group = instances.computeIfAbsent(model, ignored -> new ModelInstances());
             int index = group.used++;
+            boolean created = false;
             if (index == group.instances.size()) {
                 TransformedInstance instance = context.instancerProvider()
                         .instancer(InstanceTypes.TRANSFORMED, model.reversed() ? BogeyMirror.MODELS.get(model.model()) : SpecialModels.smoothLit(model.model()))
                         .createInstance();
                 instance.light(packedLight);
                 group.instances.add(instance);
+                created = true;
             }
-            group.instances.get(index).setTransform(transform).setChanged();
+            TransformedInstance inst = group.instances.get(index);
+            if (created || !inst.pose.equals(transform)) {
+                inst.setTransform(transform).setChanged();
+            }
         }
 
         @Override
         public void hide() {
+            if (hidden) return;
+            hidden = true;
             forEach(instance -> instance.setZeroTransform().setChanged());
         }
 
         @Override
         public void updateLight(int packedLight) {
+            if (this.packedLight == packedLight) return;
             this.packedLight = packedLight;
-            forEach(instance -> instance.light(packedLight).setChanged());
+            if (!hidden) {
+                forEach(instance -> instance.light(packedLight).setChanged());
+            }
         }
 
         @Override

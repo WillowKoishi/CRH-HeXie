@@ -32,14 +32,17 @@ import willow.train.hexie.render.door.CarriageDoorParts;
 /**
  * Unified HeXieRenderer group manager for ALL carriage doors (CRH1, CRH2 sliding/cab, and legacy custom doors):
  * - Compiles each (PartialModel, RenderType) ONCE into a shared CompiledMesh cache (zero per-door mesh duplication).
- * - Merges co-moving layers (e.g. cutout body + translucent glass at the same rigid Pose) into ONE single child group.
- * - Static world doors render through the exact same HeXieRenderer GPU arena & shadow pass as carriage panels.
- * - Assembled train doors mount as true hierarchical child groups (attachParentId = carriageGroupId) whose local Pose
- *   updates only when animation progress changes (zero VBO rebuilds, zero Flywheel/BER double pipeline!).
+ * - Merges co-moving layers (e.g. cutout body + translucent glass at the same rigid Pose) into ONE single bundle.
+ * - Settled world doors (progress 0 or 1) batch per chunk into ONE shared-ModelRef StructureRevision (cutting ~600
+ *   world door groups down to ~35 chunk groups!), while actively animating doors pop into per-door GroupPose groups
+ *   for smooth zero-rebuild animation and merge back when settled.
+ * - Assembled train doors mount as true hierarchical child groups (attachParentId = carriageGroupId).
  */
 final class DoorGroups {
-    private static final long WORLD_DOOR_GROUP_PREFIX = 0x48584F00_00000000L; // "HXO\0" (distinct from HXD world decals)
+    private static final long WORLD_DOOR_GROUP_PREFIX = 0x48584F00_00000000L; // "HXO\0" (animated per-door)
+    private static final long WORLD_DOOR_CHUNK_PREFIX = 0x48584F80_00000000L; // "HXO\x80" (chunk-batched settled doors)
     private static final AtomicLong NEXT_WORLD_DOOR_ID = new AtomicLong(WORLD_DOOR_GROUP_PREFIX + 1L);
+    private static final AtomicLong NEXT_WORLD_CHUNK_ID = new AtomicLong(WORLD_DOOR_CHUNK_PREFIX + 1L);
 
     private record PartKey(String modelId, String layerName) {}
     private record RawPart(PartialModel model, RenderType layer, Pose pose) {}
@@ -51,11 +54,14 @@ final class DoorGroups {
 
     private static final class WorldDoorEntry {
         final BlockPos pos;
+        final long chunkKey;
         CustomRenderedDoorEntityView cachedDoor;
         BlockState lastState;
         boolean lastFramed;
         boolean lastReversed;
         float lastProgress = Float.NaN;
+        boolean inChunkBatch;
+        List<DoorBundle> settledBundles = List.of();
         final List<Long> groupIds = new ArrayList<>(2);
         final List<String> geomIds = new ArrayList<>(2);
         final List<StructureRevision> revisions = new ArrayList<>(2);
@@ -66,11 +72,31 @@ final class DoorGroups {
 
         WorldDoorEntry(BlockPos pos) {
             this.pos = pos;
+            this.chunkKey = chunkKey(pos.getX() >> 4, pos.getZ() >> 4);
         }
     }
 
-    private static final Map<BlockPos, WorldDoorEntry> TRACKED_WORLD = new ConcurrentHashMap<>();
-    private static final java.util.IdentityHashMap<BlockEntity, Boolean> FAST_SKIP_DOORS = new java.util.IdentityHashMap<>(256);
+    private static final class WorldDoorChunk {
+        final long chunkKey;
+        final int cx, cz;
+        long groupId;
+        StructureRevision revision;
+        GroupPose cachedPose;
+        long registeredClearGen = Long.MIN_VALUE;
+        final Set<BlockPos> publishedPositions = new HashSet<>();
+
+        WorldDoorChunk(long chunkKey, int cx, int cz) {
+            this.chunkKey = chunkKey;
+            this.cx = cx;
+            this.cz = cz;
+        }
+    }
+
+    private static final Map<BlockPos, WorldDoorEntry> TRACKED_WORLD = new HashMap<>(256);
+    private static final ArrayList<WorldDoorEntry> TRACKED_WORLD_LIST = new ArrayList<>(256);
+    private static final Map<Long, WorldDoorChunk> WORLD_CHUNKS = new HashMap<>(64);
+    private static final Set<Long> DIRTY_CHUNKS = new HashSet<>(32);
+    private static final IdentityHashMap<BlockEntity, Boolean> FAST_SKIP_DOORS = new IdentityHashMap<>(256);
     private static long fastSkipClearGen = Long.MIN_VALUE;
     private static ClientLevel fastSkipLevel;
     private static ClientLevel lastWorldLevel;
@@ -81,6 +107,10 @@ final class DoorGroups {
 
     static boolean isActive() {
         return ClientRenderState.demo != null;
+    }
+
+    private static long chunkKey(int cx, int cz) {
+        return (((long) cx) << 32) | (cz & 0xFFFFFFFFL);
     }
 
     static CompiledMesh compileDoorPart(PartialModel model, RenderType layer) {
@@ -167,7 +197,7 @@ final class DoorGroups {
         return out;
     }
 
-    /** Called by CustomRenderedDoorRenderer & MixinBlockEntityRenderDispatcher; O(1) fast path once managed. */
+    /** Called by CustomRenderedDoorRenderer & CarriageBlockVisual; O(1) fast path once managed. */
     static boolean handleRender(CustomRenderedDoorEntityView view) {
         HexieRenderEngine engine = ClientRenderState.demo != null ? ClientRenderState.engine() : null;
         if (engine == null) return false;
@@ -185,7 +215,10 @@ final class DoorGroups {
         }
         BlockState state = be.getBlockState();
         if (!view.isLowerSide(state)) {
-            if (!be.isRemoved()) FAST_SKIP_DOORS.put(be, Boolean.TRUE);
+            if (!be.isRemoved()) {
+                FAST_SKIP_DOORS.put(be, Boolean.TRUE);
+                if (be.getLevel() == mc.level) ClientRenderState.markFastSkipWorldBe(be);
+            }
             return true;
         }
 
@@ -195,7 +228,6 @@ final class DoorGroups {
         }
         boolean isRealWorld = (level == mc.level) && (mc.level.getBlockEntity(be.getBlockPos()) == be);
         if (!isRealWorld) {
-            // Contraption door: owned by CreateContraptionGroups as a child group attached to carriageGroupId!
             if (net.neoforged.fml.ModList.get().isLoaded("create") && CreateContraptionGroups.isDoorManaged(engine, be)) {
                 if (!be.isRemoved()) FAST_SKIP_DOORS.put(be, Boolean.TRUE);
                 return true;
@@ -204,19 +236,39 @@ final class DoorGroups {
         }
 
         BlockPos pos = be.getBlockPos().immutable();
-        WorldDoorEntry entry = TRACKED_WORLD.computeIfAbsent(pos, WorldDoorEntry::new);
-        if (entry.groupIds.isEmpty()) return false;
+        WorldDoorEntry entry = TRACKED_WORLD.get(pos);
+        if (entry == null) {
+            entry = new WorldDoorEntry(pos);
+            entry.cachedDoor = view;
+            TRACKED_WORLD.put(pos, entry);
+            TRACKED_WORLD_LIST.add(entry);
+            return false;
+        }
         var snap = engine.snapshot();
         if (snap == null) return false;
+        if (entry.inChunkBatch) {
+            WorldDoorChunk chunk = WORLD_CHUNKS.get(entry.chunkKey);
+            if (chunk == null || chunk.groupId == 0L || !chunk.publishedPositions.contains(pos)) return false;
+            if (!snap.sections().containsKey(chunk.groupId) || !snap.world().containsKey(chunk.groupId)) return false;
+            if (!be.isRemoved()) {
+                FAST_SKIP_DOORS.put(be, Boolean.TRUE);
+                ClientRenderState.markFastSkipWorldBe(be);
+            }
+            return true;
+        }
+        if (entry.groupIds.isEmpty()) return false;
         for (long gid : entry.groupIds) {
             if (!snap.sections().containsKey(gid) || !snap.world().containsKey(gid)) return false;
         }
-        if (!be.isRemoved()) FAST_SKIP_DOORS.put(be, Boolean.TRUE);
+        if (!be.isRemoved()) {
+            FAST_SKIP_DOORS.put(be, Boolean.TRUE);
+            ClientRenderState.markFastSkipWorldBe(be);
+        }
         return true;
     }
 
     static void collectHostFrame(ClientLevel level, HexieRenderEngine engine, float partialTick, List<GroupPose> poses) {
-        if (level == null || engine == null || TRACKED_WORLD.isEmpty()) return;
+        if (level == null || engine == null || (TRACKED_WORLD.isEmpty() && WORLD_CHUNKS.isEmpty())) return;
         String dim = level.dimension().location().toString();
         long tick = level.getGameTime();
         long clearGen = engine.clearGeneration();
@@ -226,69 +278,77 @@ final class DoorGroups {
             lastWorldCheckTick = tick;
             worldValidatePhase = (worldValidatePhase + 1) & 15;
         }
-        int idx = 0;
-        var it = TRACKED_WORLD.entrySet().iterator();
-        while (it.hasNext()) {
-            var e = it.next();
-            BlockPos pos = e.getKey();
-            WorldDoorEntry entry = e.getValue();
+        for (int idx = TRACKED_WORLD_LIST.size() - 1; idx >= 0; idx--) {
+            WorldDoorEntry entry = TRACKED_WORLD_LIST.get(idx);
+            BlockPos pos = entry.pos;
             CustomRenderedDoorEntityView door = entry.cachedDoor;
             boolean inSlice = validateSlice && ((idx & 15) == worldValidatePhase);
-            idx++;
             boolean checkThis = door == null || door.asBlockEntity().isRemoved() || inSlice;
             if (checkThis) {
                 if (!level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
                     evictWorldEntry(engine, entry);
-                    it.remove();
+                    TRACKED_WORLD.remove(pos);
+                    swapRemove(idx);
                     continue;
                 }
                 BlockEntity be = level.getBlockEntity(pos);
                 if (!(be instanceof CustomRenderedDoorEntityView liveDoor) || be.isRemoved()) {
                     evictWorldEntry(engine, entry);
-                    it.remove();
+                    TRACKED_WORLD.remove(pos);
+                    swapRemove(idx);
                     continue;
                 }
                 door = liveDoor;
                 entry.cachedDoor = liveDoor;
             }
-            // Ultra-fast settled world-door path: ZERO synchronized engine.hasGroup(), ZERO state/progress work!
             BlockState state = door.asBlockEntity().getBlockState();
-            boolean settled = entry.cachedGroupPoses != null
-                    && entry.registeredClearGen == clearGen
-                    && !entry.posesDirty
+            float progress = door.crh2Progress(partialTick);
+            boolean settledCached = entry.inChunkBatch
                     && entry.lastState == state
                     && (entry.lastProgress == 0f || entry.lastProgress == 1f)
+                    && entry.lastProgress == progress
                     && !inSlice;
-            if (settled) {
-                float pNow = door.crh2Progress(partialTick);
-                if (pNow == entry.lastProgress) {
-                    for (GroupPose gp : entry.cachedGroupPoses) poses.add(gp);
-                    continue;
-                }
+            if (settledCached) {
+                continue;
             }
             if (state != entry.lastState && !door.isLowerSide(state)) {
                 evictWorldEntry(engine, entry);
-                it.remove();
+                TRACKED_WORLD.remove(pos);
+                swapRemove(idx);
                 continue;
             }
-            float progress = door.crh2Progress(partialTick);
             boolean framed = door.hasPassengerFrame();
             boolean reversed = door.hasReverseSlide();
-            boolean changed = entry.groupIds.isEmpty()
+            boolean isSettled = (progress == 0f || progress == 1f);
+            boolean changed = (!entry.inChunkBatch && entry.groupIds.isEmpty())
+                    || entry.inChunkBatch != isSettled
                     || entry.lastState != state
                     || entry.lastFramed != framed
                     || entry.lastReversed != reversed
                     || Math.abs(entry.lastProgress - progress) > 1e-4f;
             if (changed) {
                 List<DoorBundle> bundles = evaluateBundles(door, progress, pos);
-                syncWorldDoorBundles(engine, dim, entry, bundles);
+                if (isSettled) {
+                    evictIndividualGroups(engine, entry);
+                    entry.settledBundles = bundles;
+                    entry.inChunkBatch = true;
+                    DIRTY_CHUNKS.add(entry.chunkKey);
+                } else {
+                    if (entry.inChunkBatch) {
+                        entry.inChunkBatch = false;
+                        entry.settledBundles = List.of();
+                        DIRTY_CHUNKS.add(entry.chunkKey);
+                    }
+                    syncWorldDoorBundles(engine, dim, entry, bundles);
+                    entry.registeredClearGen = clearGen;
+                    entry.posesDirty = true;
+                }
                 entry.lastState = state;
                 entry.lastFramed = framed;
                 entry.lastReversed = reversed;
                 entry.lastProgress = progress;
-                entry.registeredClearGen = clearGen;
-                entry.posesDirty = true;
             }
+            if (entry.inChunkBatch) continue;
             int sz = entry.groupIds.size();
             if (entry.registeredClearGen != clearGen) {
                 for (int i = 0; i < sz; i++) {
@@ -314,6 +374,87 @@ final class DoorGroups {
             }
             for (GroupPose gp : entry.cachedGroupPoses) poses.add(gp);
         }
+
+        if (!DIRTY_CHUNKS.isEmpty()) {
+            flushDirtyChunks(engine, dim, clearGen);
+        }
+
+        for (WorldDoorChunk c : WORLD_CHUNKS.values()) {
+            if (c.groupId == 0L || c.revision == null) continue;
+            if (c.registeredClearGen != clearGen) {
+                if (!engine.hasGroup(c.groupId)) {
+                    for (var mr : c.revision.models()) {
+                        CompiledMesh cm = BUNDLE_MESH_CACHE.get(mr.geometryId());
+                        if (cm != null) engine.registerCompiledModel(mr.geometryId(), cm);
+                    }
+                    engine.structure(c.revision);
+                }
+                c.registeredClearGen = clearGen;
+            }
+            if (c.cachedPose == null) {
+                c.cachedPose = new GroupPose(c.groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty());
+            }
+            poses.add(c.cachedPose);
+        }
+    }
+
+    private static void flushDirtyChunks(HexieRenderEngine engine, String dim, long clearGen) {
+        var dirty = new ArrayList<Long>(DIRTY_CHUNKS);
+        DIRTY_CHUNKS.clear();
+        var byChunk = new HashMap<Long, List<WorldDoorEntry>>(dirty.size());
+        for (Long ck : dirty) byChunk.put(ck, new ArrayList<>(8));
+        for (int i = 0, sz = TRACKED_WORLD_LIST.size(); i < sz; i++) {
+            WorldDoorEntry e = TRACKED_WORLD_LIST.get(i);
+            if (!e.inChunkBatch || e.settledBundles.isEmpty()) continue;
+            List<WorldDoorEntry> bucket = byChunk.get(e.chunkKey);
+            if (bucket != null) bucket.add(e);
+        }
+        for (var entry : byChunk.entrySet()) {
+            long ck = entry.getKey();
+            List<WorldDoorEntry> doors = entry.getValue();
+            WorldDoorChunk chunk = WORLD_CHUNKS.get(ck);
+            if (doors.isEmpty()) {
+                if (chunk != null) {
+                    if (chunk.groupId != 0L) engine.removeGroup(chunk.groupId);
+                    WORLD_CHUNKS.remove(ck);
+                }
+                continue;
+            }
+            int cx = (int) (ck >> 32);
+            int cz = (int) ck;
+            if (chunk == null) {
+                chunk = new WorldDoorChunk(ck, cx, cz);
+                chunk.groupId = NEXT_WORLD_CHUNK_ID.getAndIncrement();
+                WORLD_CHUNKS.put(ck, chunk);
+            }
+            var refs = new ArrayList<ModelRef>(doors.size() * 2);
+            chunk.publishedPositions.clear();
+            for (int i = 0, dsz = doors.size(); i < dsz; i++) {
+                WorldDoorEntry d = doors.get(i);
+                chunk.publishedPositions.add(d.pos);
+                for (int b = 0, bsz = d.settledBundles.size(); b < bsz; b++) {
+                    DoorBundle bundle = d.settledBundles.get(b);
+                    engine.registerCompiledModel(bundle.geomId(), bundle.mesh());
+                    refs.add(new ModelRef(bundle.geomId(), "atlas:blocks", bundle.localPose()));
+                }
+            }
+            var rev = new StructureRevision(
+                    chunk.groupId,
+                    HexieRendererAdapter.nextRevision(),
+                    new SurfaceHostId.World(dim, new Cell(cx, 0, cz)),
+                    refs,
+                    List.of());
+            engine.structure(rev);
+            chunk.revision = rev;
+            chunk.cachedPose = new GroupPose(chunk.groupId, GroupPose.ROOT, Pose.IDENTITY, Optional.empty());
+            chunk.registeredClearGen = clearGen;
+        }
+    }
+
+    private static void swapRemove(int idx) {
+        int last = TRACKED_WORLD_LIST.size() - 1;
+        if (idx != last) TRACKED_WORLD_LIST.set(idx, TRACKED_WORLD_LIST.get(last));
+        TRACKED_WORLD_LIST.remove(last);
     }
 
     private static void syncWorldDoorBundles(HexieRenderEngine engine, String dim,
@@ -328,13 +469,12 @@ final class DoorGroups {
             }
         }
         if (sameStructure) {
-            // Fast path: animation only! Update GroupPose only — ZERO StructureRevision, ZERO VBO rebuild!
             for (int i = 0; i < bundles.size(); i++) {
                 entry.worldPoses.set(i, bundles.get(i).localPose());
             }
             return;
         }
-        evictWorldEntry(engine, entry);
+        evictIndividualGroups(engine, entry);
         var hostId = new SurfaceHostId.World(dim, new Cell(entry.pos.getX() >> 4, entry.pos.getY() >> 4, entry.pos.getZ() >> 4));
         for (var b : bundles) {
             long gid = NEXT_WORLD_DOOR_ID.getAndIncrement();
@@ -352,10 +492,7 @@ final class DoorGroups {
         }
     }
 
-    private static void evictWorldEntry(HexieRenderEngine engine, WorldDoorEntry entry) {
-        if (entry.cachedDoor != null) {
-            FAST_SKIP_DOORS.remove(entry.cachedDoor.asBlockEntity());
-        }
+    private static void evictIndividualGroups(HexieRenderEngine engine, WorldDoorEntry entry) {
         if (engine != null) {
             for (long gid : entry.groupIds) engine.removeGroup(gid);
         }
@@ -368,9 +505,31 @@ final class DoorGroups {
         entry.posesDirty = true;
     }
 
+    private static void evictWorldEntry(HexieRenderEngine engine, WorldDoorEntry entry) {
+        if (entry.cachedDoor != null) {
+            BlockEntity be = entry.cachedDoor.asBlockEntity();
+            FAST_SKIP_DOORS.remove(be);
+            ClientRenderState.unmarkFastSkipWorldBe(be);
+        }
+        if (entry.inChunkBatch) {
+            entry.inChunkBatch = false;
+            entry.settledBundles = List.of();
+            DIRTY_CHUNKS.add(entry.chunkKey);
+        }
+        evictIndividualGroups(engine, entry);
+    }
+
     static void onLevelUnload(HexieRenderEngine engine) {
         for (var e : TRACKED_WORLD.values()) evictWorldEntry(engine, e);
+        if (engine != null) {
+            for (var c : WORLD_CHUNKS.values()) {
+                if (c.groupId != 0L) engine.removeGroup(c.groupId);
+            }
+        }
+        WORLD_CHUNKS.clear();
+        DIRTY_CHUNKS.clear();
         TRACKED_WORLD.clear();
+        TRACKED_WORLD_LIST.clear();
         FAST_SKIP_DOORS.clear();
         fastSkipLevel = null;
         fastSkipClearGen = Long.MIN_VALUE;
@@ -386,6 +545,7 @@ final class DoorGroups {
             e.lastState = null;
             e.lastProgress = Float.NaN;
             e.posesDirty = true;
+            if (e.inChunkBatch) DIRTY_CHUNKS.add(e.chunkKey);
         }
     }
 

@@ -18,6 +18,7 @@ public final class UiBridgeBootstrap {
         StickerClientController.install();
         willow.train.hexie.ui.freeplace.FreePlaceClientController.install();
         willow.train.hexie.ui.paint.FreePaintClientController.install();
+        willow.train.hexie.ui.modelworkbench.ModelWorkbenchClientController.install();
     }
 
     public static void registerScreens(RegisterMenuScreensEvent event) {

@@ -34,11 +34,11 @@ import static org.lwjgl.opengl.GL45C.*;
  * and updates dirty sections incrementally via direct DataLayer array indexing (~0.02 ms/section).
  */
 final class WorldLightVolume {
-    private static final int VOL_XZ = 128; // 8 chunks wide (±64m + velocity look-ahead up to 88m ahead!)
+    private static final int VOL_XZ = 192; // 12 chunks wide (±96m + velocity look-ahead up to 144m ahead, 3.4 MB L2-friendly!)
     private static final int VOL_Y  = 48;  // 3 sections tall (±24m)
     private static final int MAX_SECTIONS_PER_FRAME = 24;
     private static final int MAX_SECTIONS_FAST_MOVE = 64;
-    private static final int[][] DIRS = {{0, 1, 0}, {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}};
+    private static final int PROBE_STRIDE = 512;
 
     record Grid(int x, int y, int z, int width, int height, int depth) {
         static Grid around(Vec focus, double leadX, double leadY, double leadZ) {
@@ -60,10 +60,10 @@ final class WorldLightVolume {
             double tx = focus.x() + leadX;
             double ty = focus.y() + leadY;
             double tz = focus.z() + leadZ;
-            // Tight hysteresis (> 14m XZ, > 10m Y) reacts quickly at high train speeds without border ping-ponging
-            return Math.abs(tx - cx) > 14.0
+            // Smooth hysteresis (> 20m XZ, > 10m Y) on 192x48x192 volume keeps >=76m behind & >=124m ahead at 350 km/h!
+            return Math.abs(tx - cx) > 20.0
                     || Math.abs(ty - cy) > 10.0
-                    || Math.abs(tz - cz) > 14.0;
+                    || Math.abs(tz - cz) > 20.0;
         }
     }
 
@@ -107,13 +107,13 @@ final class WorldLightVolume {
         }
     }
 
-    private AABB computeGroupBound(Snapshot scene, long group, Section section, Pose pose) {
+    private AABB computeGroupBound(Snapshot scene, Long boxedGroup, Section section, Pose pose, boolean isDeformed) {
         if (section == null || pose == null) return null;
         var sharedInsts = section.sharedInstances();
-        boolean isSharedStatic = !sharedInsts.isEmpty() && !scene.deformed().containsKey(group);
+        boolean isSharedStatic = !sharedInsts.isEmpty() && !isDeformed;
         if (isSharedStatic) {
-            CachedWorldBound prev = worldGroupBounds.get(group);
-            if (prev != null && prev.localKey == section && prev.pose.equals(pose)) {
+            CachedWorldBound prev = worldGroupBounds.get(boxedGroup);
+            if (prev != null && prev.localKey == section && (prev.pose == pose || prev.pose.equals(pose))) {
                 return prev.box;
             }
         }
@@ -121,7 +121,7 @@ final class WorldLightVolume {
         Object localKey;
         if (isSharedStatic) {
             localKey = section;
-            local = locals.get(group);
+            local = locals.get(boxedGroup);
             if (local == null || local.key != section) {
                 Vec min = null, max = null;
                 for (var inst : sharedInsts) {
@@ -147,17 +147,17 @@ final class WorldLightVolume {
                 if (min == null) return null;
                 local = new LocalBounds(section, min, max,
                         new AABB(min.x(), min.y(), min.z(), max.x(), max.y(), max.z()));
-                locals.put(group, local);
+                locals.put(boxedGroup, local);
             }
         } else {
-            var mesh = scene.triangles(group);
+            var mesh = scene.triangles(boxedGroup.longValue());
             if (mesh.isEmpty()) return null;
             localKey = mesh;
-            CachedWorldBound prev = worldGroupBounds.get(group);
+            CachedWorldBound prev = worldGroupBounds.get(boxedGroup);
             if (prev != null && prev.localKey == mesh && prev.pose.equals(pose)) {
                 return prev.box;
             }
-            local = locals.get(group);
+            local = locals.get(boxedGroup);
             if (local == null || local.key != mesh) {
                 Vec min = mesh.getFirst().low(), max = mesh.getFirst().high();
                 for (int i = 1, sz = mesh.size(); i < sz; i++) {
@@ -167,7 +167,7 @@ final class WorldLightVolume {
                 }
                 local = new LocalBounds(mesh, min, max,
                         new AABB(min.x(), min.y(), min.z(), max.x(), max.y(), max.z()));
-                locals.put(group, local);
+                locals.put(boxedGroup, local);
             }
         }
         AABB groupBox;
@@ -188,7 +188,7 @@ final class WorldLightVolume {
             }
             groupBox = new AABB(low.x(), low.y(), low.z(), high.x(), high.y(), high.z());
         }
-        worldGroupBounds.put(group, new CachedWorldBound(localKey, pose, groupBox));
+        worldGroupBounds.put(boxedGroup, new CachedWorldBound(localKey, pose, groupBox));
         return groupBox;
     }
 
@@ -198,9 +198,13 @@ final class WorldLightVolume {
         pruneIfSectionsChanged(scene);
         AABB union = null;
         var groups = new ArrayList<AABB>(scene.sections().size());
+        var world = scene.world();
+        var deformed = scene.deformed();
+        boolean hasDeformed = !deformed.isEmpty();
         for (var entry : scene.sections().entrySet()) {
-            long group = entry.getKey();
-            AABB groupBox = computeGroupBound(scene, group, entry.getValue(), scene.world().get(group));
+            Long boxedGroup = entry.getKey();
+            AABB groupBox = computeGroupBound(scene, boxedGroup, entry.getValue(), world.get(boxedGroup),
+                    hasDeformed && deformed.containsKey(boxedGroup));
             if (groupBox == null) continue;
             groups.add(groupBox);
             union = union == null ? groupBox : union.minmax(groupBox);
@@ -211,7 +215,16 @@ final class WorldLightVolume {
 
     AABB groupBounds(Snapshot scene, long group) {
         pruneIfSectionsChanged(scene);
-        return computeGroupBound(scene, group, scene.sections().get(group), scene.world().get(group));
+        Long boxed = Long.valueOf(group);
+        var deformed = scene.deformed();
+        return computeGroupBound(scene, boxed, scene.sections().get(boxed), scene.world().get(boxed),
+                !deformed.isEmpty() && deformed.containsKey(boxed));
+    }
+
+    /** Zero-boxing fast path when caller already holds boxed group key, section, pose and deformed flag. */
+    AABB groupBounds(Snapshot scene, Long boxedGroup, Section sec, Pose pose, boolean isDeformed) {
+        pruneIfSectionsChanged(scene);
+        return computeGroupBound(scene, boxedGroup, sec, pose, isDeformed);
     }
 
     Grid grid() { return grid; }
@@ -275,10 +288,10 @@ final class WorldLightVolume {
             }
             camSpeedBps = Math.sqrt(smoothVelX * smoothVelX + smoothVelY * smoothVelY + smoothVelZ * smoothVelZ);
             if (camSpeedBps > 8.0) {
-                // Look ahead ~0.35s along direction of travel (clamped to ±28m XZ / ±8m Y) so fast trains stay centered!
-                double scale = Math.min(28.0, camSpeedBps * 0.35) / camSpeedBps;
+                // Look ahead ~0.55s along direction of travel (clamped to ±44m XZ / ±10m Y) so 300+ km/h trains never outrun lighting!
+                double scale = Math.min(44.0, camSpeedBps * 0.55) / camSpeedBps;
                 leadX = smoothVelX * scale;
-                leadY = Math.clamp(smoothVelY * scale, -8.0, 8.0);
+                leadY = Math.clamp(smoothVelY * scale, -10.0, 10.0);
                 leadZ = smoothVelZ * scale;
             }
         } else {
@@ -339,7 +352,7 @@ final class WorldLightVolume {
         if (Math.abs(tick - lastProbe) >= probeCadence) {
             lastProbe = tick;
             int total = grid.width * grid.height * grid.depth;
-            for (int i = probeOffset; i < total; i += 256) {
+            for (int i = probeOffset; i < total; i += PROBE_STRIDE) {
                 int lx = i % grid.width;
                 int ly = (i / grid.width) % grid.height;
                 int lz = i / (grid.width * grid.height);
@@ -350,7 +363,7 @@ final class WorldLightVolume {
                             (grid.x + lx) >> 4, (grid.y + ly) >> 4, (grid.z + lz) >> 4), grid);
                 }
             }
-            probeOffset = (probeOffset + 1) % 256;
+            probeOffset = (probeOffset + 1) % PROBE_STRIDE;
         }
 
         // 4. Process up to maxPerFrame dirty sections (scales up to 64/frame during rapid movement or bulk light updates!):
@@ -482,14 +495,12 @@ final class WorldLightVolume {
                     if (oldX0 >= 0 && oldX0 + 16 <= prev.width
                             && oldY0 >= 0 && oldY0 + 16 <= prev.height
                             && oldZ0 >= 0 && oldZ0 + 16 <= prev.depth) {
-                        // Copy already-sampled 16x16x16 section directly in RAM (16 rows x 16 slices = 256 short copies)
+                        // Bulk-copy already-sampled 16x16x16 section directly in native RAM (16 rows x 16 slices)
                         for (int lz = 0; lz < 16; lz++) {
                             for (int ly = 0; ly < 16; ly++) {
                                 int srcOff = 2 * (((oldZ0 + lz) * prev.height + (oldY0 + ly)) * prev.width + oldX0);
                                 int dstOff = 2 * (((newZ0 + lz) * h + (newY0 + ly)) * w + newX0);
-                                for (int lx = 0; lx < 32; lx += 8) {
-                                    samples.putLong(dstOff + lx, oldBuf.getLong(srcOff + lx));
-                                }
+                                samples.put(dstOff, oldBuf, srcOff, 32);
                             }
                         }
                     } else {
@@ -548,36 +559,13 @@ final class WorldLightVolume {
         }
 
         for (int lz = 0; lz < 16; lz++) {
-            int wz = z0 + lz;
             for (int ly = 0; ly < 16; ly++) {
-                int wy = y0 + ly;
                 int rowBase = 2 * (((oz + lz) * g.height + (oy + ly)) * g.width + ox);
                 for (int lx = 0; lx < 16; lx++) {
+                    // Keep solid opaque blocks at true (0,0) instead of copying outdoor MAX(neighbors):
+                    // eliminates outdoor skylight bleeding through 1-block walls into dark interior corners!
                     int b = blockLayer != null ? blockLayer.get(lx, ly, lz) : 0;
                     int s = skyLayer != null ? skyLayer.get(lx, ly, lz) : (allAir ? defaultSky : 0);
-                    if (b == 0 && s == 0 && !allAir) {
-                        var st = sec.getBlockState(lx, ly, lz);
-                        if (!st.isAir() && st.isSolidRender(world, scratchPos.set(x0 + lx, wy, wz))) {
-                            // Fast interior neighbor check using DataLayer when inside section, fallback at boundary
-                            for (int[] dir : DIRS) {
-                                int nx = lx + dir[0], ny = ly + dir[1], nz = lz + dir[2];
-                                int nb, ns;
-                                if ((nx | ny | nz) >= 0 && nx < 16 && ny < 16 && nz < 16) {
-                                    var nst = sec.getBlockState(nx, ny, nz);
-                                    if (!nst.isAir() && nst.isSolidRender(world, scratchPos.set(x0 + nx, y0 + ny, z0 + nz))) continue;
-                                    nb = blockLayer != null ? blockLayer.get(nx, ny, nz) : 0;
-                                    ns = skyLayer != null ? skyLayer.get(nx, ny, nz) : 0;
-                                } else {
-                                    scratchPos.set(x0 + nx, y0 + ny, z0 + nz);
-                                    if (world.getBlockState(scratchPos).isSolidRender(world, scratchPos)) continue;
-                                    nb = world.getBrightness(LightLayer.BLOCK, scratchPos);
-                                    ns = world.getBrightness(LightLayer.SKY, scratchPos);
-                                }
-                                if (nb > b) b = nb;
-                                if (ns > s) s = ns;
-                            }
-                        }
-                    }
                     byte bl = (byte) (17 * b);
                     byte sl = (byte) (17 * s);
                     samples.put(rowBase + 2 * lx, bl);
@@ -613,25 +601,15 @@ final class WorldLightVolume {
         cell.set(x, y, z);
         int b = world.getBrightness(LightLayer.BLOCK, cell);
         int s = world.getBrightness(LightLayer.SKY, cell);
-        if (b == 0 && s == 0 && world.getBlockState(cell).isSolidRender(world, cell)) {
-            for (int[] d : DIRS) {
-                cell.set(x + d[0], y + d[1], z + d[2]);
-                if (world.getBlockState(cell).isSolidRender(world, cell)) continue;
-                int nb = world.getBrightness(LightLayer.BLOCK, cell);
-                int ns = world.getBrightness(LightLayer.SKY, cell);
-                if (nb > b) b = nb;
-                if (ns > s) s = ns;
-            }
-        }
         return (17 * b) | ((17 * s) << 8);
     }
 
     /** Continuous 8-corner trilinear light field matching StaticShellLighting & Flywheel LightShaders.SMOOTH. */
     int vertexLight(ClientLevel world, Vec p, Vec n) {
         if (world == null) return 0;
-        double ox = n != null ? n.x() * 0.15 : 0.0;
-        double oy = n != null ? n.y() * 0.15 : 0.0;
-        double oz = n != null ? n.z() * 0.15 : 0.0;
+        double ox = n != null ? n.x() * 0.45 : 0.0;
+        double oy = n != null ? n.y() * 0.45 : 0.0;
+        double oz = n != null ? n.z() * 0.45 : 0.0;
         double x = p.x() + ox - 0.5, y = p.y() + oy - 0.5, z = p.z() + oz - 0.5;
         int bx = (int) Math.floor(x), by = (int) Math.floor(y), bz = (int) Math.floor(z);
         double fx = x - bx, fy = y - by, fz = z - bz;

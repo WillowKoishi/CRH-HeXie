@@ -426,4 +426,28 @@ final class PacketDispatch implements SyncBridge {
                 server, manifestVersion, addedHashes, removedHashes, upsertedPresets, removedPresetIds, pushedBlobs);
     }
 
+    @Override
+    public void sendModelWorkbenchApply(BlockPos pos, willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.modelworkbench.ModelWorkbenchApplyC2SPacket(pos, config));
+    }
+
+    @Override
+    public void sendModelWorkbenchAssetUpload(String hash, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return;
+        int chunkSize = willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkC2SPacket.CHUNK_SIZE;
+        int total = (bytes.length + chunkSize - 1) / chunkSize;
+        for (int i = 0; i < total; i++) {
+            int start = i * chunkSize;
+            int end = Math.min(bytes.length, start + chunkSize);
+            byte[] slice = java.util.Arrays.copyOfRange(bytes, start, end);
+            PacketDistributor.sendToServer(
+                    new willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkC2SPacket(hash, i, total, slice));
+        }
+    }
+
+    @Override
+    public void sendModelWorkbenchAssetRequest(String hash) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetRequestC2SPacket(hash));
+    }
+
 }

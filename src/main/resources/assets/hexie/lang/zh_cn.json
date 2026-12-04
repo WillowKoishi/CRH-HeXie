@@ -195,5 +195,11 @@
   "gui.hexie.render.map_faces": "每帧阴影面预算",
   "gui.hexie.render.map_faces.tip": "移动点光源每帧最多刷新的立方体阴影贴图面数。",
   "gui.hexie.render.memory_mib": "阴影几何内存上限",
-  "gui.hexie.render.memory_mib.tip": "缓存场景阴影几何体的内存预算。"
+  "gui.hexie.render.memory_mib.tip": "缓存场景阴影几何体的内存预算。",
+  "block.hexie.model_workbench": "忘了",
+  "block.hexie.model_workbench_collider": "忘了碰撞代理",
+  "item.hexie.model_workbench": "忘了",
+  "gui.hexie.model_workbench.title": "忘了 - 3D建模工作区",
+  "tooltip.hexie.model_workbench.line1": "右键方块表面放置并进入 3D 建模视角",
+  "tooltip.hexie.model_workbench.line2": "支持外部模型导入、分组、运动车门关键帧与跨格碰撞箱"
 }
