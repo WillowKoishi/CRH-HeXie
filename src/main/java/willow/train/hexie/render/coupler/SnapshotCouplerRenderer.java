@@ -105,6 +105,57 @@ public final class SnapshotCouplerRenderer {
         return renderer == null ? null : renderer.attachedBounds(state);
     }
 
+    /** Collector for GPU-retained world coupler attached parts (exact parity with {@link #renderWorldAttachedParts}). */
+    @FunctionalInterface
+    public interface WorldPartConsumer {
+        void accept(dev.engine_room.flywheel.lib.model.baked.PartialModel model,
+                    PoseStack pose,
+                    BellowsGeometry.BellowsDeformation deformation);
+    }
+
+    public static boolean hasWorldOverlay(BlockState state) {
+        var renderer = RENDERERS.get(state.getBlock());
+        return renderer != null && renderer.hasOverlay();
+    }
+
+    /**
+     * Collects all world-space uncoupled attached parts for {@code state} into {@code out}.
+     * Returns {@code true} if fully supported (including couplers with zero attached parts),
+     * or {@code false} if a custom/deforming-cable renderer requires the legacy buffered path.
+     */
+    public static boolean collectWorldAttachedParts(BlockState state, BlockEntity blockEntity,
+                                                    float partialTick, PoseStack stack,
+                                                    WorldPartConsumer out) {
+        var hook = HexieBridges.couplerBlock().couplerBlock().of(state);
+        var renderer = RENDERERS.get(state.getBlock());
+        if (hook == null || renderer == null || hook.assembled(state)) return true;
+        if (!(renderer instanceof CouplerModelParts parts)) return false;
+        boolean[] unsupported = {false};
+        CouplerModelParts.Sink sink = new CouplerModelParts.Sink() {
+            @Override public void draw(dev.engine_room.flywheel.lib.model.baked.PartialModel model,
+                                       PoseStack pose, BellowsGeometry.BellowsDeformation deformation) {
+                if (model != null) out.accept(model, pose, deformation);
+            }
+            @Override public void drawShell(dev.engine_room.flywheel.lib.model.baked.PartialModel model, PoseStack pose) {
+                if (model != null) out.accept(model, pose, null);
+            }
+            @Override public void cable(dev.engine_room.flywheel.lib.model.baked.PartialModel model,
+                                        PoseStack pose, CableDeformation deformation) {
+                unsupported[0] = true;
+            }
+        };
+        stack.pushPose();
+        stack.translate(.5, .5, .5);
+        float yaw = switch (hook.facing(state)) {
+            case EAST -> -90; case SOUTH -> 180; case WEST -> 90; default -> 0;
+        };
+        stack.mulPose(Axis.YP.rotationDegrees(yaw));
+        stack.translate(-.5, -.5, -.5);
+        parts.attached(state, blockEntity, null, partialTick, true, stack, sink);
+        stack.popPose();
+        return !unsupported[0];
+    }
+
     /** Uses the same registered parts in the world; does not draw the static arm a second time. */
     public static void renderWorldAttachedParts(BlockState state, PoseStack stack,
             MultiBufferSource buffers, int light, int overlay) {
@@ -163,7 +214,44 @@ public final class SnapshotCouplerRenderer {
 
     public static void render(SnapshotCarriageView entity, float partialTick, PoseStack stack,
                               MultiBufferSource buffers, int overlay) {
-        if (entity.couplerAnimation().frames().isEmpty()) return;
+        var animation = entity.couplerAnimation();
+        if (animation.frames().isEmpty()) return;
+        // Fast path when Flywheel instancing owns couplers: skip PoseStack push/applyLocalTransforms/pop
+        // unless at least one coupler on this carriage actually needs buffered geometry, overlay, or rescue adapter!
+        if (VisualizationManager.supportsVisualization(entity.asEntity().level())) {
+            var blocks = entity.asEntity().getContraption().getBlocks();
+            boolean anyBuffered = false;
+            boolean inShadow = willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass();
+            var frames = animation.frames();
+            var paramsList = animation.parameters();
+            for (int i = 0, n = frames.size(); i < n; i++) {
+                var block = blocks.get(frames.get(i).position());
+                if (block == null) continue;
+                var renderer = RENDERERS.get(block.state().getBlock());
+                if (renderer != null && (!(renderer instanceof CouplerModelParts) || (!inShadow && renderer.hasOverlay()))) {
+                    anyBuffered = true;
+                    break;
+                }
+                if (i < paramsList.size()) {
+                    var params = paramsList.get(i);
+                    if (params != null) {
+                        if (params.attachment() != null) {
+                            anyBuffered = true;
+                            break;
+                        }
+                        var vis = params.visual();
+                        if (vis != null && vis.moving() != null) {
+                            var ms = MOVING_STATES.get(vis.moving());
+                            if (ms == null || ms.getRenderShape() != RenderShape.MODEL) {
+                                anyBuffered = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (!anyBuffered) return;
+        }
         stack.pushPose();
         HexieBridges.Client.createCarriageClient().snapshotCarriageEntity().applyLocalTransforms(entity, stack, partialTick);
         renderParts(entity, partialTick, stack, buffers, overlay, null);

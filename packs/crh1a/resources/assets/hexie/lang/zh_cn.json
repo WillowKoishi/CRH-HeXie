@@ -23,9 +23,9 @@
   "gui.hexie.cab.crh1_emergency": "紧急制动",
   "gui.hexie.cab.crh1_direction_button": "换向按钮（停车且手柄在空挡或制动位时切换）",
   "block.hexie.crh1a_driving_console": "CRH1A 驾驶控制台",
-  "block.hexie.crh1a_driving_console.tooltip.summary": "单手柄驾驶台，含换向按钮和列控监控屏。",
+  "block.hexie.crh1a_driving_console.tooltip.summary": "单手柄驾驶台，含换向按钮、左右车门按钮和列控监控屏。",
   "block.hexie.crh1a_driving_console.tooltip.condition1": "详细驾驶模式",
-  "block.hexie.crh1a_driving_console.tooltip.behaviour1": "W/S 操作手柄，R 切换行车方向；也可直接点击控制台操作。",
+  "block.hexie.crh1a_driving_console.tooltip.behaviour1": "W/S 操作手柄，R 切换行车方向；点击左右车门按钮，统一开关驾驶员对应侧的客室门；屏幕左上角绿色按钮切换人控/机控。",
   "block.hexie.crh1a_panel_small_window": "CRH1A 小窗车厢板",
   "block.hexie.crh1a_panel_nowindow": "CRH1A 无窗车厢板",
   "block.hexie.crh1a_panel_wide_window": "CRH1A 宽窗车厢板",
@@ -40,5 +40,7 @@
   "block.hexie.crh1a_trailer_bogey": "CRH1A 拖车转向架",
   "simurail_bogey_entry.hexie.crh1a_trailer": "CRH1A 拖车转向架",
   "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.name": "CRH1A 拖车转向架",
-  "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "适用车型: · CRH1A"
+  "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "适用车型: · CRH1A",
+  "gui.hexie.cab.crh1_left_door_button": "左侧车门（点击开关）",
+  "gui.hexie.cab.crh1_right_door_button": "右侧车门（点击开关）"
 }

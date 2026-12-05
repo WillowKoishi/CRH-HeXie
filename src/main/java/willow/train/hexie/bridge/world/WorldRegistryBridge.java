@@ -42,6 +42,9 @@ public interface WorldRegistryBridge {
         BlockEntityType<? extends BlockEntity> customRenderedDoorEntity();
         BlockEntityType<? extends BlockEntity> freePlace();
         BlockEntityType<? extends BlockEntity> freePaintPanel();
+        BlockEntityType<? extends BlockEntity> freePaintRoof();
+        BlockEntityType<? extends BlockEntity> modelWorkbench();
+        BlockEntityType<? extends BlockEntity> modelWorkbenchCollider();
     }
 
     BlockInitOperations blockInit();
@@ -71,6 +74,9 @@ public interface WorldRegistryBridge {
         Block panel25zOriginalMid();
         Block window25zLevel();
         Block freePaintPanel();
+        Block freePaintRoof();
+        Block modelWorkbench();
+        Block modelWorkbenchCollider();
     }
 
     EditablePanelItemInitOperations editablePanelItemInit();

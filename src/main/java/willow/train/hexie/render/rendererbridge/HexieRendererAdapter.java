@@ -149,6 +149,9 @@ final class HexieRendererAdapter {
                 syncCutWindowGroups(mc.level);
             }
         });
+        ClientRenderState.setWorldBlockEntitySkipCheck(be ->
+                be instanceof net.minecraft.world.level.block.entity.BlockEntity blockEntity
+                        && willow.train.hexie.render.carriage.CarriageBlockVisual.shouldSkipWorldBlockEntity(blockEntity));
         HexieRenderEngine engine = safeEngine();
         if (engine != null) {
             SHELL_MODEL_CACHE.forEach(engine::registerCompiledModel);
@@ -400,7 +403,12 @@ final class HexieRendererAdapter {
         LacqueredBoardGroups.onLevelUnload(engine);
         FreePlaceGroups.onLevelUnload(engine);
         FreePaintGroups.onLevelUnload(engine);
+        ModelWorkbenchGroups.onLevelUnload(engine);
         DoorGroups.onLevelUnload(engine);
+        MarkingGroups.onLevelUnload(engine);
+        CouplerGroups.onLevelUnload(engine);
+        ConsoleGroups.onLevelUnload(engine);
+        ClientRenderState.clearFastSkipWorldBes();
         BakedModelMeshCompiler.clearShadowCache();
         if (net.neoforged.fml.ModList.get().isLoaded("create")) {
             BogeyGroups.onLevelUnload(engine);
@@ -421,8 +429,20 @@ final class HexieRendererAdapter {
         return FreePaintGroups.handleRender(view);
     }
 
+    static boolean handleFreePaintRoofRender(willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view) {
+        return FreePaintGroups.handleRoofRender(view);
+    }
+
     static void evictBakedPaintHash(String hash) {
         FreePaintGroups.evictBakedHash(hash);
+    }
+
+    static boolean handleModelWorkbenchRender(willow.train.hexie.bridge.world.BlockEntityViews.ModelWorkbenchBlockEntityView view) {
+        return ModelWorkbenchGroups.handleRender(view);
+    }
+
+    static void ensureModelWorkbenchTracked(BlockPos pos) {
+        ModelWorkbenchGroups.ensureTracked(pos);
     }
 
     static boolean handleDoorRender(willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView view) {
@@ -438,18 +458,22 @@ final class HexieRendererAdapter {
                 && BogeyGroups.handleWorldBogeyVisual(renderOrigin, poseStack);
     }
 
+    private static final boolean CREATE_LOADED = net.neoforged.fml.ModList.get().isLoaded("create");
+
     static boolean handleWorldBogeyRender(com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity bogey) {
-        return net.neoforged.fml.ModList.get().isLoaded("create")
+        return CREATE_LOADED
                 && BogeyGroups.handleWorldBogeyRender(bogey);
     }
 
     static boolean handleHeadBogeyRender(willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
-        return net.neoforged.fml.ModList.get().isLoaded("create")
+        return CREATE_LOADED
                 && BogeyGroups.handleHeadBogeyRender(head);
     }
 
     static boolean isHeadBolsterManaged(willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
-        if (head == null || !net.neoforged.fml.ModList.get().isLoaded("create")) return false;
+        if (head == null) return false;
+        if (!head.bogeyEnabled()) return true;
+        if (!CREATE_LOADED) return false;
         HexieRenderEngine engine = safeEngine();
         if (engine == null) return false;
         if (head.isCarriageView()) {
@@ -458,16 +482,48 @@ final class HexieRendererAdapter {
         return BogeyGroups.handleHeadBogeyRender(head);
     }
 
+    static boolean handlePanelMarkingRender(willow.train.hexie.bridge.world.BlockEntityViews.CRH2PartEntityView entity) {
+        return MarkingGroups.handlePanelMarkingRender(entity);
+    }
+
+    static boolean shouldSkipWorldPanel(willow.train.hexie.bridge.world.BlockEntityViews.CRH2PartEntityView entity) {
+        return MarkingGroups.shouldSkipWorldPanel(entity);
+    }
+
+    static boolean isPanelGlassManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        return MarkingGroups.isPanelGlassManaged(be);
+    }
+
+    static boolean handleHeadNumberRender(willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
+        return MarkingGroups.handleHeadNumberRender(head);
+    }
+
+    static boolean handleWorldCouplerRender(willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView coupler) {
+        return CouplerGroups.handleRender(coupler);
+    }
+
+    static boolean shouldSkipWorldCoupler(willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView coupler) {
+        return CouplerGroups.shouldSkipWorldCoupler(coupler);
+    }
+
+    static boolean handleWorldConsoleRender(willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView cab) {
+        return ConsoleGroups.handleRender(cab);
+    }
+
+    static boolean shouldSkipWorldConsole(willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView cab) {
+        return ConsoleGroups.shouldSkipWorldConsole(cab);
+    }
+
     static boolean isContraptionDoorManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        if (!CREATE_LOADED) return false;
         HexieRenderEngine engine = safeEngine();
-        return engine != null && net.neoforged.fml.ModList.get().isLoaded("create")
-                && CreateContraptionGroups.isDoorManaged(engine, be);
+        return engine != null && CreateContraptionGroups.isDoorManaged(engine, be);
     }
 
     static boolean isContraptionBoardManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        if (!CREATE_LOADED) return false;
         HexieRenderEngine engine = safeEngine();
-        return engine != null && net.neoforged.fml.ModList.get().isLoaded("create")
-                && CreateContraptionGroups.isBoardManaged(engine, be);
+        return engine != null && CreateContraptionGroups.isBoardManaged(engine, be);
     }
 
     static boolean isIrisShadowPass() {
@@ -475,26 +531,29 @@ final class HexieRendererAdapter {
     }
 
     static boolean isContraptionFreePlaceManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        if (!CREATE_LOADED) return false;
         HexieRenderEngine engine = safeEngine();
-        return engine != null && net.neoforged.fml.ModList.get().isLoaded("create")
-                && CreateContraptionGroups.isFreePlaceManaged(engine, be);
+        return engine != null && CreateContraptionGroups.isFreePlaceManaged(engine, be);
     }
 
     static boolean isContraptionBogeyManaged(com.simibubi.create.content.trains.entity.CarriageContraptionEntity entity,
                                              com.simibubi.create.content.trains.entity.CarriageBogey bogey) {
-        return net.neoforged.fml.ModList.get().isLoaded("create")
+        return CREATE_LOADED
                 && BogeyGroups.isContraptionBogeyManaged(entity, bogey);
     }
 
     static boolean isSnapshotBogeyManaged(com.simibubi.create.content.trains.entity.CarriageContraptionEntity entity,
                                           int bogeyIndex) {
-        return net.neoforged.fml.ModList.get().isLoaded("create")
+        return CREATE_LOADED
                 && BogeyGroups.isSnapshotBogeyManaged(entity, bogeyIndex);
     }
 
     static void onSignResourcesReloaded() {
         LacqueredBoardGroups.onSignResourcesReloaded();
+        MarkingGroups.onSignResourcesReloaded();
         DoorGroups.clearModelCaches();
+        CouplerGroups.clearModelCaches();
+        ConsoleGroups.clearModelCaches();
         if (net.neoforged.fml.ModList.get().isLoaded("create")) {
             BogeyGroups.clearModelCaches();
         }
@@ -864,8 +923,8 @@ final class HexieRendererAdapter {
         BlockState state = level.getBlockState(pos);
         if (state.isAir()) return null;
         if (SHELL_BLOCKS.contains(state.getBlock())) return null;
-        // FreePaint panels are standard cuttable panels even though their vanilla RenderShape is INVISIBLE
-        if (FreePaintGroups.isFreePaintBlock(state)) return pos.immutable();
+        // FreePaint panels & roofs are standard cuttable geometry even though their vanilla RenderShape is INVISIBLE
+        if (FreePaintGroups.isAnyFreePaintBlock(state)) return pos.immutable();
         if (state.getRenderShape() != RenderShape.INVISIBLE) return pos.immutable();
         // Invisible multi-block member cell (e.g. tall 25-series panel): locate non-StaticShell root below
         for (int dy = 1; dy <= 2; dy++) {
@@ -974,11 +1033,15 @@ final class HexieRendererAdapter {
             poses.add(gp);
         }
 
-        // 4. Static world FreePaint panels (BEFORE sticker overlays), lacquered boards, free-placed models, & doors
+        // 4. Static world FreePaint panels (BEFORE sticker overlays), lacquered destination boards (水牌), free-placed models (随心放), carriage markings, couplers, consoles, & doors
         if (mc != null && mc.level != null && engine != null) {
             FreePaintGroups.collectHostFrame(mc.level, engine, poses);
             LacqueredBoardGroups.collectHostFrame(mc.level, engine, poses);
             FreePlaceGroups.collectHostFrame(mc.level, engine, poses);
+            ModelWorkbenchGroups.collectHostFrame(mc.level, engine, partialTick, poses);
+            MarkingGroups.collectHostFrame(mc.level, engine, poses);
+            CouplerGroups.collectHostFrame(mc.level, engine, partialTick, poses);
+            ConsoleGroups.collectHostFrame(mc.level, engine, poses);
             DoorGroups.collectHostFrame(mc.level, engine, partialTick, poses);
         }
 

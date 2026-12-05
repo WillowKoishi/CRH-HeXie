@@ -162,11 +162,15 @@ final class BogeyGroups {
 
     private static final Map<BlockPos, WorldBogeyEntry> TRACKED_WORLD = new ConcurrentHashMap<>();
     private static final Map<BlockPos, WorldHeadBogeyEntry> TRACKED_HEADS = new ConcurrentHashMap<>();
+    private static final IdentityHashMap<BlockEntity, Boolean> FAST_SKIP_BOGEYS = new IdentityHashMap<>(256);
+    private static long fastSkipClearGen = Long.MIN_VALUE;
+    private static ClientLevel fastSkipLevel;
     private static final Map<CarriageBogey, LiveBogeyParts> ACTIVE_CREATE_BOGEYS = new IdentityHashMap<>();
     private static final Map<CarriageContraptionEntity, List<LiveBogeyParts>> ACTIVE_SNAPSHOT_BOGEYS = new IdentityHashMap<>();
 
     private static ClientLevel lastWorldLevel;
     private static long lastWorldCheckTick = Long.MIN_VALUE;
+    private static int worldValidatePhase;
 
     private BogeyGroups() {}
 
@@ -256,6 +260,15 @@ final class BogeyGroups {
         if (engine == null || be == null || be.isRemoved()) return false;
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null) return false;
+        long clearGen = engine.clearGeneration();
+        if (fastSkipClearGen != clearGen || fastSkipLevel != mc.level) {
+            FAST_SKIP_BOGEYS.clear();
+            fastSkipClearGen = clearGen;
+            fastSkipLevel = mc.level;
+        }
+        if (FAST_SKIP_BOGEYS.containsKey(be)) {
+            return true;
+        }
         Level level = be.getLevel();
         if (level != mc.level || mc.level.getBlockEntity(be.getBlockPos()) != be) return false;
         BlockState state = be.getBlockState();
@@ -267,7 +280,11 @@ final class BogeyGroups {
         entry.cachedEntity = be;
         if (entry.groupId == 0L) return false;
         var snap = engine.snapshot();
-        return snap != null && snap.sections().containsKey(entry.groupId) && snap.world().containsKey(entry.groupId);
+        if (snap != null && snap.sections().containsKey(entry.groupId) && snap.world().containsKey(entry.groupId)) {
+            FAST_SKIP_BOGEYS.put(be, Boolean.TRUE);
+            return true;
+        }
+        return false;
     }
 
     /** Called by HeadBogeyRenderer for static world head bogeys; returns true once HeXieRenderer owns the wheel/frame parts. */
@@ -317,20 +334,25 @@ final class BogeyGroups {
 
         String dim = level.dimension().location().toString();
         long tick = level.getGameTime();
+        long clearGen = engine.clearGeneration();
         boolean validateWorld = (level != lastWorldLevel) || (tick != lastWorldCheckTick);
         if (validateWorld) {
             lastWorldLevel = level;
             lastWorldCheckTick = tick;
+            worldValidatePhase = (worldValidatePhase + 1) & 15;
         }
 
-        // 1. Static world AbstractBogeyBlockEntity instances
+        // 1. Static world AbstractBogeyBlockEntity instances (1/16 validation slice + zero getStyle/NBT-hash when settled!)
+        int bIdx = 0;
         var it = TRACKED_WORLD.entrySet().iterator();
         while (it.hasNext()) {
             var e = it.next();
             BlockPos pos = e.getKey();
             WorldBogeyEntry entry = e.getValue();
             AbstractBogeyBlockEntity be = entry.cachedEntity;
-            if (validateWorld || be == null || be.isRemoved()) {
+            boolean inSlice = validateWorld && ((bIdx & 15) == worldValidatePhase);
+            bIdx++;
+            if (inSlice || be == null || be.isRemoved()) {
                 if (!level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) {
                     evictWorldEntry(engine, entry);
                     it.remove();
@@ -346,6 +368,15 @@ final class BogeyGroups {
                 entry.cachedEntity = liveBogey;
             }
             BlockState state = be.getBlockState();
+            // Ultra-fast settled world-bogey path: skips be.getStyle() (NBTHelper.readResourceLocation) & CompoundTag.hashCode()!
+            if (!inSlice && entry.groupId != 0L && entry.revision != null
+                    && entry.registeredClearGen == clearGen
+                    && entry.lastState == state
+                    && entry.cachedPose != null
+                    && Math.abs(entry.lastAngle - be.getVirtualAngle(partialTick)) <= 1e-4f) {
+                poses.add(entry.cachedPose);
+                continue;
+            }
             if (!(state.getBlock() instanceof AbstractBogeyBlock<?> block)) {
                 evictWorldEntry(engine, entry);
                 it.remove();
@@ -379,9 +410,9 @@ final class BogeyGroups {
                 entry.lastStyle = style;
                 entry.lastDataHash = dataHash;
                 entry.lastAngle = angle;
+                entry.registeredClearGen = clearGen;
             }
             if (entry.groupId != 0L && entry.revision != null) {
-                long clearGen = engine.clearGeneration();
                 if (entry.registeredClearGen != clearGen) {
                     ensureWorldGroupRegistered(engine, entry.groupId, entry.geomIds, entry.revision);
                     entry.registeredClearGen = clearGen;
@@ -448,7 +479,6 @@ final class BogeyGroups {
                 entry.lastDataHash = dataHash;
             }
             if (entry.groupId != 0L && entry.revision != null) {
-                long clearGen = engine.clearGeneration();
                 if (entry.registeredClearGen != clearGen) {
                     if (!engine.hasGroup(entry.groupId)) {
                         if (entry.bolsterGeomId != null && entry.bolsterMesh != null) {
@@ -773,6 +803,7 @@ final class BogeyGroups {
     }
 
     private static void evictWorldEntry(HexieRenderEngine engine, WorldBogeyEntry entry) {
+        if (entry.cachedEntity != null) FAST_SKIP_BOGEYS.remove(entry.cachedEntity);
         if (entry.groupId != 0L && engine != null) engine.removeGroup(entry.groupId);
         entry.groupId = 0L;
         entry.registeredClearGen = Long.MIN_VALUE;
@@ -817,6 +848,9 @@ final class BogeyGroups {
     static void onLevelUnload(HexieRenderEngine engine) {
         for (var e : TRACKED_WORLD.values()) evictWorldEntry(engine, e);
         TRACKED_WORLD.clear();
+        FAST_SKIP_BOGEYS.clear();
+        fastSkipLevel = null;
+        fastSkipClearGen = Long.MIN_VALUE;
         for (var e : TRACKED_HEADS.values()) evictHeadEntry(engine, e);
         TRACKED_HEADS.clear();
         for (var live : ACTIVE_CREATE_BOGEYS.values()) evictLiveParts(engine, live);

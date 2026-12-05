@@ -3,13 +3,21 @@ package willow.train.hexie.compat.bridge;
 import com.simibubi.create.api.behaviour.interaction.MovingInteractionBehaviour;
 import com.simibubi.create.content.contraptions.Contraption;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionResult;
 import willow.train.hexie.bridge.compat.CreateDoorBridge;
 import willow.train.hexie.bridge.world.CarriageBlockBridge;
+import willow.train.hexie.compat.create.interaction.CRH1CabDoorControl;
 import willow.train.hexie.compat.create.interaction.CRH1DoorMemberInteraction;
 import willow.train.hexie.compat.create.interaction.CRH1DoorMovement;
 import willow.train.hexie.compat.create.interaction.CRH2DoorMovement;
+import willow.train.hexie.core.api.interaction.BlockControlUse;
 
 final class CreateDoorPorts implements CreateDoorBridge {
+    @Override public InteractionResult toggleCRH1CabDoors(BlockControlUse use, Direction side) {
+        return CRH1CabDoorControl.toggle(use, side);
+    }
+
     private final CRH1DoorMovementOperations crh1Movement = new CRH1DoorMovementOperations() {
         @Override public CRH1DoorMovementView create() {
             return new CRH1DoorMovement();

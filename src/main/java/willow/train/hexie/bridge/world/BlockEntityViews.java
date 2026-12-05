@@ -63,6 +63,7 @@ public interface BlockEntityViews {
         String[] fields();
         boolean descriptionLeft();
         default boolean hasVisualOverlay() { return true; }
+        default int overlayVersion() { return 0; }
         default BlockEntity asBlockEntity() { return (BlockEntity) this; }
     }
 
@@ -256,6 +257,26 @@ public interface BlockEntityViews {
     interface FreePaintPanelBlockEntityView {
         willow.train.hexie.core.paint.FreePaintConfig config();
         void setConfig(willow.train.hexie.core.paint.FreePaintConfig config);
+        default BlockEntity asBlockEntity() { return (BlockEntity) this; }
+    }
+
+    interface FreePaintRoofBlockEntityView {
+        willow.train.hexie.core.paint.FreePaintRoofConfig config();
+        void setConfig(willow.train.hexie.core.paint.FreePaintRoofConfig config);
+        default BlockEntity asBlockEntity() { return (BlockEntity) this; }
+    }
+
+    interface ModelWorkbenchBlockEntityView {
+        willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config();
+        void setConfig(willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config);
+        boolean isDoorOpen();
+        float doorProgress(float partialTick);
+        void setCarriageDoorAnimation(boolean open, float previous, float current);
+        default BlockEntity asBlockEntity() { return (BlockEntity) this; }
+    }
+
+    interface ModelWorkbenchColliderBlockEntityView {
+        net.minecraft.core.BlockPos anchorPos();
         default BlockEntity asBlockEntity() { return (BlockEntity) this; }
     }
 

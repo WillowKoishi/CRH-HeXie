@@ -417,6 +417,21 @@ final class PacketDispatch implements SyncBridge {
     }
 
     @Override
+    public void sendFreePaintRoofApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintRoofConfig config,
+                                       java.util.Map<String, byte[]> newBlobs) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintRoofApplyC2SPacket(
+                pos, config, newBlobs == null ? java.util.Map.of() : newBlobs));
+    }
+
+    @Override
+    public void sendFreePaintRoofPresetSave(String presetId, String presetName,
+                                            willow.train.hexie.core.paint.FreePaintRoofConfig config,
+                                            java.util.Map<String, byte[]> newBlobs) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintRoofPresetSaveC2SPacket(
+                presetId, presetName, config, newBlobs == null ? java.util.Map.of() : newBlobs));
+    }
+
+    @Override
     public void broadcastPaintDelta(net.minecraft.server.MinecraftServer server, long manifestVersion,
                                     java.util.List<String> addedHashes, java.util.List<String> removedHashes,
                                     java.util.List<willow.train.hexie.core.paint.PaintPresetEntry> upsertedPresets,
@@ -424,6 +439,30 @@ final class PacketDispatch implements SyncBridge {
                                     java.util.Map<String, byte[]> pushedBlobs) {
         willow.train.hexie.sync.paint.PaintSyncEvents.broadcastDelta(
                 server, manifestVersion, addedHashes, removedHashes, upsertedPresets, removedPresetIds, pushedBlobs);
+    }
+
+    @Override
+    public void sendModelWorkbenchApply(BlockPos pos, willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.modelworkbench.ModelWorkbenchApplyC2SPacket(pos, config));
+    }
+
+    @Override
+    public void sendModelWorkbenchAssetUpload(String hash, byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return;
+        int chunkSize = willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkC2SPacket.CHUNK_SIZE;
+        int total = (bytes.length + chunkSize - 1) / chunkSize;
+        for (int i = 0; i < total; i++) {
+            int start = i * chunkSize;
+            int end = Math.min(bytes.length, start + chunkSize);
+            byte[] slice = java.util.Arrays.copyOfRange(bytes, start, end);
+            PacketDistributor.sendToServer(
+                    new willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkC2SPacket(hash, i, total, slice));
+        }
+    }
+
+    @Override
+    public void sendModelWorkbenchAssetRequest(String hash) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetRequestC2SPacket(hash));
     }
 
 }

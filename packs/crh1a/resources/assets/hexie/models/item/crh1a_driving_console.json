@@ -13,12 +13,20 @@
     },
     "button": {
       "parent": "hexie:block/crh1a/driving_console/button"
+    },
+    "left_door_button": {
+      "parent": "hexie:block/crh1a/driving_console/left_door_button"
+    },
+    "right_door_button": {
+      "parent": "hexie:block/crh1a/driving_console/right_door_button"
     }
   },
   "item_render_order": [
     "desk",
     "controls",
-    "button"
+    "button",
+    "left_door_button",
+    "right_door_button"
   ],
   "display": {
     "gui": {

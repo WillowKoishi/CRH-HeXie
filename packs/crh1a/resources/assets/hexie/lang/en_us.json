@@ -23,9 +23,9 @@
   "gui.hexie.cab.crh1_emergency": "Emergency brake",
   "gui.hexie.cab.crh1_direction_button": "Direction button (stop with handle at neutral or brake)",
   "block.hexie.crh1a_driving_console": "CRH1A Driving Console",
-  "block.hexie.crh1a_driving_console.tooltip.summary": "A single-handle desk with a direction button and train-control display.",
+  "block.hexie.crh1a_driving_console.tooltip.summary": "Single-controller cab with direction selector, left/right door buttons and train-control display.",
   "block.hexie.crh1a_driving_console.tooltip.condition1": "Detailed driving mode",
-  "block.hexie.crh1a_driving_console.tooltip.behaviour1": "W/S moves the controller, R changes direction; controls can also be operated by mouse.",
+  "block.hexie.crh1a_driving_console.tooltip.behaviour1": "W/S operate the controller; R changes direction. Click the door buttons to open/close all passenger doors on the corresponding driver side. The green button at the display's top left switches manual/automatic control.",
   "block.hexie.crh1a_panel_small_window": "CRH1A Small Window Body Panel",
   "block.hexie.crh1a_panel_nowindow": "CRH1A Solid Body Panel",
   "block.hexie.crh1a_panel_wide_window": "CRH1A Wide Window Body Panel",
@@ -40,5 +40,7 @@
   "block.hexie.crh1a_trailer_bogey": "CRH1A Trailer Bogey",
   "simurail_bogey_entry.hexie.crh1a_trailer": "CRH1A Trailer Bogey",
   "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.name": "CRH1A Trailer Bogey",
-  "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "Cart: · CRH1A"
+  "container.hexie.bogey_check_overlay.hexie_crhbogey.hexie_crh1a_trailer.bogey.cart": "Cart: · CRH1A",
+  "gui.hexie.cab.crh1_left_door_button": "Left doors (click to open/close)",
+  "gui.hexie.cab.crh1_right_door_button": "Right doors (click to open/close)"
 }

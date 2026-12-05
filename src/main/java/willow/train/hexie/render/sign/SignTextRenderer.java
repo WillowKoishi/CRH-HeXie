@@ -77,6 +77,62 @@ public final class SignTextRenderer {
         drawLine(profile, text, pose, buffers, x, y, height, maxWidth, color, light, alignment, smooth, surface, 0);
     }
 
+    /** Quad collector for GPU-retained surface lettering (exact parity with {@link #drawLine}). */
+    @FunctionalInterface
+    public interface QuadSink {
+        void quad(ResourceLocation texture,
+                  net.minecraft.world.phys.Vec3 p0, net.minecraft.world.phys.Vec3 p1,
+                  net.minecraft.world.phys.Vec3 p2, net.minecraft.world.phys.Vec3 p3,
+                  float u0, float v0, float u1, float v1, int color);
+    }
+
+    /**
+     * Emits the exact subdivided surface quads for a rasterized text line into {@code sink}.
+     * Returns {@code true} if handled (including blank text), or {@code false} if this line requires
+     * the vanilla font fallback renderer.
+     */
+    public static boolean collectLineQuads(ResourceLocation profile, String text,
+                                           float x, float y, float height, float maxWidth, int color,
+                                           Alignment alignment, Surface surface, float extraTracking,
+                                           QuadSink sink) {
+        if (text == null || text.isBlank() || !Float.isFinite(height) || !Float.isFinite(maxWidth) || height <= 0 || maxWidth <= 0) {
+            return true;
+        }
+        text = normalize(text);
+        if (text.isBlank()) return true;
+        var loaded = SignFontProfiles.get(profile);
+        if (loaded == null || loaded.font().canDisplayUpTo(text) != -1) {
+            return false;
+        }
+        Entry entry = entry(profile, text, loaded, extraTracking);
+        if (entry == null) return false;
+        float scale = Math.min(height / entry.inkHeight, maxWidth / entry.inkWidth);
+        float width = entry.inkWidth * scale;
+        float left = x - (alignment == Alignment.CENTER ? width / 2 : alignment == Alignment.RIGHT ? width : 0);
+        float x0 = left - 2 * scale, x1 = x0 + entry.width * scale, y0 = y + 2 * scale, y1 = y0 - entry.height * scale;
+        float au0 = entry.u0, av0 = entry.v0, auSpan = entry.u1 - au0, avSpan = entry.v1 - av0;
+        Surface surf = surface != null ? surface : FLAT_SURFACE;
+        int columns = Math.max(1, surf.columns());
+        int rows = Math.max(1, surf.rows());
+        float dx = x1 - x0, dy = y1 - y0;
+        for (int row = 0; row < rows; row++) {
+            float v0 = (float) row / rows, v1 = (float) (row + 1) / rows;
+            float tv0 = av0 + avSpan * v0, tv1 = av0 + avSpan * v1;
+            float py0 = y0 + dy * v0, py1 = y0 + dy * v1;
+            for (int col = 0; col < columns; col++) {
+                float u0 = (float) col / columns, u1 = (float) (col + 1) / columns;
+                float tu0 = au0 + auSpan * u0, tu1 = au0 + auSpan * u1;
+                float px0 = x0 + dx * u0, px1 = x0 + dx * u1;
+                var p0 = surf.point(px0, py1);
+                var p1 = surf.point(px1, py1);
+                var p2 = surf.point(px1, py0);
+                var p3 = surf.point(px0, py0);
+                sink.quad(entry.texture, p0, p1, p2, p3, tu0, tv0, tu1, tv1, color);
+            }
+        }
+        return true;
+    }
+
     public static void drawLine(ResourceLocation profile, String text, PoseStack pose, MultiBufferSource buffers,
                                 float x, float y, float height, float maxWidth, int color, int light,
                                 Alignment alignment, boolean smooth, Surface surface, float extraTracking) {

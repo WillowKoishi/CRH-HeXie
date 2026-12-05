@@ -16,6 +16,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
@@ -25,7 +27,9 @@ import org.joml.Matrix4f;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.paint.FreePaintClientBridge;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintRoofConfig;
 import willow.train.hexie.core.paint.PaintLimits;
 import willow.train.hexie.core.paint.PaintPresetEntry;
 import willow.train.hexie.core.util.general.ItemData;
@@ -49,6 +53,7 @@ public final class FreePaintClientController implements FreePaintClientBridge {
     private final AtomicLong textureCacheRevision = new AtomicLong(1L);
 
     private volatile FreePaintConfig activeStampConfig = FreePaintConfig.DEFAULT;
+    private volatile FreePaintRoofConfig activeRoofStampConfig = FreePaintRoofConfig.DEFAULT;
     private volatile long serverManifestVersion = 0L;
 
     private FreePaintClientController() {}
@@ -157,6 +162,66 @@ public final class FreePaintClientController implements FreePaintClientBridge {
     }
 
     @Override
+    public void openWorldRoofEditor(BlockPos pos) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) return;
+        BlockEntity be = mc.level.getBlockEntity(pos);
+        FreePaintRoofConfig initial = (be instanceof FreePaintRoofBlockEntityView view)
+                ? view.config() : FreePaintRoofConfig.DEFAULT;
+        BlockState state = mc.level.getBlockState(pos);
+        boolean acOpen = state.hasProperty(BlockStateProperties.OPEN)
+                && state.getValue(BlockStateProperties.OPEN);
+        var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromBlock(pos);
+        mc.setScreen(new FreePaintRoofScreen(initial, "", anchor, acOpen, updated -> {
+            activeRoofStampConfig = updated;
+            Map<String, byte[]> blobs = new LinkedHashMap<>();
+            for (String h : updated.allReferencedHashes()) {
+                if (!serverKnowsHash(h)) {
+                    byte[] data = diskCache.get(h);
+                    if (data != null && data.length > 0) blobs.put(h, data);
+                }
+            }
+            HexieBridges.sync().sendFreePaintRoofApply(pos, updated, blobs);
+        }));
+    }
+
+    @Override
+    public void openCustomRoofEditor(FreePaintRoofConfig initialConfig, String titleSuffix,
+                                     Consumer<FreePaintRoofConfig> onApply) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) return;
+        var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromHit();
+        mc.setScreen(new FreePaintRoofScreen(
+                initialConfig != null ? initialConfig : FreePaintRoofConfig.DEFAULT,
+                titleSuffix != null ? titleSuffix : "",
+                anchor,
+                false,
+                updated -> {
+                    activeRoofStampConfig = updated;
+                    if (onApply != null) onApply.accept(updated);
+                }));
+    }
+
+    @Override
+    public void openRoofStudioEditor() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) return;
+        mc.setScreen(new FreePaintRoofScreen(activeRoofStampConfig, "Studio", updated -> activeRoofStampConfig = updated));
+    }
+
+    @Override
+    public FreePaintRoofConfig activeRoofStampConfig() {
+        return activeRoofStampConfig;
+    }
+
+    @Override
+    public void setActiveRoofStampConfig(FreePaintRoofConfig config) {
+        if (config != null) {
+            this.activeRoofStampConfig = config;
+        }
+    }
+
+    @Override
     public byte[] getOrRequestBlob(String hash) {
         if (!PaintLimits.isValidHash(hash)) return null;
         byte[] data = diskCache.get(hash);
@@ -199,9 +264,11 @@ public final class FreePaintClientController implements FreePaintClientBridge {
         List<String> immediateMissing = new ArrayList<>();
         if (presets != null) {
             for (PaintPresetEntry p : presets) {
-                if (p.config().hasFrontTexture() && !diskCache.hasHash(p.config().frontHash())
-                        && immediateMissing.size() < PaintLimits.MAX_BATCH_REQUEST) {
-                    immediateMissing.add(p.config().frontHash());
+                for (String h : p.allReferencedHashes()) {
+                    if (!diskCache.hasHash(h) && immediateMissing.size() < PaintLimits.MAX_BATCH_REQUEST
+                            && !immediateMissing.contains(h)) {
+                        immediateMissing.add(h);
+                    }
                 }
             }
         }
@@ -235,8 +302,8 @@ public final class FreePaintClientController implements FreePaintClientBridge {
                 for (PaintPresetEntry p : upsertedPresets) {
                     savedPresets.put(p.id(), p);
                     presetsChanged = true;
-                    // Queue missing preset textures lazily across all 6 faces
-                    for (String h : p.config().allReferencedHashes()) {
+                    // Queue missing preset textures lazily across all faces / roof slots
+                    for (String h : p.allReferencedHashes()) {
                         if (!diskCache.hasHash(h)) {
                             queuedBatchHashes.add(h);
                         }
@@ -285,11 +352,20 @@ public final class FreePaintClientController implements FreePaintClientBridge {
         List<PaintPresetEntry> list = savedPresets();
         if (list.isEmpty()) return List.of();
         Item panelItem = HexieBridges.worldRegistry().blockInit().freePaintPanel().asItem();
+        Item roofItem = HexieBridges.worldRegistry().blockInit().freePaintRoof().asItem();
         List<ItemStack> stacks = new ArrayList<>(list.size());
         for (PaintPresetEntry entry : list) {
-            ItemStack stack = new ItemStack(panelItem);
-            ItemData.setTagElement(stack, FreePaintConfig.NBT_KEY, entry.config().withPreset(entry.id(), entry.name()).writeNbt());
-            stacks.add(stack);
+            if (entry.isRoof() && entry.roofConfig() != null) {
+                ItemStack stack = new ItemStack(roofItem);
+                ItemData.setTagElement(stack, FreePaintRoofConfig.NBT_KEY,
+                        entry.roofConfig().withPreset(entry.id(), entry.name()).writeNbt());
+                stacks.add(stack);
+            } else {
+                ItemStack stack = new ItemStack(panelItem);
+                ItemData.setTagElement(stack, FreePaintConfig.NBT_KEY,
+                        entry.config().withPreset(entry.id(), entry.name()).writeNbt());
+                stacks.add(stack);
+            }
         }
         return stacks;
     }

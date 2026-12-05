@@ -165,11 +165,24 @@ public interface SyncBridge {
 
     void sendFreePaintPresetDelete(String presetId);
 
+    void sendFreePaintRoofApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintRoofConfig config,
+                                java.util.Map<String, byte[]> newBlobs);
+
+    void sendFreePaintRoofPresetSave(String presetId, String presetName,
+                                     willow.train.hexie.core.paint.FreePaintRoofConfig config,
+                                     java.util.Map<String, byte[]> newBlobs);
+
     void broadcastPaintDelta(net.minecraft.server.MinecraftServer server, long manifestVersion,
                              java.util.List<String> addedHashes, java.util.List<String> removedHashes,
                              java.util.List<willow.train.hexie.core.paint.PaintPresetEntry> upsertedPresets,
                              java.util.List<String> removedPresetIds,
                              java.util.Map<String, byte[]> pushedBlobs);
+
+    void sendModelWorkbenchApply(BlockPos pos, willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig config);
+
+    void sendModelWorkbenchAssetUpload(String hash, byte[] bytes);
+
+    void sendModelWorkbenchAssetRequest(String hash);
 
 
 

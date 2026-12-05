@@ -20,7 +20,6 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView;
-import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH1DrivingConsoleBlockView;
 import willow.train.hexie.bridge.world.CarriageBlockBridge.TestDrivingConsoleBlockView;
 import willow.train.hexie.core.api.cab.CabSurfaceHost;
 import willow.train.hexie.core.api.interaction.ControlSurface;
@@ -49,7 +48,8 @@ public final class DrivingConsoleRenderer implements BlockEntityRenderer<BlockEn
     @Override public void render(BlockEntity blockEntity, float partial, PoseStack pose, MultiBufferSource buffers,
                                  int light, int overlay) {
         if (!(blockEntity instanceof DrivingConsoleEntityView cab)) return;
-        boolean drawGeometry = !CarriageBlockVisual.ownsParts(cab.asBlockEntity());
+        boolean drawGeometry = !CarriageBlockVisual.ownsParts(cab.asBlockEntity())
+                && !willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleWorldConsoleRender(cab);
         var m = pose.last().pose();
         float distSq = m.m30() * m.m30() + m.m31() * m.m31() + m.m32() * m.m32();
         boolean drawDmi = !willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass() && distSq <= 28f * 28f;
@@ -79,17 +79,17 @@ public final class DrivingConsoleRenderer implements BlockEntityRenderer<BlockEn
         pose.popPose();
     }
 
-    static void orient(PoseStack pose, Direction facing) {
+    public static void orient(PoseStack pose, Direction facing) {
         pose.translate(.5, 0, .5);
         pose.mulPose(Axis.YP.rotationDegrees(ControlSurface.yaw(facing)));
         pose.translate(-.5, 0, -.5);
     }
 
-    interface Models {
+    public interface Models {
         void draw(ModelResourceLocation model, Matrix4fc transform, RenderType layer);
     }
 
-    static void visitModels(DrivingConsoleEntityView cab, ControlSurface surface, Models models) {
+    public static void visitModels(DrivingConsoleEntityView cab, ControlSurface surface, Models models) {
         var controls = cab.surfaceState();
         var animation = CabPresentation.animation(cab);
         for (var part : surface.parts()) {
@@ -98,8 +98,7 @@ public final class DrivingConsoleRenderer implements BlockEntityRenderer<BlockEn
             models.draw(ModelResourceLocation.standalone(part.model()), transform, RenderType.cutout());
         }
         for (var mount : surface.mounts()) {
-            if (mount.module() == HexieBridges.cabControl().ctcs2Panel().instance()
-                    && !(cab.asBlockEntity().getBlockState().getBlock() instanceof CRH1DrivingConsoleBlockView))
+            if (mount.module() == HexieBridges.cabControl().ctcs2Panel().instance())
                 models.draw(Ctcs2DmiModule.Shell.GREY.model(), mount.transform(), RenderType.solid());
         }
     }

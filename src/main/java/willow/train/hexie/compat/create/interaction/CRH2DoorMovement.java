@@ -18,8 +18,10 @@ public final class CRH2DoorMovement implements CRH2DoorMovementView {
     @Override public boolean disableBlockEntityRendering() { return false; }
 
     private static final String PROGRESS = "DoorProgress";
+    private static final Object UPPER_HALF_SENTINEL = new Object();
 
     private static final class SettledCache {
+        net.minecraft.world.level.block.state.BlockState lastState;
         boolean open;
         float progress;
         Object client;
@@ -62,7 +64,20 @@ public final class CRH2DoorMovement implements CRH2DoorMovementView {
 
     @Override
     public void tick(MovementContext context) {
-        if (context.state.getValue(DoorBlock.HALF) != DoubleBlockHalf.LOWER) return;
+        Object tmp = context.temporaryData;
+        if (tmp == UPPER_HALF_SENTINEL) return;
+        if (tmp instanceof SettledCache cache && context.world.isClientSide) {
+            var info = context.contraption.getBlocks().get(context.localPos);
+            var client = context.contraption.getOrCreateClientContraptionLazy();
+            if (info != null && info.state() == cache.lastState
+                    && client != null && cache.client == client && cache.structVer == client.structureVersion()) {
+                return;
+            }
+        }
+        if (context.state.getValue(DoorBlock.HALF) != DoubleBlockHalf.LOWER) {
+            context.temporaryData = UPPER_HALF_SENTINEL;
+            return;
+        }
         // Create updates the block map on both sides. The actor's captured state can still be the old one.
         var info = context.contraption.getBlocks().get(context.localPos);
         if (info == null || !info.state().is(context.state.getBlock())
@@ -76,10 +91,11 @@ public final class CRH2DoorMovement implements CRH2DoorMovementView {
         if (context.world.isClientSide) {
             var client = context.contraption.getOrCreateClientContraptionLazy();
             int structVer = client != null ? client.structureVersion() : -1;
-            SettledCache cache = context.temporaryData instanceof SettledCache c ? c : null;
+            SettledCache cache = tmp instanceof SettledCache c ? c : null;
             if (current == previous && cache != null
                     && cache.open == open && cache.progress == current
                     && cache.client == client && cache.structVer == structVer) {
+                cache.lastState = info.state();
                 return;
             }
             if (context.contraption.getBlockEntityClientSide(context.localPos) instanceof CustomRenderedDoorEntityView display) {
@@ -89,6 +105,7 @@ public final class CRH2DoorMovement implements CRH2DoorMovementView {
                         cache = new SettledCache();
                         context.temporaryData = cache;
                     }
+                    cache.lastState = info.state();
                     cache.open = open;
                     cache.progress = current;
                     cache.client = client;

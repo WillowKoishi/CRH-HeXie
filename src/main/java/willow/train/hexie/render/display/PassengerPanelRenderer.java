@@ -49,11 +49,13 @@ public final class PassengerPanelRenderer implements BlockEntityRenderer<BlockEn
         var clock = Minecraft.getInstance().level;
         double seconds = ((clock == null ? entity.getLevel() : clock).getGameTime() + partialTick) / 20d;
         drawMounted(layout, host.passengerDisplay(), host.carriageNumber(), pose, buffers, seconds);
-        var glass = PassengerPanelModels.glass(state);
-        if (!glass.isEmpty()) {
-            var out = buffers.getBuffer(CarriageTransparencyCompat.glassLayer());
-            for (var quad : glass)
-                out.putBulkData(pose.last(), quad, 1, 1, 1, 1, light, OverlayTexture.NO_OVERLAY);
+        if (!willow.train.hexie.render.rendererbridge.HexieRendererBridge.isPanelGlassManaged(entity)) {
+            var glass = PassengerPanelModels.glass(state);
+            if (!glass.isEmpty()) {
+                var out = buffers.getBuffer(CarriageTransparencyCompat.glassLayer());
+                for (var quad : glass)
+                    out.putBulkData(pose.last(), quad, 1, 1, 1, 1, light, OverlayTexture.NO_OVERLAY);
+            }
         }
     }
 

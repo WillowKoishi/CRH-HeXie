@@ -26,6 +26,41 @@ public abstract class CouplerBlockEntityBase extends BlockEntity implements Bloc
     private boolean rescueAnimationInitialized, rescueTargetOpen = true;
     private CouplingBridge.CouplerAdapterView rescueAnimationAdapter;
     private String rescueAnimationBaseModel = "";
+    private long lastClientAnimTick = Long.MIN_VALUE;
+
+    /** Lazily advances client-side cover & rescue animations using gameTime so world couplers need no client ticker. */
+    private void syncClientAnimation() {
+        if (level == null || !level.isClientSide) return;
+        long nowTick = level.getGameTime();
+        if (lastClientAnimTick == Long.MIN_VALUE) {
+            lastClientAnimTick = nowTick;
+            return;
+        }
+        long elapsed = nowTick - lastClientAnimTick;
+        if (elapsed <= 0) {
+            if (elapsed < 0) lastClientAnimTick = nowTick;
+            return;
+        }
+        float coverTarget = coverOpen(getBlockState()) ? 1f : 0f;
+        float rescueTarget = rescueTargetOpen ? 1f : 0f;
+        if (previousCoverProgress == coverTarget && coverProgress == coverTarget
+                && previousRescueProgress == rescueTarget && rescueProgress == rescueTarget) {
+            lastClientAnimTick = nowTick;
+            return;
+        }
+        int steps = (int) Math.min(elapsed, 20L);
+        for (int i = 0; i < steps; i++) {
+            previousCoverProgress = coverProgress;
+            coverProgress = Mth.approach(coverProgress, coverTarget, .1f);
+            previousRescueProgress = rescueProgress;
+            rescueProgress = Mth.approach(rescueProgress, rescueTarget, .1f);
+            if (previousCoverProgress == coverTarget && coverProgress == coverTarget
+                    && previousRescueProgress == rescueTarget && rescueProgress == rescueTarget) {
+                break;
+            }
+        }
+        lastClientAnimTick = nowTick;
+    }
 
     /** Other registrations may reuse the storage with their own block-entity type. */
     protected CouplerBlockEntityBase(BlockEntityType<?> type, BlockPos pos, BlockState state) {
@@ -45,9 +80,11 @@ public abstract class CouplerBlockEntityBase extends BlockEntity implements Bloc
         coverProgress = Mth.approach(coverProgress, coverOpen(getBlockState()) ? 1 : 0, .1f);
         previousRescueProgress = rescueProgress;
         rescueProgress = Mth.approach(rescueProgress, rescueTargetOpen ? 1 : 0, .1f);
+        if (level != null && level.isClientSide) lastClientAnimTick = level.getGameTime();
     }
 
     public float coverProgress(float partialTick) {
+        syncClientAnimation();
         return Mth.lerp(partialTick, previousCoverProgress, coverProgress);
     }
 
@@ -87,6 +124,7 @@ public abstract class CouplerBlockEntityBase extends BlockEntity implements Bloc
     public boolean hasRescueCoupler() { return HexieBridges.couplerBlock().rescueCouplerState().installed(adapter); }
     public boolean rescueKnuckleOpen() { return rescueTargetOpen; }
     public float rescueKnuckleProgress(float partialTick) {
+        syncClientAnimation();
         return Mth.lerp(partialTick, previousRescueProgress, rescueProgress);
     }
     public float rescueKnuckleProgress(int layerIndex, float partialTick) {

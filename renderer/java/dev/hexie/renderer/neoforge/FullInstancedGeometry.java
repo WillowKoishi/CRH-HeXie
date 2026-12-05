@@ -143,15 +143,36 @@ final class FullInstancedGeometry {
         }
     }
 
+    private static boolean isFixedWorldGroup(long groupId) {
+        int prefix = (int) (groupId >>> 32);
+        return prefix == 0x48585300   // StaticShellSections (Pose.IDENTITY)
+                || prefix == 0x48584F80 // DoorGroups settled world chunks (Pose.IDENTITY)
+                || prefix == 0x48585080 // CouplerGroups settled world chunks (Pose.IDENTITY)
+                || prefix == 0x48584D00 // MarkingGroups world chunks (Pose.IDENTITY)
+                || prefix == 0x4858434E // ConsoleGroups world chunks (Pose.IDENTITY)
+                || prefix == 0x48584400 // DecalGroups world decals
+                || prefix == 0x48584300 // CutGroups world cuts
+                || prefix == 0x48584600;// FreePlaceGroups world items
+    }
+
     private static final class CompiledGroup {
         final long groupId;
         final Long boxedGroupId;
+        final boolean staticWorld;
+        final boolean fixedWorld;
         final CompiledPart[] parts;
         int bucketSlot = -1;
+        Pose cachedPose;
+        boolean cachedPresent;
+        double qx = Double.NaN, qy, qz, qw;
+        float r0 = 1f, r1, r2, r3, r4 = 1f, r5, r6, r7, r8 = 1f;
+        double px, py, pz;
 
-        CompiledGroup(Long boxedGroupId, CompiledPart[] parts) {
+        CompiledGroup(Long boxedGroupId, boolean staticWorld, CompiledPart[] parts) {
             this.groupId = boxedGroupId.longValue();
             this.boxedGroupId = boxedGroupId;
+            this.staticWorld = staticWorld;
+            this.fixedWorld = staticWorld && isFixedWorldGroup(this.groupId);
             this.parts = parts;
         }
     }
@@ -194,9 +215,12 @@ final class FullInstancedGeometry {
 
         long syncedCompactEpoch = Long.MIN_VALUE;
         int syncedGroupCount;
+        long syncedWorldSecVer = Long.MIN_VALUE;
+        int syncedWorldSize = -1;
         int uploadedPartCount;
         int totalCmdCount;
         int totalInstSlots;
+        int cachedTexId;
 
         TexBucket(ResourceLocation texLoc) {
             this.texLoc = texLoc;
@@ -207,6 +231,7 @@ final class FullInstancedGeometry {
             groups.add(cg);
             liveGroupCount++;
             livePartCount += cg.parts.length;
+            syncedWorldSecVer = Long.MIN_VALUE;
         }
 
         void removeGroup(CompiledGroup cg) {
@@ -217,6 +242,7 @@ final class FullInstancedGeometry {
                 liveGroupCount--;
                 tombstoneCount++;
                 livePartCount -= cg.parts.length;
+                syncedWorldSecVer = Long.MIN_VALUE;
             }
         }
 
@@ -240,6 +266,7 @@ final class FullInstancedGeometry {
             }
             tombstoneCount = 0;
             compactEpoch++;
+            syncedWorldSecVer = Long.MIN_VALUE;
         }
 
         void syncGpu() {
@@ -399,6 +426,7 @@ final class FullInstancedGeometry {
             orderedModels.clear();
             liveGroupCount = tombstoneCount = livePartCount = 0;
             uploadedPartCount = totalCmdCount = totalInstSlots = 0;
+            cachedTexId = 0;
             syncedCompactEpoch = Long.MIN_VALUE;
             syncedGroupCount = 0;
             compactEpoch++;
@@ -614,9 +642,10 @@ final class FullInstancedGeometry {
         if (byTexTmp == null) {
             byTex = Map.of();
         } else {
+            boolean isStaticWorld = section.revision().host() instanceof dev.hexie.renderer.StructureRevision.SurfaceHostId.World;
             byTex = new LinkedHashMap<>(byTexTmp.size());
             for (var te : byTexTmp.entrySet()) {
-                byTex.put(te.getKey(), new CompiledGroup(boxedGid, te.getValue().toArray(CompiledPart[]::new)));
+                byTex.put(te.getKey(), new CompiledGroup(boxedGid, isStaticWorld, te.getValue().toArray(CompiledPart[]::new)));
             }
         }
         StandardGeometry.PassEntry[] nsArr = nonShared == null ? null : nonShared.toArray(StandardGeometry.PassEntry[]::new);
@@ -708,6 +737,8 @@ final class FullInstancedGeometry {
         int totalMdiCmds = 0;
         final double eyeX = eye.x(), eyeY = eye.y(), eyeZ = eye.z();
         final boolean hasDeformed = !deformed.isEmpty();
+        final long secVer = cache.sectionsVersion;
+        final int worldSize = worldPoses.size();
 
         GlStateManager._glUseProgram(cullProgram);
         glUniform1i(locCullHasFrustum, hasFrustum ? 1 : 0);
@@ -729,35 +760,71 @@ final class FullInstancedGeometry {
             int slot = b.ensureRingSlot(groupPoseBytes, cmdBytes, outInstBytes);
 
             // Pack O(groups) poses into aligned float[] + single bulk memcpy (eliminates 30k/frame Unsafe.putIntUnaligned!)
+            final boolean fixedFast = b.syncedWorldSecVer == secVer && b.syncedWorldSize == worldSize;
             float[] arr = ensureGroupPoseScratch(groupPoseFloats);
             int liveVisibleGroups = 0;
             int off = 0;
             for (int g = 0; g < gCount; g++) {
                 CompiledGroup cg = b.groups.get(g);
-                Pose gp = (cg == null || (hasDeformed && deformed.containsKey(cg.boxedGroupId)))
+                if (cg == null) {
+                    arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
+                    arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
+                    arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
+                    off += 12;
+                    continue;
+                }
+                if (fixedFast && cg.fixedWorld) {
+                    if (!cg.cachedPresent) {
+                        arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
+                        arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
+                        arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
+                    } else {
+                        liveVisibleGroups++;
+                        arr[off]     = cg.r0; arr[off + 1] = cg.r1; arr[off + 2]  = cg.r2; arr[off + 3]  = (float) (cg.px - eyeX);
+                        arr[off + 4] = cg.r3; arr[off + 5] = cg.r4; arr[off + 6]  = cg.r5; arr[off + 7]  = (float) (cg.py - eyeY);
+                        arr[off + 8] = cg.r6; arr[off + 9] = cg.r7; arr[off + 10] = cg.r8; arr[off + 11] = (float) (cg.pz - eyeZ);
+                    }
+                    off += 12;
+                    continue;
+                }
+                Pose gp = (hasDeformed && !cg.staticWorld && deformed.containsKey(cg.boxedGroupId))
                         ? null : worldPoses.get(cg.boxedGroupId);
                 if (gp == null) {
+                    cg.cachedPresent = false;
                     arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
                     arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
                     arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
                 } else {
+                    cg.cachedPresent = true;
                     liveVisibleGroups++;
-                    Vec t = gp.translation();
-                    float tx = (float) (t.x() - eyeX);
-                    float ty = (float) (t.y() - eyeY);
-                    float tz = (float) (t.z() - eyeZ);
-                    if (gp == Pose.IDENTITY || (gp.x() == 0.0 && gp.y() == 0.0 && gp.z() == 0.0)) {
-                        arr[off] = 1f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = tx;
-                        arr[off + 4] = 0f; arr[off + 5] = 1f; arr[off + 6] = 0f; arr[off + 7] = ty;
-                        arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 1f; arr[off + 11] = tz;
-                    } else {
-                        StandardGeometry.poseRotationMatrix(gp, GROUP_ROT);
-                        arr[off] = GROUP_ROT[0]; arr[off + 1] = GROUP_ROT[1]; arr[off + 2] = GROUP_ROT[2]; arr[off + 3] = tx;
-                        arr[off + 4] = GROUP_ROT[3]; arr[off + 5] = GROUP_ROT[4]; arr[off + 6] = GROUP_ROT[5]; arr[off + 7] = ty;
-                        arr[off + 8] = GROUP_ROT[6]; arr[off + 9] = GROUP_ROT[7]; arr[off + 10] = GROUP_ROT[8]; arr[off + 11] = tz;
+                    if (gp != cg.cachedPose) {
+                        Vec t = gp.translation();
+                        cg.px = t.x(); cg.py = t.y(); cg.pz = t.z();
+                        double gx = gp.x(), gy = gp.y(), gz = gp.z(), gw = gp.w();
+                        if (gx != cg.qx || gy != cg.qy || gz != cg.qz || gw != cg.qw) {
+                            if (gp == Pose.IDENTITY || (gx == 0.0 && gy == 0.0 && gz == 0.0)) {
+                                cg.r0 = 1f; cg.r1 = 0f; cg.r2 = 0f;
+                                cg.r3 = 0f; cg.r4 = 1f; cg.r5 = 0f;
+                                cg.r6 = 0f; cg.r7 = 0f; cg.r8 = 1f;
+                            } else {
+                                StandardGeometry.poseRotationMatrix(gp, GROUP_ROT);
+                                cg.r0 = GROUP_ROT[0]; cg.r1 = GROUP_ROT[1]; cg.r2 = GROUP_ROT[2];
+                                cg.r3 = GROUP_ROT[3]; cg.r4 = GROUP_ROT[4]; cg.r5 = GROUP_ROT[5];
+                                cg.r6 = GROUP_ROT[6]; cg.r7 = GROUP_ROT[7]; cg.r8 = GROUP_ROT[8];
+                            }
+                            cg.qx = gx; cg.qy = gy; cg.qz = gz; cg.qw = gw;
+                        }
+                        cg.cachedPose = gp;
                     }
+                    arr[off]     = cg.r0; arr[off + 1] = cg.r1; arr[off + 2]  = cg.r2; arr[off + 3]  = (float) (cg.px - eyeX);
+                    arr[off + 4] = cg.r3; arr[off + 5] = cg.r4; arr[off + 6]  = cg.r5; arr[off + 7]  = (float) (cg.py - eyeY);
+                    arr[off + 8] = cg.r6; arr[off + 9] = cg.r7; arr[off + 10] = cg.r8; arr[off + 11] = (float) (cg.pz - eyeZ);
                 }
                 off += 12;
+            }
+            if (!fixedFast) {
+                b.syncedWorldSecVer = secVer;
+                b.syncedWorldSize = worldSize;
             }
             if (liveVisibleGroups == 0) continue;
             ByteBuffer gpBuf = ensureGroupPoseBuf(groupPoseBytes);
@@ -776,7 +843,12 @@ final class FullInstancedGeometry {
 
             activeBucketIdx[activeCount] = bi;
             activeRingSlots[activeCount] = slot;
-            activeTexIds[activeCount] = texManager.getTexture(b.texLoc).getId();
+            int texId = b.cachedTexId;
+            if (texId <= 0) {
+                texId = texManager.getTexture(b.texLoc).getId();
+                b.cachedTexId = texId;
+            }
+            activeTexIds[activeCount] = texId;
             totalMdiCmds += b.totalCmdCount;
             activeCount++;
         }
@@ -799,11 +871,20 @@ final class FullInstancedGeometry {
         ClientRenderState.timings.mdiBuckets += activeCount;
 
         final int finalActiveCount = activeCount;
+        final boolean isTransPass = pass == Pass.TRANSLUCENT;
         StandardGeometry.executeFullPassDraw(pass, eye, volumeId, grid, enableLightmap,
                 modelView, projection, fogStart, fogEnd, fogColor, () -> {
+                    int lastTrans = isTransPass ? 1 : 0;
                     for (int a = 0; a < finalActiveCount; a++) {
                         TexBucket b = buckets[activeBucketIdx[a]];
                         int slot = activeRingSlots[a];
+                        if (isTransPass) {
+                            int mode = net.minecraft.world.inventory.InventoryMenu.BLOCK_ATLAS.equals(b.texLoc) ? 1 : 2;
+                            if (mode != lastTrans) {
+                                StandardGeometry.setTranslucentMode(mode);
+                                lastTrans = mode;
+                            }
+                        }
                         glVertexArrayVertexBuffer(StandardGeometry.fullVaoId(), 1, b.outInstBuf[slot], 0L, INSTANCE_BYTES);
                         glBindBuffer(GL_DRAW_INDIRECT_BUFFER, b.cmdBuf[slot]);
                         RenderSystem.bindTexture(activeTexIds[a]);

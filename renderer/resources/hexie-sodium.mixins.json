@@ -11,7 +11,8 @@
     "EntityLightMixin",
     "SodiumBlockRendererCutMixin",
     "SodiumMeshingTaskCutMixin",
-    "SodiumBlockOcclusionCutMixin"
+    "SodiumBlockOcclusionCutMixin",
+    "SodiumBlockEntitySkipMixin"
   ],
   "injectors": {
     "defaultRequire": 1

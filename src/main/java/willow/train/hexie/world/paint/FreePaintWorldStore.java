@@ -1,5 +1,6 @@
 package willow.train.hexie.world.paint;
 
+import java.util.Collection;
 import java.util.List;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.Level;
@@ -50,6 +51,26 @@ public final class FreePaintWorldStore implements FreePaintBridge {
     public void releaseConfig(MinecraftServer server, FreePaintConfig config) {
         if (server == null || config == null) return;
         PaintRegistrySavedData.get(server).releaseConfig(config);
+    }
+
+    @Override
+    public void onHashesApplied(Level level, Collection<String> previousHashes, Collection<String> nextHashes) {
+        if (level == null || level.isClientSide() || level.getServer() == null) return;
+        PaintRegistrySavedData data = PaintRegistrySavedData.get(level.getServer());
+        if (previousHashes != null) data.releaseHashes(previousHashes);
+        if (nextHashes != null) data.retainHashes(nextHashes);
+    }
+
+    @Override
+    public void retainHashes(MinecraftServer server, Collection<String> hashes) {
+        if (server == null || hashes == null) return;
+        PaintRegistrySavedData.get(server).retainHashes(hashes);
+    }
+
+    @Override
+    public void releaseHashes(MinecraftServer server, Collection<String> hashes) {
+        if (server == null || hashes == null) return;
+        PaintRegistrySavedData.get(server).releaseHashes(hashes);
     }
 
     @Override

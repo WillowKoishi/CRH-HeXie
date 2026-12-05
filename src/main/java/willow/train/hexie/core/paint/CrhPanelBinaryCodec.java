@@ -55,6 +55,7 @@ public final class CrhPanelBinaryCodec {
     private static final int CHUNK_META = 0x81;
 
     private static final int FLAT_GEOM_SUBVER = 1;
+    private static final int ROOF_GEOM_SUBVER = 1;
 
     private static final int META_KEY_NAME = 1;
     private static final int META_KEY_AUTHOR = 2;
@@ -105,11 +106,43 @@ public final class CrhPanelBinaryCodec {
         }
     }
 
+    /** Complete in-memory representation of a {@code .crhpanel} shareable roof (随心涂·车棚). */
+    public record RoofData(
+            CrhPanelType panelType,
+            PaintResolution resolution,
+            int wallHeight,
+            int verticalOffset,
+            boolean gutterEnabled,
+            int gutterColorRgb,
+            int edgeColorRgb,
+            Map<RoofPaintSlot, int[]> slotPixels,
+            String name,
+            String author,
+            long createdAtMs,
+            String modVersion
+    ) {
+        public RoofData {
+            panelType = panelType != null ? panelType : CrhPanelType.ROOF_PANEL;
+            resolution = resolution != null ? resolution : PaintResolution.RES_16;
+            wallHeight = FreePaintRoofConfig.clampWallHeight(wallHeight);
+            verticalOffset = FreePaintRoofConfig.clampVerticalOffset(verticalOffset);
+            gutterColorRgb = gutterColorRgb & 0xFFFFFF;
+            edgeColorRgb = edgeColorRgb & 0xFFFFFF;
+            slotPixels = slotPixels != null ? new EnumMap<>(slotPixels) : new EnumMap<>(RoofPaintSlot.class);
+            name = PaintLimits.sanitizePresetName(name);
+            author = author != null ? author.trim() : "";
+            modVersion = modVersion != null ? modVersion.trim() : "";
+        }
+    }
+
     /** Result of binary encoding including per-texture chosen optimal codecs for UI diagnostics. */
     public record EncodeResult(byte[] bytes, int uniqueTextures, List<PanelTexturePacker.Codec> chosenCodecs) {}
 
-    /** Decoded panel + per-texture codecs observed in the file. */
+    /** Decoded flat panel + per-texture codecs observed in the file. */
     public record DecodeResult(PanelData panel, List<PanelTexturePacker.Codec> codecs, int rawBytes) {}
+
+    /** Decoded roof + per-texture codecs observed in the file. */
+    public record RoofDecodeResult(RoofData roof, List<PanelTexturePacker.Codec> codecs, int rawBytes) {}
 
     private CrhPanelBinaryCodec() {}
 
@@ -195,6 +228,197 @@ public final class CrhPanelBinaryCodec {
             throw new IOException("Encoded .crhpanel exceeds max limit (" + full.length + " B)");
         }
         return new EncodeResult(full, uniquePixels.size(), chosenCodecs);
+    }
+
+    /** Encodes a {@link RoofData} into a pure-binary {@code .crhpanel} payload ({@code PTYP = ROOF_PANEL}). */
+    public static EncodeResult encodeRoof(RoofData roof) throws IOException {
+        if (roof == null) throw new IllegalArgumentException("roof is null");
+        int res = roof.resolution().size();
+        int expectedPixels = res * res;
+
+        List<int[]> uniquePixels = new ArrayList<>();
+        int slotMask = 0;
+        List<Integer> mappedTexIndices = new ArrayList<>();
+        for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+            int[] px = roof.slotPixels().get(slot);
+            if (px == null || px.length != expectedPixels) continue;
+            int poolIdx = findMatchingTexture(uniquePixels, px);
+            if (poolIdx < 0) {
+                poolIdx = uniquePixels.size();
+                uniquePixels.add(px);
+            }
+            slotMask |= (1 << slot.ordinal());
+            mappedTexIndices.add(poolIdx);
+        }
+
+        List<PanelTexturePacker.PackedTexture> packedList = new ArrayList<>(uniquePixels.size());
+        List<PanelTexturePacker.Codec> chosenCodecs = new ArrayList<>(uniquePixels.size());
+        for (int[] px : uniquePixels) {
+            PanelTexturePacker.PackedTexture packed = PanelTexturePacker.packBest(res, res, px);
+            packedList.add(packed);
+            chosenCodecs.add(packed.codec());
+        }
+
+        ByteArrayOutputStream fileOut = new ByteArrayOutputStream(512);
+        fileOut.write(MAGIC);
+        fileOut.write(FORMAT_VERSION & 0xFF);
+        fileOut.write(MIN_READER_VERSION & 0xFF);
+        writeU16BE(fileOut, FLAG_HAS_CRC32);
+
+        writeChunk(fileOut, CHUNK_PTYP, encodePtyp(CrhPanelType.ROOF_PANEL));
+        writeChunk(fileOut, CHUNK_GEOM, encodeRoofGeom(roof));
+        writeChunk(fileOut, CHUNK_FMAP, encodeFmap(slotMask, mappedTexIndices));
+        writeChunk(fileOut, CHUNK_TEXS, encodeTexPool(packedList, res, res));
+
+        byte[] metaBytes = encodeMetaFields(roof.name(), roof.author(), roof.createdAtMs(), roof.modVersion());
+        if (metaBytes.length > 0) {
+            writeChunk(fileOut, CHUNK_META, metaBytes);
+        }
+
+        fileOut.write(CHUNK_END);
+        byte[] body = fileOut.toByteArray();
+        CRC32 crc = new CRC32();
+        crc.update(body);
+        long crcVal = crc.getValue();
+
+        byte[] full = new byte[body.length + 4];
+        System.arraycopy(body, 0, full, 0, body.length);
+        full[body.length] = (byte) ((crcVal >>> 24) & 0xFF);
+        full[body.length + 1] = (byte) ((crcVal >>> 16) & 0xFF);
+        full[body.length + 2] = (byte) ((crcVal >>> 8) & 0xFF);
+        full[body.length + 3] = (byte) (crcVal & 0xFF);
+
+        if (full.length > MAX_FILE_BYTES) {
+            throw new IOException("Encoded .crhpanel exceeds max limit (" + full.length + " B)");
+        }
+        return new EncodeResult(full, uniquePixels.size(), chosenCodecs);
+    }
+
+    /** Decodes a pure-binary {@code .crhpanel} byte array containing a roof ({@code ROOF_PANEL}). */
+    public static RoofDecodeResult decodeRoof(byte[] raw) throws IOException {
+        if (raw == null || raw.length < 13) {
+            throw new IOException("File is too short to be a valid .crhpanel");
+        }
+        if (raw.length > MAX_FILE_BYTES) {
+            throw new IOException("File exceeds maximum allowed size (" + MAX_FILE_BYTES + " B)");
+        }
+        for (int i = 0; i < 4; i++) {
+            if (raw[i] != MAGIC[i]) throw new IOException("Invalid .crhpanel magic header");
+        }
+        int formatVersion = raw[4] & 0xFF;
+        int minReaderVersion = raw[5] & 0xFF;
+        int flags = ((raw[6] & 0xFF) << 8) | (raw[7] & 0xFF);
+        if (minReaderVersion > FORMAT_VERSION) {
+            throw new IOException("File requires newer mod reader version v" + minReaderVersion
+                    + " (current v" + FORMAT_VERSION + ", file v" + formatVersion + ")");
+        }
+        int streamEnd = raw.length;
+        if ((flags & FLAG_HAS_CRC32) != 0) {
+            streamEnd = raw.length - 4;
+            long expectedCrc = ((long) (raw[streamEnd] & 0xFF) << 24)
+                    | ((long) (raw[streamEnd + 1] & 0xFF) << 16)
+                    | ((long) (raw[streamEnd + 2] & 0xFF) << 8)
+                    | ((long) (raw[streamEnd + 3] & 0xFF));
+            CRC32 crc = new CRC32();
+            crc.update(raw, 0, streamEnd);
+            if (crc.getValue() != expectedCrc) {
+                throw new IOException("CRC32 checksum mismatch (file is corrupted or truncated)");
+            }
+        }
+
+        Cursor cur = new Cursor(raw, 8, streamEnd);
+        CrhPanelType panelType = null;
+        RoofGeom geom = null;
+        FmapData fmap = null;
+        byte[] texsPayload = null;
+        MetaData meta = new MetaData("", "", 0L, "");
+
+        boolean sawEnd = false;
+        while (cur.hasRemaining()) {
+            int chunkId = cur.readU8();
+            if (chunkId == CHUNK_END) {
+                sawEnd = true;
+                break;
+            }
+            int payloadLen = cur.readVarInt();
+            if (payloadLen < 0 || payloadLen > cur.remaining()) {
+                throw new IOException("Chunk 0x" + Integer.toHexString(chunkId) + " payload out of bounds");
+            }
+            int payloadStart = cur.pos;
+            cur.pos += payloadLen;
+            switch (chunkId) {
+                case CHUNK_PTYP -> panelType = decodePtyp(new Cursor(raw, payloadStart, payloadStart + payloadLen));
+                case CHUNK_GEOM -> {
+                    if (panelType == null) throw new IOException("GEOM chunk appeared before PTYP chunk");
+                    if (!panelType.isRoofPanel()) throw new UnsupportedPanelTypeException(panelType);
+                    geom = decodeRoofGeom(new Cursor(raw, payloadStart, payloadStart + payloadLen));
+                }
+                case CHUNK_FMAP -> fmap = decodeFmap(new Cursor(raw, payloadStart, payloadStart + payloadLen));
+                case CHUNK_TEXS -> texsPayload = Arrays.copyOfRange(raw, payloadStart, payloadStart + payloadLen);
+                case CHUNK_META -> meta = decodeMeta(new Cursor(raw, payloadStart, payloadStart + payloadLen));
+                default -> {
+                    if ((chunkId & 0x80) == 0) {
+                        throw new IOException("Unsupported critical chunk 0x" + Integer.toHexString(chunkId));
+                    }
+                }
+            }
+        }
+        if (!sawEnd) throw new IOException("Missing END chunk marker");
+        if (panelType == null) throw new IOException("Missing required PTYP chunk");
+        if (!panelType.isRoofPanel()) throw new UnsupportedPanelTypeException(panelType);
+        if (geom == null) throw new IOException("Missing required GEOM chunk");
+
+        int defaultSize = geom.resolution.size();
+        List<int[]> decodedPool = new ArrayList<>();
+        List<PanelTexturePacker.Codec> observedCodecs = new ArrayList<>();
+        if (texsPayload != null) {
+            decodeTexPool(new Cursor(texsPayload, 0, texsPayload.length), defaultSize, defaultSize,
+                    decodedPool, observedCodecs);
+        }
+
+        Map<RoofPaintSlot, int[]> slotMap = new EnumMap<>(RoofPaintSlot.class);
+        if (fmap != null) {
+            int idxCursor = 0;
+            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+                if ((fmap.slotMask & (1 << slot.ordinal())) != 0) {
+                    if (idxCursor >= fmap.texIndices.size()) {
+                        throw new IOException("FMAP index list shorter than slotMask");
+                    }
+                    int poolIdx = fmap.texIndices.get(idxCursor++);
+                    if (poolIdx < 0 || poolIdx >= decodedPool.size()) {
+                        throw new IOException("FMAP texture index out of range: " + poolIdx);
+                    }
+                    slotMap.put(slot, decodedPool.get(poolIdx).clone());
+                }
+            }
+        }
+
+        RoofData data = new RoofData(
+                panelType, geom.resolution, geom.wallHeight, geom.verticalOffset,
+                geom.gutterEnabled, geom.gutterColorRgb, geom.edgeColorRgb,
+                slotMap, meta.name, meta.author, meta.createdAtMs, meta.modVersion
+        );
+        return new RoofDecodeResult(data, observedCodecs, raw.length);
+    }
+
+    /** Decodes a clipboard share code ({@code CRHP1:...} or raw Base64) into {@link RoofDecodeResult}. */
+    public static RoofDecodeResult decodeRoofShareCode(String rawText) throws IOException {
+        if (rawText == null || rawText.isBlank()) throw new IOException("Clipboard is empty");
+        String cleaned = rawText.replaceAll("\\s+", "");
+        if (cleaned.startsWith(SHARE_CODE_PREFIX) || cleaned.startsWith("crhp1:")) {
+            cleaned = cleaned.substring(SHARE_CODE_PREFIX.length());
+        }
+        byte[] bytes;
+        try {
+            bytes = Base64.getUrlDecoder().decode(cleaned);
+        } catch (IllegalArgumentException e1) {
+            try {
+                bytes = Base64.getDecoder().decode(cleaned);
+            } catch (IllegalArgumentException e2) {
+                throw new IOException("Invalid Base64 share code", e2);
+            }
+        }
+        return decodeRoof(bytes);
     }
 
     /** Decodes a pure-binary {@code .crhpanel} byte array into {@link DecodeResult}. */
@@ -464,6 +688,47 @@ public final class CrhPanelBinaryCodec {
         return new FlatGeom(res, thickness, depthOffset, backMode, sideMode, (r << 16) | (g << 8) | b);
     }
 
+    private record RoofGeom(PaintResolution resolution, int wallHeight, int verticalOffset,
+                            boolean gutterEnabled, int gutterColorRgb, int edgeColorRgb) {}
+
+    private static byte[] encodeRoofGeom(RoofData roof) {
+        int resBits = roof.resolution() == PaintResolution.RES_32 ? 1 : 0;
+        int packedFlags = (resBits & 0x03) | (roof.gutterEnabled() ? 0x04 : 0);
+        int gRgb = roof.gutterColorRgb();
+        int eRgb = roof.edgeColorRgb();
+        return new byte[]{
+                (byte) ROOF_GEOM_SUBVER,
+                (byte) packedFlags,
+                (byte) (roof.wallHeight() & 0xFF),
+                (byte) roof.verticalOffset(),
+                (byte) ((gRgb >>> 16) & 0xFF),
+                (byte) ((gRgb >>> 8) & 0xFF),
+                (byte) (gRgb & 0xFF),
+                (byte) ((eRgb >>> 16) & 0xFF),
+                (byte) ((eRgb >>> 8) & 0xFF),
+                (byte) (eRgb & 0xFF)
+        };
+    }
+
+    private static RoofGeom decodeRoofGeom(Cursor cur) throws IOException {
+        int subVer = cur.readU8();
+        if (subVer < 1) throw new IOException("Invalid roof GEOM subVer: " + subVer);
+        int packedFlags = cur.readU8();
+        int resBits = packedFlags & 0x03;
+        PaintResolution res = switch (resBits) {
+            case 0 -> PaintResolution.RES_16;
+            case 1 -> PaintResolution.RES_32;
+            default -> throw new IOException("Unsupported resolution code: " + resBits);
+        };
+        boolean gutterEnabled = (packedFlags & 0x04) != 0;
+        int wallHeight = FreePaintRoofConfig.clampWallHeight(cur.readU8());
+        int verticalOffset = FreePaintRoofConfig.clampVerticalOffset(cur.readS8());
+        int gr = cur.readU8(), gg = cur.readU8(), gb = cur.readU8();
+        int er = cur.readU8(), eg = cur.readU8(), eb = cur.readU8();
+        return new RoofGeom(res, wallHeight, verticalOffset, gutterEnabled,
+                (gr << 16) | (gg << 8) | gb, (er << 16) | (eg << 8) | eb);
+    }
+
     private record FmapData(int slotMask, List<Integer> texIndices) {}
 
     private static byte[] encodeFmap(int slotMask, List<Integer> indices) {
@@ -531,25 +796,29 @@ public final class CrhPanelBinaryCodec {
     private record MetaData(String name, String author, long createdAtMs, String modVersion) {}
 
     private static byte[] encodeMeta(PanelData panel) {
+        return encodeMetaFields(panel.name(), panel.author(), panel.createdAtMs(), panel.modVersion());
+    }
+
+    private static byte[] encodeMetaFields(String name, String author, long createdAtMs, String modVersion) {
         List<byte[]> entries = new ArrayList<>();
-        if (!panel.name().isEmpty()) {
-            entries.add(encodeMetaString(META_KEY_NAME, panel.name()));
+        if (!name.isEmpty()) {
+            entries.add(encodeMetaString(META_KEY_NAME, name));
         }
-        if (!panel.author().isEmpty()) {
-            entries.add(encodeMetaString(META_KEY_AUTHOR, panel.author()));
+        if (!author.isEmpty()) {
+            entries.add(encodeMetaString(META_KEY_AUTHOR, author));
         }
-        if (panel.createdAtMs() > 0L) {
+        if (createdAtMs > 0L) {
             ByteArrayOutputStream e = new ByteArrayOutputStream(10);
             e.write(META_KEY_CREATED_AT);
             writeVarInt(e, 8);
-            long t = panel.createdAtMs();
+            long t = createdAtMs;
             for (int shift = 56; shift >= 0; shift -= 8) {
                 e.write((int) ((t >>> shift) & 0xFF));
             }
             entries.add(e.toByteArray());
         }
-        if (!panel.modVersion().isEmpty()) {
-            entries.add(encodeMetaString(META_KEY_MOD_VERSION, panel.modVersion()));
+        if (!modVersion.isEmpty()) {
+            entries.add(encodeMetaString(META_KEY_MOD_VERSION, modVersion));
         }
         if (entries.isEmpty()) return new byte[0];
 

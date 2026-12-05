@@ -5,9 +5,17 @@ public record Pose(Vec translation, double x, double y, double z, double w) {
     public static final Pose IDENTITY = new Pose(Vec.ZERO,0,0,0,1);
     public Pose {
         java.util.Objects.requireNonNull(translation);
-        double n = Math.hypot(Math.hypot(x,y), Math.hypot(z,w));
-        if (!(n > 0 && Double.isFinite(n))) throw new IllegalArgumentException("quaternion");
-        x /= n; y /= n; z /= n; w /= n;
+        double n2 = x * x + y * y + z * z + w * w;
+        if (n2 > 0.0 && Double.isFinite(n2)) {
+            if (Math.abs(n2 - 1.0) > 1e-12) {
+                double invN = 1.0 / Math.sqrt(n2);
+                x *= invN; y *= invN; z *= invN; w *= invN;
+            }
+        } else {
+            double n = Math.hypot(Math.hypot(x, y), Math.hypot(z, w));
+            if (!(n > 0 && Double.isFinite(n))) throw new IllegalArgumentException("quaternion");
+            x /= n; y /= n; z /= n; w /= n;
+        }
     }
     public Vec apply(Vec point) {
         Vec q = new Vec(x,y,z);

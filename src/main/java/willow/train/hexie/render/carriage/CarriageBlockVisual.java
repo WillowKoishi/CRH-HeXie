@@ -55,7 +55,8 @@ public abstract class CarriageBlockVisual<T extends BlockEntity> implements Bloc
             float distSq = contraptionDistSq(be, outerPose);
             return distSq >= 0f && distSq > 72f * 72f;
         }
-        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView) {
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView door) {
+            if (!door.isLowerSide(be.getBlockState())) return true;
             if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isContraptionDoorManaged(be)) return true;
             return replacesRenderer(be);
         }
@@ -87,7 +88,42 @@ public abstract class CarriageBlockVisual<T extends BlockEntity> implements Bloc
             if (distSq >= 0f && distSq > maxDist * maxDist) return true;
             return false;
         }
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView) {
+            var state = be.getBlockState();
+            if (state.getBlock() instanceof willow.train.hexie.bridge.world.CouplerBlockBridge.CouplerBlockView hook
+                    && hook.assembled(state)) {
+                // Assembled train couplers are rendered by SnapshotCouplerVisual / SnapshotCouplerRenderer.
+                return true;
+            }
+            return false;
+        }
         return replacesRenderer(be);
+    }
+
+    /**
+     * Returns {@code true} for contraption BlockEntities that NEVER require vanilla CPU BER rendering for the
+     * lifetime of an assembled carriage (empty marking panels, upper door halves, HeXie-owned doors, bogeys, assembled couplers).
+     */
+    public static boolean isPermanentlySkippedContraptionBe(BlockEntity be) {
+        if (be == null) return true;
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CRH2PartEntityView part) {
+            return !part.hasVisualOverlay();
+        }
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView door) {
+            if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isDoorPipelineActive()) {
+                return true;
+            }
+            return !door.isLowerSide(be.getBlockState());
+        }
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView) {
+            var state = be.getBlockState();
+            return state.getBlock() instanceof willow.train.hexie.bridge.world.CouplerBlockBridge.CouplerBlockView hook
+                    && hook.assembled(state);
+        }
+        if (be instanceof com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity) {
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -97,17 +133,41 @@ public abstract class CarriageBlockVisual<T extends BlockEntity> implements Bloc
     public static boolean shouldSkipWorldBlockEntity(BlockEntity be) {
         if (be == null) return true;
         if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CRH2PartEntityView part) {
-            if (!part.hasVisualOverlay()) return true;
-            return willow.train.hexie.render.rendererbridge.HexieRendererBridge.isIrisShadowPass();
+            return willow.train.hexie.render.rendererbridge.HexieRendererBridge.shouldSkipWorldPanel(part);
         }
         if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CustomRenderedDoorEntityView door) {
-            return willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleDoorRender(door);
+            if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleDoorRender(door)) return true;
+            return !door.isLowerSide(be.getBlockState());
+        }
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView coupler) {
+            return willow.train.hexie.render.rendererbridge.HexieRendererBridge.shouldSkipWorldCoupler(coupler);
+        }
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView console) {
+            return willow.train.hexie.render.rendererbridge.HexieRendererBridge.shouldSkipWorldConsole(console);
         }
         if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePlaceBlockEntityView freePlace) {
             return willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleFreePlaceRender(freePlace);
         }
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView board) {
+            return willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleLacqueredBoardRender(board);
+        }
+        if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
+            return willow.train.hexie.render.rendererbridge.HexieRendererBridge.isHeadBolsterManaged(head)
+                    && willow.train.hexie.render.rendererbridge.HexieRendererBridge.handleHeadNumberRender(head);
+        }
+        if (CREATE_LOADED && be instanceof com.simibubi.create.content.trains.bogey.AbstractBogeyBlockEntity) {
+            // When Flywheel visualization is active, Create's BogeyBlockEntityRenderer skips world bogeys anyway;
+            // skipping at SodiumWorldRenderer.renderBlockEntity HEAD avoids PoseStack push/pop & BlockEntityType.isValid!
+            if (dev.engine_room.flywheel.api.visualization.VisualizationManager.supportsVisualization(be.getLevel())) {
+                willow.train.hexie.render.rendererbridge.HexieRendererBridge.markFastSkipWorldBe(be);
+                return true;
+            }
+            return false;
+        }
         return false;
     }
+
+    private static final boolean CREATE_LOADED = net.neoforged.fml.ModList.get().isLoaded("create");
 
     protected boolean rendersEntireBlock() { return true; }
     @Override public void update(float partialTick) {}

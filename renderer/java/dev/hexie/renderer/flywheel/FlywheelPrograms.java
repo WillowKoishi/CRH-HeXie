@@ -69,7 +69,32 @@ public final class FlywheelPrograms {
         return patched.replace("void _flw_main()", ForwardLight.FRAGMENT + "\nvoid _flw_main()");
     }
 
-    public static void draw(Runnable original) {
+    private static volatile java.lang.reflect.Method glProgramHandleMethod;
+    private static volatile boolean glProgramHandleChecked;
+
+    private static int resolveProgramHandle(Object glProgram) {
+        if (glProgram == null) return 0;
+        java.lang.reflect.Method m = glProgramHandleMethod;
+        if (m == null && !glProgramHandleChecked) {
+            glProgramHandleChecked = true;
+            try {
+                m = glProgram.getClass().getMethod("handle");
+                m.setAccessible(true);
+                glProgramHandleMethod = m;
+            } catch (Throwable ignored) {
+                return 0;
+            }
+        }
+        if (m == null) return 0;
+        try {
+            return ((Integer) m.invoke(glProgram)).intValue();
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** Zero-glGetInteger, zero-allocation fast path when Flywheel's GlProgram is already in hand. */
+    public static void drawWithProgram(Object glProgram, Runnable original) {
         if (!ForwardLight.isActive()
                 && dev.hexie.renderer.mc.ClientRenderState.demo != null
                 && dev.hexie.renderer.mc.ClientRenderState.engine().route().tier() == dev.hexie.renderer.mc.RenderSettings.Tier.IRIS
@@ -84,6 +109,11 @@ public final class FlywheelPrograms {
             return;
         }
         var cp = mc.gameRenderer.getMainCamera().getPosition();
-        ForwardLight.draw(new Vec(cp.x, cp.y, cp.z), IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, original);
+        int progId = resolveProgramHandle(glProgram);
+        ForwardLight.drawWithProgram(progId, cp.x, cp.y, cp.z, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, original);
+    }
+
+    public static void draw(Runnable original) {
+        drawWithProgram(null, original);
     }
 }

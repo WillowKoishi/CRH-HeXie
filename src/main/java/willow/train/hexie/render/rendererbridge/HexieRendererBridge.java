@@ -54,6 +54,10 @@ public final class HexieRendererBridge {
         HexieRendererAdapter.onLevelUnload();
     }
 
+    public static void markFastSkipWorldBe(Object be) {
+        dev.hexie.renderer.mc.ClientRenderState.markFastSkipWorldBe(be);
+    }
+
     public static boolean handleLacqueredBoardRender(
             willow.train.hexie.bridge.world.BlockEntityViews.LacqueredBoardEntityView sign) {
         return HexieRendererAdapter.handleLacqueredBoardRender(sign);
@@ -69,8 +73,22 @@ public final class HexieRendererBridge {
         return HexieRendererAdapter.handleFreePaintRender(view);
     }
 
+    public static boolean handleFreePaintRoofRender(
+            willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view) {
+        return HexieRendererAdapter.handleFreePaintRoofRender(view);
+    }
+
     public static void evictBakedPaintHash(String hash) {
         HexieRendererAdapter.evictBakedPaintHash(hash);
+    }
+
+    public static boolean handleModelWorkbenchRender(
+            willow.train.hexie.bridge.world.BlockEntityViews.ModelWorkbenchBlockEntityView view) {
+        return HexieRendererAdapter.handleModelWorkbenchRender(view);
+    }
+
+    public static void ensureModelWorkbenchTracked(net.minecraft.core.BlockPos pos) {
+        HexieRendererAdapter.ensureModelWorkbenchTracked(pos);
     }
 
     public static boolean handleDoorRender(
@@ -96,6 +114,38 @@ public final class HexieRendererBridge {
 
     public static boolean isHeadBolsterManaged(willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
         return HexieRendererAdapter.isHeadBolsterManaged(head);
+    }
+
+    public static boolean handlePanelMarkingRender(willow.train.hexie.bridge.world.BlockEntityViews.CRH2PartEntityView entity) {
+        return HexieRendererAdapter.handlePanelMarkingRender(entity);
+    }
+
+    public static boolean shouldSkipWorldPanel(willow.train.hexie.bridge.world.BlockEntityViews.CRH2PartEntityView entity) {
+        return HexieRendererAdapter.shouldSkipWorldPanel(entity);
+    }
+
+    public static boolean isPanelGlassManaged(net.minecraft.world.level.block.entity.BlockEntity be) {
+        return HexieRendererAdapter.isPanelGlassManaged(be);
+    }
+
+    public static boolean handleHeadNumberRender(willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView head) {
+        return HexieRendererAdapter.handleHeadNumberRender(head);
+    }
+
+    public static boolean handleWorldCouplerRender(willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView coupler) {
+        return HexieRendererAdapter.handleWorldCouplerRender(coupler);
+    }
+
+    public static boolean shouldSkipWorldCoupler(willow.train.hexie.bridge.world.BlockEntityViews.CouplerBlockEntityView coupler) {
+        return HexieRendererAdapter.shouldSkipWorldCoupler(coupler);
+    }
+
+    public static boolean handleWorldConsoleRender(willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView cab) {
+        return HexieRendererAdapter.handleWorldConsoleRender(cab);
+    }
+
+    public static boolean shouldSkipWorldConsole(willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView cab) {
+        return HexieRendererAdapter.shouldSkipWorldConsole(cab);
     }
 
     public static boolean isContraptionDoorManaged(net.minecraft.world.level.block.entity.BlockEntity be) {

@@ -39,6 +39,9 @@ final class CarriageRenderServices implements CarriageRenderBridge {
         @Override public boolean shouldSkipWorldBlockEntity(net.minecraft.world.level.block.entity.BlockEntity blockEntity) {
             return CarriageBlockVisual.shouldSkipWorldBlockEntity(blockEntity);
         }
+        @Override public boolean isPermanentlySkippedContraptionBe(net.minecraft.world.level.block.entity.BlockEntity blockEntity) {
+            return CarriageBlockVisual.isPermanentlySkippedContraptionBe(blockEntity);
+        }
     };
 
     @Override public CRH1StaticSectionsOperations crh1StaticSections() {

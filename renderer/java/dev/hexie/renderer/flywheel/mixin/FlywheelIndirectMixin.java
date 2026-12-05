@@ -15,6 +15,6 @@ abstract class FlywheelIndirectMixin {
             require = 0)
     private void hexie$indirectDraw(@Coerce Object program, int mode, int type, int start, int end, long stride,
                                     Operation<Void> original) {
-        FlywheelPrograms.draw(() -> original.call(program, mode, type, start, end, stride));
+        FlywheelPrograms.drawWithProgram(program, () -> original.call(program, mode, type, start, end, stride));
     }
 }

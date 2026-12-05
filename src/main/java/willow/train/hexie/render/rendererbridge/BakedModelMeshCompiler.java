@@ -225,6 +225,17 @@ final class BakedModelMeshCompiler {
                 }
                 continue;
             }
+            if (FreePaintGroups.isFreePaintRoofBlock(state)) {
+                var be = level.getBlockEntity(bp);
+                var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintRoofConfig.DEFAULT;
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleRoof(bp, FreePaintGroups.facingOf(state), cfg, FreePaintGroups.isRoofAcOpen(state));
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
             var model = dispatcher.getBlockModel(state);
             // Iterate all render types so both vanilla JSON and NeoForge CompositeModel/OBJ (CRH1/CRH2) emit quads.
             var quads = new ArrayList<BakedQuad>();
@@ -291,6 +302,17 @@ final class BakedModelMeshCompiler {
                         ? view.config()
                         : willow.train.hexie.core.paint.FreePaintConfig.DEFAULT;
                 CompiledMesh fpMesh = FreePaintGroups.compileSinglePanel(bp, FreePaintGroups.facingOf(state), cfg);
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
+            if (FreePaintGroups.isFreePaintRoofBlock(state)) {
+                var be = level.getBlockEntity(bp);
+                var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintRoofConfig.DEFAULT;
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleRoof(bp, FreePaintGroups.facingOf(state), cfg, FreePaintGroups.isRoofAcOpen(state));
                 for (var t : fpMesh.triangles()) {
                     tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
                 }
@@ -372,6 +394,14 @@ final class BakedModelMeshCompiler {
                 }
                 continue;
             }
+            if (FreePaintGroups.isFreePaintRoofBlock(state)) {
+                var cfg = willow.train.hexie.core.paint.FreePaintRoofConfig.readNbt(info.nbt());
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleRoof(bp, FreePaintGroups.facingOf(state), cfg, FreePaintGroups.isRoofAcOpen(state));
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
             CompiledMesh shell = HexieRendererAdapter.compiledShellModel(state);
             if (shell != null && !shell.isEmpty()) {
                 double ox = bp.getX(), oy = bp.getY(), oz = bp.getZ();
@@ -442,6 +472,14 @@ final class BakedModelMeshCompiler {
                 }
                 continue;
             }
+            if (FreePaintGroups.isFreePaintRoofBlock(state)) {
+                var cfg = willow.train.hexie.core.paint.FreePaintRoofConfig.readNbt(info.nbt());
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleRoof(bp, FreePaintGroups.facingOf(state), cfg, FreePaintGroups.isRoofAcOpen(state));
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
             BakedModel model = dispatcher.getBlockModel(state);
             var renderTypes = model.getRenderTypes(state, rand, ModelData.EMPTY);
             var layers = new ArrayList<RenderType>(4);
@@ -504,6 +542,16 @@ final class BakedModelMeshCompiler {
         if (layer == RenderType.translucent() || layer == RenderType.tripwire()) return "atlas:blocks:translucent";
         if (layer == RenderType.cutout() || layer == RenderType.cutoutMipped()) return "atlas:blocks:cutout";
         return "atlas:blocks";
+    }
+
+    static CompiledMesh compileQuads(List<BakedQuad> quads, String materialId, boolean translucent) {
+        if (quads == null || quads.isEmpty()) return CompiledMesh.EMPTY;
+        var tris = new ArrayList<CompiledMesh.Tri>(quads.size() * 2);
+        int nextFaceId = 0;
+        for (int i = 0, n = quads.size(); i < n; i++) {
+            nextFaceId = unpackQuad(quads.get(i), 0.0, 0.0, 0.0, materialId, translucent, 0, nextFaceId, tris);
+        }
+        return tris.isEmpty() ? CompiledMesh.EMPTY : CompiledMesh.of(tris);
     }
 
     private static int unpackQuad(BakedQuad q, double ox, double oy, double oz,

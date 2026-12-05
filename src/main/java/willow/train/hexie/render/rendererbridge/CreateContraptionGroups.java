@@ -104,6 +104,9 @@ final class CreateContraptionGroups {
         boolean emittedOnce;
         int missingFrames;
         Pose lastLivePose;
+        long lastLivePoseTick = Long.MIN_VALUE;
+        float lastLivePosePartial = Float.NaN;
+        GroupPose cachedRootGroupPose;
         String carriageGeomId;
         CompiledMesh carriageMesh;
         StructureRevision carriageRevision;
@@ -115,6 +118,7 @@ final class CreateContraptionGroups {
         CompiledMesh boardMesh = CompiledMesh.EMPTY;
         CompiledMesh fpMesh = CompiledMesh.EMPTY;
         CompiledMesh paintMesh = CompiledMesh.EMPTY;
+        CompiledMesh wbStaticMesh = CompiledMesh.EMPTY;
 
         List<BlockPos> boardPositions = List.of();
         Set<BlockPos> boardPosSet = Set.of();
@@ -122,17 +126,40 @@ final class CreateContraptionGroups {
         Set<BlockPos> fpPosSet = Set.of();
         List<BlockPos> paintPositions = List.of();
         Set<BlockPos> paintPosSet = Set.of();
+        List<BlockPos> wbPositions = List.of();
         Set<BlockPos> headBolsterPosSet = Set.of();
         Object cachedRenderLevel;
         final Map<BlockPos, ContraptionDoorChild> doorChildren = new LinkedHashMap<>();
+        final List<WorkbenchDoorChild> wbDoorChildren = new ArrayList<>();
         boolean doorsScanned;
 
         long boardSig = Long.MIN_VALUE;
         long fpSig = Long.MIN_VALUE;
         long paintSig = Long.MIN_VALUE;
+        long wbSig = Long.MIN_VALUE;
+        long wbAssetRev = Long.MIN_VALUE;
         long lastDynamicCheckTick = Long.MIN_VALUE;
         long contentSig = Long.MIN_VALUE;
         boolean decalsReady = true;
+    }
+
+    private static final class WorkbenchDoorChild {
+        final BlockPos localPos;
+        final willow.train.hexie.core.modelworkbench.WorkbenchNode rootNode;
+        final long groupId;
+        final String geomId;
+        CompiledMesh mesh;
+        StructureRevision revision;
+        long registeredClearGen = Long.MIN_VALUE;
+        Pose lastPose;
+        GroupPose cachedPose;
+
+        WorkbenchDoorChild(BlockPos localPos, willow.train.hexie.core.modelworkbench.WorkbenchNode rootNode, long groupId) {
+            this.localPos = localPos.immutable();
+            this.rootNode = rootNode;
+            this.groupId = groupId;
+            this.geomId = "hexie:wb_cdoor_" + Long.toUnsignedString(groupId, 16);
+        }
     }
 
     private static final Map<Contraption, ContraptionEntry> ACTIVE = new IdentityHashMap<>();
@@ -239,7 +266,7 @@ final class CreateContraptionGroups {
         if (info == null || info.state() == null || info.state().isAir()) return null;
         BlockState state = info.state();
         if (HexieRendererAdapter.isShellBlock(state.getBlock())) return null;
-        if (FreePaintGroups.isFreePaintBlock(state)) return raw.immutable();
+        if (FreePaintGroups.isAnyFreePaintBlock(state)) return raw.immutable();
         if (state.getRenderShape() != RenderShape.INVISIBLE) return raw.immutable();
         for (var sb : shellBounds) {
             if (sb.coversCell(raw)) return null;
@@ -399,9 +426,10 @@ final class CreateContraptionGroups {
                 var boardPosList = scanBoardPositions(blocks);
                 var fpPosList = scanFreePlacePositions(blocks);
                 var paintPosList = scanFreePaintPositions(blocks);
+                var wbPosList = scanWorkbenchPositions(blocks);
                 var doorPosList = scanDoorPositions(contraption, blocks);
                 if (shells.isEmpty() && stickers.isEmpty() && boardPosList.isEmpty()
-                        && fpPosList.isEmpty() && paintPosList.isEmpty() && doorPosList.isEmpty()) {
+                        && fpPosList.isEmpty() && paintPosList.isEmpty() && wbPosList.isEmpty() && doorPosList.isEmpty()) {
                     if (entry != null) {
                         evictEntry(engine, entry);
                         ACTIVE.remove(contraption);
@@ -421,11 +449,13 @@ final class CreateContraptionGroups {
                 entry.fpPosSet = fpPosList.isEmpty() ? Set.of() : new HashSet<>(fpPosList);
                 entry.paintPositions = paintPosList;
                 entry.paintPosSet = paintPosList.isEmpty() ? Set.of() : new HashSet<>(paintPosList);
+                entry.wbPositions = wbPosList;
                 syncDoorPosList(engine, entry, doorPosList);
                 entry.doorsScanned = true;
 
                 // FreePaint panels resolve BEFORE sticker window cuts & decal projection
                 entry.paintMesh = computeFreePaintMesh(contraption, blocks, stickers, entry);
+                entry.wbStaticMesh = rebuildWorkbenchMeshes(engine, contraption, blocks, entry);
                 entry.baseRigidMeshes = buildBaseRigidMeshes(engine, contraption, blocks, shells, stickers, entry);
                 entry.boardMesh = computeBoardMesh(engine, contraption, blocks, entry);
                 entry.fpMesh = computeFreePlaceMesh(contraption, blocks, entry);
@@ -439,11 +469,18 @@ final class CreateContraptionGroups {
                     syncDoorPosList(engine, entry, doorPosList);
                     entry.doorsScanned = true;
                 }
-                if ((!entry.boardPositions.isEmpty() || !entry.fpPositions.isEmpty() || !entry.paintPositions.isEmpty())
-                        && (entry.lastDynamicCheckTick != nowTick || entry.boardSig == Long.MIN_VALUE
+                var wbClient = HexieBridges.Client.modelWorkbenchClient();
+                long curWbRev = wbClient != null ? wbClient.assetCacheRevision() : 0L;
+                boolean wbAssetChanged = !entry.wbPositions.isEmpty() && entry.wbAssetRev != curWbRev;
+                if ((!entry.boardPositions.isEmpty() || !entry.fpPositions.isEmpty() || !entry.paintPositions.isEmpty() || wbAssetChanged)
+                        && (wbAssetChanged || entry.lastDynamicCheckTick != nowTick || entry.boardSig == Long.MIN_VALUE
                         || entry.fpSig == Long.MIN_VALUE || entry.paintSig == Long.MIN_VALUE)) {
                     entry.lastDynamicCheckTick = nowTick;
                     boolean rigidDirty = false;
+                    if (wbAssetChanged) {
+                        entry.wbStaticMesh = rebuildWorkbenchMeshes(engine, contraption, blocks, entry);
+                        rigidDirty = true;
+                    }
                     if (!entry.boardPositions.isEmpty()) {
                         long prevSig = entry.boardSig;
                         CompiledMesh nextBoard = computeBoardMesh(engine, contraption, blocks, entry);
@@ -481,7 +518,8 @@ final class CreateContraptionGroups {
 
             boolean hasRigid = entry.carriageRevision != null;
             boolean hasDoors = !entry.doorChildren.isEmpty();
-            if (!hasRigid && !hasDoors) continue;
+            boolean hasWbDoors = !entry.wbDoorChildren.isEmpty();
+            if (!hasRigid && !hasDoors && !hasWbDoors) continue;
             if (!seen.add(contraption)) continue;
             if (entry.cachedRenderLevel == null) {
                 var cc = contraption.getOrCreateClientContraptionLazy();
@@ -493,11 +531,27 @@ final class CreateContraptionGroups {
 
             ensureRegistered(engine, entry);
 
-            // 1. Emit ONE root GroupPose for the entire carriage
+            // 1. Emit ONE root GroupPose for the entire carriage (reusing Pose/GroupPose when stationary!)
             Pose livePose = computeLivePose(ace, partialTick);
             entry.missingFrames = 0;
-            entry.lastLivePose = livePose;
-            poses.add(new GroupPose(entry.carriageGroupId, GroupPose.ROOT, livePose, Optional.empty()));
+            entry.lastLivePoseTick = nowTick;
+            entry.lastLivePosePartial = partialTick;
+            Pose prevPose = entry.lastLivePose;
+            if (prevPose != null
+                    && prevPose.translation().x() == livePose.translation().x()
+                    && prevPose.translation().y() == livePose.translation().y()
+                    && prevPose.translation().z() == livePose.translation().z()
+                    && prevPose.x() == livePose.x() && prevPose.y() == livePose.y()
+                    && prevPose.z() == livePose.z() && prevPose.w() == livePose.w()
+                    && entry.cachedRootGroupPose != null
+                    && entry.cachedRootGroupPose.groupId() == entry.carriageGroupId) {
+                poses.add(entry.cachedRootGroupPose);
+            } else {
+                entry.lastLivePose = livePose;
+                GroupPose gp = new GroupPose(entry.carriageGroupId, GroupPose.ROOT, livePose, Optional.empty());
+                entry.cachedRootGroupPose = gp;
+                poses.add(gp);
+            }
             entry.emittedOnce = true;
             if (ace instanceof com.simibubi.create.content.trains.entity.CarriageContraptionEntity cce) {
                 carriageGroupIds.put(cce, entry.carriageGroupId);
@@ -506,6 +560,9 @@ final class CreateContraptionGroups {
             // 2. Emit hierarchical child GroupPoses (attachParentId = entry.carriageGroupId) for every carriage door!
             if (hasDoors) {
                 syncAndEmitDoorChildren(engine, contraption, entry, partialTick, poses);
+            }
+            if (hasWbDoors) {
+                syncAndEmitWorkbenchDoorChildren(engine, contraption, entry, partialTick, poses);
             }
         }
 
@@ -681,7 +738,7 @@ final class CreateContraptionGroups {
         for (var info : blocks.values()) {
             BlockState st = info.state();
             if (st == null || st.isAir()) continue;
-            if (FreePaintGroups.isFreePaintBlock(st)) {
+            if (FreePaintGroups.isAnyFreePaintBlock(st)) {
                 if (out == null) out = new ArrayList<>(8);
                 out.add(info.pos().immutable());
             }
@@ -708,10 +765,18 @@ final class CreateContraptionGroups {
             StructureBlockInfo info = blocks.get(bp);
             if (info == null || info.state() == null || info.state().isAir()) continue;
             BlockEntity be = client != null ? client.getBlockEntity(bp) : null;
-            var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view)
-                    ? view.config()
-                    : willow.train.hexie.core.paint.FreePaintConfig.readNbt(info.nbt());
-            items.add(new FreePaintGroups.Placement(bp, FreePaintGroups.facingOf(info.state()), cfg));
+            if (FreePaintGroups.isFreePaintRoofBlock(info.state())) {
+                var rcfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintRoofConfig.readNbt(info.nbt());
+                items.add(FreePaintGroups.Placement.ofRoof(bp, FreePaintGroups.facingOf(info.state()),
+                        rcfg, FreePaintGroups.isRoofAcOpen(info.state())));
+            } else {
+                var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintConfig.readNbt(info.nbt());
+                items.add(FreePaintGroups.Placement.ofPanel(bp, FreePaintGroups.facingOf(info.state()), cfg));
+            }
         }
         if (items.isEmpty()) {
             entry.paintSig = 0L;
@@ -1012,8 +1077,9 @@ final class CreateContraptionGroups {
      * plus a single compact merged ModelRef for any cut blocks / boards / decals / free-place extras. */
     private static void publishUnifiedCarriageRigidGroup(HexieRenderEngine engine, Contraption contraption,
                                                          ContraptionEntry entry) {
-        var allParts = new ArrayList<CompiledMesh>(entry.baseRigidMeshes.size() + 3);
+        var allParts = new ArrayList<CompiledMesh>(entry.baseRigidMeshes.size() + 4);
         if (entry.paintMesh != null && !entry.paintMesh.isEmpty()) allParts.add(entry.paintMesh);
+        if (entry.wbStaticMesh != null && !entry.wbStaticMesh.isEmpty()) allParts.add(entry.wbStaticMesh);
         allParts.addAll(entry.baseRigidMeshes);
         if (entry.boardMesh != null && !entry.boardMesh.isEmpty()) allParts.add(entry.boardMesh);
         if (entry.fpMesh != null && !entry.fpMesh.isEmpty()) allParts.add(entry.fpMesh);
@@ -1150,6 +1216,15 @@ final class CreateContraptionGroups {
         }
     }
 
+    static Pose cachedLivePose(Contraption contraption, long gameTime, float partialTick) {
+        ContraptionEntry entry = ACTIVE.get(contraption);
+        if (entry != null && entry.lastLivePose != null
+                && entry.lastLivePoseTick == gameTime && entry.lastLivePosePartial == partialTick) {
+            return entry.lastLivePose;
+        }
+        return null;
+    }
+
     static Pose computeLivePose(AbstractContraptionEntity ace, float partialTick) {
         Vec3 o, bx, by, bz;
         if (ace instanceof SnapshotCarriageView car) {
@@ -1229,6 +1304,117 @@ final class CreateContraptionGroups {
         entry.doorChildren.clear();
     }
 
+    private static void clearWorkbenchDoorChildren(HexieRenderEngine engine, ContraptionEntry entry) {
+        for (var ch : entry.wbDoorChildren) {
+            if (engine != null) {
+                engine.removeGroup(ch.groupId);
+                engine.unregisterModel(ch.geomId);
+            }
+        }
+        entry.wbDoorChildren.clear();
+    }
+
+    private static List<BlockPos> scanWorkbenchPositions(Map<BlockPos, StructureBlockInfo> blocks) {
+        List<BlockPos> out = null;
+        for (var info : blocks.values()) {
+            BlockState st = info.state();
+            if (st == null || st.isAir()) continue;
+            if (ModelWorkbenchGroups.isWorkbenchBlock(st)) {
+                if (out == null) out = new ArrayList<>(4);
+                out.add(info.pos().immutable());
+            }
+        }
+        if (out == null) return List.of();
+        out.sort(Comparator.comparingLong(BlockPos::asLong));
+        return List.copyOf(out);
+    }
+
+    private static CompiledMesh rebuildWorkbenchMeshes(HexieRenderEngine engine, Contraption contraption,
+                                                       Map<BlockPos, StructureBlockInfo> blocks,
+                                                       ContraptionEntry entry) {
+        clearWorkbenchDoorChildren(engine, entry);
+        var wbClient = HexieBridges.Client.modelWorkbenchClient();
+        entry.wbAssetRev = wbClient != null ? wbClient.assetCacheRevision() : 0L;
+        if (entry.wbPositions.isEmpty()) {
+            entry.wbSig = 0L;
+            return CompiledMesh.EMPTY;
+        }
+        var staticMeshes = new ArrayList<CompiledMesh>();
+        UUID carriageId = contraption.entity != null
+                ? contraption.entity.getUUID()
+                : new UUID(0L, System.identityHashCode(contraption));
+        RenderBridge bridge = ClientRenderState.bridge();
+        long sig = 17L;
+        for (BlockPos bp : entry.wbPositions) {
+            StructureBlockInfo info = blocks.get(bp);
+            if (info == null || info.nbt() == null) continue;
+            var cfg = willow.train.hexie.core.modelworkbench.ModelWorkbenchConfig.readNbt(info.nbt());
+            sig = sig * 31L + bp.asLong();
+            sig = sig * 31L + cfg.renderSignature();
+            CompiledMesh sm = ModelWorkbenchGroups.compileStaticRoots(cfg, bp.getX() + 0.5f, bp.getY(), bp.getZ() + 0.5f);
+            if (!sm.isEmpty()) staticMeshes.add(sm);
+
+            for (var root : cfg.roots()) {
+                if (root.nodeType() != willow.train.hexie.core.modelworkbench.WorkbenchNodeType.DOOR || !root.visible()) continue;
+                CompiledMesh dm = ModelWorkbenchGroups.compileSingleRoot(root, 0f, 0f, 0f);
+                if (dm.isEmpty()) continue;
+                long gid = NEXT_DOOR_ID.getAndIncrement();
+                var ch = new WorkbenchDoorChild(bp, root, gid);
+                ch.mesh = dm;
+                engine.registerCompiledModel(ch.geomId, dm);
+                var ref = new ModelRef(ch.geomId, "atlas:blocks", Pose.IDENTITY);
+                ch.revision = new StructureRevision(gid, HexieRendererAdapter.nextRevision(),
+                        new SurfaceHostId.Carriage(carriageId, new Cell(bp.getX(), bp.getY(), bp.getZ())),
+                        List.of(ref), List.of());
+                bridge.structure(ch.revision);
+                ch.registeredClearGen = engine.clearGeneration();
+                entry.wbDoorChildren.add(ch);
+            }
+        }
+        entry.wbSig = sig;
+        if (staticMeshes.isEmpty()) return CompiledMesh.EMPTY;
+        return staticMeshes.size() == 1 ? staticMeshes.getFirst() : CompiledMesh.merge(staticMeshes);
+    }
+
+    private static void syncAndEmitWorkbenchDoorChildren(HexieRenderEngine engine, Contraption contraption,
+                                                         ContraptionEntry entry, float partialTick,
+                                                         List<GroupPose> poses) {
+        long clearGen = engine.clearGeneration();
+        var client = contraption.getOrCreateClientContraptionLazy();
+        for (var ch : entry.wbDoorChildren) {
+            if (ch.registeredClearGen != clearGen || !engine.hasGroup(ch.groupId)) {
+                if (ch.mesh != null && ch.revision != null) {
+                    engine.registerCompiledModel(ch.geomId, ch.mesh);
+                    engine.structure(ch.revision);
+                    ch.registeredClearGen = clearGen;
+                }
+            }
+            float progress = 0f;
+            BlockEntity be = client != null ? client.getBlockEntity(ch.localPos) : null;
+            if (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.ModelWorkbenchBlockEntityView view) {
+                progress = view.doorProgress(partialTick);
+            } else {
+                var info = contraption.getBlocks().get(ch.localPos);
+                if (info != null && info.state().hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN)
+                        && info.state().getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OPEN)) {
+                    progress = 1f;
+                }
+            }
+            Pose localPose = ModelWorkbenchGroups.computeLocalDoorPose(
+                    ch.localPos.getX() + 0.5f, ch.localPos.getY(), ch.localPos.getZ() + 0.5f, ch.rootNode, progress);
+            if (ch.cachedPose == null || ch.lastPose == null
+                    || ch.lastPose.translation().x() != localPose.translation().x()
+                    || ch.lastPose.translation().y() != localPose.translation().y()
+                    || ch.lastPose.translation().z() != localPose.translation().z()
+                    || ch.lastPose.x() != localPose.x() || ch.lastPose.y() != localPose.y()
+                    || ch.lastPose.z() != localPose.z() || ch.lastPose.w() != localPose.w()) {
+                ch.lastPose = localPose;
+                ch.cachedPose = new GroupPose(ch.groupId, entry.carriageGroupId, localPose, Optional.empty());
+            }
+            poses.add(ch.cachedPose);
+        }
+    }
+
     private static void evictEntry(HexieRenderEngine engine, ContraptionEntry entry) {
         if (entry.cachedRenderLevel != null) {
             ACTIVE_BY_RENDER_LEVEL.remove(entry.cachedRenderLevel);
@@ -1236,16 +1422,21 @@ final class CreateContraptionGroups {
         }
         clearRigidMesh(engine, entry);
         clearDoorChildren(engine, entry);
+        clearWorkbenchDoorChildren(engine, entry);
         entry.carriageGroupId = 0L;
         entry.sharedShellRefs = List.of();
         entry.baseRigidMeshes = List.of();
         entry.boardMesh = CompiledMesh.EMPTY;
         entry.fpMesh = CompiledMesh.EMPTY;
+        entry.wbStaticMesh = CompiledMesh.EMPTY;
         entry.boardPosSet = Set.of();
         entry.fpPosSet = Set.of();
+        entry.wbPositions = List.of();
         entry.headBolsterPosSet = Set.of();
         entry.boardSig = Long.MIN_VALUE;
         entry.fpSig = Long.MIN_VALUE;
+        entry.wbSig = Long.MIN_VALUE;
+        entry.wbAssetRev = Long.MIN_VALUE;
         entry.doorsScanned = false;
     }
 

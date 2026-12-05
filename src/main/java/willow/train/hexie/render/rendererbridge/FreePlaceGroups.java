@@ -120,7 +120,10 @@ final class FreePlaceGroups {
         }
         var snap = engine.snapshot();
         if (snap != null && snap.sections().containsKey(group.groupId) && snap.world().containsKey(group.groupId)) {
-            if (!be.isRemoved() && cfg != null) FAST_SKIP_FP.put(be, cfg);
+            if (!be.isRemoved() && cfg != null) {
+                FAST_SKIP_FP.put(be, cfg);
+                ClientRenderState.markFastSkipWorldBe(be);
+            }
             return true;
         }
         return false;

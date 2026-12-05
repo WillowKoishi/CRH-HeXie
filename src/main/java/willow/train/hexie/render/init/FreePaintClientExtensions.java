@@ -5,8 +5,9 @@ import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.render.item.FreePaintPanelItemRenderer;
+import willow.train.hexie.render.item.FreePaintRoofItemRenderer;
 
-/** Registers custom dynamic 3D item renderer for {@code hexie:free_paint_panel}. */
+/** Registers custom dynamic 3D item renderers for {@code hexie:free_paint_panel} and {@code hexie:free_paint_roof}. */
 final class FreePaintClientExtensions {
     private FreePaintClientExtensions() {}
 
@@ -17,5 +18,12 @@ final class FreePaintClientExtensions {
                 return FreePaintPanelItemRenderer.getInstance();
             }
         }, HexieBridges.worldRegistry().blockInit().freePaintPanel().asItem());
+
+        event.registerItem(new IClientItemExtensions() {
+            @Override
+            public BlockEntityWithoutLevelRenderer getCustomRenderer() {
+                return FreePaintRoofItemRenderer.getInstance();
+            }
+        }, HexieBridges.worldRegistry().blockInit().freePaintRoof().asItem());
     }
 }

@@ -16,8 +16,10 @@ import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.compat.create.panel.CreatePanelInteractionRay;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintRoofConfig;
 
 /**
  * Enables in-place editing & quick-stamping of FreePaint panels on assembled Create / Snapshot contraptions.
@@ -51,11 +53,12 @@ public final class CreateFreePaintClient {
 
         BlockPos localPos = picked.hit().getBlockPos().immutable();
         StructureBlockInfo info = contraption.getBlocks().get(localPos);
-        if (info == null || info.state() == null
-                || !CreateFreePaintApplyC2SPacket.FREE_PAINT_BLOCK_ID.equals(
-                        BuiltInRegistries.BLOCK.getKey(info.state().getBlock()))) {
-            return;
-        }
+        if (info == null || info.state() == null) return;
+
+        var blockKey = BuiltInRegistries.BLOCK.getKey(info.state().getBlock());
+        boolean isPanel = CreateFreePaintApplyC2SPacket.FREE_PAINT_BLOCK_ID.equals(blockKey);
+        boolean isRoof = CreateFreePaintRoofApplyC2SPacket.FREE_PAINT_ROOF_BLOCK_ID.equals(blockKey);
+        if (!isPanel && !isRoof) return;
 
         var client = HexieBridges.Client.freePaintClient();
         if (client == null) return;
@@ -64,6 +67,30 @@ public final class CreateFreePaintClient {
         event.setSwingHand(true);
 
         var clientBe = contraption.getBlockEntityClientSide(localPos);
+        if (isRoof) {
+            FreePaintRoofConfig initialRoof = (clientBe instanceof FreePaintRoofBlockEntityView view)
+                    ? view.config()
+                    : FreePaintRoofConfig.readNbt(info.nbt());
+            if (isBrush && player.isShiftKeyDown()) {
+                FreePaintRoofConfig active = client.activeRoofStampConfig();
+                if (active != null && (active.hasAnyTexture()
+                        || active.wallHeight() != FreePaintRoofConfig.DEFAULT_WALL_HEIGHT
+                        || active.verticalOffset() != 0)) {
+                    sendRoofApply(carrier, localPos, active);
+                    player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
+                } else {
+                    client.setActiveRoofStampConfig(initialRoof);
+                    player.displayClientMessage(Component.translatable("message.hexie.free_paint.sampled"), true);
+                }
+                return;
+            }
+            client.openCustomRoofEditor(
+                    initialRoof,
+                    Component.translatable("gui.hexie.free_paint.contraption_suffix").getString(),
+                    updated -> sendRoofApply(carrier, localPos, updated));
+            return;
+        }
+
         FreePaintConfig initial = (clientBe instanceof FreePaintPanelBlockEntityView view)
                 ? view.config()
                 : FreePaintConfig.readNbt(info.nbt());
@@ -98,6 +125,21 @@ public final class CreateFreePaintClient {
             }
         }
         PacketDistributor.sendToServer(new CreateFreePaintApplyC2SPacket(
+                carrier.getId(), carrier.getUUID(), localPos, cfg, blobs));
+    }
+
+    private static void sendRoofApply(AbstractContraptionEntity carrier, BlockPos localPos, FreePaintRoofConfig cfg) {
+        var client = HexieBridges.Client.freePaintClient();
+        java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
+        if (client != null) {
+            for (String h : cfg.allReferencedHashes()) {
+                if (!client.serverKnowsHash(h)) {
+                    byte[] data = client.getCachedBlob(h);
+                    if (data != null && data.length > 0) blobs.put(h, data);
+                }
+            }
+        }
+        PacketDistributor.sendToServer(new CreateFreePaintRoofApplyC2SPacket(
                 carrier.getId(), carrier.getUUID(), localPos, cfg, blobs));
     }
 }

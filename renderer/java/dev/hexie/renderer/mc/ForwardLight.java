@@ -107,6 +107,8 @@ public final class ForwardLight {
         long lastFrameId = Long.MIN_VALUE;
         long lastSsrSeq = Long.MIN_VALUE;
         double lastCamX = Double.NaN, lastCamY = Double.NaN, lastCamZ = Double.NaN;
+        float[] lastRotationRef;
+        byte lastPackedNormal = -1;
 
         ProgramLayout(int enabled, int sunDir, int sunColor, int sunMat, int sunRange, int shadowCamOff,
                       int gridOrigin, int hasShadow, int hasPointAtlas, int rotation, int hasNormal,
@@ -129,6 +131,9 @@ public final class ForwardLight {
             -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     private static final Map<Integer, ProgramLayout> PROGRAM_CACHE = new HashMap<>();
     private static final Set<Integer> SANITIZED_INACTIVE = new HashSet<>();
+    private static int hotProgramId;
+    private static ProgramLayout hotProgramMeta;
+    private static byte cachedGpuForward = -1; // -1 unknown, 0 false, 1 true
     private static long publishedFrameSeq = 1L;
     private static long boundUnitsFrameSeq = Long.MIN_VALUE;
     private static long boundUnitsSsrSeq = Long.MIN_VALUE;
@@ -138,9 +143,16 @@ public final class ForwardLight {
 
     /** True only when the active GL context can run HeXie's GL 4.5 forward lighting pipeline (never on macOS GL 4.1). */
     public static boolean supportsGpuForward() {
-        if (Platform.get() == Platform.MACOSX) return false;
+        byte c = cachedGpuForward;
+        if (c >= 0) return c == 1;
+        if (Platform.get() == Platform.MACOSX) {
+            cachedGpuForward = 0;
+            return false;
+        }
         try {
-            return GL.getCapabilities().OpenGL45;
+            boolean ok = GL.getCapabilities().OpenGL45;
+            cachedGpuForward = ok ? (byte) 1 : (byte) 0;
+            return ok;
         } catch (IllegalStateException e) {
             return false;
         }
@@ -244,6 +256,8 @@ public final class ForwardLight {
     public static void invalidatePrograms() {
         PROGRAM_CACHE.clear();
         SANITIZED_INACTIVE.clear();
+        hotProgramId = 0;
+        hotProgramMeta = null;
     }
 
     /** Publishes the current frame's Exact-Geometry Sun Shadow Map + 512-Lamp Clustered Point-Light Cubemap Atlas. */
@@ -348,6 +362,9 @@ public final class ForwardLight {
     }
 
     private static ProgramLayout programMeta(int program) {
+        if (program == hotProgramId) {
+            return hotProgramMeta;
+        }
         ProgramLayout cached = PROGRAM_CACHE.computeIfAbsent(program, p -> {
             int enabled = glGetUniformLocation(p, "hexieEnabled");
             if (enabled < 0) return NONE;
@@ -382,7 +399,10 @@ public final class ForwardLight {
                     glGetUniformLocation(p, "u_HexieOpaqueDepth")
             );
         });
-        return cached == NONE ? null : cached;
+        ProgramLayout resolved = cached == NONE ? null : cached;
+        hotProgramId = program;
+        hotProgramMeta = resolved;
+        return resolved;
     }
 
     /** Moves inactive shadow & integer grid samplers off unit 0 so sampler2DShadow/usampler2D never collide with unit 0. */
@@ -510,8 +530,20 @@ public final class ForwardLight {
             meta.lastCamX = cx; meta.lastCamY = cy; meta.lastCamZ = cz;
         }
 
-        if (meta.rotation >= 0) glUniformMatrix3fv(meta.rotation, false, rotation);
-        if (meta.hasNormal >= 0) glUniform1i(meta.hasNormal, packedNormal ? 1 : 0);
+        if (meta.rotation >= 0) {
+            boolean isId = rotation[0] == 1f && rotation[4] == 1f && rotation[8] == 1f
+                    && rotation[1] == 0f && rotation[2] == 0f && rotation[3] == 0f
+                    && rotation[5] == 0f && rotation[6] == 0f && rotation[7] == 0f;
+            if (!isId || meta.lastRotationRef != rotation) {
+                glUniformMatrix3fv(meta.rotation, false, rotation);
+                meta.lastRotationRef = isId ? rotation : null;
+            }
+        }
+        byte packedByte = packedNormal ? (byte) 1 : (byte) 0;
+        if (meta.hasNormal >= 0 && meta.lastPackedNormal != packedByte) {
+            glUniform1i(meta.hasNormal, packedByte);
+            meta.lastPackedNormal = packedByte;
+        }
         glUniform1i(meta.enabled, 1);
 
         try {
@@ -799,8 +831,8 @@ public final class ForwardLight {
             vec2 tileMax = (vec2(col, row) + vec2(1.0 - borderPad)) * tileScale;
             vec2 baseUv = (vec2(col, row) + tileUv) * tileScale;
 
-            // Distance-adaptive hardware PCF (4-tap < 16m, 2-tap 16..32m, 1-tap > 32m; zero per-tap trig!)
-            vec2 pcfRad = vec2(0.95) / atlasSz;
+            // Distance-adaptive hardware PCF (tight 0.55px radius prevents indoor lamps bleeding across 1-block walls/corners!)
+            vec2 pcfRad = vec2(0.55) / atlasSz;
             if (camDist > 32.0) {
                 return texture(u_HexiePointAtlas, vec3(clamp(baseUv, tileMin, tileMax), refDepth));
             }
@@ -866,8 +898,8 @@ public final class ForwardLight {
                     float maxContrib = atten * (ndl + 0.08 * sqrt(ndl)) * max(lc.r, max(lc.g, lc.b));
                     if (maxContrib < 0.0025) continue;
 
-                    // Thin-shell-safe normal-only bias (1.2-2.4 cm, never pushes toward lamp through 1/16-block walls!)
-                    float nBias = 0.012 + 0.012 * (1.0 - ndl);
+                    // Watertight normal-only bias (0.6-1.4 cm: zero Peter Panning or corner light leaks on 1-block & thin walls!)
+                    float nBias = 0.006 + 0.008 * (1.0 - ndl);
                     vec3 biasedWorldRel = worldRel + nn * nBias;
                     int slot = int(lc.w + 0.5);
                     float vis = hexieSamplePointShadow(biasedWorldRel - lp.xyz, r, slot, rot, atlasSz, camDist);
@@ -895,20 +927,21 @@ public final class ForwardLight {
         }
 
         // High-Density Non-Linear Distorted PCSS Soft Sun Shadow (matches GpuShadowMap distortion 0.35 + 0.65*sqrt(r2+0.0025))
-        float hexieSampleSunShadow(vec3 p, vec3 nn, float ndl, mat2 rot) {
-            if (u_HexieHasShadow == 0) return 1.0;
+        float hexieSampleSunShadow(vec3 p, vec3 nn, float ndl, float sky, mat2 rot) {
+            float farSunFallback = smoothstep(0.84, 0.98, sky);
+            if (u_HexieHasShadow == 0) return farSunFallback;
             vec3 fragPos = hexieRotation * p;
             float dist = length(fragPos);
             float sunFar = max(u_HexieSunRange, 16.0);
-            float distFade = 1.0 - smoothstep(sunFar * 0.82, sunFar * 0.98, dist);
-            if (distFade <= 1e-4) return 1.0;
+            float distFade = 1.0 - smoothstep(sunFar * 0.78, sunFar * 0.98, dist);
+            if (distFade <= 1e-4) return farSunFallback;
 
             vec3 baseShadowRel = fragPos + u_HexieShadowCamOff;
             vec4 preClip = u_HexieSunMat * vec4(baseShadowRel, 1.0);
             float preDistort = 0.35 + 0.65 * sqrt(dot(preClip.xy, preClip.xy) + 0.0025);
-            // Distance-adaptive contact bias: razor-sharp on near fences/stairs/leaves/bogeys, acne-free far away!
-            float slopeBias = (0.015 + 0.028 * (1.0 - ndl)) * mix(0.68, 1.55, preDistort);
-            vec3 shadowRel = baseShadowRel + nn * slopeBias + hexieSunDir * (0.014 * preDistort);
+            // Watertight normal-only contact bias: never pushes receiver toward sun through perpendicular walls/corners!
+            float slopeBias = (0.008 + 0.016 * (1.0 - ndl)) * mix(0.65, 1.35, preDistort);
+            vec3 shadowRel = baseShadowRel + nn * slopeBias;
             vec4 clip = u_HexieSunMat * vec4(shadowRel, 1.0);
             float r2 = dot(clip.xy, clip.xy);
             float distort = 0.35 + 0.65 * sqrt(r2 + 0.0025);
@@ -916,51 +949,62 @@ public final class ForwardLight {
             float zDepth = clip.z * 0.5;
             vec3 sc = vec3(distortedXY * 0.5 + 0.5, zDepth * 0.5 + 0.5);
             if (any(lessThan(sc.xy, vec2(0.002))) || any(greaterThan(sc.xy, vec2(0.998))) || sc.z <= 0.0 || sc.z >= 1.0) {
-                return 1.0;
+                return farSunFallback;
             }
+            // Smoothly fade near the shadow map frustum square border as well as radial distance
+            vec2 uvBorder = min(sc.xy, vec2(1.0) - sc.xy);
+            float borderFade = smoothstep(0.004, 0.055, min(uvBorder.x, uvBorder.y));
+            float mapFade = distFade * borderFade;
 
             float invDistort = 1.0 / max(distort, 0.35);
             float softScale = max(0.25, u_HexieLook.y);
 
             // Full-quality distance-adaptive PCF/PCSS: 4+12 PCSS near (< 42m), 4-tap PCF mid (42..84m), 2-tap far (> 84m)
             if (dist > 84.0) {
-                float rad = 0.0014 * invDistort * softScale;
-                float v = texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[0]) * rad, sc.z - 0.00014))
-                        + texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[2]) * rad, sc.z - 0.00014));
-                return mix(1.0, v * 0.5, distFade);
+                float rad = 0.0012 * invDistort * softScale;
+                float v = texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[0]) * rad, sc.z - 0.00009))
+                        + texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[2]) * rad, sc.z - 0.00009));
+                return mix(farSunFallback, v * 0.5, mapFade);
             }
             if (dist > 42.0) {
-                float rad = 0.0016 * invDistort * softScale;
+                float rad = 0.0014 * invDistort * softScale;
                 float v = 0.0;
                 for (int i = 0; i < 4; i++) {
-                    v += texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[i]) * rad, sc.z - 0.00013));
+                    v += texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[i]) * rad, sc.z - 0.00008));
                 }
-                return mix(1.0, v * 0.25, distFade);
+                return mix(farSunFallback, v * 0.25, mapFade);
             }
 
-            float searchRadius = 0.0032 * invDistort * softScale;
+            float searchRadius = 0.0024 * invDistort * softScale;
             float blockerSum = 0.0;
             float blockerCount = 0.0;
-            for (int i = 0; i < 4; i++) {
+            // 4-tap center-inclusive blocker search (center + 3 outer disk taps): exact same 4 fetches as before,
+            // while guaranteeing tight block corners never early-out to 1.0!
+            float centerD = textureLod(u_HexieShadowDepth, sc.xy, 0.0).r;
+            if (centerD < sc.z - 0.00008) {
+                blockerSum += (sc.z - centerD);
+                blockerCount += 1.0;
+            }
+            for (int i = 1; i < 4; i++) {
                 vec2 off = (rot * HEXIE_DISK4[i]) * searchRadius;
                 float d = textureLod(u_HexieShadowDepth, sc.xy + off, 0.0).r;
-                if (d < sc.z - 0.00014) {
+                if (d < sc.z - 0.00008) {
                     blockerSum += (sc.z - d);
                     blockerCount += 1.0;
                 }
             }
-            if (blockerCount < 0.5) return 1.0;
+            if (blockerCount < 0.5) return mix(farSunFallback, 1.0, mapFade);
 
             float avgBlocker = blockerSum / blockerCount;
-            float penumbra = clamp(avgBlocker * 0.18, 0.00072, 0.0038) * invDistort * softScale;
+            float penumbra = clamp(avgBlocker * 0.16, 0.00028, 0.0036) * invDistort * softScale;
 
             float vis = 0.0;
             for (int i = 0; i < 12; i++) {
                 vec2 off = (rot * HEXIE_DISK12[i]) * penumbra;
-                vis += texture(u_HexieShadowMap, vec3(sc.xy + off, sc.z - 0.00012));
+                vis += texture(u_HexieShadowMap, vec3(sc.xy + off, sc.z - 0.00008));
             }
             vis *= (1.0 / 12.0);
-            return mix(1.0, vis, distFade);
+            return mix(farSunFallback, vis, mapFade);
         }
 
         // Legacy-compatible hooks (used by Sable ships & simple receivers)
@@ -990,7 +1034,7 @@ public final class ForwardLight {
             float phi = hexieIgn(gl_FragCoord.xy) * 6.2831853;
             float sPhi = sin(phi), cPhi = cos(phi);
             mat2 rot = mat2(cPhi, -sPhi, sPhi, cPhi);
-            float sunVis = hexieSampleSunShadow(p, nn, ndl, rot);
+            float sunVis = hexieSampleSunShadow(p, nn, ndl, sky, rot);
             if (sunVis <= 1e-4) return vec3(0.0);
             vec3 linAlb = hexieToLinear(albedo);
             return hexieToSrgb(hexieSoftHighlight(linAlb * hexieSunColor * (ndl * sunVis * sky)));
@@ -1063,7 +1107,7 @@ public final class ForwardLight {
             if (hasSun && sky > 0.01) {
                 sunNdl = max(0.0, dot(nn, hexieSunDir));
                 if (sunNdl > 0.0) {
-                    sunVis = hexieSampleSunShadow(p, nn, sunNdl, rot);
+                    sunVis = hexieSampleSunShadow(p, nn, sunNdl, sky, rot);
                     if (sunVis > 1e-4) {
                         vec3 sunRad = hexieSunColor * (sunVis * sky);
                         // Subtle grazing micro-roughness lift on sunlit upward ground/grass so low golden-hour sun warms fields cleanly
@@ -1145,7 +1189,7 @@ public final class ForwardLight {
             if (any(greaterThan(hexieSunColor, vec3(0.0))) && sky > 0.05) {
                 float ndl = max(0.0, dot(nn, hexieSunDir));
                 if (ndl > 0.0) {
-                    float vis = hexieSampleSunShadow(p, nn, ndl, rot);
+                    float vis = hexieSampleSunShadow(p, nn, ndl, sky, rot);
                     if (vis > 1e-4) {
                         sunGlint = hexieSunColor * (hexieGgxSpec(nn, viewDir, hexieSunDir, 0.065, 0.05) * vis * sky * 0.65);
                     }
@@ -1246,7 +1290,7 @@ public final class ForwardLight {
             if (any(greaterThan(hexieSunColor, vec3(0.0))) && sky > 0.04) {
                 float ndl = max(0.0, dot(wn, hexieSunDir));
                 if (ndl > 0.0) {
-                    sunVis = hexieSampleSunShadow(p, nn, max(0.05, dot(nn, hexieSunDir)), rot);
+                    sunVis = hexieSampleSunShadow(p, nn, max(0.05, dot(nn, hexieSunDir)), sky, rot);
                     if (sunVis > 1e-4) {
                         sunGlint = hexieSunColor * (hexieGgxSpec(wn, viewDir, hexieSunDir, 0.045, 0.025) * clamp(sunVis, 0.0, 1.0) * sky * 0.95);
                     }

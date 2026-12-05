@@ -63,5 +63,17 @@ public final class SyncBridgeBootstrap {
                 willow.train.hexie.sync.paint.FreePaintPresetSaveC2SPacket.CODEC, (p, c) -> p.handle(c));
         channel.playToServer(willow.train.hexie.sync.paint.FreePaintPresetDeleteC2SPacket.TYPE,
                 willow.train.hexie.sync.paint.FreePaintPresetDeleteC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.FreePaintRoofApplyC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.FreePaintRoofApplyC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.FreePaintRoofPresetSaveC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.FreePaintRoofPresetSaveC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.modelworkbench.ModelWorkbenchApplyC2SPacket.TYPE,
+                willow.train.hexie.sync.modelworkbench.ModelWorkbenchApplyC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkC2SPacket.TYPE,
+                willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetRequestC2SPacket.TYPE,
+                willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetRequestC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToClient(willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkS2CPacket.TYPE,
+                willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkS2CPacket.CODEC, (p, c) -> p.handle(c));
     }
 }

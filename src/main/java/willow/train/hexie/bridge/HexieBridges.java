@@ -98,6 +98,8 @@ public final class HexieBridges {
     private static final ServiceSlot<StickerBridge> STICKER = new ServiceSlot<>("StickerBridge");
     private static final ServiceSlot<willow.train.hexie.bridge.paint.FreePaintBridge> FREE_PAINT =
             new ServiceSlot<>("FreePaintBridge");
+    private static final ServiceSlot<willow.train.hexie.bridge.modelworkbench.ModelWorkbenchBridge> MODEL_WORKBENCH =
+            new ServiceSlot<>("ModelWorkbenchBridge");
 
     public static void registerModBootstrap(ModBootstrapBridge service) {
         MOD_BOOTSTRAP.register(service);
@@ -250,6 +252,13 @@ public final class HexieBridges {
     }
     public static willow.train.hexie.bridge.paint.FreePaintBridge freePaint() { return FREE_PAINT.get(); }
 
+    public static void registerModelWorkbench(willow.train.hexie.bridge.modelworkbench.ModelWorkbenchBridge service) {
+        MODEL_WORKBENCH.register(service);
+    }
+    public static willow.train.hexie.bridge.modelworkbench.ModelWorkbenchBridge modelWorkbench() {
+        return MODEL_WORKBENCH.get();
+    }
+
     public static MenuBridge menu() { return ui().menus(); }
 
     public static CarriageBlockBridge carriageBlock() { return worldBlock().carriage(); }
@@ -283,6 +292,8 @@ public final class HexieBridges {
                 new ServiceSlot<>("FreePlaceClientBridge");
         private static final ServiceSlot<willow.train.hexie.bridge.paint.FreePaintClientBridge> FREE_PAINT_CLIENT =
                 new ServiceSlot<>("FreePaintClientBridge");
+        private static final ServiceSlot<willow.train.hexie.bridge.modelworkbench.ModelWorkbenchClientBridge> MODEL_WORKBENCH_CLIENT =
+                new ServiceSlot<>("ModelWorkbenchClientBridge");
 
         public static void registerIris(IrisBridge service) {
             IRIS.register(service);
@@ -379,6 +390,13 @@ public final class HexieBridges {
         }
         public static willow.train.hexie.bridge.paint.FreePaintClientBridge freePaintClient() {
             return FREE_PAINT_CLIENT.isPresent() ? FREE_PAINT_CLIENT.get() : null;
+        }
+
+        public static void registerModelWorkbenchClient(willow.train.hexie.bridge.modelworkbench.ModelWorkbenchClientBridge service) {
+            MODEL_WORKBENCH_CLIENT.register(service);
+        }
+        public static willow.train.hexie.bridge.modelworkbench.ModelWorkbenchClientBridge modelWorkbenchClient() {
+            return MODEL_WORKBENCH_CLIENT.isPresent() ? MODEL_WORKBENCH_CLIENT.get() : null;
         }
 
         public static BlockEntityRenderBridge blockEntityRender() { return render().blockEntityRender(); }
