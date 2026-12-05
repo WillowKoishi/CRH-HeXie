@@ -9,9 +9,11 @@ import java.util.Objects;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.shapes.Shapes;
 import org.joml.Matrix4f;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.api.interaction.ControlSurface;
+import willow.train.hexie.world.blockinteract.CRH1CabDoorButton;
 import willow.train.hexie.world.blockinteract.EmuBlockInteract;
 
 /** Authored desk and handle geometry; all coordinates are relative to a north-facing block. */
@@ -39,15 +41,24 @@ public final class CRH1CabGeometry {
             var pick = ControlSurface.button(HexieBridges.cabControl().crh1CabControlsDirectionButton().instance(),
                     at[0] - .023, at[0] + .023, at[1] - .023, at[1] + .023, at[2] + .013);
             var button = new ControlSurface.Part(pick.control(), model("button"), pick.shape(), null);
-            // The reserved fourth screen covers texture pixels x=75..80, y=54..58.
-            // Stretch the existing 800x600 LCD to those bounds on the sloped panel.
-            var screen = new Matrix4f().translation(.6950281f, 1.0593939f, .2692587f)
-                    .rotateX((float) -Math.atan(.95 / 2.8)).scale(1.478744f, 1.577312f, 1f);
-            return new ControlSurface(List.of(handlePart, button), ControlSurface.mesh(geometry.body),
+            // Fit the complete shared DMI shell over the fourth screen, below the direction button.
+            // Keep its native proportions and use the same rigid mount for the LCD and panel keys.
+            var screen = new Matrix4f().translation(.695f, 1.04375f, .275f)
+                    .rotateX((float) -Math.atan(.95 / 2.8));
+            var leftDoor = doorButton(CRH1CabDoorButton.LEFT, -.18f);
+            var rightDoor = doorButton(CRH1CabDoorButton.RIGHT, 1.18f);
+            return new ControlSurface(List.of(handlePart, button, leftDoor, rightDoor), ControlSurface.mesh(geometry.body),
                     List.of(new ControlSurface.Mount(HexieBridges.cabControl().ctcs2Panel().instance(), screen)));
         } catch (IOException error) {
             throw new ExceptionInInitializerError(error);
         }
+    }
+
+    private static ControlSurface.Part doorButton(CRH1CabDoorButton control, float x) {
+        // Flat on each wing deck, just below the junction between the two side screens.
+        var pick = ControlSurface.voxelShape(Shapes.box(x - .023, .877, .637, x + .023, .883, .683));
+        return new ControlSurface.Part(control, model(control == CRH1CabDoorButton.LEFT
+                ? "left_door_button" : "right_door_button"), pick, null);
     }
 
     private static ResourceLocation model(String name) {

@@ -73,7 +73,7 @@ public final class EmuBlockInteract {
 
     public static final class ForCRH1CabGeometry {
         public static AABB controlBounds(Direction facing) {
-            var north = new AABB(.43, .63, .08, 1.12, 1.42, .96);
+            var north = new AABB(-.22, .63, .08, 1.22, 1.42, .96);
             return switch (facing) {
                 case EAST -> new AABB(1 - north.maxZ, north.minY, north.minX, 1 - north.minZ, north.maxY, north.maxX);
                 case SOUTH -> new AABB(1 - north.maxX, north.minY, 1 - north.maxZ, 1 - north.minX, north.maxY, 1 - north.minZ);

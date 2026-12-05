@@ -20,7 +20,6 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.DrivingConsoleEntityView;
-import willow.train.hexie.bridge.world.CarriageBlockBridge.CRH1DrivingConsoleBlockView;
 import willow.train.hexie.bridge.world.CarriageBlockBridge.TestDrivingConsoleBlockView;
 import willow.train.hexie.core.api.cab.CabSurfaceHost;
 import willow.train.hexie.core.api.interaction.ControlSurface;
@@ -99,8 +98,7 @@ public final class DrivingConsoleRenderer implements BlockEntityRenderer<BlockEn
             models.draw(ModelResourceLocation.standalone(part.model()), transform, RenderType.cutout());
         }
         for (var mount : surface.mounts()) {
-            if (mount.module() == HexieBridges.cabControl().ctcs2Panel().instance()
-                    && !(cab.asBlockEntity().getBlockState().getBlock() instanceof CRH1DrivingConsoleBlockView))
+            if (mount.module() == HexieBridges.cabControl().ctcs2Panel().instance())
                 models.draw(Ctcs2DmiModule.Shell.GREY.model(), mount.transform(), RenderType.solid());
         }
     }

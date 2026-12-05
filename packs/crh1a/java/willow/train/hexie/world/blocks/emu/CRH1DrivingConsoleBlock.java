@@ -3,6 +3,7 @@ package willow.train.hexie.world.blocks.emu;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.block.state.BlockState;
@@ -14,7 +15,9 @@ import willow.train.hexie.bridge.vehicle.CabModuleView;
 import willow.train.hexie.bridge.world.CarriageBlockBridge;
 import willow.train.hexie.core.api.interaction.BlockControlContext;
 import willow.train.hexie.core.api.interaction.BlockControlUse;
+import willow.train.hexie.core.api.interaction.ControlInput;
 import willow.train.hexie.core.api.interaction.ControlInputLayout;
+import willow.train.hexie.world.blockinteract.CRH1CabDoorButton;
 import willow.train.hexie.world.blockinteract.EmuBlockInteract;
 import willow.train.hexie.world.blocks.misc.DrivingConsoleBlock;
 import willow.train.hexie.world.collision.EmuCollision;
@@ -40,6 +43,15 @@ public final class CRH1DrivingConsoleBlock extends DrivingConsoleBlock implement
 
     @Override public ControlInputLayout inputLayout(BlockControlContext target) {
         return interactionShapes.inputLayout(target, () -> super.inputLayout(target));
+    }
+
+    @Override public InteractionResult operateInput(BlockControlUse use, ControlInput input) {
+        var control = control(use.target().state(), input.controlId());
+        if (!(control instanceof CRH1CabDoorButton door)) return super.operateInput(use, input);
+        if (input.kind() != ControlInput.Kind.PRESS || !door.accepts(input.value())) return InteractionResult.PASS;
+        // Preserve seated held-key validation and updates without sending a door press to the traction converter.
+        var held = super.operateInput(use, new ControlInput("", 0, ControlInput.Kind.NONE, input.held()));
+        return held.consumesAction() ? door.operate(use, cabFacing(use.target().state())) : held;
     }
 
     @Override public void endCapture(BlockControlUse use, boolean seated, boolean explicit) {

@@ -29,10 +29,10 @@ import willow.train.hexie.core.itrains.iTrainsCarriage.Role;
  * Resolves assembled Create / Snapshot train consists, carriage roles, representative
  * local anchors, and train display names for iTrains sessions.
  */
-final class CreateiTrainsConsistResolver {
+public final class CreateiTrainsConsistResolver {
     private CreateiTrainsConsistResolver() {}
 
-    static List<AbstractContraptionEntity> resolveTrainCarriers(AbstractContraptionEntity clicked) {
+    public static List<AbstractContraptionEntity> resolveTrainCarriers(AbstractContraptionEntity clicked) {
         if (clicked instanceof SnapshotCarriageEntity snapshotEntity) {
             var motion = snapshotEntity.motion();
             if (motion != null && snapshotEntity.level() instanceof ServerLevel serverLevel) {
