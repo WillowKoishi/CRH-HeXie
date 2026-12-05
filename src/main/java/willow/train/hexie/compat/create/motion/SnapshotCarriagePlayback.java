@@ -19,6 +19,8 @@ import willow.train.hexie.bridge.world.BlockEntityViews.CRH2HeadEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.HexieBogeyBlockEntityView;
 import willow.train.hexie.core.api.cab.CabDisplayState;
 import willow.train.hexie.core.api.cab.CabDisplayStateNbt;
+import willow.train.hexie.core.api.vehicle.HuntingFrame;
+import willow.train.hexie.core.api.vehicle.HuntingFrameNbt;
 
 // split from SnapshotCarriageEntity.java
 public final class SnapshotCarriagePlayback {
@@ -31,11 +33,11 @@ public final class SnapshotCarriagePlayback {
     CompoundTag pendingClientMotionFrame;
 
     record ClientAnimation(long contactTick, List<SnapshotBogeyAnimation.Frame> bogeys,
-                                   SnapshotCouplerAnimation.State couplers) {
-        ClientAnimation interpolate(ClientAnimation next, float fraction) {
+                                   SnapshotCouplerAnimation.State couplers, HuntingFrame hunting) {
+        ClientAnimation interpolate(ClientAnimation next, float fraction, double seconds) {
             return new ClientAnimation(next.contactTick,
                     SnapshotBogeyAnimation.interpolate(bogeys, next.bogeys, fraction),
-                    couplers.interpolate(next.couplers, fraction));
+                    couplers.interpolate(next.couplers, fraction), HuntingFrame.interpolate(hunting, next.hunting, fraction, seconds));
         }
     }
     final CarriagePoseInterpolation<ClientAnimation> poseInterpolation = new CarriagePoseInterpolation<>();
@@ -76,7 +78,7 @@ public final class SnapshotCarriagePlayback {
         long tick = frame.contains("SampleTick") ? frame.getLong("SampleTick") : frame.getLong("PoseTick");
         var animation = new ClientAnimation(frame.getLong("PoseTick"),
                 SnapshotBogeyAnimation.decode(frame.getCompound("Bogeys")),
-                SnapshotCouplerAnimationNbt.decode(frame.getCompound("Couplers")));
+                SnapshotCouplerAnimationNbt.decode(frame.getCompound("Couplers")), HuntingFrameNbt.read(frame.getCompound("Hunting")));
         if (frame.getBoolean("Snap")) {
             poseInterpolation.snap(new Vec3(frame.getDouble("X"), frame.getDouble("Y"), frame.getDouble("Z")),
                     new Vec3(frame.getDouble("Vx"), frame.getDouble("Vy"), frame.getDouble("Vz")), rotation, tick, animation);
@@ -123,7 +125,22 @@ public final class SnapshotCarriagePlayback {
         var window = poseInterpolation.window(partial);
         if (window.from() == window.to() || window.fraction() <= 0f) return window.from().payload();
         if (window.fraction() >= 1f) return window.to().payload();
-        return window.from().payload().interpolate(window.to().payload(), window.fraction());
+        return window.from().payload().interpolate(window.to().payload(), window.fraction(), (window.to().tick() - window.from().tick()) / 20.0);
+    }
+
+    private ClientAnimation huntingFrom, huntingTo;
+    private float huntingFraction;
+    private HuntingFrame huntingSample;
+
+    public HuntingFrame huntingAt(float partial) {
+        var window = poseInterpolation.window(partial);
+        var from = window.from().payload(); var to = window.to().payload();
+        if (huntingSample == null || from != huntingFrom || to != huntingTo || huntingFraction != window.fraction()) {
+            huntingFrom = from; huntingTo = to; huntingFraction = window.fraction();
+            huntingSample = from == to ? from.hunting.sample()
+                    : HuntingFrame.interpolate(from.hunting, to.hunting, window.fraction(), (window.to().tick() - window.from().tick()) / 20.0);
+        }
+        return huntingSample;
     }
 
     public void applyClientPose() {

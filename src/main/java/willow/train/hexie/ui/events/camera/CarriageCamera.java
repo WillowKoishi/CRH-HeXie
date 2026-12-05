@@ -70,7 +70,9 @@ public final class CarriageCamera {
             return null;
         }
         var rotation = next instanceof SnapshotCarriageView car
-                ? car.bodyRotation(partial) : frame(nextCab, partial).rotation;
+                ? new Quaternionf(car.bodyRotation(partial)).slerp(car.presentationRotation(partial),
+                        willow.train.hexie.core.config.VehicleConfig.HUNTING_CAMERA_INTENSITY.get().floatValue())
+                : frame(nextCab, partial).rotation;
         if (player != rider || next != vehicle || player.getYRot() != facing.x || player.getXRot() != facing.y) {
             // Board, transfer between carriages, or receive an explicit world-facing correction.
             look.start(rotation, player.getYRot(), player.getXRot());
@@ -144,7 +146,7 @@ public final class CarriageCamera {
         Entity entity = camera.getEntity();
         float partial = (float) event.getPartialTick();
         if (camera == event.getRenderer().getMainCamera()) {
-            standingOffset = entity instanceof Player player && ModList.get().isLoaded("create")
+            standingOffset = cab == null && entity instanceof Player player && ModList.get().isLoaded("create")
                     ? HexieBridges.createPlayer().renderOffset(player, partial) : Vec3.ZERO;
             pendingCamera = !standingOffset.equals(Vec3.ZERO) || (entity == rider && cab != null) ? camera : null;
             // Panorama faces normally skip the FOV callback. Request it for an affected face,

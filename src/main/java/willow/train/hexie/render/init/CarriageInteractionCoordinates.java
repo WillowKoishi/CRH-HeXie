@@ -57,7 +57,7 @@ public final class CarriageInteractionCoordinates {
         float partial = partialTick();
         Vec3 storage = HexieBridges.sable().render(visible.asEntity().level(), visible.asEntity().blockPosition(), partial)
                 .toStorage(world);
-        Vec3 local = HexieBridges.createPlayer().frame(visible, partial).local(storage);
+        Vec3 local = visible.presentationLocal(storage, partial);
         return HexieBridges.sable().logical(compatibility.level(), compatibility.blockPosition())
                 .toWorld(compatibility.toGlobalVector(local, 1));
     }
@@ -76,9 +76,8 @@ public final class CarriageInteractionCoordinates {
                 .ray(from, to);
         Vec3 localFrom, localTo, nativeFrom, nativeTo;
         if (visible instanceof SnapshotCarriageView car) {
-            var body = HexieBridges.createPlayer().frame(car, partial);
-            localFrom = body.local(storage.from());
-            localTo = body.local(storage.to());
+            localFrom = car.presentationLocal(storage.from(), partial);
+            localTo = car.presentationLocal(storage.to(), partial);
             nativeFrom = compatibility.toGlobalVector(localFrom, 1);
             nativeTo = compatibility.toGlobalVector(localTo, 1);
         } else {
@@ -95,7 +94,7 @@ public final class CarriageInteractionCoordinates {
         float partial = partialTick();
         Vec3 storage;
         if (entity instanceof SnapshotCarriageView car) {
-            storage = HexieBridges.createPlayer().frame(car, partial).world(local);
+            storage = car.presentationWorld(local, partial);
         } else {
             storage = entity.toGlobalVector(local, partial);
             if (!entity.isPrevPosInvalid()) {

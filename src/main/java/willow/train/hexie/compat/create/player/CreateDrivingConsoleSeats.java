@@ -167,15 +167,14 @@ public final class CreateDrivingConsoleSeats {
             Vec3 storage = SableInteractionCoordinates.render(vehicle.level(), vehicle.blockPosition(), partialTick)
                     .toStorage(world);
             if (vehicle instanceof SnapshotCarriageEntity car)
-                return CarriagePlayerSupport.frame(car, partialTick).local(storage);
+                return car.presentationLocal(storage, partialTick);
             return vehicle.toLocalVector(storage, partialTick);
         }
         @Override public Ray toLocalRay(Vec3 from, Vec3 to, float partialTick) {
             var ray = SableInteractionCoordinates.render(vehicle.level(), vehicle.blockPosition(), partialTick)
                     .ray(from, to);
             if (vehicle instanceof SnapshotCarriageEntity car) {
-                var body = CarriagePlayerSupport.frame(car, partialTick);
-                return new Ray(body.local(ray.from()), body.local(ray.to()));
+                return new Ray(car.presentationLocal(ray.from(), partialTick), car.presentationLocal(ray.to(), partialTick));
             }
             return new Ray(vehicle.toLocalVector(ray.from(), partialTick),
                     vehicle.toLocalVector(ray.to(), partialTick));

@@ -534,6 +534,11 @@ public final class AssembledVehicleMotion implements AssembledVehicleMotionView 
             } catch (CreateRouteBinding.RouteInvalidException | VehicleConstraintSolverConstraintFailureView failure) {
                 geometryFailure = failure.getMessage();
             } finally {
+                var suppressed = new HashSet<UUID>();
+                for (UUID id : carriages) if (isDerailed(id)) suppressed.add(id);
+                if (compatibility != null) suppressed.addAll(compatibility.motionPausedCarriages());
+                runtime.tickHunting(1.0 / 20, VehicleConfig.HUNTING_ENABLED.get(), VehicleConfig.HUNTING_INTENSITY.get(),
+                        VehicleConfig.HUNTING_FALLBACK_SPEED_KMH.get() / 3.6, suppressed);
                 try { if (compatibility != null) compatibility.manageEntities(); }
                 catch (CreateRouteBinding.RouteInvalidException | VehicleConstraintSolverConstraintFailureView failure) {
                     geometryFailure = failure.getMessage();

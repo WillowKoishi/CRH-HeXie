@@ -96,17 +96,6 @@ public final class CarriageStandingClient {
         var player = event.getEntity();
         // LevelRenderer interpolates the model from xOld; Camera interpolates from xo.
         var vanilla = new Vec3(player.xOld, player.yOld, player.zOld).lerp(player.position(), event.getPartialTick());
-        if (player.getVehicle() instanceof SnapshotCarriageView car) {
-            Vec3 seat = car.asEntity().getPassengerPosition(player, event.getPartialTick());
-            if (seat != null) {
-                // Reuse seat-specific placement and positionRider's feet offset, at the
-                // rendered body origin rather than a straight chord between tick positions.
-                // Create applies no custom species offset to players.
-                Vec3 feet = seat.add(0, -.125, 0)
-                        .add(car.renderPosition(event.getPartialTick()).subtract(car.asEntity().position()));
-                return feet.subtract(vanilla);
-            }
-        }
         return HexieBridges.createPlayer().renderOffset(player, event.getPartialTick(), vanilla);
     }
 }

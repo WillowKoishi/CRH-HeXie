@@ -58,11 +58,17 @@ public final class CarriageClientPlacement {
     }
 
     public static Vec3 renderOffset(Player player, float partial, Vec3 vanillaPosition) {
+        if (player.getVehicle() instanceof SnapshotCarriageEntity mounted) {
+            Vec3 seat = mounted.getPassengerPosition(player, partial);
+            if (seat == null) return Vec3.ZERO;
+            Vec3 feet = seat.add(0, -.125, 0).add(mounted.renderPosition(partial).subtract(mounted.position()));
+            return mounted.presentationWorld(CarriagePlayerSupport.frame(mounted, partial).local(feet), partial).subtract(vanillaPosition);
+        }
         SnapshotCarriageEntity car = CarriagePlayerSupport.carriage(player);
         if (car == null) return Vec3.ZERO;
         CarriagePlayerSupport.Standing s = CarriagePlayerSupport.STANDING.get().get(player);
         Vec3 local = s.previousLocal.lerp(s.local, partial);
-        Vec3 expected = CarriagePlayerSupport.frame(car, partial).world(local);
+        Vec3 expected = car.presentationWorld(local, partial);
         return expected.subtract(vanillaPosition);
     }
 

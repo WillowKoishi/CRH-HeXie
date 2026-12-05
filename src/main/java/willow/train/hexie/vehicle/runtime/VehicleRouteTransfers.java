@@ -107,7 +107,10 @@ final class VehicleRouteTransfers {
         var cursors = new LinkedHashMap<>(a.motionDistances()); cursors.putAll(b.motionDistances());
         // Strict restore checks every remapped rail frame and re-solves the existing constraints.
         // An incorrect offset/direction or duplicate identity fails before either source is changed.
-        return VehicleRuntime.restore(new Checkpoint(carriages, links, pending, new Solution(bodies, bogeys, endpoints), speeds, cursors), target);
+        var merged = VehicleRuntime.restore(new Checkpoint(carriages, links, pending, new Solution(bodies, bogeys, endpoints), speeds, cursors), target);
+        merged.hunting.restore(first.hunting());
+        merged.hunting.restore(second.hunting());
+        return merged;
     }
 
     private static Checkpoint remapCheckpoint(Checkpoint source, double offset, boolean reverse) {
@@ -253,6 +256,7 @@ final class VehicleRouteTransfers {
     }
 
     private void copyCouplingControlResets(VehicleRuntime target) {
+        target.hunting.restore(runtime.hunting.snapshot());
         for (var reset : runtime.couplingControlResets) {
             var retained = reset.carriages().stream().filter(target.cars::containsKey).toList();
             if (!retained.isEmpty()) target.couplingControlResets.add(new CouplingControlReset(retained, reset.brake()));

@@ -119,7 +119,7 @@ public final class SnapshotCarriageVisual extends ContraptionVisual<CarriageCont
                 }
                 continue;
             }
-            var frame = animation.frame(i, partialTick);
+            var frame = snapshot.presentationBogeyFrame(i, partialTick);
             var bogey = BogeyRenderData.resolve(client.getRenderLevel(), frame.position());
             var source = bogey == null ? null : bogey.source();
             var state = bogey == null ? null : bogey.state();

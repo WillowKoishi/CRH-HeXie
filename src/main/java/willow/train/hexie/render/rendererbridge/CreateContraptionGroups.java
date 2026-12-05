@@ -1228,13 +1228,12 @@ final class CreateContraptionGroups {
     static Pose computeLivePose(AbstractContraptionEntity ace, float partialTick) {
         Vec3 o, bx, by, bz;
         if (ace instanceof SnapshotCarriageView car) {
-            var frame = HexieBridges.createPlayer().frame(car, partialTick);
             var sable = HexieBridges.sable().render(ace.level(), ace.blockPosition(), partialTick);
-            Vec3 fo = frame.origin();
+            Vec3 fo = car.presentationWorld(Vec3.ZERO, partialTick);
             o = sable.toWorld(fo);
-            bx = sable.toWorld(fo.add(frame.x())).subtract(o);
-            by = sable.toWorld(fo.add(frame.y())).subtract(o);
-            bz = sable.toWorld(fo.add(frame.z())).subtract(o);
+            bx = sable.toWorld(car.presentationWorld(new Vec3(1, 0, 0), partialTick)).subtract(o);
+            by = sable.toWorld(car.presentationWorld(new Vec3(0, 1, 0), partialTick)).subtract(o);
+            bz = sable.toWorld(car.presentationWorld(new Vec3(0, 0, 1), partialTick)).subtract(o);
         } else {
             o = toWorldInterpolated(ace, Vec3.ZERO, partialTick);
             bx = toWorldInterpolated(ace, new Vec3(1, 0, 0), partialTick).subtract(o);
@@ -1259,7 +1258,7 @@ final class CreateContraptionGroups {
     private static Vec3 toWorldInterpolated(AbstractContraptionEntity entity, Vec3 local, float partial) {
         Vec3 storage;
         if (entity instanceof SnapshotCarriageView car) {
-            storage = HexieBridges.createPlayer().frame(car, partial).world(local);
+            storage = car.presentationWorld(local, partial);
         } else {
             storage = entity.toGlobalVector(local, partial);
             if (!entity.isPrevPosInvalid()) {

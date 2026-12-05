@@ -20,6 +20,7 @@ import willow.train.hexie.bridge.vehicle.VehicleBridge;
 import willow.train.hexie.bridge.vehicle.VehicleRuntimeView;
 import willow.train.hexie.core.api.traincontrol.TrainCommand;
 import willow.train.hexie.core.api.vehicle.Point3;
+import willow.train.hexie.core.api.vehicle.HuntingFrame;
 import willow.train.hexie.vehicle.kinematics.VehicleConstraintSolver;
 import willow.train.hexie.vehicle.kinematics.VehicleConstraintSolver.Solution;
 import willow.train.hexie.vehicle.runtime.VehicleRuntimeDynamics.Force;
@@ -39,6 +40,7 @@ public final class VehicleRuntime implements VehicleRuntimeView {
     private final VehicleRuntimeCouplings couplings = new VehicleRuntimeCouplings(this);
     private final VehicleRuntimeConsistOps consistOps = new VehicleRuntimeConsistOps(this);
     final VehicleRuntimeDynamics dynamics = new VehicleRuntimeDynamics(this);
+    final VehicleHuntingMotion hunting = new VehicleHuntingMotion(this);
     static final double EPSILON = 1e-8;
     static final double PLACEMENT_TOLERANCE = 1e-5;
 
@@ -68,6 +70,11 @@ public final class VehicleRuntime implements VehicleRuntimeView {
         solver = new VehicleConstraintSolver(path);
     }
     public Solution placement() { return placement; }
+    public Solution presentationPlacement() { return hunting.placement(); }
+    public HuntingFrame huntingFrame(UUID carriage) { return hunting.frame(carriage); }
+    public void tickHunting(double seconds, boolean enabled, double intensity, double fallbackSpeedMps, Set<UUID> suppressed) {
+        hunting.tick(seconds, enabled, intensity, fallbackSpeedMps, suppressed);
+    }
     public CarriageDefinition definition(UUID id) { return car(id).definition; }
     /** Upgrade legacy saved endpoints once; this changes only captured model metadata. */
     public void captureCouplerVisual(UUID id, CouplingBridge.CouplingEndpointVisualView visual) {
@@ -164,7 +171,14 @@ public final class VehicleRuntime implements VehicleRuntimeView {
 
     public record Checkpoint(List<SavedCarriage> carriages, List<Connection> connections,
                              List<Approach> approaches, Solution placement, Map<UUID, Double> bogeySpeeds,
-                             Map<UUID, Double> motionDistances, boolean legacyCouplerAxes) implements VehicleBridge.VehicleRuntimeCheckpointView {
+                             Map<UUID, Double> motionDistances, boolean legacyCouplerAxes,
+                             VehicleHuntingMotion.Snapshot hunting) implements VehicleBridge.VehicleRuntimeCheckpointView {
+        public Checkpoint(List<SavedCarriage> carriages, List<Connection> connections,
+                          List<Approach> approaches, Solution placement, Map<UUID, Double> bogeySpeeds,
+                          Map<UUID, Double> motionDistances, boolean legacyCouplerAxes) {
+            this(carriages, connections, approaches, placement, bogeySpeeds, motionDistances, legacyCouplerAxes,
+                    VehicleHuntingMotion.Snapshot.EMPTY);
+        }
         public Checkpoint(List<SavedCarriage> carriages, List<Connection> connections,
                           List<Approach> approaches, Solution placement, Map<UUID, Double> bogeySpeeds,
                           Map<UUID, Double> motionDistances) {

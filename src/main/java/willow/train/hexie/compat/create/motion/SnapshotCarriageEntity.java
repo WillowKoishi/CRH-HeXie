@@ -416,6 +416,7 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
     private boolean continuousMotionSamples;
 
     public final SnapshotBogeyAnimation bogeyAnimation = new SnapshotBogeyAnimation();
+    private final SnapshotHuntingAnimation huntingPresentation = new SnapshotHuntingAnimation(this);
     public final SnapshotCouplerAnimation couplerAnimation = new SnapshotCouplerAnimation();
 
     AABB floorBoundsSource;
@@ -1056,12 +1057,12 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
 
     @Override public void applyLocalTransforms(PoseStack stack, float partialTicks) {
         if (level().isClientSide && playback.poseInterpolation.initialized()) {
-            Vec3 correction = renderPosition(partialTicks)
+            Vec3 correction = presentationPosition(partialTicks)
                     .subtract(getPrevPositionVec().lerp(position(), partialTicks));
             stack.translate(correction.x, correction.y, correction.z);
         }
         stack.translate(0, .5, 0);
-        stack.mulPose(bodyRotation(partialTicks));
+        stack.mulPose(presentationRotation(partialTicks));
         stack.translate(-.5, -.5, -.5);
     }
 
@@ -1069,6 +1070,12 @@ public final class SnapshotCarriageEntity extends CarriageContraptionEntity impl
     public Vec3 renderPosition(float partialTicks) {
         return level().isClientSide && playback.poseInterpolation.initialized() ? playback.poseInterpolation.position(partialTicks)
                 : getPrevPositionVec().lerp(position(), partialTicks);
+    }
+
+    @Override public org.joml.Quaternionf presentationRotation(float partialTicks) { return huntingPresentation.rotation(partialTicks); }
+    @Override public Vec3 presentationPosition(float partialTicks) { return huntingPresentation.position(partialTicks); }
+    @Override public willow.train.hexie.bridge.compat.CreateCarriageBridge.SnapshotBogeyAnimationFrameView presentationBogeyFrame(int index, float partialTicks) {
+        return huntingPresentation.bogey(index, partialTicks);
     }
 
     @Override public float getYawOffset() { return (float) Math.toDegrees(sourceYaw()); }

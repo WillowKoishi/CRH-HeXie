@@ -236,6 +236,38 @@ public final class VehicleConstraintSolver {
                 sample.normal().dot(base.rotate(new Point3(0, 1, 0))));
         return new BodyPose(sample.position(), yaw, pitch, roll);
     }
+    /** Reorient presentation hooks together after the connected suspension animation has been limited. */
+    public static Solution presentation(Solution base, List<CarriageDefinition> definitions,
+                                        List<VehicleRuntime.Connection> connections, Map<UUID, BodyPose> bodies) {
+        var endpoints = new java.util.LinkedHashMap<UUID, EndpointPose>();
+        var owners = new java.util.HashMap<UUID, UUID>();
+        var hooks = new java.util.HashMap<UUID, CouplingEndpoint>();
+        for (var car : definitions) for (var hook : car.couplings()) {
+            endpoints.put(hook.id(), endpoint(hook, bodies.get(car.id())));
+            owners.put(hook.id(), car.id()); hooks.put(hook.id(), hook);
+        }
+        for (var link : connections) {
+            var pair = presentationCouplers(hooks.get(link.first()), bodies.get(owners.get(link.first())),
+                    hooks.get(link.second()), bodies.get(owners.get(link.second())));
+            endpoints.put(link.first(), pair.get(0)); endpoints.put(link.second(), pair.get(1));
+        }
+        return new Solution(bodies, base.bogeyPositions(), endpoints, base.brokenConnections());
+    }
+
+    public static List<EndpointPose> presentationCouplers(CouplingEndpoint a, BodyPose pa, CouplingEndpoint b, BodyPose pb) {
+        var first = endpoint(a, pa); var second = endpoint(b, pb);
+        var direction = second.pivot().subtract(first.pivot());
+        if (length(direction) > 1e-12) {
+            first = orientedEndpoint(first, direction, pa);
+            second = orientedEndpoint(second, direction.scale(-1), pb);
+        }
+        return List.of(first, second);
+    }
+
+    private static EndpointPose endpoint(CouplingEndpoint hook, BodyPose body) {
+        return new EndpointPose(body.transform(hook.localPivot()), body.transform(hook.localStart()), body.transform(hook.localComplete()));
+    }
+
     /** Swing about the body's vertical axis; the model's local heights do not change. */
     static EndpointPose orientedEndpoint(EndpointPose old, Vector direction, BodyPose body) {
         Vector arm = old.complete().subtract(old.pivot()), start = old.start().subtract(old.pivot());

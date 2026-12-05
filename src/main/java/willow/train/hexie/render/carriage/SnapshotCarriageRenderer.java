@@ -52,7 +52,7 @@ public final class SnapshotCarriageRenderer extends ContraptionEntityRenderer<Ca
             if (willow.train.hexie.render.rendererbridge.HexieRendererBridge.isSnapshotBogeyManaged(entity, i)) {
                 continue;
             }
-            var frame = animation.frame(i, partialTick);
+            var frame = ((SnapshotCarriageView) entity).presentationBogeyFrame(i, partialTick);
             var bogey = BogeyRenderData.resolve(client.getRenderLevel(), frame.position());
             if (bogey == null) continue;
             poseStack.pushPose();

@@ -528,7 +528,7 @@ final class BogeyGroups {
                 int clientStructVer = client.structureVersion();
 
                 for (int i = 0; i < frameCount; i++) {
-                    var frame = animation.frame(i, partialTick);
+                    var frame = snapshot.presentationBogeyFrame(i, partialTick);
                     var rot = frame.rotation();
                     LiveBogeyParts live = liveList.get(i);
                     float fx = frame.x(), fy = frame.y(), fz = frame.z();

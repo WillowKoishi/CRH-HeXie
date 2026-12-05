@@ -27,12 +27,16 @@ import willow.train.hexie.core.api.vehicle.Point3;
 /** Compact, body-local animation for every support, independent of Create's two-bogey facade. */
 public final class SnapshotBogeyAnimation implements SnapshotBogeyAnimationView {
     public record Frame(BlockPos position, float x, float y, float z,
-                        float qx, float qy, float qz, float qw, double wheelAngle, float speed) implements SnapshotBogeyAnimationFrameView {
+                        float qx, float qy, float qz, float qw, double wheelAngle, float speed, float modelYaw) implements SnapshotBogeyAnimationFrameView {
+        public Frame(BlockPos position, float x, float y, float z,
+                     float qx, float qy, float qz, float qw, double wheelAngle, float speed) {
+            this(position, x, y, z, qx, qy, qz, qw, wheelAngle, speed, 0);
+        }
         public Frame {
             position = position.immutable();
             if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)
                     || !Float.isFinite(qx) || !Float.isFinite(qy) || !Float.isFinite(qz)
-                    || !Float.isFinite(qw) || !Double.isFinite(wheelAngle) || !Float.isFinite(speed))
+                    || !Float.isFinite(qw) || !Double.isFinite(wheelAngle) || !Float.isFinite(speed) || !Float.isFinite(modelYaw))
                 throw new IllegalArgumentException("Non-finite bogey animation");
         }
 
@@ -44,7 +48,7 @@ public final class SnapshotBogeyAnimation implements SnapshotBogeyAnimationView 
             return new Frame(position, lerp(x, next.x, fraction), lerp(y, next.y, fraction),
                     lerp(z, next.z, fraction), rotation.x, rotation.y, rotation.z, rotation.w,
                     wheelAngle + (next.wheelAngle - wheelAngle) * fraction,
-                    lerp(speed, next.speed, fraction));
+                    lerp(speed, next.speed, fraction), next.modelYaw);
         }
 
         private static float lerp(float a, float b, float f) { return a + (b - a) * f; }
@@ -188,7 +192,7 @@ public final class SnapshotBogeyAnimation implements SnapshotBogeyAnimationView 
                     * modelDirection / definitionBogey.geometry().wheelRadius());
             previousDistances[index] = support.distance();
             next.add(new Frame(position, local.x + .5f, local.y + .5f, local.z + .5f,
-                    relative.x, relative.y, relative.z, relative.w, angle, (float) (speed * modelDirection / 20)));
+                    relative.x, relative.y, relative.z, relative.w, angle, (float) (speed * modelDirection / 20), modelYaw));
         }
         sourceRuntime = runtime;
         previous = current = target = List.copyOf(next);
@@ -218,6 +222,7 @@ public final class SnapshotBogeyAnimation implements SnapshotBogeyAnimationView 
             int[] packed = new int[values.length];
             for (int i = 0; i < values.length; i++) packed[i] = Float.floatToIntBits(values[i]);
             tag.putIntArray("Pose", packed);
+            if (frame.modelYaw != 0) tag.putFloat("ModelYaw", frame.modelYaw);
             tag.putDouble("Wheel", frame.wheelAngle);
             list.add(tag);
         }
@@ -239,11 +244,11 @@ public final class SnapshotBogeyAnimation implements SnapshotBogeyAnimationView 
         for (Tag value : root.getList("Supports", Tag.TAG_COMPOUND)) {
             var tag = (CompoundTag) value;
             int[] packed = tag.getIntArray("Pose");
-            if (packed.length != 8) continue;
-            float[] f = new float[8];
+            if (packed.length != 8 && packed.length != 9) continue;
+            float[] f = new float[packed.length];
             for (int i = 0; i < f.length; i++) f[i] = Float.intBitsToFloat(packed[i]);
             decoded.add(new Frame(BlockPos.of(tag.getLong("Pos")), f[0], f[1], f[2],
-                    f[3], f[4], f[5], f[6], tag.getDouble("Wheel"), f[7]));
+                    f[3], f[4], f[5], f[6], tag.getDouble("Wheel"), f[7], f.length > 8 ? f[8] : tag.getFloat("ModelYaw")));
         }
         return List.copyOf(decoded);
     }

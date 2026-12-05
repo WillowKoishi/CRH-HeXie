@@ -99,6 +99,7 @@ public interface CreateCarriageBridge {
     }
 
     interface SnapshotBogeyAnimationFrameView {
+        default float modelYaw() { return 0; }
         Quaternionf rotation();
         BlockPos position();
         float x();

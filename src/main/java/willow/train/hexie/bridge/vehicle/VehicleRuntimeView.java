@@ -10,6 +10,7 @@ import java.util.function.Predicate;
 import willow.train.hexie.bridge.railway.TrackPathView;
 import willow.train.hexie.core.api.traincontrol.TrainCommand;
 import willow.train.hexie.core.api.vehicle.Point3;
+import willow.train.hexie.core.api.vehicle.HuntingFrame;
 import willow.train.hexie.core.api.vehicle.VehicleKind;
 
 public interface VehicleRuntimeView {
@@ -18,6 +19,9 @@ public interface VehicleRuntimeView {
     }
 
     VehicleBridge.VehicleConstraintSolverSolutionView placement();
+    VehicleBridge.VehicleConstraintSolverSolutionView presentationPlacement();
+    HuntingFrame huntingFrame(UUID carriage);
+    void tickHunting(double seconds, boolean enabled, double intensity, double fallbackSpeedMps, Set<UUID> suppressed);
     VehicleBridge.CarriageDefinitionView definition(UUID id);
     void captureCouplerVisual(UUID id, CouplingBridge.CouplingEndpointVisualView visual);
     boolean updateCouplerVisual(UUID id, CouplingBridge.CouplingEndpointVisualView visual);

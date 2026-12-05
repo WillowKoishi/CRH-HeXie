@@ -39,6 +39,13 @@ forge*changelog.txt
 /src/gametest/
 /src/clienttest/
 /src/test/
+# Keep this feature's regression tests while leaving other local test suites ignored.
+!/src/test/
+/src/test/**
+!/src/test/**/
+!/src/test/java/willow/train/hexie/core/api/vehicle/HuntingFrameTest.java
+!/src/test/java/willow/train/hexie/vehicle/runtime/VehicleHuntingMotionTest.java
+!/src/test/java/willow/train/hexie/compat/create/motion/SnapshotHuntingAnimationTest.java
 /tools/
 /scripts/
 /docs/bogie-side-beam-parametric-study.md

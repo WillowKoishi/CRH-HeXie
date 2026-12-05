@@ -259,7 +259,7 @@ public final class SnapshotCouplerAnimation implements SnapshotCouplerAnimationV
             setParameters(List.of());
             return;
         }
-        var solution = runtime.placement();
+        var solution = runtime.presentationPlacement();
         VehicleConstraintSolverBodyPoseView body = solution.bodies().get(snapshot.id());
         var partnerMounts = new HashMap<UUID, Mount>();
         for (var carriage : runtime.definitions()) {

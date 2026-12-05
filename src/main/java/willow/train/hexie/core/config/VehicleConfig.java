@@ -8,6 +8,10 @@ public final class VehicleConfig {
     public static final ModConfigSpec.DoubleValue ACCELERATION_MULTIPLIER;
     public static final ModConfigSpec.DoubleValue BRAKING_MULTIPLIER;
     public static final ModConfigSpec.DoubleValue LINE_POWER_MULTIPLIER;
+    public static final ModConfigSpec.BooleanValue HUNTING_ENABLED;
+    public static final ModConfigSpec.DoubleValue HUNTING_INTENSITY;
+    public static final ModConfigSpec.DoubleValue HUNTING_FALLBACK_SPEED_KMH;
+    public static final ModConfigSpec.DoubleValue HUNTING_CAMERA_INTENSITY;
     static {
         var builder = new ModConfigSpec.Builder();
         builder.push("vehicle");
@@ -17,6 +21,14 @@ public final class VehicleConfig {
                 .defineInRange("brakingMultiplier", 1.0, .1, 10.0);
         LINE_POWER_MULTIPLIER = builder.comment("Wheel power multiplier for carriages with external traction power.")
                 .defineInRange("linePowerMultiplier", 1.5, 1.0, 4.0);
+        HUNTING_ENABLED = builder.comment("Animate connected carriage suspension and bogey hunting without changing rail physics.")
+                .define("huntingEnabled", true);
+        HUNTING_INTENSITY = builder.comment("Hunting presentation amplitude. 1 uses the standard 50%-to-100% speed envelope; 0 disables it.")
+                .defineInRange("huntingIntensity", 1.0, 0.0, 2.0);
+        HUNTING_FALLBACK_SPEED_KMH = builder.comment("Animation reference speed for unpowered consists or profiles without a finite force-balance top speed.")
+                .defineInRange("huntingFallbackSpeedKmh", 160.0, 10.0, 600.0);
+        HUNTING_CAMERA_INTENSITY = builder.comment("Camera rotation following the hunting presentation, independent of the exterior amplitude.")
+                .defineInRange("huntingCameraIntensity", .65, 0.0, 1.0);
         builder.pop();
         SPEC = builder.build();
     }

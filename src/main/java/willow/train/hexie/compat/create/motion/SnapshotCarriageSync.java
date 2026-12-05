@@ -159,6 +159,8 @@ public final class SnapshotCarriageSync {
             frame.putString("Forward", carriageEntity.originalForward.getName());
             frame.putDouble("Vx", carriageEntity.motionVelocity.x); frame.putDouble("Vy", carriageEntity.motionVelocity.y); frame.putDouble("Vz", carriageEntity.motionVelocity.z);
             frame.put("Bogeys", carriageEntity.bogeyAnimation.write()); frame.put("Couplers", carriageEntity.couplerAnimation.write());
+            frame.put("Hunting", willow.train.hexie.core.api.vehicle.HuntingFrameNbt.write(owner == null
+                    ? willow.train.hexie.core.api.vehicle.HuntingFrame.NONE : owner.runtime().huntingFrame(carriageEntity.getUUID())));
             var settings = new ListTag();
             if (carriageEntity.getContraption() != null) for (var pos : ContraptionInteractionTargets.bogeys(carriageEntity.getContraption())) {
                 var support = HexieBridges.vehicle().assemblyBogeySupport().resolve(carriageEntity.getContraption().getBlocks(), pos);

@@ -12,12 +12,11 @@ public final class CouplerAdapterBounds {
     /** Adapter stacks may extend past Create's captured structure envelope. */
     public static net.minecraft.world.phys.AABB adapterBounds(SnapshotCarriageView entity, float partialTick) {
         var animation = entity.couplerAnimation();
-        var body = HexieBridges.createPlayer().frame(entity, partialTick);
         net.minecraft.world.phys.AABB result = null;
         for (int i = 0; i < animation.frames().size() && i < animation.parameters().size(); i++) {
             var attachment = animation.parameters(i, partialTick).attachment();
             if (attachment == null) continue;
-            var bounds = adapterBounds(attachment, animation.frame(i, partialTick), body::world);
+            var bounds = adapterBounds(attachment, animation.frame(i, partialTick), local -> entity.presentationWorld(local, partialTick));
             if (bounds != null) result = result == null ? bounds : result.minmax(bounds);
         }
         return result;

@@ -27,7 +27,8 @@ final class VehicleRuntimeCheckpoints {
 
     Checkpoint checkpoint() {
         return new Checkpoint(runtime.cars.values().stream().map(c -> new SavedCarriage(c.definition,
-                c.distance, c.speed, c.controls)).toList(), runtime.connections, runtime.approaches, runtime.placement, runtime.bogeySpeeds, runtime.motionDistances);
+                c.distance, c.speed, c.controls)).toList(), runtime.connections, runtime.approaches, runtime.placement,
+                runtime.bogeySpeeds, runtime.motionDistances, false, runtime.hunting.snapshot());
     }
 
     /** Select saved complete consists without resolving or resampling their previous route. */
@@ -73,7 +74,7 @@ final class VehicleRuntimeCheckpoints {
                 endpoints.put(endpoint.id(), source.placement().endpointPoses().get(endpoint.id()));
         }
         return new Checkpoint(selectedCars, selectedConnections, selectedApproaches,
-                new Solution(bodies, bogeys, endpoints), speeds, cursors, source.legacyCouplerAxes());
+                new Solution(bodies, bogeys, endpoints), speeds, cursors, source.legacyCouplerAxes(), source.hunting());
     }
 
     static VehicleRuntime restore(Checkpoint checkpoint) {
@@ -183,6 +184,7 @@ final class VehicleRuntimeCheckpoints {
             // Restoring is not a new interaction: a near-complete request still finishes on its next tick.
             runtime.approaches.add(approach);
         }
+        runtime.hunting.restore(checkpoint.hunting());
         return runtime;
     }
 
