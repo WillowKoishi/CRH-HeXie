@@ -30,6 +30,10 @@ public record StickerImageUploadPacket(byte[] pngBytes) implements CustomPacketP
             if (pngBytes == null || pngBytes.length == 0 || pngBytes.length > MAX_BYTES) return;
             if (player.level() instanceof ServerLevel serverLevel) {
                 String hash = HexieBridges.sticker().saveImageServer(serverLevel, pngBytes);
+                if (hash == null) {
+                    player.displayClientMessage(net.minecraft.network.chat.Component.translatable("message.hexie.paint.missing_image"), true);
+                    return;
+                }
                 PacketDistributor.sendToPlayersInDimension(serverLevel, new StickerImageSyncPacket(hash, pngBytes));
             }
         });

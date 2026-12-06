@@ -599,14 +599,8 @@ public final class FreePaintRoofScreen extends Screen {
                 byte[] png = PaintImageCodec.encodeArgbToPng(sz, px);
                 String hash = PaintLimits.sha256Hex(png);
                 hashes.put(slot, hash);
-                if (client != null) {
-                    client.putLocalBlob(hash, png);
-                    if (!client.serverKnowsHash(hash)) {
-                        newBlobs.put(hash, png);
-                    }
-                } else {
-                    newBlobs.put(hash, png);
-                }
+                if (client != null) client.putLocalBlob(hash, png);
+                newBlobs.put(hash, png);
             }
         } catch (Exception e) {
             setStatus(tr("gui.hexie.free_paint.encode_failed", e.getMessage()));

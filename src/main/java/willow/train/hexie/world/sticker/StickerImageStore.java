@@ -1,94 +1,48 @@
 package willow.train.hexie.world.sticker;
 
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.*;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.fml.loading.FMLPaths;
+import willow.train.hexie.core.HexieConstants;
+import willow.train.hexie.core.sticker.StickerImageValidation;
+import willow.train.hexie.core.util.general.ContentAddressedBlobStore;
 
-/**
- * Content-addressed PNG storage for uploaded custom decals.
- * Server persists under <world>/data/hexie_stickers/<sha256>.png; client maintains an in-memory cache.
- */
+/** Add-only verified PNG stores, scoped to the world on servers and the game directory on clients. */
 public final class StickerImageStore {
-    public static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MiB safety cap
-
-    private static final Map<String, byte[]> SERVER_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, byte[]> CLIENT_CACHE = new ConcurrentHashMap<>();
-
+    public static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+    private static final Map<Path, ContentAddressedBlobStore> SERVER_STORES = new ConcurrentHashMap<>();
+    private static ContentAddressedBlobStore clientStore;
     private StickerImageStore() {}
-
-    public static String sha256Hex(byte[] bytes) {
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
-            var sb = new StringBuilder(digest.length * 2);
-            for (byte b : digest) sb.append(Character.forDigit((b >>> 4) & 0xF, 16)).append(Character.forDigit(b & 0xF, 16));
-            return sb.toString();
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+    public static String sha256Hex(byte[] bytes) { return ContentAddressedBlobStore.sha256(bytes); }
+    public static boolean validHash(String hash) { return ContentAddressedBlobStore.validHash(hash); }
+    private static ContentAddressedBlobStore serverStore(ServerLevel level) {
+        Path path = level.getServer().getWorldPath(LevelResource.ROOT).resolve("data/hexie_stickers")
+                .toAbsolutePath().normalize();
+        return SERVER_STORES.computeIfAbsent(path,
+                dir -> new ContentAddressedBlobStore(dir, MAX_IMAGE_BYTES, StickerImageValidation::isValid));
     }
-
-    public static boolean validHash(String hash) {
-        return hash != null && hash.length() == 64 && hash.matches("[0-9a-f]{64}");
+    private static synchronized ContentAddressedBlobStore clientStore() {
+        if (clientStore == null) clientStore = new ContentAddressedBlobStore(
+                FMLPaths.GAMEDIR.get().resolve("hexie_cache/stickers/blobs"), MAX_IMAGE_BYTES, StickerImageValidation::isValid);
+        return clientStore;
     }
-
-    private static Path dir(ServerLevel level) {
-        return level.getServer().getWorldPath(LevelResource.ROOT).resolve("data").resolve("hexie_stickers");
+    public static boolean hasServer(ServerLevel level, String hash) { return serverStore(level).getVerified(hash) != null; }
+    public static Optional<byte[]> loadServer(ServerLevel level, String hash) { return Optional.ofNullable(serverStore(level).getVerified(hash)); }
+    public static String saveServer(ServerLevel level, byte[] bytes) {
+        try { return serverStore(level).put(null, bytes); }
+        catch (IOException e) { HexieConstants.LOGGER.error("Failed to persist sticker image", e); return null; }
     }
-
-    public static boolean hasServer(ServerLevel level, String hash) {
-        if (!validHash(hash)) return false;
-        if (SERVER_CACHE.containsKey(hash)) return true;
-        return Files.isRegularFile(dir(level).resolve(hash + ".png"));
+    public static Optional<byte[]> getClient(String hash) { return Optional.ofNullable(clientStore().get(hash)); }
+    public static void putClient(String hash, byte[] bytes) {
+        if (!validHash(hash)) return;
+        try { clientStore().put(hash, bytes); }
+        catch (IOException e) { HexieConstants.LOGGER.warn("Failed to persist client sticker image {}", hash, e); }
     }
-
-    public static Optional<byte[]> loadServer(ServerLevel level, String hash) {
-        if (!validHash(hash)) return Optional.empty();
-        byte[] cached = SERVER_CACHE.get(hash);
-        if (cached != null) return Optional.of(cached);
-        Path file = dir(level).resolve(hash + ".png");
-        if (!Files.isRegularFile(file)) return Optional.empty();
-        try {
-            byte[] bytes = Files.readAllBytes(file);
-            if (bytes.length > 0 && bytes.length <= MAX_IMAGE_BYTES) {
-                SERVER_CACHE.put(hash, bytes);
-                return Optional.of(bytes);
-            }
-        } catch (IOException ignored) {}
-        return Optional.empty();
-    }
-
-    public static String saveServer(ServerLevel level, byte[] pngBytes) {
-        if (pngBytes == null || pngBytes.length == 0 || pngBytes.length > MAX_IMAGE_BYTES)
-            throw new IllegalArgumentException("Invalid decal image size");
-        String hash = sha256Hex(pngBytes);
-        byte[] copy = pngBytes.clone();
-        SERVER_CACHE.put(hash, copy);
-        try {
-            Path folder = dir(level);
-            Files.createDirectories(folder);
-            Path file = folder.resolve(hash + ".png");
-            if (!Files.exists(file)) Files.write(file, copy);
-        } catch (IOException ignored) {}
-        return hash;
-    }
-
-    public static Optional<byte[]> getClient(String hash) {
-        if (!validHash(hash)) return Optional.empty();
-        return Optional.ofNullable(CLIENT_CACHE.get(hash));
-    }
-
-    public static void putClient(String hash, byte[] pngBytes) {
-        if (!validHash(hash) || pngBytes == null || pngBytes.length == 0 || pngBytes.length > MAX_IMAGE_BYTES) return;
-        CLIENT_CACHE.put(hash, pngBytes.clone());
-    }
-
-    public static void clearClientCache() {
-        CLIENT_CACHE.clear();
-    }
+    public static void clearClientCache() { if (clientStore != null) clientStore.clearMemory(); }
+    public static void clearServerCache() { SERVER_STORES.clear(); }
 }

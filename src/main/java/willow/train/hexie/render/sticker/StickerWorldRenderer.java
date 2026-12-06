@@ -36,7 +36,7 @@ import willow.train.hexie.render.rendererbridge.HexieRendererBridge;
 public final class StickerWorldRenderer {
     private static final ResourceLocation WHITE = ResourceLocation.withDefaultNamespace("textures/misc/white.png");
     private static final Map<String, ResourceLocation> DECAL_TEXTURES = new HashMap<>();
-    private static final Set<String> REQUESTED_HASHES = new HashSet<>();
+    private static final Map<String, Long> REQUESTED_HASHES = new HashMap<>();
 
     private StickerWorldRenderer() {}
 
@@ -514,7 +514,9 @@ public final class StickerWorldRenderer {
         if (existing != null) return existing;
         var bytesOpt = HexieBridges.sticker().clientImage(hash);
         if (bytesOpt.isEmpty()) {
-            if (REQUESTED_HASHES.add(hash)) {
+            long now = System.currentTimeMillis();
+            if (now - REQUESTED_HASHES.getOrDefault(hash, 0L) >= 3000L) {
+                REQUESTED_HASHES.put(hash, now);
                 HexieBridges.sync().sendStickerImageRequest(hash);
             }
             return null;

@@ -17,6 +17,9 @@ import willow.train.hexie.core.sticker.StickerEntry.AnchorKey;
  * so cross-block / offset windows and decals can be queried, rendered, and cleared cleanly.
  */
 public final class ChunkStickerData implements INBTSerializable<CompoundTag> {
+    private long revision;
+    public synchronized long revision() { return revision; }
+
     private final Map<AnchorKey, StickerEntry> entries = new LinkedHashMap<>();
     private final Map<BlockPos, Set<AnchorKey>> reverseIndex = new HashMap<>();
 
@@ -44,12 +47,13 @@ public final class ChunkStickerData implements INBTSerializable<CompoundTag> {
         StickerEntry previous = entries.put(key, entry);
         if (previous != null) unindex(previous);
         index(entry);
+        revision++;
     }
 
     public synchronized Optional<StickerEntry> removeExact(BlockPos anchorPos, Direction facing) {
         AnchorKey key = new AnchorKey(anchorPos, facing);
         StickerEntry removed = entries.remove(key);
-        if (removed != null) unindex(removed);
+        if (removed != null) { unindex(removed); revision++; }
         return Optional.ofNullable(removed);
     }
 
@@ -65,6 +69,7 @@ public final class ChunkStickerData implements INBTSerializable<CompoundTag> {
                     if (e != null) {
                         unindex(e);
                         removed.add(e);
+                        revision++;
                     }
                 }
             }
@@ -115,6 +120,7 @@ public final class ChunkStickerData implements INBTSerializable<CompoundTag> {
         ListTag list = new ListTag();
         for (var e : entries.values()) list.add(e.save());
         root.put("Entries", list);
+        root.putLong("Revision", revision);
         return root;
     }
 
@@ -122,6 +128,7 @@ public final class ChunkStickerData implements INBTSerializable<CompoundTag> {
     public synchronized void deserializeNBT(HolderLookup.Provider provider, CompoundTag nbt) {
         entries.clear();
         reverseIndex.clear();
+        revision = nbt == null ? 0L : nbt.getLong("Revision");
         if (nbt == null || !nbt.contains("Entries", Tag.TAG_LIST)) return;
         ListTag list = nbt.getList("Entries", Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++) {

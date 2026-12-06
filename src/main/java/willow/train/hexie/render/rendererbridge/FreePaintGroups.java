@@ -178,6 +178,17 @@ final class FreePaintGroups {
         return uploadPngToBakedCache(hash, png);
     }
 
+    private static String missingPaintMaterial() {
+        String id = "builtin_paint_loading";
+        if (!BakedPaintTextureCache.contains(id)) {
+            int[] pixels = new int[16 * 16];
+            for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++)
+                pixels[y * 16 + x] = ((x / 4 + y / 4) & 1) == 0 ? 0xFFAAAAAA : 0xFFCCCCCC;
+            BakedPaintTextureCache.putOrUpdate(id, 16, 16, argbToDirectRgba(16, 16, pixels), 1L);
+        }
+        return BakedPaintTextureCache.MATERIAL_PREFIX + id;
+    }
+
     static void ensureDefault25GBackBaked() {
         if (builtinBackUploaded && BakedPaintTextureCache.contains(DEFAULT_25G_BACK_ID)) return;
         int size = 16;
@@ -275,7 +286,7 @@ final class FreePaintGroups {
                 if (cfg.hasFrontTexture() && ensureBakedTexture(cfg.frontHash())) {
                     mat = BakedPaintTextureCache.MATERIAL_PREFIX + cfg.frontHash() + ":cutout";
                 } else {
-                    mat = DEFAULT_25G_FRONT_MAT;
+                    mat = cfg.hasFrontTexture() ? missingPaintMaterial() : DEFAULT_25G_FRONT_MAT;
                 }
             } else if (localFace == willow.train.hexie.core.paint.PaintFace.BACK) {
                 String backHash = cfg.effectiveBackHash();
@@ -283,7 +294,7 @@ final class FreePaintGroups {
                     mat = BakedPaintTextureCache.MATERIAL_PREFIX + backHash + ":cutout";
                 } else {
                     ensureDefault25GBackBaked();
-                    mat = BakedPaintTextureCache.MATERIAL_PREFIX + DEFAULT_25G_BACK_ID;
+                    mat = backHash.isEmpty() ? BakedPaintTextureCache.MATERIAL_PREFIX + DEFAULT_25G_BACK_ID : missingPaintMaterial();
                 }
                 if (mirrorBackU) {
                     u0 = 1.0f;
@@ -294,8 +305,8 @@ final class FreePaintGroups {
                 if (!sideHash.isEmpty() && ensureBakedTexture(sideHash)) {
                     mat = BakedPaintTextureCache.MATERIAL_PREFIX + sideHash + ":cutout";
                 } else {
-                    mat = "solid";
-                    argb = edgeArgb;
+                    mat = sideHash.isEmpty() ? "solid" : missingPaintMaterial();
+                    argb = sideHash.isEmpty() ? edgeArgb : 0xFFFFFFFF;
                     u1 = 1.0f;
                     v1 = 1.0f;
                 }
@@ -343,7 +354,7 @@ final class FreePaintGroups {
                 if (!hash.isEmpty() && ensureBakedTexture(hash)) {
                     mat = BakedPaintTextureCache.MATERIAL_PREFIX + hash + ":cutout";
                 } else {
-                    mat = ensureDefaultRoofSlotBaked(q.slot());
+                    mat = hash.isEmpty() ? ensureDefaultRoofSlotBaked(q.slot()) : missingPaintMaterial();
                 }
             } else if (q.kind() == FreePaintRoofGeometry.QuadKind.GUTTER_SOLID) {
                 mat = "solid";
@@ -377,7 +388,7 @@ final class FreePaintGroups {
             String hash = cfg.effectiveHash(q.face());
             String mat = (!hash.isEmpty() && ensureBakedTexture(hash))
                     ? (BakedPaintTextureCache.MATERIAL_PREFIX + hash + ":cutout")
-                    : ensureDefaultOmniFaceBaked(q.face());
+                    : (hash.isEmpty() ? ensureDefaultOmniFaceBaked(q.face()) : missingPaintMaterial());
             Vec n = new Vec(q.nx(), q.ny(), q.nz());
             var v0 = new CompiledMesh.Vertex(new Vec(ox + q.x0(), oy + q.y0(), oz + q.z0()), n, q.u0(), q.v0());
             var v1 = new CompiledMesh.Vertex(new Vec(ox + q.x1(), oy + q.y1(), oz + q.z1()), n, q.u1(), q.v1());

@@ -16,11 +16,13 @@ import willow.train.hexie.core.sticker.StickerEntry;
 public final class StickerWorldStore implements StickerBridge {
     // Buffers S2C chunk syncs that arrive before ClientChunkCache finishes registering the LevelChunk on rejoin.
     private static final Map<Long, List<StickerEntry>> PENDING_CLIENT_SYNCS = new ConcurrentHashMap<>();
+    private static final Map<Long, Long> CLIENT_REVISIONS = new ConcurrentHashMap<>();
     private static volatile Level lastClientLevel;
 
     private static void syncClientLevelEpoch(Level level) {
         if (level != null && level.isClientSide() && level != lastClientLevel) {
             PENDING_CLIENT_SYNCS.clear();
+            CLIENT_REVISIONS.clear();
             lastClientLevel = level;
         }
     }
@@ -124,6 +126,33 @@ public final class StickerWorldStore implements StickerBridge {
         }
         var cutter = HexieBridges.Client.stickerMeshCutter();
         if (cutter != null) cutter.onChunkSynced(chunkX, chunkZ, entries);
+    }
+
+    @Override
+    public long chunkRevision(Level level, int x, int z) {
+        ChunkStickerData data = dataIfLoaded(level, x, z);
+        return data == null ? 0L : data.revision();
+    }
+
+    @Override
+    public void applyChunkSyncClient(Level level, int x, int z, long revision, List<StickerEntry> entries) {
+        if (level == null || !level.isClientSide()) return;
+        syncClientLevelEpoch(level);
+        long key = ChunkPos.asLong(x, z);
+        Long previous = CLIENT_REVISIONS.get(key);
+        if (previous != null && revision < previous) return;
+        CLIENT_REVISIONS.put(key, revision);
+        applyChunkSyncClient(level, x, z, entries);
+    }
+
+    @Override
+    public void forgetClientChunk(Level level, int x, int z) {
+        if (level != lastClientLevel) return;
+        long key = ChunkPos.asLong(x, z);
+        PENDING_CLIENT_SYNCS.remove(key);
+        CLIENT_REVISIONS.remove(key);
+        var cutter = HexieBridges.Client.stickerMeshCutter();
+        if (cutter != null) cutter.onChunkSynced(x, z, List.of());
     }
 
     @Override

@@ -11,6 +11,11 @@ public final class WorldBridgeBootstrap {
         HexieBridges.registerWorldRegistry(new WorldRegistryPorts());
         HexieBridges.registerWorldBlock(new WorldBlockPorts());
         HexieBridges.registerSticker(new StickerWorldStore());
+        net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+                (net.neoforged.neoforge.event.server.ServerStoppedEvent event) -> {
+                    willow.train.hexie.world.paint.PaintImageServerStore.clearCache();
+                    willow.train.hexie.world.sticker.StickerImageStore.clearServerCache();
+                });
         HexieBridges.registerFreePaint(new willow.train.hexie.world.paint.FreePaintWorldStore());
         HexieBridges.registerModelWorkbench(new willow.train.hexie.world.modelworkbench.ModelWorkbenchWorldStore());
     }

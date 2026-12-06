@@ -22,7 +22,7 @@ import willow.train.hexie.core.paint.PaintPresetEntry;
 /**
  * World-level server-authoritative metadata store for Free Paint:
  * - Tracks monotonic {@code manifestVersion} for event-driven client cache sync.
- * - Tracks active blob hashes, reference counts, and unreferenced timestamps for grace-period GC.
+ * - Tracks active blob hashes, legacy loaded-entity reference counts, and timestamps (never used for automatic deletion).
  * - Stores named saved livery presets that appear in Creative Mode inventory.
  */
 public final class PaintRegistrySavedData extends SavedData {
@@ -153,32 +153,9 @@ public final class PaintRegistrySavedData extends SavedData {
     }
 
     public synchronized List<String> collectExpiredBlobs(long nowMs, long graceMs) {
-        List<String> evicted = new ArrayList<>();
-        Set<String> presetHashes = collectPresetHashes();
-        var it = blobs.entrySet().iterator();
-        while (it.hasNext()) {
-            var e = it.next();
-            String hash = e.getKey();
-            BlobMeta meta = e.getValue();
-            if (meta.refCount > 0 || presetHashes.contains(hash)) {
-                meta.unreferencedSinceMs = 0L;
-                continue;
-            }
-            if (meta.unreferencedSinceMs <= 0L) {
-                meta.unreferencedSinceMs = nowMs;
-                setDirty();
-                continue;
-            }
-            if (nowMs - meta.unreferencedSinceMs >= graceMs) {
-                evicted.add(hash);
-                it.remove();
-            }
-        }
-        if (!evicted.isEmpty()) {
-            manifestVersion++;
-            setDirty();
-        }
-        return evicted;
+        // Chunk unload and contraption assembly release live references. They do not remove saved owners.
+        // Images are add-only; manual filesystem maintenance is the only deletion policy.
+        return List.of();
     }
 
     private boolean isReferencedByAnyPreset(String hash) {

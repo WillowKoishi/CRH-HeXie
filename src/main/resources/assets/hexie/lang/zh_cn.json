@@ -287,5 +287,6 @@
   "gui.hexie.free_paint_omni.share_title": "随心涂·万象方块 · 分享与导入 (.crhpanel)",
   "gui.hexie.free_paint_omni.share_library": "本地万象方块库 (%d 份)",
   "gui.hexie.free_paint_omni.share_empty": "CRHpanel 目录中暂无万象方块 .crhpanel 文件",
-  "gui.hexie.free_paint_omni.share_code_copied": "已复制万象方块分享码（共 %d 字符）"
+  "gui.hexie.free_paint_omni.share_code_copied": "已复制万象方块分享码（共 %d 字符）",
+  "message.hexie.paint.missing_image": "图片缺失或保存失败，未应用更改。请重新导入图片后再试。"
 }

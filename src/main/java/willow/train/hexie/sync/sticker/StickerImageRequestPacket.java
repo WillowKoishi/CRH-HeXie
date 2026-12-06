@@ -23,8 +23,9 @@ public record StickerImageRequestPacket(String hash) implements CustomPacketPayl
         context.enqueueWork(() -> {
             if (!(context.player() instanceof ServerPlayer player)) return;
             if (player.level() instanceof ServerLevel serverLevel) {
-                HexieBridges.sticker().loadImageServer(serverLevel, hash).ifPresent(
-                        bytes -> PacketDistributor.sendToPlayer(player, new StickerImageSyncPacket(hash, bytes)));
+                HexieBridges.sticker().loadImageServer(serverLevel, hash).ifPresentOrElse(
+                        bytes -> PacketDistributor.sendToPlayer(player, new StickerImageSyncPacket(hash, bytes)),
+                        () -> StickerImageRecovery.request(serverLevel, hash));
             }
         });
     }

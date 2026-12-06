@@ -27,6 +27,35 @@ public interface FreePaintBridge {
     /** Returns true if the server currently tracks/stores this hash. */
     boolean hasBlob(MinecraftServer server, String hash);
 
+    record PreparedBlobs(List<String> addedHashes, java.util.Map<String, byte[]> uploaded, long version) {}
+
+    /** Validate every dependency before committing a config; saving succeeds only after durable blob writes. */
+    default PreparedBlobs prepareBlobs(MinecraftServer server, Collection<String> referenced,
+                                      java.util.Map<String, byte[]> uploads) {
+        java.util.Map<String, byte[]> supplied = uploads == null ? java.util.Map.of() : uploads;
+        for (var entry : supplied.entrySet()) {
+            byte[] bytes = entry.getValue();
+            if (!referenced.contains(entry.getKey()) || bytes == null
+                    || !entry.getKey().equals(willow.train.hexie.core.paint.PaintLimits.sha256Hex(bytes))
+                    || willow.train.hexie.core.paint.PaintImageCodec.decodeAndValidate(bytes) == null) return null;
+        }
+        for (String hash : referenced) {
+            if (!hasBlob(server, hash) && !supplied.containsKey(hash)) return null;
+        }
+        java.util.List<String> added = new java.util.ArrayList<>();
+        java.util.Map<String, byte[]> pushed = new java.util.LinkedHashMap<>();
+        long version = manifestSnapshot(server).version();
+        for (var entry : supplied.entrySet()) {
+            SaveBlobResult result = saveBlob(server, entry.getValue());
+            if (result == null || !entry.getKey().equals(result.hash())) return null;
+            if (result.newlyAdded()) added.add(result.hash());
+            pushed.put(result.hash(), entry.getValue()); // A repaired existing hash must also reach other clients.
+            version = result.manifestVersion();
+        }
+        for (String hash : referenced) if (!hasBlob(server, hash)) return null;
+        return new PreparedBlobs(List.copyOf(added), java.util.Map.copyOf(pushed), version);
+    }
+
     /** Adjusts reference counts when a FreePaint panel is loaded, edited, or removed in the world. */
     void onConfigApplied(Level level, FreePaintConfig previous, FreePaintConfig next);
 
@@ -54,6 +83,6 @@ public interface FreePaintBridge {
     /** Current authoritative server manifest snapshot (hashes + saved presets). */
     ManifestSnapshot manifestSnapshot(MinecraftServer server);
 
-    /** Runs grace-period garbage collection for unreferenced blobs. */
+    /** Compatibility hook; add-only stores return no evictions. */
     EvictResult collectGarbage(MinecraftServer server);
 }

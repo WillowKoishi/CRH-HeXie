@@ -27,6 +27,11 @@ public record StickerUpsertPacket(StickerEntry entry) implements CustomPacketPay
             if (StickerMode.fromItem(player.getMainHandItem()) != entry.mode()
                     && StickerMode.fromItem(player.getOffhandItem()) != entry.mode()) return;
             if (player.level() instanceof ServerLevel serverLevel) {
+                if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()
+                        && !HexieBridges.sticker().hasImageServer(serverLevel, entry.decal().imageHash())) {
+                    player.displayClientMessage(net.minecraft.network.chat.Component.translatable("message.hexie.paint.missing_image"), true);
+                    return;
+                }
                 HexieBridges.sticker().upsertServer(serverLevel, entry);
             }
         });

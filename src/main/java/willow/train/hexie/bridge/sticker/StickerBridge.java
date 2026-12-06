@@ -21,6 +21,14 @@ public interface StickerBridge {
 
     void applyChunkSyncClient(Level level, int chunkX, int chunkZ, List<StickerEntry> entries);
 
+    default long chunkRevision(Level level, int chunkX, int chunkZ) { return 0L; }
+
+    default void applyChunkSyncClient(Level level, int chunkX, int chunkZ, long revision, List<StickerEntry> entries) {
+        applyChunkSyncClient(level, chunkX, chunkZ, entries);
+    }
+
+    default void forgetClientChunk(Level level, int chunkX, int chunkZ) {}
+
     boolean hasImageServer(ServerLevel level, String hash);
 
     Optional<byte[]> loadImageServer(ServerLevel level, String hash);

@@ -2,7 +2,6 @@ package willow.train.hexie.compat.create.paint;
 
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,7 +18,6 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import willow.train.hexie.bridge.HexieBridges;
-import willow.train.hexie.bridge.paint.FreePaintBridge;
 import willow.train.hexie.compat.create.assembly.IndexedContraptionActors;
 import willow.train.hexie.compat.mixins.create.ContraptionUpdateTagsAccessor;
 import willow.train.hexie.core.HexieConstants;
@@ -106,23 +104,14 @@ public record CreateFreePaintApplyC2SPacket(
             var server = sp.getServer();
             if (server == null) return;
             var store = HexieBridges.freePaint();
-            List<String> newlyAdded = new ArrayList<>(6);
-            Map<String, byte[]> pushedBlobs = new LinkedHashMap<>(6);
-            long manifestVer = store.manifestSnapshot(server).version();
-
-            if (newBlobs != null && !newBlobs.isEmpty()) {
-                for (var e : newBlobs.entrySet()) {
-                    byte[] png = e.getValue();
-                    if (png == null || png.length == 0) continue;
-                    FreePaintBridge.SaveBlobResult res = store.saveBlob(server, png);
-                    if (res == null) return;
-                    manifestVer = res.manifestVersion();
-                    if (res.newlyAdded() && !pushedBlobs.containsKey(res.hash())) {
-                        newlyAdded.add(res.hash());
-                        pushedBlobs.put(res.hash(), png);
-                    }
-                }
+            var prepared = store.prepareBlobs(server, config.allReferencedHashes(), newBlobs);
+            if (prepared == null) {
+                sp.displayClientMessage(net.minecraft.network.chat.Component.translatable("message.hexie.paint.missing_image"), true);
+                return;
             }
+            List<String> newlyAdded = prepared.addedHashes();
+            Map<String, byte[]> pushedBlobs = prepared.uploaded();
+            long manifestVer = prepared.version();
 
             FreePaintConfig oldCfg = FreePaintConfig.readNbt(prev.nbt());
             store.onConfigApplied(sp.level(), oldCfg, config);
@@ -131,7 +120,7 @@ public record CreateFreePaintApplyC2SPacket(
             data.put(FreePaintConfig.NBT_KEY, config.writeNbt());
             writeToContraption(contraption, localPos, prev, data);
 
-            if (!newlyAdded.isEmpty()) {
+            if (!pushedBlobs.isEmpty()) {
                 HexieBridges.sync().broadcastPaintDelta(
                         server, manifestVer, newlyAdded, List.of(), List.of(), List.of(), pushedBlobs);
             }

@@ -29,8 +29,7 @@ public final class FreePaintWorldStore implements FreePaintBridge {
     @Override
     public boolean hasBlob(MinecraftServer server, String hash) {
         if (server == null || !PaintLimits.isValidHash(hash)) return false;
-        return PaintRegistrySavedData.get(server).containsBlob(hash)
-                && PaintImageServerStore.exists(server, hash);
+        return PaintImageServerStore.exists(server, hash);
     }
 
     @Override
@@ -94,12 +93,6 @@ public final class FreePaintWorldStore implements FreePaintBridge {
 
     @Override
     public EvictResult collectGarbage(MinecraftServer server) {
-        if (server == null) return new EvictResult(List.of(), 1L);
-        PaintRegistrySavedData data = PaintRegistrySavedData.get(server);
-        List<String> evicted = data.collectExpiredBlobs(System.currentTimeMillis(), PaintLimits.GC_GRACE_PERIOD_MS);
-        for (String hash : evicted) {
-            PaintImageServerStore.delete(server, hash);
-        }
-        return new EvictResult(evicted, data.manifestVersion());
+        return new EvictResult(List.of(), server == null ? 1L : PaintRegistrySavedData.get(server).manifestVersion());
     }
 }

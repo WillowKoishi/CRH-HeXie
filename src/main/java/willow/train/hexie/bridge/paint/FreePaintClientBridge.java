@@ -72,7 +72,7 @@ public interface FreePaintClientBridge {
     /** Stores a newly encoded local PNG blob into client memory + disk cache immediately before/during upload. */
     void putLocalBlob(String hash, byte[] pngBytes);
 
-    /** Called when server sends initial manifest on login; compares once against local disk index and sends ack. */
+    /** Called when server sends initial manifest on login; queues missing preset images and acknowledges the manifest. */
     void onManifestSync(long manifestVersion, Set<String> serverActiveHashes, List<PaintPresetEntry> presets);
 
     /** Called when server broadcasts a delta (added/removed hashes, updated/deleted presets). */
@@ -82,7 +82,7 @@ public interface FreePaintClientBridge {
     /** Called when server replies to a lazy batch request or pushes newly uploaded blobs. */
     void onBlobsReceived(Map<String, byte[]> blobs);
 
-    /** Returns true if the server manifest already contains this hash (client can skip PNG upload). */
+    /** Returns true if the current server advertises this hash; this is not proof of a durable file. */
     boolean serverKnowsHash(String hash);
 
     /** Current synced saved presets list (for Creative Mode inventory & one-click livery switcher). */

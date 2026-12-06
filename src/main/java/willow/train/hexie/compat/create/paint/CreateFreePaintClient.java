@@ -142,10 +142,8 @@ public final class CreateFreePaintClient {
         java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
         if (client != null) {
             for (String h : cfg.allReferencedHashes()) {
-                if (!client.serverKnowsHash(h)) {
-                    byte[] data = client.getCachedBlob(h);
-                    if (data != null && data.length > 0) blobs.put(h, data);
-                }
+                byte[] data = client.getCachedBlob(h);
+                if (data != null && data.length > 0) blobs.put(h, data);
             }
         }
         PacketDistributor.sendToServer(new CreateFreePaintApplyC2SPacket(
@@ -157,10 +155,8 @@ public final class CreateFreePaintClient {
         java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
         if (client != null) {
             for (String h : cfg.allReferencedHashes()) {
-                if (!client.serverKnowsHash(h)) {
-                    byte[] data = client.getCachedBlob(h);
-                    if (data != null && data.length > 0) blobs.put(h, data);
-                }
+                byte[] data = client.getCachedBlob(h);
+                if (data != null && data.length > 0) blobs.put(h, data);
             }
         }
         PacketDistributor.sendToServer(new CreateFreePaintRoofApplyC2SPacket(
@@ -172,10 +168,8 @@ public final class CreateFreePaintClient {
         java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
         if (client != null) {
             for (String h : cfg.allReferencedHashes()) {
-                if (!client.serverKnowsHash(h)) {
-                    byte[] data = client.getCachedBlob(h);
-                    if (data != null && data.length > 0) blobs.put(h, data);
-                }
+                byte[] data = client.getCachedBlob(h);
+                if (data != null && data.length > 0) blobs.put(h, data);
             }
         }
         PacketDistributor.sendToServer(new CreateFreePaintOmniApplyC2SPacket(

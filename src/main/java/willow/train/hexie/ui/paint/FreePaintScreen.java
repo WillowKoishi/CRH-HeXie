@@ -690,12 +690,7 @@ public final class FreePaintScreen extends Screen {
                     topHash, bottomHash, leftHash, rightHash,
                     thickness, depthOffset, sampledEdge, presetId, pname);
 
-            Map<String, byte[]> uploadBlobs = new LinkedHashMap<>();
-            for (var e : allEncoded.entrySet()) {
-                if (client == null || !client.serverKnowsHash(e.getKey())) {
-                    uploadBlobs.put(e.getKey(), e.getValue());
-                }
-            }
+            Map<String, byte[]> uploadBlobs = new LinkedHashMap<>(allEncoded);
             return new EncodedBundle(cfg, uploadBlobs);
         } catch (Throwable t) {
             setStatus("Encode failed: " + t.getMessage());

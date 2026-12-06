@@ -51,10 +51,8 @@ public class FreePaintBrushItem extends Item {
                                 || active.verticalOffset() != 0)) {
                             java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
                             for (String h : active.allReferencedHashes()) {
-                                if (!client.serverKnowsHash(h)) {
-                                    byte[] data = client.getCachedBlob(h);
-                                    if (data != null && data.length > 0) blobs.put(h, data);
-                                }
+                                byte[] data = client.getCachedBlob(h);
+                                if (data != null && data.length > 0) blobs.put(h, data);
                             }
                             HexieBridges.sync().sendFreePaintRoofApply(pos, active, blobs);
                             player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
@@ -78,10 +76,8 @@ public class FreePaintBrushItem extends Item {
                         if (active != null && !active.equals(FreePaintOmniConfig.DEFAULT)) {
                             java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
                             for (String h : active.allReferencedHashes()) {
-                                if (!client.serverKnowsHash(h)) {
-                                    byte[] data = client.getCachedBlob(h);
-                                    if (data != null && data.length > 0) blobs.put(h, data);
-                                }
+                                byte[] data = client.getCachedBlob(h);
+                                if (data != null && data.length > 0) blobs.put(h, data);
                             }
                             HexieBridges.sync().sendFreePaintOmniApply(pos, active, blobs);
                             player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
@@ -107,10 +103,8 @@ public class FreePaintBrushItem extends Item {
                     if (active != null && active.hasAnyTexture()) {
                         java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
                         for (String h : active.allReferencedHashes()) {
-                            if (!client.serverKnowsHash(h)) {
-                                byte[] data = client.getCachedBlob(h);
-                                if (data != null && data.length > 0) blobs.put(h, data);
-                            }
+                            byte[] data = client.getCachedBlob(h);
+                            if (data != null && data.length > 0) blobs.put(h, data);
                         }
                         HexieBridges.sync().sendFreePaintApply(pos, active, blobs);
                         player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
