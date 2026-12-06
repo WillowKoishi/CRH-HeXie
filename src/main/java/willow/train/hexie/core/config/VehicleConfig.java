@@ -21,9 +21,9 @@ public final class VehicleConfig {
                 .defineInRange("brakingMultiplier", 1.0, .1, 10.0);
         LINE_POWER_MULTIPLIER = builder.comment("Wheel power multiplier for carriages with external traction power.")
                 .defineInRange("linePowerMultiplier", 1.5, 1.0, 4.0);
-        HUNTING_ENABLED = builder.comment("Animate connected carriage suspension and bogey hunting without changing rail physics.")
+        HUNTING_ENABLED = builder.comment("Animate consist suspension, low-speed wandering, start/brake sway and coupling impacts without changing rail physics.")
                 .define("huntingEnabled", true);
-        HUNTING_INTENSITY = builder.comment("Hunting presentation amplitude. 1 uses the standard 50%-to-100% speed envelope; 0 disables it.")
+        HUNTING_INTENSITY = builder.comment("Suspension presentation amplitude. 1 uses the standard presets; high-speed hunting grows from 50% to 100% of the consist reference speed. 0 disables all suspension motion.")
                 .defineInRange("huntingIntensity", 1.0, 0.0, 2.0);
         HUNTING_FALLBACK_SPEED_KMH = builder.comment("Animation reference speed for unpowered consists or profiles without a finite force-balance top speed.")
                 .defineInRange("huntingFallbackSpeedKmh", 160.0, 10.0, 600.0);

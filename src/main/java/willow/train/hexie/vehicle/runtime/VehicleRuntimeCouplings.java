@@ -101,6 +101,7 @@ final class VehicleRuntimeCouplings {
         if (!regionsMeet(runtime.placement, first, second, false))
             throw new IllegalStateException("Coupling completion regions do not overlap");
         Group a = runtime.group(owner(first)), b = runtime.group(owner(second));
+        var impact = runtime.hunting.captureImpact(first, second, a, b);
         double velocity = VehicleRuntime.momentumVelocity(a, b);
         runtime.connections.add(new Connection(first, second));
         Solution connected;
@@ -129,6 +130,7 @@ final class VehicleRuntimeCouplings {
         for (Car car : joined) car.controls.replaceAll((id, previous) -> reset);
         runtime.couplingControlResets.add(new CouplingControlReset(joined.stream().map(car -> car.definition.id()).toList(), brake));
         runtime.consistRevision++;
+        runtime.hunting.coupled(impact, joined);
     }
 
     void uncouple(UUID endpoint) {

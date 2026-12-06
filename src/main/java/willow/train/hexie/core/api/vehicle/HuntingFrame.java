@@ -13,32 +13,41 @@ public record HuntingFrame(Pose body, List<Bogey> bogeys, double referenceSpeedM
     }
 
     /** Offset in the normalized north-facing body frame, including the rotation-pivot correction. */
-    public record Pose(Point3 offset, double yaw, double roll) {
+    public record Pose(Point3 offset, double yaw, double pitch, double roll) {
         public static final Pose ZERO = new Pose(new Point3(0, 0, 0), 0, 0);
+        public Pose(Point3 offset, double yaw, double roll) { this(offset, yaw, 0, roll); }
         public Pose {
-            if (offset == null || !Double.isFinite(yaw) || !Double.isFinite(roll))
+            if (offset == null || !Double.isFinite(yaw) || !Double.isFinite(pitch) || !Double.isFinite(roll))
                 throw new IllegalArgumentException("Hunting pose");
         }
         public Pose interpolate(Pose next, double fraction) {
             return new Pose(new Point3(mix(offset.x(), next.offset.x(), fraction),
                     mix(offset.y(), next.offset.y(), fraction), mix(offset.z(), next.offset.z(), fraction)),
-                    mix(yaw, next.yaw, fraction), mix(roll, next.roll, fraction));
+                    mix(yaw, next.yaw, fraction), mix(pitch, next.pitch, fraction), mix(roll, next.roll, fraction));
         }
     }
 
     /** Phase and angular rate are transmitted instead of undersampling the faster bogey oscillation. */
     public record Bogey(double lateral, double yaw, double lateralAmplitude, double yawAmplitude,
-                         double phase, double radiansPerSecond) {
+                         double phase, double radiansPerSecond, double baseLateralAmplitude,
+                         double baseYawAmplitude, double basePhase, double baseRadiansPerSecond) {
         public static final Bogey ZERO = new Bogey(0, 0, 0, 0, 0, 0);
+        public Bogey(double lateral, double yaw, double lateralAmplitude, double yawAmplitude,
+                     double phase, double radiansPerSecond) {
+            this(lateral, yaw, lateralAmplitude, yawAmplitude, phase, radiansPerSecond, 0, 0, 0, 0);
+        }
         public Bogey {
             if (!Double.isFinite(lateral) || !Double.isFinite(yaw) || !Double.isFinite(lateralAmplitude)
-                    || !Double.isFinite(yawAmplitude) || !Double.isFinite(phase) || !Double.isFinite(radiansPerSecond))
+                    || !Double.isFinite(yawAmplitude) || !Double.isFinite(phase) || !Double.isFinite(radiansPerSecond)
+                    || !Double.isFinite(baseLateralAmplitude) || !Double.isFinite(baseYawAmplitude)
+                    || !Double.isFinite(basePhase) || !Double.isFinite(baseRadiansPerSecond))
                 throw new IllegalArgumentException("Hunting bogey");
         }
         public Bogey sample(double seconds) {
             double angle = phase + radiansPerSecond * seconds;
-            return new Bogey(lateral + lateralAmplitude * Math.sin(angle),
-                    yaw + yawAmplitude * Math.cos(angle), 0, 0, 0, 0);
+            double baseAngle = basePhase + baseRadiansPerSecond * seconds;
+            return new Bogey(lateral + lateralAmplitude * Math.sin(angle) + baseLateralAmplitude * Math.sin(baseAngle),
+                    yaw + yawAmplitude * Math.cos(angle) + baseYawAmplitude * Math.cos(baseAngle), 0, 0, 0, 0);
         }
         public Bogey interpolate(Bogey next, double fraction) {
             return new Bogey(mix(lateral, next.lateral, fraction), mix(yaw, next.yaw, fraction), 0, 0, 0, 0);

@@ -29,11 +29,11 @@ class SnapshotHuntingAnimationTest {
             var model = new Quaternionf(railRotation).rotateY(modelYaw);
             var base = new SnapshotBogeyAnimation.Frame(BlockPos.ZERO, 3.5f, 1.5f, 8.5f,
                     model.x, model.y, model.z, model.w, 123, 1, modelYaw);
-            var pose = new HuntingFrame.Pose(new Point3(.08, .002, -.003), .002, .017);
+            var pose = new HuntingFrame.Pose(new Point3(.08, .002, .04), .002, -.005, .017);
             var sample = new HuntingFrame(pose, List.of(new HuntingFrame.Bogey(.007, .004, 0, 0, 0, 0)), 30, 1);
             var result = SnapshotHuntingAnimation.relativeBogey(base, sample, 0, sourceYaw);
-            var bodyRotation = new Quaternionf().rotationY(-sourceYaw).rotateY((float) pose.yaw()).rotateZ((float) pose.roll()).rotateY(sourceYaw);
-            var shift = new Quaternionf().rotationY(-sourceYaw).transform(new Vector3f(.08f, .002f, -.003f));
+            var bodyRotation = new Quaternionf().rotationY(-sourceYaw).rotateY((float) pose.yaw()).rotateX((float) pose.pitch()).rotateZ((float) pose.roll()).rotateY(sourceYaw);
+            var shift = new Quaternionf().rotationY(-sourceYaw).transform(new Vector3f(.08f, .002f, .04f));
             var restored = bodyRotation.transform(new Vector3f(result.x() - .5f, result.y() - .5f, result.z() - .5f)).add(shift);
             var expected = railRotation.transform(new Vector3f(.007f, 0, 0)).add(3, 1, 8);
             assertEquals(expected.x, restored.x, 2e-6); assertEquals(expected.y, restored.y, 2e-6); assertEquals(expected.z, restored.z, 2e-6);

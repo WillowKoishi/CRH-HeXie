@@ -20,7 +20,7 @@ final class SnapshotHuntingAnimation {
     Quaternionf rotation(float partial) {
         var body = frame(partial).body();
         return new Quaternionf(entity.bodyRotation(partial)).rotateY((float) -entity.sourceYaw())
-                .rotateY((float) body.yaw()).rotateZ((float) body.roll()).rotateY((float) entity.sourceYaw());
+                .rotateY((float) body.yaw()).rotateX((float) body.pitch()).rotateZ((float) body.roll()).rotateY((float) entity.sourceYaw());
     }
 
     Vec3 position(float partial) {
@@ -42,7 +42,7 @@ final class SnapshotHuntingAnimation {
         var offset = new Quaternionf().rotationY((float) -sourceYaw).transform(new Vector3f(
                 (float) body.offset().x(), (float) body.offset().y(), (float) body.offset().z()));
         var inverse = new Quaternionf().rotationY((float) -sourceYaw)
-                .rotateY((float) body.yaw()).rotateZ((float) body.roll()).rotateY((float) sourceYaw).conjugate();
+                .rotateY((float) body.yaw()).rotateX((float) body.pitch()).rotateZ((float) body.roll()).rotateY((float) sourceYaw).conjugate();
         var lateral = base.rotation().rotateY(-base.modelYaw()).transform(new Vector3f((float) wave.lateral(), 0, 0));
         var position = inverse.transform(new Vector3f(base.x() - .5f, base.y() - .5f, base.z() - .5f)
                 .add(lateral).sub(offset));

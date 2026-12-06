@@ -224,6 +224,7 @@ final class VehicleRouteTransfers {
         moved.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
         moved.consistRevision += runtime.consistRevision;
         copyCouplingControlResets(moved);
+        moved.hunting.resetSpeedHistory();
         return moved;
     }
 

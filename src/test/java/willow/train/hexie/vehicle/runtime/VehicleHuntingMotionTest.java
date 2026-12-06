@@ -39,7 +39,7 @@ class VehicleHuntingMotionTest {
         var slow = train(1, true); var half = train(1, true); var full = train(1, true);
         var authoritative = full.placement();
         double quiet = rms(slow, 9, 500), medium = rms(half, 15, 500), large = rms(full, 30, 500);
-        assertEquals(0, quiet, 1e-12);
+        assertTrue(quiet > .0001 && quiet < .01, "Below the hunting threshold only a small running wander remains");
         assertTrue(medium > .01, "Half speed must already be visibly moving");
         assertTrue(large > medium * 2, "Full speed must have a substantially larger sway");
         assertSame(authoritative, full.placement(), "Animation must never replace the rail/collision solution");
@@ -163,6 +163,241 @@ class VehicleHuntingMotionTest {
             movement += Math.abs(runtime.huntingFrame(id("car0")).body().offset().x());
         }
         assertTrue(movement > 1, "Coupler limits should retain the admissible common translation");
+    }
+
+    @Test void lowSpeedUsesDistanceRatherThanReferenceSpeedAndStopsExcitingAtRest() {
+        var runtime = train(1, false);
+        for (int i = 0; i < 100; i++) step(runtime, 1);
+        var moving = runtime.huntingFrame(id("car0"));
+        assertEquals(0, moving.strength());
+        assertTrue(moving.bogey(0).baseLateralAmplitude() > .001);
+        assertEquals(2 * Math.PI / 36, moving.bogey(0).baseRadiansPerSecond(), 1e-10);
+        assertNotEquals(HuntingFrame.Pose.ZERO, moving.body());
+        step(runtime, 0);
+        var stopped = runtime.huntingFrame(id("car0"));
+        assertEquals(moving.bogey(0).basePhase(), stopped.bogey(0).basePhase(), 1e-10);
+        assertEquals(0, stopped.bogey(0).baseRadiansPerSecond(), 1e-10);
+        for (int i = 0; i < 400; i++) step(runtime, 0);
+        assertEquals(HuntingFrame.Pose.ZERO, runtime.huntingFrame(id("car0")).body());
+        assertEquals(HuntingFrame.Bogey.ZERO, runtime.huntingFrame(id("car0")).bogey(0).sample(0));
+    }
+
+    @Test void accelerationTiltsWithTravelDirectionAndUniformRunningSettlesTheTransient() {
+        var forward = train(1, false); var backward = train(1, false);
+        step(forward, 0); step(backward, 0);
+        for (int i = 1; i <= 80; i++) { step(forward, i * .05); step(backward, -i * .05); }
+        var a = forward.huntingFrame(id("car0")).body(); var b = backward.huntingFrame(id("car0")).body();
+        assertTrue(a.offset().z() > .005); assertTrue(a.pitch() > .001);
+        assertEquals(-a.offset().z(), b.offset().z(), 1e-10);
+        assertEquals(-a.pitch(), b.pitch(), 1e-10);
+        for (int i = 0; i < 300; i++) step(forward, 4);
+        assertEquals(0, forward.huntingFrame(id("car0")).body().pitch(), 1e-7);
+        assertEquals(0, forward.huntingFrame(id("car0")).body().offset().z(), 1e-7);
+    }
+
+    @Test void easingBrakingBeforeStoppingLeavesLessPitchThanAnAbruptStop() {
+        var hard = train(1, false); var gentle = train(1, false);
+        for (int i = 0; i < 40; i++) { step(hard, 4); step(gentle, 4); }
+        for (int i = 1; i <= 100; i++) {
+            double time = i * .05;
+            step(hard, Math.max(0, 4 - .8 * time));
+            double used = time <= 3 ? time : 3 + (time - 3) - Math.pow(time - 3, 2) / 4;
+            step(gentle, Math.max(0, 4 - used));
+        }
+        double hardEnergy = 0, gentleEnergy = 0;
+        assertNotEquals(0, hard.huntingFrame(id("car0")).body().pitch(), "Zero speed must not snap the body to rest");
+        for (int i = 0; i < 80; i++) {
+            hardEnergy += Math.pow(hard.huntingFrame(id("car0")).body().pitch(), 2);
+            gentleEnergy += Math.pow(gentle.huntingFrame(id("car0")).body().pitch(), 2);
+            step(hard, 0); step(gentle, 0);
+        }
+        assertTrue(gentleEnergy < hardEnergy * .5);
+    }
+
+    @Test void liveCopiesKeepLowSpeedAndAccelerationHistoryWithoutRestartingTheResponse() {
+        var runtime = train(2, true);
+        for (int i = 0; i < 60; i++) step(runtime, i * .025);
+        var copy = runtime.subset(Set.of(id("car0"), id("car1")));
+        var straight = TrackPathView.straight();
+        var rebound = runtime.rebind(distance -> straight.sample(distance - 1000), 1000);
+        for (int i = 0; i < 30; i++) {
+            double speed = Math.max(0, 1.5 - i * .05);
+            step(runtime, speed); step(copy, speed); step(rebound, speed);
+            for (var car : runtime.definitions()) {
+                assertEquals(runtime.huntingFrame(car.id()), copy.huntingFrame(car.id()));
+                assertEquals(runtime.huntingFrame(car.id()).body().pitch(), rebound.huntingFrame(car.id()).body().pitch(), 1e-12);
+                assertEquals(runtime.huntingFrame(car.id()).bogey(0).basePhase(), rebound.huntingFrame(car.id()).bogey(0).basePhase(), 1e-10);
+            }
+        }
+    }
+
+    @Test void couplingPreservesBodyVelocityAndProducesOneDampedReciprocalImpact() {
+        var runtime = incoming(.4);
+        var oldBodies = runtime.definitions().stream().map(c -> runtime.huntingFrame(c.id()).body()).toList();
+        runtime.couple(id("front0"), id("rear1"));
+        var captured = runtime.hunting.snapshot();
+        double momentum = 0;
+        for (var car : runtime.definitions()) {
+            var state = captured.cars().get(car.id());
+            momentum += state.longitudinalVelocity() * car.massKg();
+            assertEquals(0, state.acceleration(), 1e-12);
+        }
+        assertEquals(0, momentum, 1e-8);
+        assertTrue(captured.cars().get(id("car0")).longitudinalVelocity() < 0);
+        assertTrue(captured.cars().get(id("car1")).longitudinalVelocity() > 0);
+        assertEquals(oldBodies, runtime.definitions().stream().map(c -> runtime.huntingFrame(c.id()).body()).toList(),
+                "Connecting must not reset the previous visible pose");
+        double nearPeak = 0, farPeak = 0; int nearTick = 0, farTick = 0;
+        for (int i = 0; i < 100; i++) {
+            step(runtime, .4 / 3);
+            var near = runtime.huntingFrame(id("car1")).body(); var far = runtime.huntingFrame(id("car2")).body();
+            if (Math.abs(near.pitch()) > nearPeak) { nearPeak = Math.abs(near.pitch()); nearTick = i; }
+            if (Math.abs(far.pitch()) > farPeak) { farPeak = Math.abs(far.pitch()); farTick = i; }
+            for (var c : runtime.hunting.snapshot().cars().values()) assertEquals(0, c.acceleration(), 1e-10);
+        }
+        assertTrue(nearPeak > 1e-5 && farPeak > 1e-6);
+        assertTrue(farTick > nearTick, "The new joint excites its neighbour before the far carriage");
+        for (int i = 0; i < 300; i++) step(runtime, .4 / 3);
+        for (var car : runtime.definitions()) {
+            assertEquals(0, runtime.huntingFrame(car.id()).body().pitch(), 1e-7);
+            assertEquals(0, runtime.hunting.snapshot().cars().get(car.id()).longitudinal(), 1e-7);
+        }
+    }
+
+    @Test void strongerClosingSpeedProducesMoreImpactAndLiveMergeDoesNotReplayIt() {
+        double[] peaks = new double[2];
+        for (int index = 0; index < 2; index++) {
+            double speed = index == 0 ? .2 : .4;
+            var runtime = incoming(speed);
+            runtime.couple(id("front0"), id("rear1"));
+            var copy = runtime.subset(Set.of(id("car0"), id("car1"), id("car2")));
+            for (int i = 0; i < 80; i++) {
+                step(runtime, speed / 3); step(copy, speed / 3);
+                for (var car : runtime.definitions()) {
+                    assertEquals(runtime.huntingFrame(car.id()), copy.huntingFrame(car.id()));
+                    peaks[index] = Math.max(peaks[index], Math.abs(runtime.hunting.snapshot().cars().get(car.id()).longitudinal()));
+                }
+            }
+        }
+        assertTrue(peaks[0] > .001);
+        assertEquals(2, peaks[1] / peaks[0], .02);
+    }
+
+    @Test void stationarySeparatingAndReloadedConnectionsDoNotInventAnImpact() {
+        for (double speed : new double[]{0, -.4}) {
+            var runtime = train(2, false);
+            runtime.cars.get(id("car0")).speed = speed;
+            runtime.tickHunting(.05, true, 1, 160 / 3.6, Set.of());
+            runtime.couple(id("front0"), id("rear1"));
+            for (int i = 0; i < 30; i++) {
+                step(runtime, speed / 2);
+                for (var car : runtime.definitions()) {
+                    assertEquals(0, runtime.huntingFrame(car.id()).body().pitch(), 1e-12);
+                    assertEquals(0, runtime.huntingFrame(car.id()).body().offset().z(), 1e-12);
+                }
+            }
+        }
+        var runtime = incoming(.4);
+        runtime.couple(id("front0"), id("rear1"));
+        var saved = runtime.checkpoint();
+        var cold = VehicleRuntime.restore(new VehicleRuntime.Checkpoint(saved.carriages(), saved.connections(), saved.approaches(),
+                saved.placement(), saved.bogeySpeeds(), saved.motionDistances()), TrackPathView.straight());
+        for (int i = 0; i < 20; i++) {
+            step(cold, .4 / 3);
+            for (var car : cold.definitions()) assertEquals(0, cold.huntingFrame(car.id()).body().pitch(), 1e-12);
+        }
+    }
+
+    @Test void liveCopiesKeepImpactIntensityBeforeTheirFirstAnimationTick() {
+        var runtime = incoming(.4);
+        runtime.tickHunting(.05, true, .5, 160 / 3.6, Set.of());
+        var copy = runtime.subset(Set.of(id("car0"), id("car1"), id("car2")));
+        runtime.couple(id("front0"), id("rear1")); copy.couple(id("front0"), id("rear1"));
+        assertEquals(runtime.hunting.snapshot(), copy.hunting.snapshot());
+        runtime.tickHunting(.05, false, 1, 160 / 3.6, Set.of());
+        assertEquals(0, runtime.subset(Set.of(id("car0"), id("car1"), id("car2"))).hunting.snapshot().intensity());
+    }
+
+    @Test void manualApproachTriggersTheImpactThroughTheRealContactStep() {
+        var runtime = new VehicleRuntime();
+        runtime.addCarriage(definition(0, true), 0, 0);
+        runtime.addCarriage(definition(1, true), 29, 0);
+        runtime.collisionEnabled(false); // The Create adapter also keeps manual coupling enabled this way.
+        runtime.tickHunting(.05, true, 1, 160 / 3.6, Set.of());
+        runtime.beginCoupling(id("front0"), id("rear1"), .4);
+        boolean connected = false;
+        double movement = 0;
+        for (int i = 0; i < 250; i++) {
+            runtime.tick(.05);
+            runtime.tickHunting(.05, true, 1, 160 / 3.6, Set.of());
+            if (runtime.connected(id("car0"), id("car1"))) {
+                connected = true;
+                movement = Math.max(movement, Math.abs(runtime.hunting.snapshot().cars().get(id("car0")).longitudinal()));
+            }
+        }
+        assertTrue(connected);
+        assertEquals(1, runtime.connections.size());
+        assertEquals(1, runtime.couplingControlResets.size());
+        assertTrue(movement > .001);
+    }
+
+    @Test void reversingAMergedRouteKeepsPitchLongitudinalMotionAndLowSpeedPhase() {
+        var straight = TrackPathView.straight();
+        TrackPathView reversed = distance -> {
+            var sample = straight.sample(52 - distance);
+            return new TrackGeometryView.Sample(sample.position(), sample.tangent().scale(-1), sample.normal(), -sample.cantRadians());
+        };
+        var first = train(1, true);
+        var second = new VehicleRuntime(reversed);
+        second.addCarriage(definition(1, true), 26, 0);
+        step(first, 0); step(second, 0);
+        for (int i = 1; i <= 60; i++) { step(first, i * .025); step(second, -i * .025); }
+        var merged = VehicleRuntime.merge(straight, first.checkpoint(), 0, second.checkpoint(), 52, true);
+        for (int i = 0; i < 20; i++) {
+            var oldFrame = second.huntingFrame(id("car1")); var nextFrame = merged.huntingFrame(id("car1"));
+            var oldBody = VehicleHuntingMotion.presented(second.placement().bodyPoses().get(id("car1")), oldFrame.body());
+            var nextBody = VehicleHuntingMotion.presented(merged.placement().bodyPoses().get(id("car1")), nextFrame.body());
+            var a = oldBody.transform(new Point3(1, 3, 4)); var b = nextBody.transform(new Point3(-1, 3, -4));
+            assertEquals(a.x(), b.x(), 1e-8); assertEquals(a.y(), b.y(), 1e-8); assertEquals(a.z(), b.z(), 1e-8);
+            assertEquals(oldFrame.bogey(0).basePhase(), nextFrame.bogey(0).basePhase(), 1e-10);
+            assertEquals(-oldFrame.body().pitch(), nextFrame.body().pitch(), 1e-10);
+            double speed = 1.5 + i * .025;
+            step(second, -speed); step(merged, speed);
+        }
+    }
+
+    @Test void disablingOrSuppressingMotionRemovesBothRunningWavesAndTransientDrive() {
+        var runtime = incoming(.4);
+        runtime.couple(id("front0"), id("rear1"));
+        for (int i = 0; i < 40; i++) step(runtime, 1 + i * .05);
+        runtime.tickHunting(.05, false, 1, 160 / 3.6, Set.of());
+        for (var car : runtime.definitions()) assertEquals(HuntingFrame.NONE, runtime.huntingFrame(car.id()));
+        runtime.tickHunting(.05, true, 0, 160 / 3.6, Set.of());
+        for (var car : runtime.definitions()) assertEquals(HuntingFrame.NONE, runtime.huntingFrame(car.id()));
+        var ids = Set.of(id("car0"), id("car1"), id("car2"));
+        for (int i = 0; i < 200; i++) runtime.tickHunting(.05, true, 1, 160 / 3.6, ids);
+        for (var car : runtime.definitions()) assertEquals(HuntingFrame.Pose.ZERO, runtime.huntingFrame(car.id()).body());
+    }
+
+    @Test void explicitRelocationDoesNotInventABrakingAcceleration() {
+        var runtime = train(1, true);
+        for (int i = 0; i < 300; i++) step(runtime, 4);
+        for (double speed : new double[]{0, 2}) {
+            var moved = runtime.rebase(TrackPathView.straight(), java.util.Map.of(id("car0"), 100.0), speed);
+            for (int i = 0; i < 20; i++) {
+                step(moved, speed);
+                assertEquals(0, moved.hunting.snapshot().cars().get(id("car0")).acceleration(), 1e-12);
+                assertEquals(0, moved.huntingFrame(id("car0")).body().pitch(), 1e-10);
+            }
+        }
+    }
+
+    private static VehicleRuntime incoming(double speed) {
+        var runtime = train(3, false);
+        runtime.couple(id("front1"), id("rear2"));
+        runtime.cars.get(id("car0")).speed = speed;
+        runtime.tickHunting(.05, true, 1, 160 / 3.6, Set.of());
+        return runtime;
     }
 
     private static double rms(VehicleRuntime runtime, double speed, int steps) {
