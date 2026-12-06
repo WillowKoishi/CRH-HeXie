@@ -172,6 +172,13 @@ public interface SyncBridge {
                                      willow.train.hexie.core.paint.FreePaintRoofConfig config,
                                      java.util.Map<String, byte[]> newBlobs);
 
+    void sendFreePaintOmniApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintOmniConfig config,
+                                java.util.Map<String, byte[]> newBlobs);
+
+    void sendFreePaintOmniPresetSave(String presetId, String presetName,
+                                     willow.train.hexie.core.paint.FreePaintOmniConfig config,
+                                     java.util.Map<String, byte[]> newBlobs);
+
     void broadcastPaintDelta(net.minecraft.server.MinecraftServer server, long manifestVersion,
                              java.util.List<String> addedHashes, java.util.List<String> removedHashes,
                              java.util.List<willow.train.hexie.core.paint.PaintPresetEntry> upsertedPresets,

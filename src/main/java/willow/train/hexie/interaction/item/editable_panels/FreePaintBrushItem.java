@@ -15,9 +15,11 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintOmniBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintOmniConfig;
 import willow.train.hexie.core.paint.FreePaintRoofConfig;
 
 /**
@@ -62,6 +64,33 @@ public class FreePaintBrushItem extends Item {
                         }
                     } else {
                         client.openWorldRoofEditor(pos);
+                    }
+                }
+            }
+            return InteractionResult.sidedSuccess(level.isClientSide());
+        }
+        if (be instanceof FreePaintOmniBlockEntityView omniView) {
+            if (level.isClientSide()) {
+                var client = HexieBridges.Client.freePaintClient();
+                if (client != null) {
+                    if (player.isShiftKeyDown()) {
+                        FreePaintOmniConfig active = client.activeOmniStampConfig();
+                        if (active != null && !active.equals(FreePaintOmniConfig.DEFAULT)) {
+                            java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
+                            for (String h : active.allReferencedHashes()) {
+                                if (!client.serverKnowsHash(h)) {
+                                    byte[] data = client.getCachedBlob(h);
+                                    if (data != null && data.length > 0) blobs.put(h, data);
+                                }
+                            }
+                            HexieBridges.sync().sendFreePaintOmniApply(pos, active, blobs);
+                            player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
+                        } else {
+                            client.setActiveOmniStampConfig(omniView.config());
+                            player.displayClientMessage(Component.translatable("message.hexie.free_paint.sampled"), true);
+                        }
+                    } else {
+                        client.openWorldOmniEditor(pos);
                     }
                 }
             }

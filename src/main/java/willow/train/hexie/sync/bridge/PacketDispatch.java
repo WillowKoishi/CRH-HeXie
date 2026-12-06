@@ -432,6 +432,21 @@ final class PacketDispatch implements SyncBridge {
     }
 
     @Override
+    public void sendFreePaintOmniApply(BlockPos pos, willow.train.hexie.core.paint.FreePaintOmniConfig config,
+                                       java.util.Map<String, byte[]> newBlobs) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintOmniApplyC2SPacket(
+                pos, config, newBlobs == null ? java.util.Map.of() : newBlobs));
+    }
+
+    @Override
+    public void sendFreePaintOmniPresetSave(String presetId, String presetName,
+                                            willow.train.hexie.core.paint.FreePaintOmniConfig config,
+                                            java.util.Map<String, byte[]> newBlobs) {
+        PacketDistributor.sendToServer(new willow.train.hexie.sync.paint.FreePaintOmniPresetSaveC2SPacket(
+                presetId, presetName, config, newBlobs == null ? java.util.Map.of() : newBlobs));
+    }
+
+    @Override
     public void broadcastPaintDelta(net.minecraft.server.MinecraftServer server, long manifestVersion,
                                     java.util.List<String> addedHashes, java.util.List<String> removedHashes,
                                     java.util.List<willow.train.hexie.core.paint.PaintPresetEntry> upsertedPresets,

@@ -28,7 +28,7 @@ public enum PaintFace {
      * TOP/BOTTOM span full width (N) along X and thickness along Z (height);
      * LEFT/RIGHT span thickness along Z (width) and full height (N) along Y.
      */
-    public int effectiveWidth(int resSize, int thickness) {
+    public int effectiveWidth(int resSize, float thickness) {
         if (this == LEFT || this == RIGHT) {
             return Math.max(1, Math.min(resSize, Math.round(resSize * (thickness / 16.0f))));
         }
@@ -38,7 +38,7 @@ public enum PaintFace {
     /**
      * Effective editable height in pixels for this face at the given resolution and panel thickness (1..16).
      */
-    public int effectiveHeight(int resSize, int thickness) {
+    public int effectiveHeight(int resSize, float thickness) {
         if (this == TOP || this == BOTTOM) {
             return Math.max(1, Math.min(resSize, Math.round(resSize * (thickness / 16.0f))));
         }
@@ -48,14 +48,14 @@ public enum PaintFace {
     /**
      * Max U coordinate in [0..1] sampled from the backing NxN texture for this face at current thickness.
      */
-    public float maxU(int thickness) {
-        return (this == LEFT || this == RIGHT) ? (thickness / 16.0f) : 1.0f;
+    public float maxU(float thickness) {
+        return (this == LEFT || this == RIGHT) ? Math.min(1.0f, thickness / 16.0f) : 1.0f;
     }
 
     /**
      * Max V coordinate in [0..1] sampled from the backing NxN texture for this face at current thickness.
      */
-    public float maxV(int thickness) {
-        return (this == TOP || this == BOTTOM) ? (thickness / 16.0f) : 1.0f;
+    public float maxV(float thickness) {
+        return (this == TOP || this == BOTTOM) ? Math.min(1.0f, thickness / 16.0f) : 1.0f;
     }
 }

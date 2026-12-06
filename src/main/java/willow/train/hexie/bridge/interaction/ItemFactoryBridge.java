@@ -71,6 +71,8 @@ public interface ItemFactoryBridge {
 
     BlockItem createFreePaintRoofItem(Block block, Item.Properties properties);
 
+    BlockItem createFreePaintOmniItem(Block block, Item.Properties properties);
+
     Item createFreePaintBrushItem(Item.Properties properties);
 
     BlockItem createModelWorkbenchItem(Block block, Item.Properties properties);

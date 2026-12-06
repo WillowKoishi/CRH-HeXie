@@ -13,6 +13,7 @@ import net.minecraft.world.level.block.Block;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.core.paint.FreePaintRoofConfig;
+import willow.train.hexie.core.paint.PaintLimits;
 import willow.train.hexie.core.util.general.ItemData;
 
 /**
@@ -69,7 +70,7 @@ public class FreePaintRoofBlockItem extends BlockItem {
         if (tag != null) {
             FreePaintRoofConfig cfg = FreePaintRoofConfig.readNbt(tag);
             tooltip.add(Component.translatable("tooltip.hexie.free_paint_roof.spec",
-                    cfg.resolution().size(), cfg.wallHeight(), cfg.verticalOffset())
+                    cfg.resolution().size(), PaintLimits.formatTenth(cfg.wallHeight()), PaintLimits.formatSignedTenth(cfg.verticalOffset()))
                     .withStyle(ChatFormatting.GRAY));
         } else {
             tooltip.add(Component.translatable("tooltip.hexie.free_paint_roof.place_hint")

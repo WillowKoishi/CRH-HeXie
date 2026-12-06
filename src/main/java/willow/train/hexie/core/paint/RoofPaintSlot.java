@@ -67,15 +67,15 @@ public enum RoofPaintSlot {
      * Effective editable height (V pixel count in [1..resSize]) for this slot at the given resolution
      * and wallHeight (0..16 sixteenths).
      */
-    public int effectiveHeight(int resSize, int wallHeight) {
-        float px16 = wallHeightSliced ? Math.max(1, wallHeight) : baseArcPixels;
+    public int effectiveHeight(int resSize, float wallHeight) {
+        float px16 = wallHeightSliced ? Math.max(1.0f, wallHeight) : baseArcPixels;
         int scaled = Math.round(resSize * (px16 / 16.0f));
         return Math.max(1, Math.min(resSize, scaled));
     }
 
     /** Max V UV coordinate in [0..1] for lossless slicing of this slot's NxN texture. */
-    public float maxV(int wallHeight) {
-        float px16 = wallHeightSliced ? Math.max(0, wallHeight) : baseArcPixels;
+    public float maxV(float wallHeight) {
+        float px16 = wallHeightSliced ? Math.max(0.0f, wallHeight) : baseArcPixels;
         return Math.max(0.0f, Math.min(1.0f, px16 / 16.0f));
     }
 

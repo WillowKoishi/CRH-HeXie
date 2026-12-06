@@ -8,6 +8,7 @@ import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintOmniConfig;
 import willow.train.hexie.core.paint.FreePaintRoofConfig;
 import willow.train.hexie.core.paint.PaintPresetEntry;
 
@@ -45,6 +46,22 @@ public interface FreePaintClientBridge {
 
     /** Sets the active Free Paint Roof config for quick-stamping. */
     void setActiveRoofStampConfig(FreePaintRoofConfig config);
+
+    /** Opens the Free Paint Omni Block 3D studio editor for a placed world omni block. */
+    void openWorldOmniEditor(BlockPos pos);
+
+    /** Opens the Free Paint Omni Block 3D editor for a custom callback target (e.g., Create contraption). */
+    void openCustomOmniEditor(FreePaintOmniConfig initialConfig, String titleSuffix,
+                              Consumer<FreePaintOmniConfig> onApply);
+
+    /** Opens the standalone Free Paint Omni Block studio. */
+    void openOmniStudioEditor();
+
+    /** Currently active Free Paint Omni Block config for brush quick-stamping. */
+    FreePaintOmniConfig activeOmniStampConfig();
+
+    /** Sets the active Free Paint Omni Block config for quick-stamping. */
+    void setActiveOmniStampConfig(FreePaintOmniConfig config);
 
     /** Returns raw PNG bytes from client memory/disk cache if present, or null (and queues lazy batch request). */
     byte[] getOrRequestBlob(String hash);

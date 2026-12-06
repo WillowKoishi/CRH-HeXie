@@ -771,6 +771,11 @@ final class CreateContraptionGroups {
                         : willow.train.hexie.core.paint.FreePaintRoofConfig.readNbt(info.nbt());
                 items.add(FreePaintGroups.Placement.ofRoof(bp, FreePaintGroups.facingOf(info.state()),
                         rcfg, FreePaintGroups.isRoofAcOpen(info.state())));
+            } else if (FreePaintGroups.isFreePaintOmniBlock(info.state())) {
+                var ocfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintOmniBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintOmniConfig.readNbt(info.nbt());
+                items.add(FreePaintGroups.Placement.ofOmni(bp, FreePaintGroups.facingOf(info.state()), ocfg));
             } else {
                 var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView view)
                         ? view.config()

@@ -46,6 +46,15 @@ final class CrhPanelStorage {
             List<PanelTexturePacker.Codec> codecs
     ) {}
 
+    record StoredOmniEntry(
+            Path file,
+            String fileName,
+            long byteSize,
+            long lastModifiedMs,
+            CrhPanelBinaryCodec.OmniData omni,
+            List<PanelTexturePacker.Codec> codecs
+    ) {}
+
     record SaveOutcome(Path file, int byteSize, List<PanelTexturePacker.Codec> chosenCodecs) {}
 
     private CrhPanelStorage() {}
@@ -198,6 +207,61 @@ final class CrhPanelStorage {
             throw new IOException("File size out of bounds (" + size + " B)");
         }
         return CrhPanelBinaryCodec.decodeRoof(Files.readAllBytes(file));
+    }
+
+    static SaveOutcome saveOmniToLibrary(CrhPanelBinaryCodec.OmniData omni, String preferredName) throws IOException {
+        Path dir = ensureDirectory();
+        CrhPanelBinaryCodec.EncodeResult encoded = CrhPanelBinaryCodec.encodeOmni(omni);
+        String base = sanitizeFileName(preferredName);
+        Path target = dir.resolve(base + CrhPanelBinaryCodec.FILE_EXTENSION);
+        int suffix = 2;
+        while (Files.exists(target) && suffix < 1000) {
+            target = dir.resolve(base + "_" + suffix + CrhPanelBinaryCodec.FILE_EXTENSION);
+            suffix++;
+        }
+        Files.write(target, encoded.bytes());
+        return new SaveOutcome(target, encoded.bytes().length, encoded.chosenCodecs());
+    }
+
+    static List<StoredOmniEntry> scanOmniLibrary() {
+        List<StoredOmniEntry> out = new ArrayList<>();
+        Path dir;
+        try {
+            dir = ensureDirectory();
+        } catch (IOException e) {
+            return out;
+        }
+        try (Stream<Path> stream = Files.list(dir)) {
+            List<Path> files = stream
+                    .filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)
+                            .endsWith(CrhPanelBinaryCodec.FILE_EXTENSION))
+                    .toList();
+            for (Path p : files) {
+                try {
+                    long size = Files.size(p);
+                    if (size <= 0 || size > CrhPanelBinaryCodec.MAX_FILE_BYTES) continue;
+                    byte[] raw = Files.readAllBytes(p);
+                    CrhPanelBinaryCodec.OmniDecodeResult dec = CrhPanelBinaryCodec.decodeOmni(raw);
+                    long mtime = Files.getLastModifiedTime(p).toMillis();
+                    out.add(new StoredOmniEntry(p, p.getFileName().toString(), size, mtime, dec.omni(), dec.observedCodecs()));
+                } catch (Throwable ignored) {}
+            }
+        } catch (IOException ignored) {}
+        out.sort(Comparator.comparingLong(StoredOmniEntry::lastModifiedMs).reversed()
+                .thenComparing(StoredOmniEntry::fileName, String.CASE_INSENSITIVE_ORDER));
+        return out;
+    }
+
+    static CrhPanelBinaryCodec.OmniDecodeResult loadOmniFromFile(Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) {
+            throw new IOException("File not found");
+        }
+        long size = Files.size(file);
+        if (size <= 0 || size > CrhPanelBinaryCodec.MAX_FILE_BYTES) {
+            throw new IOException("File size out of bounds (" + size + " B)");
+        }
+        return CrhPanelBinaryCodec.decodeOmni(Files.readAllBytes(file));
     }
 
     static boolean deleteFile(Path file) {

@@ -78,6 +78,9 @@ final class ClientRendererRegistration {
                 entities.freePaintRoof(),
                 willow.train.hexie.render.blockentity.paint.FreePaintRoofRenderer::new);
         event.registerBlockEntityRenderer(
+                entities.freePaintOmni(),
+                willow.train.hexie.render.blockentity.paint.FreePaintOmniRenderer::new);
+        event.registerBlockEntityRenderer(
                 entities.modelWorkbench(),
                 willow.train.hexie.render.blockentity.modelworkbench.ModelWorkbenchBlockEntityRenderer::new);
     }

@@ -13,6 +13,7 @@ import net.minecraft.world.level.block.Block;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.PaintLimits;
 import willow.train.hexie.core.util.general.ItemData;
 
 /**
@@ -72,7 +73,7 @@ public class FreePaintPanelBlockItem extends BlockItem {
         if (tag != null) {
             FreePaintConfig cfg = FreePaintConfig.readNbt(tag);
             tooltip.add(Component.translatable("tooltip.hexie.free_paint.spec",
-                    cfg.resolution().size(), cfg.thickness(), cfg.depthOffset())
+                    cfg.resolution().size(), PaintLimits.formatTenth(cfg.thickness()), PaintLimits.formatSignedTenth(cfg.depthOffset()))
                     .withStyle(ChatFormatting.GRAY));
         } else {
             tooltip.add(Component.translatable("tooltip.hexie.free_paint.place_hint")

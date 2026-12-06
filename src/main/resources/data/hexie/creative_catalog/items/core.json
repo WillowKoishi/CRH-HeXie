@@ -106,8 +106,8 @@
       }
     },
     {
-      "item": "hexie:free_paint_brush",
-      "order": 160,
+      "item": "hexie:free_paint_omni",
+      "order": 155,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -116,8 +116,8 @@
       }
     },
     {
-      "item": "hexie:model_workbench",
-      "order": 170,
+      "item": "hexie:free_paint_brush",
+      "order": 160,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",

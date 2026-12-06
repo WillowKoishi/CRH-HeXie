@@ -90,7 +90,7 @@ public final class FreePaintRoofGeometry {
         if (cfg == null) cfg = FreePaintRoofConfig.DEFAULT;
         Direction dir = (facing != null && facing.getAxis().isHorizontal()) ? facing : Direction.EAST;
 
-        int h = cfg.wallHeight();
+        float h = cfg.wallHeight();
         float vOff = cfg.verticalOffset();
         float yBot = vOff;
         float yWallTop = h + vOff;
@@ -251,13 +251,13 @@ public final class FreePaintRoofGeometry {
         if (cfg == null) cfg = FreePaintRoofConfig.DEFAULT;
         Direction dir = (facing != null && facing.getAxis().isHorizontal()) ? facing : Direction.EAST;
 
-        int h = cfg.wallHeight();
+        float h = cfg.wallHeight();
         float vOff = cfg.verticalOffset();
         float shift = (h - 5.0f) + vOff;
 
         VoxelShape shape = Shapes.empty();
         // 1. Red wall panel
-        if (h > 0) {
+        if (h > 0.0f) {
             shape = Shapes.or(shape, orientedBox(dir, 5.4, vOff, -8.0, 9.0, h + vOff, 8.0));
         }
         // 2. Yellow zone: lower canted shoulder + upper ceiling/AC deck (extends to x=-16 centerline)
