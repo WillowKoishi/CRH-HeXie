@@ -175,6 +175,202 @@ public final class AquaTheme {
         RenderSystem.disableBlend();
     }
 
+    /**
+     * Renders the iconic Mac OS X Panther/Tiger traffic-light trio (Red Close, Yellow Minimize, Green Zoom)
+     * from the Aqua atlas ({@code y = 80}).
+     */
+    public static void drawTrafficLights(GuiGraphics gui, int x, int y,
+                                         boolean closeHovered, boolean minHovered, boolean zoomHovered) {
+        RenderSystem.enableBlend();
+        gui.blit(ATLAS, x, y, closeHovered ? 94 : 84, 80, 8, 8, TEX_W, TEX_H);
+        gui.blit(ATLAS, x + 12, y, 104, 80, 8, 8, TEX_W, TEX_H);
+        gui.blit(ATLAS, x + 24, y, 114, 80, 8, 8, TEX_W, TEX_H);
+        RenderSystem.disableBlend();
+        if (minHovered) {
+            gui.hLine(x + 14, x + 17, y + 4, 0xCC6B4200);
+        }
+        if (zoomHovered) {
+            gui.hLine(x + 26, x + 29, y + 4, 0xCC0D4F18);
+            gui.vLine(x + 27, y + 2, y + 5, 0xCC0D4F18);
+        }
+    }
+
+    /** Renders a classic Mac OS X Tiger {@code NSBox} recessed translucent group container. */
+    public static void drawGroupBox(GuiGraphics gui, int x, int y, int w, int h) {
+        if (w < 6 || h < 6) return;
+        // Soft translucent recessed fill on top of pinstripe background
+        gui.fill(x + 1, y + 1, x + w - 1, y + h - 1, 0x52FFFFFF);
+        gui.fill(x + 2, y + 2, x + w - 2, y + h - 2, 0x160E2038);
+        // Subtle Mac OS X 1px recessed border + outer bottom white reflection
+        gui.hLine(x + 2, x + w - 3, y, 0xFFADB5C2);
+        gui.hLine(x + 2, x + w - 3, y + h - 1, 0xFFB8C0CC);
+        gui.vLine(x, y + 2, y + h - 3, 0xFFB2BAC6);
+        gui.vLine(x + w - 1, y + 2, y + h - 3, 0xFFB2BAC6);
+        // Corner bevel dots for soft 2px rounded feel
+        gui.fill(x + 1, y + 1, x + 2, y + 2, 0xFFB2BAC6);
+        gui.fill(x + w - 2, y + 1, x + w - 1, y + 2, 0xFFB2BAC6);
+        gui.fill(x + 1, y + h - 2, x + 2, y + h - 1, 0xFFB8C0CC);
+        gui.fill(x + w - 2, y + h - 2, x + w - 1, y + h - 1, 0xFFB8C0CC);
+        // Bottom exterior specular bevel
+        gui.hLine(x + 2, x + w - 3, y + h, 0xAAFFFFFF);
+    }
+
+    /**
+     * Renders an authentic Mac OS X Aqua button using the 3-slice atlas sprites:
+     * 18px Silver Pill ({@code v=0}), 18px Pulsing Blue Gel Primary ({@code v=20}),
+     * or 16px Compact Aqua Pill ({@code v=60}).
+     */
+    public static void drawAquaPill(GuiGraphics gui, Font fallback, int x, int y, int w, int h,
+                                    String label, boolean hovered, boolean active, boolean primaryDefault) {
+        boolean compact = h <= 16 && !primaryDefault;
+        if (compact) {
+            int stateIdx = active ? 2 : (hovered ? 1 : 0);
+            drawCompactPill(gui, x, y, w, h, stateIdx);
+        } else {
+            int v = primaryDefault ? 20 : 0;
+            int col = primaryDefault
+                    ? (hovered ? 1 : 0)
+                    : (active ? 2 : (hovered ? 1 : 0));
+            blitHorizontal3Slice(gui, x, y, w, h, col * 64, v, 64, 18, 7);
+            if (primaryDefault) {
+                // Iconic Mac OS X Panther/Tiger breathing Aqua gel luster on the default dialog action button
+                float pulse = 0.5f + 0.5f * (float) Math.sin(System.currentTimeMillis() / 420.0);
+                int glowAlpha = Math.round((0.06f + 0.14f * pulse) * 255.0f);
+                gui.fill(x + 5, y + 2, x + w - 5, y + h / 2, (glowAlpha << 24) | 0xA8E0FF);
+            }
+        }
+        if (label == null || label.isEmpty()) return;
+        boolean whiteText = primaryDefault || active;
+        String clipped = trimText(fallback, label, Math.max(4, w - 8));
+        int tw = textWidth(fallback, clipped);
+        float tx = x + (w - tw) / 2.0f;
+        float ty = y + (h - 9.0f) / 2.0f;
+        if (whiteText) {
+            drawText(gui, fallback, clipped, tx, ty - 0.5f, 0x550B2A5A);
+            drawText(gui, fallback, clipped, tx, ty, 0xFFFFFFFF);
+        } else {
+            drawText(gui, fallback, clipped, tx, ty + 0.7f, 0x99FFFFFF);
+            drawText(gui, fallback, clipped, tx, ty, TEXT_PRIMARY);
+        }
+    }
+
+    /**
+     * Renders an authentic Mac OS X 10.4 Tiger Unified-Toolbar {@code NSSegmentedControl} capsule bar:
+     * rounded outer metallic caps, crisp 1px interior dividers, and classic dark-graphite depressed active segment.
+     */
+    public static void drawSegmentedControl(GuiGraphics gui, Font fallback, int x, int y, int h,
+                                            String[] labels, int[] widths, int activeIdx, int mouseX, int mouseY) {
+        int n = Math.min(labels.length, widths.length);
+        if (n <= 0) return;
+        int totalW = 0;
+        for (int i = 0; i < n; i++) totalW += widths[i];
+
+        // Base silver toolbar capsule for the whole control
+        blitHorizontal3Slice(gui, x, y, totalW, h, 0, 40, 64, 18, 5);
+
+        int curX = x;
+        for (int i = 0; i < n; i++) {
+            int segW = widths[i];
+            boolean isActive = (i == activeIdx);
+            boolean isHov = mouseX >= curX && mouseX < curX + segW && mouseY >= y && mouseY < y + h;
+            if (isActive || isHov) {
+                int stateU = isActive ? 128 : 64;
+                if (n == 1) {
+                    blitHorizontal3Slice(gui, curX, y, segW, h, stateU, 40, 64, 18, 5);
+                } else if (i == 0) {
+                    // Left rounded cap + flat right edge
+                    RenderSystem.enableBlend();
+                    int cap = Math.min(5, segW / 2);
+                    gui.blit(ATLAS, curX, y, cap, h, stateU, 40, cap, 18, TEX_W, TEX_H);
+                    if (segW > cap) {
+                        gui.blit(ATLAS, curX + cap, y, segW - cap, h, stateU + cap, 40, 64 - cap * 2, 18, TEX_W, TEX_H);
+                    }
+                    RenderSystem.disableBlend();
+                } else if (i == n - 1) {
+                    // Flat left edge + right rounded cap
+                    RenderSystem.enableBlend();
+                    int cap = Math.min(5, segW / 2);
+                    if (segW > cap) {
+                        gui.blit(ATLAS, curX, y, segW - cap, h, stateU + cap, 40, 64 - cap * 2, 18, TEX_W, TEX_H);
+                    }
+                    gui.blit(ATLAS, curX + segW - cap, y, cap, h, stateU + 64 - cap, 40, cap, 18, TEX_W, TEX_H);
+                    RenderSystem.disableBlend();
+                } else {
+                    // Middle flat segment
+                    RenderSystem.enableBlend();
+                    gui.blit(ATLAS, curX, y, segW, h, stateU + 5, 40, 54, 18, TEX_W, TEX_H);
+                    RenderSystem.disableBlend();
+                }
+            }
+            if (i > 0) {
+                gui.vLine(curX, y + 1, y + h - 2, (isActive || i - 1 == activeIdx) ? 0xFF4F5661 : 0xFF8C94A1);
+            }
+            String lbl = trimText(fallback, labels[i], Math.max(4, segW - 4));
+            int tw = textWidth(fallback, lbl);
+            float tx = curX + (segW - tw) / 2.0f;
+            float ty = y + (h - 9.0f) / 2.0f;
+            if (isActive) {
+                drawText(gui, fallback, lbl, tx, ty - 0.5f, 0x66000000);
+                drawText(gui, fallback, lbl, tx, ty, 0xFFFFFFFF);
+            } else {
+                drawText(gui, fallback, lbl, tx, ty + 0.6f, 0x99FFFFFF);
+                drawText(gui, fallback, lbl, tx, ty, TEXT_PRIMARY);
+            }
+            curX += segW;
+        }
+    }
+
+    /**
+     * Renders a Mac OS X Tiger {@code NSPopUpButton} — glossy silver pill on the left with the iconic
+     * Aqua blue double-chevron indicator cap on the right.
+     */
+    public static void drawPopupButton(GuiGraphics gui, Font fallback, int x, int y, int w, int h,
+                                       String label, boolean hovered, boolean highlighted) {
+        int capW = 13;
+        int leftW = Math.max(8, w - capW);
+        // Full capsule base
+        blitHorizontal3Slice(gui, x, y, w, h, hovered ? 64 : 0, 40, 64, 18, 5);
+        // Right Aqua blue gel cap for the pop-up chevron (authentic Panther/Tiger NSPopUpButton!)
+        RenderSystem.enableBlend();
+        int capSrcU = highlighted ? 128 : (hovered ? 64 : 0);
+        int capSrcV = 20; // Aqua blue gel row
+        int rc = Math.min(6, capW / 2);
+        gui.blit(ATLAS, x + leftW, y, capW - rc, h, capSrcU + rc, capSrcV, 64 - rc * 2, 18, TEX_W, TEX_H);
+        gui.blit(ATLAS, x + w - rc, y, rc, h, capSrcU + 64 - rc, capSrcV, rc, 18, TEX_W, TEX_H);
+        RenderSystem.disableBlend();
+        gui.vLine(x + leftW, y + 1, y + h - 2, 0xFF3474C4);
+
+        // Crisp double-chevron arrows inside the blue cap
+        int ax = x + leftW + capW / 2;
+        int ay = y + h / 2;
+        gui.fill(ax, ay - 3, ax + 1, ay - 2, 0xFFFFFFFF);
+        gui.fill(ax - 1, ay - 2, ax + 2, ay - 1, 0xFFFFFFFF);
+        gui.fill(ax - 1, ay + 1, ax + 2, ay + 2, 0xFFFFFFFF);
+        gui.fill(ax, ay + 2, ax + 1, ay + 3, 0xFFFFFFFF);
+
+        String clipped = trimText(fallback, label, Math.max(4, leftW - 7));
+        float ty = y + (h - 9.0f) / 2.0f;
+        drawText(gui, fallback, clipped, x + 5, ty + 0.6f, 0x99FFFFFF);
+        drawText(gui, fallback, clipped, x + 5, ty, TEXT_PRIMARY);
+    }
+
+    /** Renders a glossy Mac OS X Aqua horizontal slider groove with sky-blue fill and 14x14 crystal orb knob. */
+    public static void drawAquaSlider(GuiGraphics gui, int x, int y, int w, float normValue, boolean hovered) {
+        float v = Mth.clamp(normValue, 0.0f, 1.0f);
+        int trackY = y + 3;
+        blitHorizontal3Slice(gui, x, trackY, w, 8, 0, 104, 64, 8, 4);
+        int knobSize = 14;
+        int travel = Math.max(0, w - knobSize);
+        int knobX = x + Math.round(v * travel);
+        int fillW = Math.min(w, (knobX - x) + knobSize / 2 + 2);
+        if (fillW >= 6) {
+            blitHorizontal3Slice(gui, x, trackY, fillW, 8, 64, 104, 64, 8, 4);
+        }
+        RenderSystem.enableBlend();
+        gui.blit(ATLAS, knobX, y, hovered ? 148 : 132, 101, knobSize, knobSize, TEX_W, TEX_H);
+        RenderSystem.disableBlend();
+    }
+
     /** Renders the recessed classic iTunes 7–9 celadon LCD status capsule in the header. */
     public static void drawItunesLcd(GuiGraphics gui, int x, int y, int w, int h) {
         blitNineSlice(gui, x, y, w, h, 192, 120, 64, 18, 6, 5);

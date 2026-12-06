@@ -12,27 +12,27 @@
     },
     {
       "item": "hexie:general_janney_coupler",
-      "order": 20,
+      "order": 300,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:crh2a_rescue_coupler",
-      "order": 30,
+      "order": 310,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:brush",
-      "order": 40,
+      "order": 320,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:colored_brush",
-      "order": 50,
+      "order": 330,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:itrains",
-      "order": 55,
+      "order": 20,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/purple_new.png",
@@ -42,22 +42,22 @@
     },
     {
       "item": "hexie:green_brush",
-      "order": 60,
+      "order": 340,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:laquered_board_item",
-      "order": 70,
+      "order": 350,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:sticker_item",
-      "order": 80,
+      "order": 360,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:window_sticker",
-      "order": 90,
+      "order": 100,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -67,7 +67,7 @@
     },
     {
       "item": "hexie:custom_sticker",
-      "order": 91,
+      "order": 110,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -77,7 +77,7 @@
     },
     {
       "item": "hexie:free_place",
-      "order": 95,
+      "order": 130,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -87,7 +87,7 @@
     },
     {
       "item": "hexie:free_paint_panel",
-      "order": 97,
+      "order": 150,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -97,7 +97,7 @@
     },
     {
       "item": "hexie:free_paint_roof",
-      "order": 94,
+      "order": 120,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -107,7 +107,7 @@
     },
     {
       "item": "hexie:free_paint_brush",
-      "order": 98,
+      "order": 160,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -117,7 +117,7 @@
     },
     {
       "item": "hexie:model_workbench",
-      "order": 99,
+      "order": 170,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -127,7 +127,7 @@
     },
     {
       "item": "hexie:free_place_soft_seat",
-      "order": 96,
+      "order": 140,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
@@ -137,32 +137,32 @@
     },
     {
       "item": "hexie:weathering_resistant_steel_ingot",
-      "order": 100,
+      "order": 370,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:weathering_resistant_steel_nugget",
-      "order": 110,
+      "order": 380,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:weathering_resistant_steel_board",
-      "order": 120,
+      "order": 390,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:ticket",
-      "order": 130,
+      "order": 400,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:red_ticket",
-      "order": 140,
+      "order": 410,
       "category": "hexie:utility"
     },
     {
       "item": "hexie:card",
-      "order": 150,
+      "order": 420,
       "category": "hexie:utility"
     },
     {
