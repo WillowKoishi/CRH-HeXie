@@ -1,5 +1,6 @@
 package willow.train.hexie.ui.paint;
 
+import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
@@ -12,9 +13,9 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.core.paint.CrhPanelBinaryCodec;
@@ -28,6 +29,7 @@ import willow.train.hexie.core.paint.PaintPresetEntry;
 import willow.train.hexie.core.paint.PaintResolution;
 import willow.train.hexie.core.paint.PaintSideMode;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaColorPicker;
+import willow.train.hexie.ui.screens.itrains.aqua.AquaEditBox;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaTheme;
 import willow.train.hexie.ui.screens.itrains.aqua.iTrainsGenieEffect;
 
@@ -49,13 +51,19 @@ public final class FreePaintScreen extends Screen {
 
     private record UndoEntry(PaintFace face, PaintSideMode sideMode, int[] pixels) {}
 
-    // Logical window design dimensions (rendered at 1.0x when screen permits, or proportionally scaled down)
-    private static final int WIN_W = 508;
-    private static final int WIN_H = 304;
-    private static final int VIEW_X = 106;
-    private static final int VIEW_Y = 58;
-    private static final int VIEW_W = 204;
-    private static final int VIEW_H = 186;
+    // Logical window design dimensions — Mac OS X 10.4 Tiger (Apple Preview / Keynote) Graphics Studio layout
+    private static final int WIN_W = 528;
+    private static final int WIN_H = 324;
+    private static final int HEADER_H = 20;
+    private static final int TOP_AREA_H = 56;
+    private static final int LEFT_W = 108;
+    private static final int RIGHT_X = 332;
+    private static final int FOOTER_H = 26;
+    private static final int VIEW_X = 114;
+    private static final int VIEW_Y = 62;
+    private static final int VIEW_W = 212;
+    private static final int VIEW_H = 178;
+    private static final int PRESET_VISIBLE_ROWS = 6;
     private static final int MAX_UNDO = 48;
 
     private static final int[] RAILWAY_SWATCHES = {
@@ -112,6 +120,8 @@ public final class FreePaintScreen extends Screen {
     private boolean paintingStroke = false;
     private boolean orbiting3D = false;
     private boolean panning3D = false;
+    private boolean draggingThicknessSlider = false;
+    private boolean draggingOffsetSlider = false;
     private PaintFace strokeFace = null;
     private int lastPaintX = -1, lastPaintY = -1;
     private int shapeStartX = -1, shapeStartY = -1;
@@ -123,7 +133,7 @@ public final class FreePaintScreen extends Screen {
     private String statusMsg = "";
     private long statusUntilMs = 0L;
 
-    private EditBox presetNameBox;
+    private AquaEditBox presetNameBox;
     private AquaColorPicker colorPicker;
     private CarriageTexturePickerPopup texturePicker;
     private ImageImportCropOverlay cropOverlay;
@@ -242,8 +252,8 @@ public final class FreePaintScreen extends Screen {
         screenWinX = Math.max(2, (width - scaledWinW) / 2);
         screenWinY = Math.max(2, (height - scaledWinH) / 2);
 
-        // EditBox lives in logical window coordinates and is rendered inside the scaled pose stack.
-        presetNameBox = new EditBox(font, 318, 240, 114, 16,
+        // Authentic crisp white recessed AquaEditBox (lives in logical window coordinates inside the scaled pose stack)
+        presetNameBox = new AquaEditBox(font, RIGHT_X + 6, 236, 114, 18,
                 Component.translatable("gui.hexie.free_paint.preset_name"));
         presetNameBox.setMaxLength(PaintLimits.MAX_PRESET_NAME_LENGTH);
         presetNameBox.setValue(presetName);
@@ -287,6 +297,8 @@ public final class FreePaintScreen extends Screen {
         paintingStroke = false;
         orbiting3D = false;
         panning3D = false;
+        draggingThicknessSlider = false;
+        draggingOffsetSlider = false;
         shapeBaseSnapshot = null;
         setDragging(false);
         clearFocus();
@@ -320,6 +332,8 @@ public final class FreePaintScreen extends Screen {
         paintingStroke = false;
         orbiting3D = false;
         panning3D = false;
+        draggingThicknessSlider = false;
+        draggingOffsetSlider = false;
         shapeBaseSnapshot = null;
         super.removed();
     }
@@ -804,50 +818,95 @@ public final class FreePaintScreen extends Screen {
         gui.pose().popPose();
     }
 
-    /** Renders the entire logical [0..WIN_W] x [0..WIN_H] window inside the scaled pose matrix. */
+    /**
+     * Renders the entire logical [0..WIN_W] x [0..WIN_H] window in strict Mac OS X 10.4 Tiger Aqua style
+     * (modeled after Apple Preview 3.0 &amp; Keynote 2.0 Graphics Studio: unified brushed-aluminum titlebar/toolbar,
+     * traffic-light orbs, NSSegmentedControl capsules, NSPopUpButtons, classic pinstripe canvas with NSBox wells,
+     * interactive Crystal-Orb Metrics sliders, Finder source-list Inspector drawer, and pulsing Aqua gel default button).
+     */
     private void renderWindowLocal(GuiGraphics gui, int mouseX, int mouseY,
                                    int screenMouseX, int screenMouseY, float partialTick,
                                    boolean hideViewportBody) {
         boolean modalOpen = colorPicker != null || texturePicker != null || cropOverlay != null || sharePopup != null;
+        int effMx = modalOpen ? -1000 : mouseX;
+        int effMy = modalOpen ? -1000 : mouseY;
 
-        // Main Aqua window chrome
-        gui.fill(0, 0, WIN_W, WIN_H, AquaTheme.WINDOW_BG_A);
-        gui.fillGradient(0, 0, WIN_W, 20, AquaTheme.TITLEBAR_TOP, AquaTheme.TITLEBAR_BOT);
-        gui.fillGradient(0, 20, WIN_W, 54, AquaTheme.TOOLBAR_TOP, AquaTheme.TOOLBAR_BOT);
-        gui.fillGradient(0, WIN_H - 24, WIN_W, WIN_H, AquaTheme.FOOTER_TOP, AquaTheme.FOOTER_BOT);
-        gui.renderOutline(0, 0, WIN_W, WIN_H, AquaTheme.BORDER_OUTER);
+        // 1. Authentic rounded Mac OS X Tiger window chrome with 2px horizontal pinstripe canvas
+        AquaTheme.drawWindowFrame(gui, 0, 0, WIN_W, WIN_H, HEADER_H, TOP_AREA_H, 0, FOOTER_H, true);
 
-        String header = titleSuffix.isEmpty() ? title.getString() : (title.getString() + " - " + titleSuffix);
-        AquaTheme.drawTextCentered(gui, font, header, WIN_W / 2, 6, AquaTheme.TEXT_PRIMARY);
+        // Seamless Mac OS X 10.4 Tiger Unified Titlebar + Toolbar metallic gradient (blends HEADER into TOOLBAR)
+        gui.fillGradient(1, 8, WIN_W - 1, TOP_AREA_H, 0xFFE3E7EE, 0xFFC2C9D4);
+        gui.hLine(8, WIN_W - 9, 1, AquaTheme.BORDER_HIGHLIGHT);
+        gui.hLine(1, WIN_W - 2, TOP_AREA_H, 0xFF838C9A);
+        gui.hLine(1, WIN_W - 2, TOP_AREA_H + 1, 0xAAFFFFFF);
 
-        // Toolbar Row 1 (y = 22): [3D/2D] | [16px] [32px] | [Extract] [Import] | [Back Mode] | [Side Mode]
-        int r1 = 22;
-        drawBtn(gui, 8, r1, 46, 14, view2DMode ? tr("gui.hexie.free_paint.mode_2d") : tr("gui.hexie.free_paint.mode_3d"),
-                mouseX, mouseY, !view2DMode);
-        drawBtn(gui, 58, r1, 34, 14, "16px", mouseX, mouseY, resolution == PaintResolution.RES_16);
-        drawBtn(gui, 94, r1, 34, 14, "32px", mouseX, mouseY, resolution == PaintResolution.RES_32);
-        drawBtn(gui, 132, r1, 66, 14, tr("gui.hexie.free_paint.extract_btn"), mouseX, mouseY, false);
-        drawBtn(gui, 200, r1, 62, 14, tr("gui.hexie.free_paint.import_btn"), mouseX, mouseY, false);
-        drawBtn(gui, 266, r1, 114, 14, backModeLabel(), mouseX, mouseY, false);
-        drawBtn(gui, 384, r1, 116, 14, sideModeLabel(), mouseX, mouseY, sideMode != PaintSideMode.AUTO_EDGE);
+        // Right-column Finder/Preview blue-gray Inspector Source-List backdrop + crisp vertical metallic dividers
+        gui.fill(RIGHT_X, TOP_AREA_H + 1, WIN_W - 1, WIN_H - FOOTER_H, AquaTheme.SIDEBAR_BG);
+        gui.vLine(LEFT_W, TOP_AREA_H + 1, WIN_H - FOOTER_H - 1, AquaTheme.BORDER_INNER);
+        gui.vLine(LEFT_W + 1, TOP_AREA_H + 1, WIN_H - FOOTER_H - 1, 0x99FFFFFF);
+        gui.vLine(RIGHT_X, TOP_AREA_H + 1, WIN_H - FOOTER_H - 1, AquaTheme.BORDER_INNER);
 
-        // Toolbar Row 2 (y = 38): Quick 6-Face Camera Snap + [Iso Reset] + [Lit/Flat] + [Wrap Front->Sides]
+        // 2. Titlebar: Traffic-Light Stoplights (Red=Close, Yellow=3D/2D, Green=Iso Reset) + Proxy Icon + Etched Title
+        boolean closeHov = hit(effMx, effMy, 8, 6, 8, 8);
+        boolean minHov = hit(effMx, effMy, 20, 6, 8, 8);
+        boolean zoomHov = hit(effMx, effMy, 32, 6, 8, 8);
+        AquaTheme.drawTrafficLights(gui, 8, 6, closeHov, minHov, zoomHov);
+
+        String header = titleSuffix.isEmpty() ? title.getString() : (title.getString() + " — " + titleSuffix);
+        int titleW = AquaTheme.textWidth(font, header);
+        int titleCx = WIN_W / 2 + 5;
+        // Tiny live document proxy icon (classic Mac OS X titlebar document swatch)
+        int proxyX = titleCx - titleW / 2 - 14;
+        gui.fill(proxyX, 5, proxyX + 10, 15, 0xFF000000 | currentColorRgb);
+        gui.fill(proxyX + 1, 6, proxyX + 9, 9, 0x38FFFFFF);
+        gui.renderOutline(proxyX, 5, 10, 10, 0xFF5D6775);
+        // Engraved Mac OS X titlebar typography (1px white bottom highlight + crisp dark graphite)
+        AquaTheme.drawTextCentered(gui, font, header, titleCx, 6.8f, 0xB8FFFFFF);
+        AquaTheme.drawTextCentered(gui, font, header, titleCx, 6.0f, AquaTheme.TEXT_PRIMARY);
+
+        // 3. Unified Tiger Toolbar Row 1 (y = 20, h = 16): Segmented Controls + Action Capsules + NSPopUpButtons
+        int r1 = 20;
+        AquaTheme.drawSegmentedControl(gui, font, 8, r1, 16,
+                new String[]{tr("gui.hexie.free_paint.mode_3d"), tr("gui.hexie.free_paint.mode_2d")},
+                new int[]{42, 42}, view2DMode ? 1 : 0, effMx, effMy);
+        AquaTheme.drawSegmentedControl(gui, font, 97, r1, 16,
+                new String[]{"16px", "32px"},
+                new int[]{32, 32}, resolution == PaintResolution.RES_32 ? 1 : 0, effMx, effMy);
+        AquaTheme.drawSegmentedControl(gui, font, 166, r1, 16,
+                new String[]{tr("gui.hexie.free_paint.extract_btn"), tr("gui.hexie.free_paint.import_btn")},
+                new int[]{58, 52}, -1, effMx, effMy);
+        AquaTheme.drawPopupButton(gui, font, 281, r1, 118, 16, backModeLabel(),
+                hit(effMx, effMy, 281, r1, 118, 16), backMode != PaintBackMode.INDEPENDENT);
+        AquaTheme.drawPopupButton(gui, font, 403, r1, 117, 16, sideModeLabel(),
+                hit(effMx, effMy, 403, r1, 117, 16), sideMode != PaintSideMode.AUTO_EDGE);
+
+        // 4. Unified Tiger Toolbar Row 2 (y = 38, h = 16): 6-Face Joined Segmented Control + Studio Controls
         int r2 = 38;
-        int fx = 8;
-        for (PaintFace f : PaintFace.values()) {
-            drawBtn(gui, fx, r2, 34, 14, faceShortLabel(f), mouseX, mouseY, activeFace == f);
-            fx += 36;
+        PaintFace[] faces = PaintFace.values();
+        String[] faceLabels = new String[faces.length];
+        int[] faceWidths = {38, 38, 38, 38, 38, 38};
+        int activeFaceIdx = 0;
+        for (int i = 0; i < faces.length; i++) {
+            faceLabels[i] = faceShortLabel(faces[i]);
+            if (faces[i] == activeFace) activeFaceIdx = i;
         }
-        drawBtn(gui, fx + 4, r2, 42, 14, tr("gui.hexie.free_paint.cam_reset"), mouseX, mouseY, false);
-        drawBtn(gui, fx + 48, r2, 46, 14, viewport3D.isShadingEnabled()
-                ? tr("gui.hexie.free_paint.lit") : tr("gui.hexie.free_paint.unlit"),
-                mouseX, mouseY, !viewport3D.isShadingEnabled());
-        drawBtn(gui, fx + 98, r2, 118, 14, tr("gui.hexie.free_paint.wrap_sides"), mouseX, mouseY, false);
+        AquaTheme.drawSegmentedControl(gui, font, 8, r2, 16, faceLabels, faceWidths, activeFaceIdx, effMx, effMy);
 
-        // Left sidebar: Tools + Transform + Swatches
-        renderLeftPanel(gui, mouseX, mouseY);
+        AquaTheme.drawSegmentedControl(gui, font, 244, r2, 16,
+                new String[]{tr("gui.hexie.free_paint.cam_reset")}, new int[]{48}, -1, effMx, effMy);
+        AquaTheme.drawSegmentedControl(gui, font, 298, r2, 16,
+                new String[]{viewport3D.isShadingEnabled()
+                        ? tr("gui.hexie.free_paint.lit") : tr("gui.hexie.free_paint.unlit")},
+                new int[]{54}, viewport3D.isShadingEnabled() ? -1 : 0, effMx, effMy);
+        AquaTheme.drawSegmentedControl(gui, font, 358, r2, 16,
+                new String[]{tr("gui.hexie.free_paint.wrap_sides")}, new int[]{162}, -1, effMx, effMy);
 
-        // Center viewport: 3D Direct Painting (default) OR 2D Flat View of activeFace
+        // 5. Left Column: Classic Aqua NSBox Tool / Transform / Color Palette
+        renderLeftPanel(gui, effMx, effMy);
+
+        // 6. Center Stage: Recessed Mac OS X Studio Viewport (3D Direct Painting or 2D Flat View)
+        gui.fill(VIEW_X - 1, VIEW_Y - 1, VIEW_X + VIEW_W + 1, VIEW_Y + VIEW_H + 1, 0xFF6B7482);
+        gui.hLine(VIEW_X - 1, VIEW_X + VIEW_W, VIEW_Y + VIEW_H + 1, 0xCCFFFFFF);
         if (!view2DMode) {
             lastHoverHit = (modalOpen || hideViewportBody)
                     ? null : viewport3D.pick(screenMouseX, screenMouseY, resolution.size(), thickness, depthOffset);
@@ -859,37 +918,40 @@ public final class FreePaintScreen extends Screen {
                     : lastHoverHit != null
                             ? faceShortLabel(lastHoverHit.face()) + " (" + lastHoverHit.px() + "," + lastHoverHit.py() + ")"
                             : tr("gui.hexie.free_paint.viewport_hint");
-            gui.fill(VIEW_X + 3, VIEW_Y + VIEW_H - 13, VIEW_X + VIEW_W - 3, VIEW_Y + VIEW_H - 2, 0x9910141C);
+            gui.fill(VIEW_X + 3, VIEW_Y + VIEW_H - 13, VIEW_X + VIEW_W - 3, VIEW_Y + VIEW_H - 2, 0xA8121720);
             AquaTheme.drawText(gui, font, AquaTheme.trimText(font, hud, VIEW_W - 10),
-                    VIEW_X + 6, VIEW_Y + VIEW_H - 11, 0xFFDCE7F5);
+                    VIEW_X + 6, VIEW_Y + VIEW_H - 11, 0xFFE3ECF8);
         } else {
             lastHoverHit = null;
-            render2DCanvas(gui, mouseX, mouseY, modalOpen);
+            render2DCanvas(gui, effMx, effMy, modalOpen);
         }
 
-        // Geometry Controls beneath viewport: Thickness + Depth Offset
-        renderGeometryControls(gui, mouseX, mouseY);
+        // 7. Metrics Inspector NSBox beneath viewport: Interactive Aqua Crystal-Orb Sliders + Steppers
+        renderGeometryControls(gui, effMx, effMy);
 
-        // Right sidebar: Saved Liveries + Preset Name EditBox + Save Preset
-        renderRightPresetsPanel(gui, mouseX, mouseY, partialTick);
+        // 8. Right Column: Mac OS X Tiger Source-List Preset Inspector Drawer
+        renderRightPresetsPanel(gui, effMx, effMy, partialTick);
 
-        // Footer: Status + [Cancel] [Apply]
-        int fy = WIN_H - 21;
+        // 9. Brushed-Silver Dialog Footer: Status Hint + Silver [Cancel] + Pulsing Blue Gel [Apply]
+        int fy = WIN_H - FOOTER_H;
         if (!statusMsg.isEmpty() && System.currentTimeMillis() < statusUntilMs) {
-            AquaTheme.drawText(gui, font, AquaTheme.trimText(font, statusMsg, 330), 10, fy + 4, AquaTheme.TEXT_HEADER_NAVY);
+            AquaTheme.drawText(gui, font, AquaTheme.trimText(font, statusMsg, 356), 12, fy + 9, AquaTheme.TEXT_HEADER_NAVY);
         } else {
-            AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.footer_hint_3d"), 334),
-                    10, fy + 4, AquaTheme.TEXT_SECONDARY);
+            AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.footer_hint_3d"), 356),
+                    12, fy + 9, AquaTheme.TEXT_SECONDARY);
         }
-        drawBtn(gui, WIN_W - 154, fy, 68, 17, Component.translatable("gui.cancel").getString(), mouseX, mouseY, false);
-        drawBtn(gui, WIN_W - 80, fy, 72, 17, tr("gui.hexie.free_paint.apply"), mouseX, mouseY, true);
+        AquaTheme.drawAquaPill(gui, font, WIN_W - 152, fy + 4, 68, 18,
+                Component.translatable("gui.cancel").getString(),
+                hit(effMx, effMy, WIN_W - 152, fy + 4, 68, 18), false, false);
+        AquaTheme.drawAquaPill(gui, font, WIN_W - 78, fy + 4, 70, 18,
+                tr("gui.hexie.free_paint.apply"),
+                hit(effMx, effMy, WIN_W - 78, fy + 4, 70, 18), true, true);
     }
 
     private void renderLeftPanel(GuiGraphics gui, int mouseX, int mouseY) {
-        int lx = 8;
-        int ly = 58;
-        gui.fill(lx - 2, ly - 2, lx + 92, WIN_H - 28, AquaTheme.SIDEBAR_BG);
-        gui.renderOutline(lx - 2, ly - 2, 94, WIN_H - 84, AquaTheme.BORDER_INNER);
+        // Group 1: Tools NSBox (x=6..102, y=62..130)
+        AquaTheme.drawGroupBox(gui, 6, 62, 96, 68);
+        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.tools"), 11, 65, AquaTheme.TEXT_HEADER_NAVY);
 
         String[] toolLabels = {
                 tr("gui.hexie.free_paint.tool_brush"),
@@ -901,38 +963,50 @@ public final class FreePaintScreen extends Screen {
         };
         Tool[] tools = Tool.values();
         for (int i = 0; i < tools.length; i++) {
-            int bx = lx + (i % 2) * 45;
-            int by = ly + (i / 2) * 17;
+            int bx = 10 + (i % 2) * 45;
+            int by = 77 + (i / 2) * 17;
             drawBtn(gui, bx, by, 43, 15, toolLabels[i], mouseX, mouseY, tool == tools[i]);
         }
 
-        int uy = ly + 56;
-        drawBtn(gui, lx, uy, 28, 14, "H<>", mouseX, mouseY, false);
-        drawBtn(gui, lx + 30, uy, 28, 14, "V<>", mouseX, mouseY, false);
-        drawBtn(gui, lx + 60, uy, 28, 14, "90°", mouseX, mouseY, false);
-        drawBtn(gui, lx, uy + 16, 28, 14, tr("gui.hexie.free_paint.grid"), mouseX, mouseY, showGrid);
-        drawBtn(gui, lx + 30, uy + 16, 28, 14, "<-", mouseX, mouseY, false);
-        drawBtn(gui, lx + 60, uy + 16, 28, 14, "->", mouseX, mouseY, false);
+        // Group 2: Transform & History NSBox (x=6..102, y=134..182)
+        AquaTheme.drawGroupBox(gui, 6, 134, 96, 48);
+        int uy = 149;
+        AquaTheme.drawSegmentedControl(gui, font, 10, uy - 10, 15,
+                new String[]{"H↔", "V↕", "90°"}, new int[]{29, 29, 30}, -1, mouseX, mouseY);
+        drawBtn(gui, 10, uy + 10, 30, 15, tr("gui.hexie.free_paint.grid"), mouseX, mouseY, showGrid);
+        AquaTheme.drawSegmentedControl(gui, font, 42, uy + 10, 15,
+                new String[]{"↩", "↪"}, new int[]{28, 28}, -1, mouseX, mouseY);
 
-        int cy = uy + 38;
-        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint.color"), lx, cy, AquaTheme.TEXT_PRIMARY);
-        int swX = lx + 42, swY = cy - 2;
-        gui.fill(swX, swY, swX + 46, swY + 14, 0xFF000000 | currentColorRgb);
-        gui.renderOutline(swX, swY, 46, 14, AquaTheme.BORDER_OUTER);
+        // Group 3: Mac OS X Color Well & Railway Swatches NSBox (x=6..102, y=186..293)
+        AquaTheme.drawGroupBox(gui, 6, 186, 96, 107);
+        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint.color"), 11, 189, AquaTheme.TEXT_HEADER_NAVY);
+        String hex = String.format("#%06X", currentColorRgb);
+        AquaTheme.drawText(gui, font, hex, 54, 189, AquaTheme.TEXT_SECONDARY);
 
-        int py = cy + 18;
+        // Classic Mac OS X recessed Color Well (clicking opens AquaColorPicker wheel)
+        AquaTheme.drawClickableSwatch(gui, 10, 201, 88, 16, currentColorRgb,
+                hit(mouseX, mouseY, 10, 201, 88, 16));
+
+        int py = 221;
         for (int i = 0; i < RAILWAY_SWATCHES.length; i++) {
-            int sx = lx + (i % 4) * 22;
-            int sy = py + (i / 4) * 18;
+            int sx = 11 + (i % 4) * 22;
+            int sy = py + (i / 4) * 16;
             int rgb = RAILWAY_SWATCHES[i];
-            gui.fill(sx, sy, sx + 19, sy + 15, 0xFF000000 | rgb);
-            gui.renderOutline(sx, sy, 19, 15, rgb == currentColorRgb ? AquaTheme.AQUA_BLUE : AquaTheme.BORDER_OUTER);
+            boolean swHov = hit(mouseX, mouseY, sx, sy, 20, 14);
+            AquaTheme.drawClickableSwatch(gui, sx, sy, 20, 14, rgb, swHov);
+            if (rgb == currentColorRgb) {
+                gui.renderOutline(sx - 1, sy - 1, 22, 16, AquaTheme.AQUA_BLUE);
+            }
         }
 
-        int infoY = py + 62;
+        // Active face resolution badge at bottom of Color Well
         int effW = activeFace.effectiveWidth(resolution.size(), thickness);
         int effH = activeFace.effectiveHeight(resolution.size(), thickness);
-        AquaTheme.drawText(gui, font, faceShortLabel(activeFace) + " " + effW + "x" + effH, lx, infoY, AquaTheme.TEXT_HEADER_NAVY);
+        String faceInfo = faceShortLabel(activeFace) + " · " + effW + "×" + effH;
+        gui.fill(10, 274, 98, 288, 0xFFD9E3F0);
+        gui.renderOutline(10, 274, 88, 14, 0xFF9FB0C6);
+        AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, faceInfo, 84),
+                54, 277, AquaTheme.TEXT_HEADER_NAVY);
     }
 
     private void render2DCanvas(GuiGraphics gui, int mouseX, int mouseY, boolean modalOpen) {
@@ -976,104 +1050,182 @@ public final class FreePaintScreen extends Screen {
             AquaTheme.drawTextCentered(gui, font, tr("gui.hexie.free_paint.back_readonly"),
                     VIEW_X + VIEW_W / 2, VIEW_Y + VIEW_H - 14, 0xFFE6C229);
         }
-        gui.renderOutline(VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 0xFF4A5568);
     }
 
+    /** Keynote / Preview Metrics Inspector NSBox with interactive Aqua Crystal-Orb Sliders + fine steppers. */
     private void renderGeometryControls(GuiGraphics gui, int mouseX, int mouseY) {
-        int gy = VIEW_Y + VIEW_H + 6;
-        // Thickness row
-        drawBtn(gui, VIEW_X, gy, 18, 15, "-", mouseX, mouseY, false);
-        AquaTheme.drawTextCentered(gui, font, tr("gui.hexie.free_paint.thickness", thickness),
-                VIEW_X + 51, gy + 4, AquaTheme.TEXT_PRIMARY);
-        drawBtn(gui, VIEW_X + 84, gy, 18, 15, "+", mouseX, mouseY, false);
+        int bx = VIEW_X;
+        int by = 244;
+        int bw = VIEW_W;
+        int bh = 49;
+        AquaTheme.drawGroupBox(gui, bx, by, bw, bh);
 
-        // Depth Offset row (supports -8 .. +(16 - thickness))
-        int ox = VIEW_X + 106;
-        drawBtn(gui, ox, gy, 18, 15, "-", mouseX, mouseY, false);
-        AquaTheme.drawTextCentered(gui, font, tr("gui.hexie.free_paint.offset", depthOffset),
-                ox + 49, gy + 4, AquaTheme.TEXT_PRIMARY);
-        drawBtn(gui, ox + 80, gy, 18, 15, "+", mouseX, mouseY, false);
+        // Row 1: Thickness (1..16)
+        int r1y = by + 4;
+        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.thickness", thickness), 58),
+                bx + 6, r1y + 3, AquaTheme.TEXT_PRIMARY);
+        drawBtn(gui, bx + 64, r1y, 15, 14, "-", mouseX, mouseY, false);
+        float tNorm = (thickness - PaintLimits.MIN_THICKNESS)
+                / (float) Math.max(1, PaintLimits.MAX_THICKNESS - PaintLimits.MIN_THICKNESS);
+        boolean tSliderHov = draggingThicknessSlider || hit(mouseX, mouseY, bx + 82, r1y, 106, 14);
+        AquaTheme.drawAquaSlider(gui, bx + 82, r1y, 106, tNorm, tSliderHov);
+        drawBtn(gui, bx + 191, r1y, 15, 14, "+", mouseX, mouseY, false);
 
-        // Clean shadow-free hint line below
+        // Row 2: Depth Offset (-8 .. +(16 - thickness))
+        int r2y = by + 20;
+        int maxOff = Math.max(0, 16 - thickness);
+        int minOff = PaintLimits.MIN_DEPTH_OFFSET;
+        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.offset", depthOffset), 58),
+                bx + 6, r2y + 3, AquaTheme.TEXT_PRIMARY);
+        drawBtn(gui, bx + 64, r2y, 15, 14, "-", mouseX, mouseY, false);
+        float oNorm = (depthOffset - minOff) / (float) Math.max(1, maxOff - minOff);
+        boolean oSliderHov = draggingOffsetSlider || hit(mouseX, mouseY, bx + 82, r2y, 106, 14);
+        AquaTheme.drawAquaSlider(gui, bx + 82, r2y, 106, oNorm, oSliderHov);
+        drawBtn(gui, bx + 191, r2y, 15, 14, "+", mouseX, mouseY, false);
+
+        // Clean muted hint below sliders
         AquaTheme.drawTextCentered(gui, font,
-                AquaTheme.trimText(font, tr("gui.hexie.free_paint.geom_live_hint"), VIEW_W + 4),
-                VIEW_X + VIEW_W / 2, gy + 19, AquaTheme.TEXT_SECONDARY);
+                AquaTheme.trimText(font, tr("gui.hexie.free_paint.geom_live_hint"), bw - 8),
+                bx + bw / 2, by + 37, AquaTheme.TEXT_SECONDARY);
     }
 
     private void renderRightPresetsPanel(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-        int rx = 316;
-        int ry = 58;
-        int rw = WIN_W - 324;
-        int rh = 176;
-
-        gui.fill(rx, ry, rx + rw, ry + rh, AquaTheme.SIDEBAR_BG);
-        gui.renderOutline(rx, ry, rw, rh, AquaTheme.BORDER_INNER);
-        AquaTheme.drawText(gui, font, Component.translatable("gui.hexie.free_paint.presets_title"),
-                rx + 6, ry + 5, AquaTheme.TEXT_HEADER_NAVY);
+        int rx = RIGHT_X + 6;
+        int rw = WIN_W - RIGHT_X - 12;
 
         var client = HexieBridges.Client.freePaintClient();
         List<PaintPresetEntry> presets = client != null
                 ? client.savedPresets().stream().filter(p -> !p.isRoof()).toList()
                 : List.of();
-        int rowY = ry + 19;
-        int rowH = 22;
-        int maxVisible = 6;
-        for (int i = 0; i < maxVisible; i++) {
+
+        // Source-List header + Finder pill count badge
+        AquaTheme.drawText(gui, font, Component.translatable("gui.hexie.free_paint.presets_title"),
+                rx + 1, 62, AquaTheme.TEXT_HEADER_NAVY);
+        String countStr = String.valueOf(presets.size());
+        int cw = Math.max(16, AquaTheme.textWidth(font, countStr) + 8);
+        int cx = rx + rw - cw;
+        gui.fill(cx + 1, 61, cx + cw - 1, 72, 0xFF8EA1BC);
+        gui.fill(cx, 62, cx + cw, 71, 0xFF8EA1BC);
+        AquaTheme.drawTextCentered(gui, font, countStr, cx + cw / 2, 62.5f, 0xFFFFFFFF);
+
+        // Recessed white Mac OS X Source-List table well (y=76..230)
+        int listY = 76;
+        int listH = 154;
+        gui.fill(rx, listY, rx + rw, listY + listH, 0xFFFFFFFF);
+        gui.renderOutline(rx, listY, rw, listH, AquaTheme.BORDER_INNER);
+        gui.hLine(rx, rx + rw - 1, listY + listH, 0xAAFFFFFF);
+
+        boolean hasScroll = presets.size() > PRESET_VISIBLE_ROWS;
+        int innerW = hasScroll ? (rw - 10) : (rw - 2);
+        int rowH = 25;
+        for (int i = 0; i < PRESET_VISIBLE_ROWS; i++) {
             int idx = presetScroll + i;
             if (idx >= presets.size()) break;
             PaintPresetEntry entry = presets.get(idx);
-            int y0 = rowY + i * (rowH + 1);
-            int delX = rx + rw - 20;
-            int expX = rx + rw - 36;
-            boolean hov = mouseX >= rx + 4 && mouseX < expX - 2 && mouseY >= y0 && mouseY < y0 + rowH;
+            int y0 = listY + 2 + i * rowH;
+            int delX = rx + innerW - 16;
+            int expX = rx + innerW - 33;
             boolean selected = entry.id().equals(presetId);
-            gui.fill(rx + 4, y0, rx + rw - 4, y0 + rowH,
-                    selected ? 0xFFC5DFFF : (hov ? 0xFFE4ECF7 : 0xFFF5F7FA));
-            gui.renderOutline(rx + 4, y0, rw - 8, rowH, selected ? AquaTheme.AQUA_BLUE : AquaTheme.BORDER_INNER);
+            boolean hov = hit(mouseX, mouseY, rx + 1, y0, innerW, rowH);
 
-            gui.fill(rx + 7, y0 + 4, rx + 21, y0 + rowH - 4, 0xFF000000 | entry.config().edgeColorRgb());
-            gui.renderOutline(rx + 7, y0 + 4, 14, rowH - 8, AquaTheme.BORDER_OUTER);
+            if (selected) {
+                RenderSystem.enableBlend();
+                gui.blit(AquaTheme.ATLAS, rx + 1, y0, innerW, rowH, 0, 142, 128, 20, AquaTheme.TEX_W, AquaTheme.TEX_H);
+                RenderSystem.disableBlend();
+            } else if (hov) {
+                RenderSystem.enableBlend();
+                gui.blit(AquaTheme.ATLAS, rx + 1, y0, innerW, rowH, 132, 142, 64, 20, AquaTheme.TEX_W, AquaTheme.TEX_H);
+                RenderSystem.disableBlend();
+            } else if ((i & 1) == 1) {
+                gui.fill(rx + 1, y0, rx + 1 + innerW, y0 + rowH, 0xFFF3F6FB);
+            }
 
-            String label = AquaTheme.trimText(font, entry.name(), rw - 70);
-            AquaTheme.drawText(gui, font, label, rx + 25, y0 + 3, AquaTheme.TEXT_PRIMARY);
-            String meta = entry.config().resolution().size() + "px  T:" + entry.config().thickness();
-            AquaTheme.drawText(gui, font, meta, rx + 25, y0 + 12, AquaTheme.TEXT_SECONDARY);
+            // Glossy beveled swatch thumbnail
+            int swX = rx + 5, swY = y0 + 5;
+            gui.fill(swX, swY, swX + 14, swY + 14, 0xFF000000 | entry.config().edgeColorRgb());
+            gui.fill(swX + 1, swY + 1, swX + 13, swY + 5, 0x33FFFFFF);
+            gui.renderOutline(swX, swY, 14, 14, selected ? 0xDDFFFFFF : 0xFF7D8796);
 
-            // Quick export preset to .minecraft/CRHpanel/*.crhpanel
-            boolean expHov = mouseX >= expX && mouseX < expX + 14 && mouseY >= y0 + 4 && mouseY < y0 + 18;
-            gui.fill(expX, y0 + 4, expX + 14, y0 + 18, expHov ? AquaTheme.AQUA_BLUE : 0xFFD4DBE5);
-            AquaTheme.drawTextCentered(gui, font, "^", expX + 7, y0 + 7, expHov ? 0xFFFFFFFF : AquaTheme.TEXT_HEADER_NAVY);
+            String label = AquaTheme.trimText(font, entry.name(), innerW - 58);
+            if (selected) {
+                AquaTheme.drawText(gui, font, label, rx + 23, y0 + 4.5f, 0x550C2B5C);
+                AquaTheme.drawText(gui, font, label, rx + 23, y0 + 3.5f, 0xFFFFFFFF);
+            } else {
+                AquaTheme.drawText(gui, font, label, rx + 23, y0 + 3.5f, AquaTheme.TEXT_PRIMARY);
+            }
+            String meta = entry.config().resolution().size() + "px · T:" + entry.config().thickness();
+            AquaTheme.drawText(gui, font, meta, rx + 23, y0 + 14,
+                    selected ? 0xFFE3F0FF : AquaTheme.TEXT_SECONDARY);
 
-            boolean delHov = mouseX >= delX && mouseX < delX + 14 && mouseY >= y0 + 4 && mouseY < y0 + 18;
-            gui.fill(delX, y0 + 4, delX + 14, y0 + 18, delHov ? 0xFFD94A4A : 0xFFD4DBE5);
-            AquaTheme.drawTextCentered(gui, font, "x", delX + 7, y0 + 7, delHov ? 0xFFFFFFFF : AquaTheme.TEXT_SECONDARY);
+            // Export (↑) & Delete (×) mini Aqua pills
+            boolean expHov = hit(mouseX, mouseY, expX, y0 + 5, 14, 14);
+            AquaTheme.drawCompactPill(gui, expX, y0 + 5, 14, 14, expHov ? 2 : 0);
+            AquaTheme.drawTextCentered(gui, font, "↑", expX + 7, y0 + 8, expHov ? 0xFFFFFFFF : AquaTheme.TEXT_HEADER_NAVY);
+
+            boolean delHov = hit(mouseX, mouseY, delX, y0 + 5, 14, 14);
+            if (delHov) {
+                gui.fill(delX + 1, y0 + 5, delX + 13, y0 + 19, 0xFFD94A4A);
+                gui.renderOutline(delX, y0 + 5, 14, 14, 0xFFA62828);
+            } else {
+                AquaTheme.drawCompactPill(gui, delX, y0 + 5, 14, 14, 0);
+            }
+            AquaTheme.drawTextCentered(gui, font, "×", delX + 7, y0 + 8, delHov ? 0xFFFFFFFF : AquaTheme.TEXT_SECONDARY);
         }
 
         if (presets.isEmpty()) {
-            AquaTheme.drawTextCentered(gui, font, tr("gui.hexie.free_paint.no_presets"), rx + rw / 2, ry + 84, AquaTheme.TEXT_DISABLED);
+            AquaTheme.drawTextCentered(gui, font, tr("gui.hexie.free_paint.no_presets"),
+                    rx + rw / 2, listY + 72, AquaTheme.TEXT_DISABLED);
+        }
+        if (hasScroll) {
+            int maxScroll = Math.max(0, presets.size() - PRESET_VISIBLE_ROWS);
+            AquaTheme.drawVerticalScrollbar(gui, rx + rw - 8, listY + 2, listH - 4,
+                    presetScroll, maxScroll, PRESET_VISIBLE_ROWS, presets.size());
         }
 
+        // Crisp white recessed AquaEditBox + Save & Share pills
         if (presetNameBox != null) {
             if (colorPicker == null && texturePicker == null && cropOverlay == null && sharePopup == null) {
                 presetNameBox.render(gui, mouseX, mouseY, partialTick);
             } else {
-                // Draw inert box placeholder while a modal popup is open so vanilla EditBox's internal font Z can't bleed over.
-                gui.fill(318, 240, 318 + 114, 240 + 16, 0xFF000000);
-                gui.renderOutline(318, 240, 114, 16, AquaTheme.BORDER_INNER);
+                // Crisp recessed Aqua placeholder while a modal popup is open so text can never bleed over Z
+                AquaTheme.blitNineSlice(gui, rx, 236, 114, 18, 0, 120, 64, 18, 4, 4);
+                String val = presetNameBox.getValue();
+                if (!val.isEmpty()) {
+                    AquaTheme.drawText(gui, font, AquaTheme.trimText(font, val, 106), rx + 5, 241, AquaTheme.TEXT_PRIMARY);
+                }
             }
         }
-        drawBtn(gui, 436, 240, 64, 16, tr("gui.hexie.free_paint.save_preset"), mouseX, mouseY, true);
-        drawBtn(gui, 318, 260, 182, 16, tr("gui.hexie.free_paint.share_btn"), mouseX, mouseY, false);
+        AquaTheme.drawAquaPill(gui, font, rx + 118, 236, 64, 18,
+                tr("gui.hexie.free_paint.save_preset"),
+                hit(mouseX, mouseY, rx + 118, 236, 64, 18), true, false);
+        AquaTheme.drawAquaPill(gui, font, rx, 260, rw, 18,
+                tr("gui.hexie.free_paint.share_btn"),
+                hit(mouseX, mouseY, rx, 260, rw, 18), false, false);
     }
 
     private void drawBtn(GuiGraphics gui, int bx, int by, int bw, int bh, String label, int mx, int my, boolean active) {
-        boolean hov = mx >= bx && mx < bx + bw && my >= by && my < by + bh;
-        int top = active ? (hov ? 0xFF4CA2FF : 0xFF348CF2) : (hov ? 0xFFE6EDF6 : 0xFFECEFF4);
-        int bot = active ? (hov ? 0xFF287EE0 : 0xFF1E6ED0) : (hov ? 0xFFCFD8E6 : 0xFFD4DBE5);
-        gui.fillGradient(bx, by, bx + bw, by + bh, top, bot);
-        gui.renderOutline(bx, by, bw, bh, active ? 0xFF1A56A6 : AquaTheme.BORDER_OUTER);
-        AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, label, bw - 4),
-                bx + bw / 2, by + (bh - 8) / 2, active ? 0xFFFFFFFF : AquaTheme.TEXT_PRIMARY);
+        boolean hov = hit(mx, my, bx, by, bw, bh);
+        AquaTheme.drawAquaPill(gui, font, bx, by, bw, bh, label, hov, active, false);
+    }
+
+    private void applyThicknessFromSliderX(double mx) {
+        double sliderX = VIEW_X + 82.0;
+        double sliderW = 106.0;
+        double norm = Mth.clamp((mx - sliderX - 7.0) / (sliderW - 14.0), 0.0, 1.0);
+        int next = PaintLimits.MIN_THICKNESS
+                + (int) Math.round(norm * (PaintLimits.MAX_THICKNESS - PaintLimits.MIN_THICKNESS));
+        thickness = PaintLimits.clampThickness(next);
+        depthOffset = Math.min(depthOffset, Math.max(0, 16 - thickness));
+    }
+
+    private void applyOffsetFromSliderX(double mx) {
+        double sliderX = VIEW_X + 82.0;
+        double sliderW = 106.0;
+        int minOff = PaintLimits.MIN_DEPTH_OFFSET;
+        int maxOff = Math.max(0, 16 - thickness);
+        double norm = Mth.clamp((mx - sliderX - 7.0) / (sliderW - 14.0), 0.0, 1.0);
+        int next = minOff + (int) Math.round(norm * (maxOff - minOff));
+        depthOffset = Math.max(minOff, Math.min(maxOff, next));
     }
 
     private String backModeLabel() {
@@ -1399,12 +1551,25 @@ public final class FreePaintScreen extends Screen {
 
         if (button != 0) return false;
 
-        // Toolbar Row 1
-        int r1 = 22;
-        if (hit(mx, my, 8, r1, 46, 14)) { view2DMode = !view2DMode; return true; }
-        if (hit(mx, my, 58, r1, 34, 14)) { switchResolution(PaintResolution.RES_16); return true; }
-        if (hit(mx, my, 94, r1, 34, 14)) { switchResolution(PaintResolution.RES_32); return true; }
-        if (hit(mx, my, 132, r1, 66, 14)) {
+        // Titlebar Traffic Lights: Red = Close, Yellow = 3D/2D Toggle, Green = Iso Reset (Shift+Green = Replay Entrance!)
+        if (hit(mx, my, 8, 6, 8, 8)) { onClose(); return true; }
+        if (hit(mx, my, 20, 6, 8, 8)) { view2DMode = !view2DMode; return true; }
+        if (hit(mx, my, 32, 6, 8, 8)) {
+            viewport3D.snapIsoReset();
+            if (hasShiftDown() && !view2DMode) {
+                entranceAnimator.startRandom(worldAnchor);
+                setStatus(tr(entranceAnimator.currentStyle().langKey));
+            }
+            return true;
+        }
+
+        // Unified Tiger Toolbar Row 1 (y = 20, h = 16)
+        int r1 = 20;
+        if (hit(mx, my, 8, r1, 42, 16)) { view2DMode = false; return true; }
+        if (hit(mx, my, 50, r1, 42, 16)) { view2DMode = true; return true; }
+        if (hit(mx, my, 97, r1, 32, 16)) { switchResolution(PaintResolution.RES_16); return true; }
+        if (hit(mx, my, 129, r1, 32, 16)) { switchResolution(PaintResolution.RES_32); return true; }
+        if (hit(mx, my, 166, r1, 58, 16)) {
             if (!prepareFaceForEdit(activeFace)) return true;
             texturePicker = new CarriageTexturePickerPopup(width, height, resolution.size(), pixels -> {
                 pushUndoSnapshot(activeFace);
@@ -1416,7 +1581,7 @@ public final class FreePaintScreen extends Screen {
             }, () -> texturePicker = null);
             return true;
         }
-        if (hit(mx, my, 200, r1, 62, 14)) {
+        if (hit(mx, my, 224, r1, 52, 16)) {
             if (!prepareFaceForEdit(activeFace)) return true;
             int sz = resolution.size();
             int effW = activeFace.effectiveWidth(sz, thickness);
@@ -1458,29 +1623,29 @@ public final class FreePaintScreen extends Screen {
             }, this::setStatus);
             return true;
         }
-        if (hit(mx, my, 266, r1, 114, 14)) {
+        if (hit(mx, my, 281, r1, 118, 16)) {
             backMode = backMode.next();
             viewport3D.markFaceDirty(PaintFace.BACK);
             return true;
         }
-        if (hit(mx, my, 384, r1, 116, 14)) {
+        if (hit(mx, my, 403, r1, 117, 16)) {
             sideMode = sideMode.next();
             viewport3D.markAllDirty();
             return true;
         }
 
-        // Toolbar Row 2: 6 face quick-snaps + Iso Reset + Shading + Wrap Sides
+        // Unified Tiger Toolbar Row 2 (y = 38, h = 16): 6-Face Segmented Control + Studio Controls
         int r2 = 38;
         int fx = 8;
         for (PaintFace f : PaintFace.values()) {
-            if (hit(mx, my, fx, r2, 34, 14)) {
+            if (hit(mx, my, fx, r2, 38, 16)) {
                 activeFace = f;
                 if (!view2DMode) viewport3D.snapToFace(f);
                 return true;
             }
-            fx += 36;
+            fx += 38;
         }
-        if (hit(mx, my, fx + 4, r2, 42, 14)) {
+        if (hit(mx, my, 244, r2, 48, 16)) {
             viewport3D.snapIsoReset();
             if (hasShiftDown() && !view2DMode) {
                 entranceAnimator.startRandom(worldAnchor);
@@ -1488,106 +1653,117 @@ public final class FreePaintScreen extends Screen {
             }
             return true;
         }
-        if (hit(mx, my, fx + 48, r2, 46, 14)) {
+        if (hit(mx, my, 298, r2, 54, 16)) {
             viewport3D.toggleShading();
             return true;
         }
-        if (hit(mx, my, fx + 98, r2, 118, 14)) {
+        if (hit(mx, my, 358, r2, 162, 16)) {
             wrapFrontEdgesToSides();
             return true;
         }
 
-        // Left tool panel
-        int lx = 8, ly = 58;
+        // Left Palette: Tools NSBox (y = 77..126)
         Tool[] tools = Tool.values();
         for (int i = 0; i < tools.length; i++) {
-            int bx = lx + (i % 2) * 45;
-            int by = ly + (i / 2) * 17;
+            int bx = 10 + (i % 2) * 45;
+            int by = 77 + (i / 2) * 17;
             if (hit(mx, my, bx, by, 43, 15)) { tool = tools[i]; return true; }
         }
-        int uy = ly + 56;
-        if (hit(mx, my, lx, uy, 28, 14)) { flipHorizontal(); return true; }
-        if (hit(mx, my, lx + 30, uy, 28, 14)) { flipVertical(); return true; }
-        if (hit(mx, my, lx + 60, uy, 28, 14)) { rotate90(); return true; }
-        if (hit(mx, my, lx, uy + 16, 28, 14)) { showGrid = !showGrid; return true; }
-        if (hit(mx, my, lx + 30, uy + 16, 28, 14)) { undo(); return true; }
-        if (hit(mx, my, lx + 60, uy + 16, 28, 14)) { redo(); return true; }
+        // Left Palette: Transform & History NSBox (y = 139..174)
+        if (hit(mx, my, 10, 139, 29, 15)) { flipHorizontal(); return true; }
+        if (hit(mx, my, 39, 139, 29, 15)) { flipVertical(); return true; }
+        if (hit(mx, my, 68, 139, 30, 15)) { rotate90(); return true; }
+        if (hit(mx, my, 10, 159, 30, 15)) { showGrid = !showGrid; return true; }
+        if (hit(mx, my, 42, 159, 28, 15)) { undo(); return true; }
+        if (hit(mx, my, 70, 159, 28, 15)) { redo(); return true; }
 
-        int cy = uy + 38;
-        if (hit(mx, my, lx + 42, cy - 2, 46, 14)) {
-            int pickerX = screenWinX + Math.round((lx + 96) * uiScale);
-            int pickerY = screenWinY + Math.round(cy * uiScale);
+        // Left Palette: Mac OS X Color Well & Railway Swatches (y = 201..268)
+        if (hit(mx, my, 10, 201, 88, 16)) {
+            int pickerX = screenWinX + Math.round(112 * uiScale);
+            int pickerY = screenWinY + Math.round(196 * uiScale);
             colorPicker = new AquaColorPicker(pickerX, pickerY, width, height, currentColorRgb,
                     rgb -> currentColorRgb = rgb & 0xFFFFFF, () -> colorPicker = null);
             return true;
         }
-        int py = cy + 18;
         for (int i = 0; i < RAILWAY_SWATCHES.length; i++) {
-            int sx = lx + (i % 4) * 22;
-            int sy = py + (i / 4) * 18;
-            if (hit(mx, my, sx, sy, 19, 15)) {
+            int sx = 11 + (i % 4) * 22;
+            int sy = 221 + (i / 4) * 16;
+            if (hit(mx, my, sx, sy, 20, 14)) {
                 currentColorRgb = RAILWAY_SWATCHES[i];
                 if (tool == Tool.ERASER) tool = Tool.BRUSH;
                 return true;
             }
         }
 
-        // Geometry controls
-        int gy = VIEW_Y + VIEW_H + 6;
-        if (hit(mx, my, VIEW_X, gy, 18, 15)) {
+        // Center Metrics Inspector NSBox (y = 244..293): Interactive Aqua Sliders + Steppers
+        int r1y = 248;
+        if (hit(mx, my, VIEW_X + 64, r1y, 15, 14)) {
             thickness = PaintLimits.clampThickness(thickness - 1);
             return true;
         }
-        if (hit(mx, my, VIEW_X + 84, gy, 18, 15)) {
+        if (hit(mx, my, VIEW_X + 82, r1y, 106, 14)) {
+            draggingThicknessSlider = true;
+            applyThicknessFromSliderX(mx);
+            return true;
+        }
+        if (hit(mx, my, VIEW_X + 191, r1y, 15, 14)) {
             thickness = PaintLimits.clampThickness(thickness + 1);
             depthOffset = Math.min(depthOffset, Math.max(0, 16 - thickness));
             return true;
         }
-        int ox = VIEW_X + 106;
+        int r2y = 264;
         int maxAllowedOffset = Math.max(0, 16 - thickness);
-        if (hit(mx, my, ox, gy, 18, 15)) {
+        if (hit(mx, my, VIEW_X + 64, r2y, 15, 14)) {
             depthOffset = Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowedOffset, depthOffset - 1));
             return true;
         }
-        if (hit(mx, my, ox + 80, gy, 18, 15)) {
+        if (hit(mx, my, VIEW_X + 82, r2y, 106, 14)) {
+            draggingOffsetSlider = true;
+            applyOffsetFromSliderX(mx);
+            return true;
+        }
+        if (hit(mx, my, VIEW_X + 191, r2y, 15, 14)) {
             depthOffset = Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowedOffset, depthOffset + 1));
             return true;
         }
 
-        // Right presets list
-        int rx = 316, ry = 58, rw = WIN_W - 324;
+        // Right Inspector Source-List Presets (x = RIGHT_X+6, y = 76..230)
+        int rx = RIGHT_X + 6;
+        int rw = WIN_W - RIGHT_X - 12;
         var client = HexieBridges.Client.freePaintClient();
         List<PaintPresetEntry> presets = client != null
                 ? client.savedPresets().stream().filter(p -> !p.isRoof()).toList()
                 : List.of();
-        int rowY = ry + 19, rowH = 22;
-        for (int i = 0; i < 6; i++) {
+        boolean hasScroll = presets.size() > PRESET_VISIBLE_ROWS;
+        int innerW = hasScroll ? (rw - 10) : (rw - 2);
+        int rowH = 25;
+        for (int i = 0; i < PRESET_VISIBLE_ROWS; i++) {
             int idx = presetScroll + i;
             if (idx >= presets.size()) break;
             PaintPresetEntry entry = presets.get(idx);
-            int y0 = rowY + i * (rowH + 1);
-            int delX = rx + rw - 20;
-            int expX = rx + rw - 36;
-            if (hit(mx, my, delX, y0 + 4, 14, 14)) {
+            int y0 = 78 + i * rowH;
+            int delX = rx + innerW - 16;
+            int expX = rx + innerW - 33;
+            if (hit(mx, my, delX, y0 + 5, 14, 14)) {
                 HexieBridges.sync().sendFreePaintPresetDelete(entry.id());
                 if (entry.id().equals(presetId)) presetId = "";
                 return true;
             }
-            if (hit(mx, my, expX, y0 + 4, 14, 14)) {
+            if (hit(mx, my, expX, y0 + 5, 14, 14)) {
                 exportPresetQuick(entry);
                 return true;
             }
-            if (hit(mx, my, rx + 4, y0, rw - 44, rowH)) {
+            if (hit(mx, my, rx + 1, y0, innerW - 36, rowH)) {
                 loadPresetIntoCanvas(entry);
                 return true;
             }
         }
 
-        if (hit(mx, my, 436, 240, 64, 16)) {
+        if (hit(mx, my, rx + 118, 236, 64, 18)) {
             commitSavePreset();
             return true;
         }
-        if (hit(mx, my, 318, 260, 182, 16)) {
+        if (hit(mx, my, rx, 260, rw, 18)) {
             if (sharePopup != null) sharePopup.close();
             String initName = presetNameBox != null ? presetNameBox.getValue().trim() : "";
             sharePopup = new CrhPanelSharePopup(
@@ -1602,9 +1778,10 @@ public final class FreePaintScreen extends Screen {
             return true;
         }
 
-        int fy = WIN_H - 21;
-        if (hit(mx, my, WIN_W - 154, fy, 68, 17)) { onClose(); return true; }
-        if (hit(mx, my, WIN_W - 80, fy, 72, 17)) { commitApplyAndClose(); return true; }
+        // Brushed-Silver Dialog Footer: [Cancel] [Apply]
+        int fy = WIN_H - FOOTER_H;
+        if (hit(mx, my, WIN_W - 152, fy + 4, 68, 18)) { onClose(); return true; }
+        if (hit(mx, my, WIN_W - 78, fy + 4, 70, 18)) { commitApplyAndClose(); return true; }
 
         return false;
     }
@@ -1615,6 +1792,14 @@ public final class FreePaintScreen extends Screen {
         if (sharePopup != null) return true;
         if (cropOverlay != null) return cropOverlay.mouseDragged(screenMx, screenMy, button);
         if (colorPicker != null) return colorPicker.mouseDragged(screenMx, screenMy);
+        if (draggingThicknessSlider) {
+            applyThicknessFromSliderX(toLocalX(screenMx));
+            return true;
+        }
+        if (draggingOffsetSlider) {
+            applyOffsetFromSliderX(toLocalX(screenMx));
+            return true;
+        }
 
         if (!view2DMode) {
             if (orbiting3D) {
@@ -1684,6 +1869,8 @@ public final class FreePaintScreen extends Screen {
         paintingStroke = false;
         orbiting3D = false;
         panning3D = false;
+        draggingThicknessSlider = false;
+        draggingOffsetSlider = false;
         strokeFace = null;
         shapeBaseSnapshot = null;
         return super.mouseReleased(toLocalX(screenMx), toLocalY(screenMy), button);
@@ -1702,13 +1889,13 @@ public final class FreePaintScreen extends Screen {
             viewport3D.zoom(scrollY);
             return true;
         }
-        int rx = 316, ry = 58, rw = WIN_W - 324;
-        if (hit(mx, my, rx, ry, rw, 176)) {
+        int rx = RIGHT_X + 6, ry = 76, rw = WIN_W - RIGHT_X - 12;
+        if (hit(mx, my, rx, ry, rw, 154)) {
             var client = HexieBridges.Client.freePaintClient();
             int total = client != null
                     ? (int) client.savedPresets().stream().filter(p -> !p.isRoof()).count()
                     : 0;
-            int maxScroll = Math.max(0, total - 6);
+            int maxScroll = Math.max(0, total - PRESET_VISIBLE_ROWS);
             presetScroll = Math.clamp(presetScroll + (scrollY < 0 ? 1 : -1), 0, maxScroll);
             return true;
         }

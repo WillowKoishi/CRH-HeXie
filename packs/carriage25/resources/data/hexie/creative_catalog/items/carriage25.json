@@ -44,7 +44,7 @@
     },
     {
       "item": "hexie:carriage25g_ac_kld29",
-      "order": 96,
+      "order": 200,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
@@ -65,7 +65,7 @@
     },
     {
       "item": "hexie:carriage25g_ac_kld40",
-      "order": 97,
+      "order": 210,
       "category": "hexie:utility",
       "gui_background": {
         "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",

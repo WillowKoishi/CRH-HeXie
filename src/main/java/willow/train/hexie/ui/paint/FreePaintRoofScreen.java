@@ -14,7 +14,6 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
@@ -31,6 +30,7 @@ import willow.train.hexie.core.paint.PaintResolution;
 import willow.train.hexie.core.paint.RoofDefaultTextures;
 import willow.train.hexie.core.paint.RoofPaintSlot;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaColorPicker;
+import willow.train.hexie.ui.screens.itrains.aqua.AquaEditBox;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaTheme;
 import willow.train.hexie.ui.screens.itrains.aqua.iTrainsGenieEffect;
 
@@ -163,7 +163,7 @@ public final class FreePaintRoofScreen extends Screen {
     private String statusMsg = "";
     private long statusUntilMs = 0L;
 
-    private EditBox presetNameBox;
+    private AquaEditBox presetNameBox;
     private AquaColorPicker colorPicker;
     private CarriageTexturePickerPopup texturePicker;
     private ImageImportCropOverlay cropOverlay;
@@ -275,7 +275,7 @@ public final class FreePaintRoofScreen extends Screen {
         screenWinX = Math.max(2, (width - scaledWinW) / 2);
         screenWinY = Math.max(2, (height - scaledWinH) / 2);
 
-        presetNameBox = new EditBox(font, RIGHT_X + 4, 240, 96, 16,
+        presetNameBox = new AquaEditBox(font, RIGHT_X + 4, 239, 96, 18,
                 Component.translatable("gui.hexie.free_paint.preset_name"));
         presetNameBox.setMaxLength(PaintLimits.MAX_PRESET_NAME_LENGTH);
         presetNameBox.setValue(presetName);
@@ -1055,11 +1055,10 @@ public final class FreePaintRoofScreen extends Screen {
 
         // Preset name box + Save to Creative Tab
         if (hasModalPopup()) {
-            // Inert placeholder to guarantee zero EditBox text bleed over modal popups (MC 1.21.1 rule)
-            gui.fill(RIGHT_X + 4, 240, RIGHT_X + 100, 256, 0xFFE6EAF0);
-            gui.renderOutline(RIGHT_X + 4, 240, 96, 16, AquaTheme.BORDER_INNER);
-            AquaTheme.drawText(gui, font, AquaTheme.trimText(font, presetNameBox.getValue(), 90),
-                    RIGHT_X + 7, 244, AquaTheme.TEXT_SECONDARY);
+            // Inert Aqua placeholder to guarantee zero EditBox text bleed over modal popups (MC 1.21.1 rule)
+            AquaTheme.blitNineSlice(gui, RIGHT_X + 4, 239, 96, 18, 0, 120, 64, 18, 4, 4);
+            AquaTheme.drawText(gui, font, AquaTheme.trimText(font, presetNameBox.getValue(), 88),
+                    RIGHT_X + 8, 244, AquaTheme.TEXT_SECONDARY);
         } else if (presetNameBox != null) {
             presetNameBox.render(gui, lmx, lmy, partialTick);
         }
@@ -1067,8 +1066,8 @@ public final class FreePaintRoofScreen extends Screen {
                 inRect(lmx, lmy, RIGHT_X + 103, 240, 51, 16), true);
 
         // .crhpanel Share / Import button
-        drawPill(gui, RIGHT_X + 4, 261, 150, 18, tr("gui.hexie.free_paint.share_btn"),
-                inRect(lmx, lmy, RIGHT_X + 4, 261, 150, 18), false);
+        AquaTheme.drawAquaPill(gui, font, RIGHT_X + 4, 261, 150, 18, tr("gui.hexie.free_paint.share_btn"),
+                inRect(lmx, lmy, RIGHT_X + 4, 261, 150, 18), false, false);
     }
 
     private void renderFooter(GuiGraphics gui, int lmx, int lmy) {
@@ -1085,10 +1084,10 @@ public final class FreePaintRoofScreen extends Screen {
         }
         AquaTheme.drawText(gui, font, AquaTheme.trimText(font, footerInfo, 370), 10, fy + 9, AquaTheme.TEXT_SECONDARY);
 
-        drawPill(gui, WIN_W - 134, fy + 5, 56, 16, tr("gui.hexie.free_paint_roof.cancel"),
-                inRect(lmx, lmy, WIN_W - 134, fy + 5, 56, 16), false);
-        drawPill(gui, WIN_W - 72, fy + 5, 64, 16, tr("gui.hexie.free_paint.apply"),
-                inRect(lmx, lmy, WIN_W - 72, fy + 5, 64, 16), true);
+        AquaTheme.drawAquaPill(gui, font, WIN_W - 134, fy + 4, 56, 18, tr("gui.hexie.free_paint_roof.cancel"),
+                inRect(lmx, lmy, WIN_W - 134, fy + 4, 56, 18), false, false);
+        AquaTheme.drawAquaPill(gui, font, WIN_W - 72, fy + 4, 64, 18, tr("gui.hexie.free_paint.apply"),
+                inRect(lmx, lmy, WIN_W - 72, fy + 4, 64, 18), true, true);
     }
 
     private void drawPill(GuiGraphics gui, int x, int y, int w, int h, String label, boolean hovered, boolean active) {
