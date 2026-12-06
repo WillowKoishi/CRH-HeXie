@@ -9,6 +9,8 @@ import willow.train.hexie.mc.client.renderbridge.RenderBridge;
 
 public final class HexieRenderEngine implements RenderBridge {
     private final Map<Long,RendererBackend.Section> sections = new LinkedHashMap<>();
+    private record CachedDeformation(RendererBackend.Section section, long revision, List<Vec> vertices, List<Triangle> triangles) {}
+    private final Map<Long,CachedDeformation> deformedSections = new HashMap<>();
     private Map<Long,RendererBackend.Section> sectionsSnapshot = Map.of();
     private long sectionsVersion = 1L;
     private volatile long clearGen = 1L;
@@ -67,6 +69,7 @@ public final class HexieRenderEngine implements RenderBridge {
     }
 
     public synchronized void removeGroup(long groupId) {
+        deformedSections.remove(groupId);
         if (sections.remove(groupId) != null) {
             sectionsSnapshot = null;
             sectionsVersion++;
@@ -223,26 +226,52 @@ public final class HexieRenderEngine implements RenderBridge {
         }
         return CompiledMesh.of(tris);
     }
+    /** Shared instances omit CPU topology until a group actually needs per-vertex deformation. */
+    private RendererBackend.Section materializeDeformationSection(long group, RendererBackend.Section section) {
+        if (section.sharedInstances().isEmpty()) return section;
+        var parts = new ArrayList<CompiledMesh>();
+        for (var instance : section.sharedInstances()) parts.add(instance.mesh().transform(instance.localPose()));
+        CompiledMesh compiled = parts.size() == 1 ? parts.getFirst() : CompiledMesh.merge(parts);
+        var submeshes = new ArrayList<RendererBackend.Submesh>();
+        for (var sub : compiled.submeshes())
+            submeshes.add(new RendererBackend.Submesh(sub.materialId(), sub.start(), sub.end(), sub.argb(), sub.translucent()));
+        var materialized = new RendererBackend.Section(section.revision(), compiled.toRendererTriangles(group << 20), submeshes, compiled);
+        sections.put(group, materialized);
+        sectionsSnapshot = null;
+        sectionsVersion++;
+        return materialized;
+    }
+
     @Override public synchronized void present(PresentationFrame frame) {
         if (snapshot!=null && snapshot.frame().frameId()==frame.frameId()) return;
         Map<Long,List<Triangle>> deformedMap;
         if (frame.deforms().isEmpty()) {
             deformedMap = Map.of();
+            deformedSections.clear();
         } else {
             var deformed=new HashMap<Long,List<Triangle>>();
             for (var deform:frame.deforms()) {
                 var section=sections.get(deform.groupId());
+                long triangleCount = section == null ? -1 : section.sharedInstances().isEmpty() ? section.triangles().size()
+                        : section.sharedInstances().stream().mapToLong(instance -> instance.mesh().triangles().size()).sum();
                 if (section==null || deform.instanceId()!=deform.groupId()
-                        || deform.frameVertices().size()!=3L*section.triangles().size())
+                        || deform.frameVertices().size()!=3L*triangleCount)
                     throw new IllegalArgumentException("stage-one deformation must match section LOD0");
-                var triangles=new ArrayList<Triangle>();
                 var v=deform.frameVertices();
-                for (var rest:section.triangles()) {
-                    int i=3*triangles.size();
-                    triangles.add(new Triangle(rest.id(),v.get(i),v.get(i+1),v.get(i+2)));
+                section = materializeDeformationSection(deform.groupId(), section);
+                var cached = deformedSections.get(deform.groupId());
+                if (cached == null || cached.section() != section || cached.revision() != deform.poseRevision() || cached.vertices() != v) {
+                    var triangles=new ArrayList<Triangle>(section.triangles().size());
+                    for (var rest:section.triangles()) {
+                        int i=3*triangles.size();
+                        triangles.add(new Triangle(rest.id(),v.get(i),v.get(i+1),v.get(i+2)));
+                    }
+                    cached = new CachedDeformation(section, deform.poseRevision(), v, List.copyOf(triangles));
+                    deformedSections.put(deform.groupId(), cached);
                 }
-                if (deformed.put(deform.groupId(),List.copyOf(triangles))!=null) throw new IllegalArgumentException("duplicate deform");
+                if (deformed.put(deform.groupId(),cached.triangles())!=null) throw new IllegalArgumentException("duplicate deform");
             }
+            deformedSections.keySet().retainAll(deformed.keySet());
             deformedMap = Map.copyOf(deformed);
         }
         Map<Long,RendererBackend.Section> secSnap = sectionsSnapshot;
@@ -268,6 +297,7 @@ public final class HexieRenderEngine implements RenderBridge {
         lighting=RendererBackend.Lighting.OFF;
         snapshot=null;
         sections.clear();
+        deformedSections.clear();
         sectionsSnapshot = Map.of();
         sectionsVersion++;
         clearGen++;

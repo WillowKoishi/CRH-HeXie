@@ -872,6 +872,9 @@ final class StandardGeometry {
                 if (!IrisInstancedGeometry.draw(view, pass, scene, camera, modelView, projection, volume,
                         GROUP_BUCKET_CACHE, FRUSTUM_PLANES, hasFrustum)) {
                     drawVanilla(view, pass, scene, camera, modelView, projection);
+                } else if (!scene.deformed().isEmpty()) {
+                    // Keep rigid groups instanced; only affine/deformed parts need the vertex-update path.
+                    drawVanilla(view, pass, scene, camera, modelView, projection, scene.deformed().keySet());
                 }
             } else {
                 drawVanilla(view, pass, scene, camera, modelView, projection);
@@ -2774,6 +2777,11 @@ final class StandardGeometry {
 
     private static void drawVanilla(Object view, Pass pass, RendererBackend.Snapshot scene, Camera camera,
                                     Matrix4f modelView, Matrix4f projection) {
+        drawVanilla(view, pass, scene, camera, modelView, projection, null);
+    }
+
+    private static void drawVanilla(Object view, Pass pass, RendererBackend.Snapshot scene, Camera camera,
+                                    Matrix4f modelView, Matrix4f projection, Set<Long> onlyGroups) {
         var pos = camera.getPosition();
         Vec eye = new Vec(pos.x, pos.y, pos.z);
         var world = Minecraft.getInstance().level;
@@ -2804,6 +2812,7 @@ final class StandardGeometry {
 
         for (int i = 0, sz = entries.size(); i < sz; i++) {
             VanillaPassEntry vpe = entries.get(i);
+            if (onlyGroups != null && !onlyGroups.contains(vpe.group)) continue;
             Pose groupPose = worldPoses.get(vpe.group);
             if (groupPose == null) continue;
             Pose pose = vpe.singleLocalPose == Pose.IDENTITY ? groupPose : groupPose.compose(vpe.singleLocalPose);

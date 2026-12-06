@@ -13,6 +13,7 @@ import com.simibubi.create.content.trains.entity.CarriageContraptionEntityRender
 import dev.engine_room.flywheel.lib.model.baked.PartialModel;
 import dev.hexie.renderer.GroupPose;
 import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.ProceduralDeform;
 import dev.hexie.renderer.StructureRevision;
 import dev.hexie.renderer.StructureRevision.Cell;
 import dev.hexie.renderer.StructureRevision.ModelRef;
@@ -59,7 +60,8 @@ import willow.train.hexie.render.carriage.SnapshotBogeyTransforms;
  * train bogeys, and assembled Snapshot/Simurail train bogeys):
  * <ul>
  *   <li>Compiles each bogey {@link PartialModel} (normal &amp; mirrored) ONCE into globally shared
- *       {@link CompiledMesh} instances — uploaded ONCE to {@code IrisArena} with zero per-bogey VBO copies.</li>
+ *       {@link CompiledMesh} instances. Rigid parts share GPU geometry; stretching rods use instance-local
+ *       vertex deformation while retaining the same shared rest mesh.</li>
  *   <li>Static world bogeys bake into ONE {@link StructureRevision} per bogey block (zero per-frame pose math).</li>
  *   <li>Assembled moving bogeys reuse {@link SimpleBogeyRenderer#collectParts} to emit lightweight per-part
  *       {@link GroupPose}s every frame with ZERO {@link StructureRevision} rebuilds and ZERO Flywheel/CPU
@@ -80,7 +82,7 @@ final class BogeyGroups {
         }
     }
 
-    private record CollectedPart(String geomId, CompiledMesh mesh, Pose pose) {}
+    private record CollectedPart(String geomId, CompiledMesh mesh, Pose pose, BogeyPartTransform.Linear deformation) {}
 
     private static final Map<PartKey, CompiledMesh> PART_MESH_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, CompiledMesh> GEOM_MESH_CACHE = new ConcurrentHashMap<>();
@@ -148,6 +150,8 @@ final class BogeyGroups {
         long registeredClearGen = Long.MIN_VALUE;
         boolean emittedOnce;
         GroupPose[] cachedPoses;
+        List<ProceduralDeform> cachedDeforms = List.of();
+        final List<BogeyPartDeformation> deformationCaches = new ArrayList<>();
 
         // Cached snapshot bogey inputs so stationary carriages skip resolve + evaluateParts + PoseStack completely!
         BogeyRenderData cachedBogey;
@@ -234,7 +238,8 @@ final class BogeyGroups {
             if (part == null || part.model() == null) return;
             CompiledMesh mesh = compileBogeyPart(part.model(), part.reversed());
             if (mesh.isEmpty()) return;
-            out.add(new CollectedPart(geomIdFor(part.model(), part.reversed()), mesh, DoorGroups.poseFromMatrix(matrix)));
+            var transform = BogeyPartTransform.capture(matrix);
+            out.add(new CollectedPart(geomIdFor(part.model(), part.reversed()), mesh, transform.pose(), transform.deformation()));
         });
         return out;
     }
@@ -499,6 +504,7 @@ final class BogeyGroups {
     /** Collects poses for all assembled Create train &amp; Snapshot/Simurail train bogeys. */
     static void collectContraptionBogeys(ClientLevel level, HexieRenderEngine engine, float partialTick,
                                          List<GroupPose> poses,
+                                         List<ProceduralDeform> deforms,
                                          Map<CarriageContraptionEntity, Long> carriageGroupIds) {
         if (level == null || engine == null) return;
         var seenCreate = Collections.newSetFromMap(new IdentityHashMap<CarriageBogey, Boolean>());
@@ -545,6 +551,7 @@ final class BogeyGroups {
                             && live.lastQx == rot.x && live.lastQy == rot.y && live.lastQz == rot.z && live.lastQw == rot.w
                             && live.lastWheelAngle == wa && live.lastSpeed == spd) {
                         for (GroupPose gp : live.cachedPoses) poses.add(gp);
+                        deforms.addAll(live.cachedDeforms);
                         continue;
                     }
 
@@ -578,7 +585,7 @@ final class BogeyGroups {
                         parts = evaluateParts(sbr, SnapshotBogeyRenderInputs.data(bogey, frame),
                                 (float) (wa % 360.0), ps, true);
                     }
-                    syncAndEmitLiveParts(engine, clearGen, cce.getUUID(), live, parts, parentGroupId, worldFallbackPose, poses);
+                    syncAndEmitLiveParts(engine, clearGen, cce.getUUID(), live, parts, parentGroupId, worldFallbackPose, poses, deforms);
                     live.lastFx = fx; live.lastFy = fy; live.lastFz = fz;
                     live.lastQx = rot.x; live.lastQy = rot.y; live.lastQz = rot.z; live.lastQw = rot.w;
                     live.lastWheelAngle = wa;
@@ -617,7 +624,7 @@ final class BogeyGroups {
                     parts = evaluateParts(sbr, bogey.bogeyData != null ? bogey.bogeyData : new CompoundTag(),
                             wheelAngle, ps, true);
                 }
-                syncAndEmitLiveParts(engine, clearGen, cce.getUUID(), live, parts, GroupPose.ROOT, entityWorldRoot, poses);
+                syncAndEmitLiveParts(engine, clearGen, cce.getUUID(), live, parts, GroupPose.ROOT, entityWorldRoot, poses, deforms);
             }
         }
 
@@ -668,7 +675,7 @@ final class BogeyGroups {
     private static void syncAndEmitLiveParts(HexieRenderEngine engine, long clearGen, UUID carriageUuid,
                                              LiveBogeyParts live, List<CollectedPart> parts,
                                              long parentGroupId, Pose worldComposePose,
-                                             List<GroupPose> poses) {
+                                             List<GroupPose> poses, List<ProceduralDeform> deforms) {
         if (parts.isEmpty()) {
             evictLiveParts(engine, live);
             return;
@@ -716,6 +723,8 @@ final class BogeyGroups {
         int sz = live.groupIds.size();
         GroupPose[] out = (live.cachedPoses != null && live.cachedPoses.length == sz)
                 ? live.cachedPoses : new GroupPose[sz];
+        while (live.deformationCaches.size() < sz) live.deformationCaches.add(new BogeyPartDeformation());
+        var currentDeforms = new ArrayList<ProceduralDeform>();
         for (int i = 0; i < sz; i++) {
             long gid = live.groupIds.get(i);
             Pose partPose = parts.get(i).pose();
@@ -724,8 +733,13 @@ final class BogeyGroups {
             GroupPose gp = new GroupPose(gid, parentGroupId, emitPose, Optional.empty());
             out[i] = gp;
             poses.add(gp);
+            var part = parts.get(i);
+            var deformation = live.deformationCaches.get(i).update(gid, part.mesh(), part.deformation());
+            if (deformation != null) currentDeforms.add(deformation);
         }
         live.cachedPoses = out;
+        live.cachedDeforms = List.copyOf(currentDeforms);
+        deforms.addAll(live.cachedDeforms);
         live.emittedOnce = true;
     }
 
@@ -838,6 +852,8 @@ final class BogeyGroups {
         live.registeredClearGen = Long.MIN_VALUE;
         live.emittedOnce = false;
         live.cachedPoses = null;
+        live.cachedDeforms = List.of();
+        live.deformationCaches.clear();
         live.cachedBogey = null;
         live.cachedSbr = null;
         live.lastClientStructVer = Integer.MIN_VALUE;
@@ -866,6 +882,10 @@ final class BogeyGroups {
     static void clearModelCaches() {
         PART_MESH_CACHE.clear();
         GEOM_MESH_CACHE.clear();
+        // Reloaded assets may have new topology under the same geometry id. Drop both live poses and deforms.
+        HexieRenderEngine engine = ClientRenderState.demo != null ? ClientRenderState.engine() : null;
+        for (var live : ACTIVE_CREATE_BOGEYS.values()) evictLiveParts(engine, live);
+        for (var list : ACTIVE_SNAPSHOT_BOGEYS.values()) for (var live : list) evictLiveParts(engine, live);
         for (var e : TRACKED_WORLD.values()) {
             e.lastState = null;
             e.lastStyle = null;

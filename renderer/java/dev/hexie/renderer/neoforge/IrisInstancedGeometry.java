@@ -1258,9 +1258,11 @@ final class IrisInstancedGeometry {
         if (cache.buckets.length == 0) return true;
 
         var deformed = scene.deformed();
+        int submittedEntries = cache.totalEntries;
         if (!deformed.isEmpty()) {
             for (Long defId : deformed.keySet()) {
-                if (cache.liveGroups.containsKey(defId)) return false;
+                var contribution = cache.liveGroups.get(defId);
+                if (contribution != null) submittedEntries -= contribution.entryCount;
             }
         }
 
@@ -1374,7 +1376,7 @@ final class IrisInstancedGeometry {
                         continue;
                     }
                     Pose groupPose = worldPoses.get(cg.boxedGroupId);
-                    if (groupPose == null) {
+                    if (groupPose == null || deformed.containsKey(cg.boxedGroupId)) {
                         arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f;
                         off += 12;
                         continue;
@@ -1510,7 +1512,7 @@ final class IrisInstancedGeometry {
                 GlStateManager._glUseProgram(0);
             }
             if (activeCount == 0) {
-                engine().ownership().recordFastHexieSubmitted(cache.totalEntries);
+                engine().ownership().recordFastHexieSubmitted(submittedEntries);
                 return true;
             }
 
@@ -1604,7 +1606,7 @@ final class IrisInstancedGeometry {
             }
         }
 
-        engine().ownership().recordFastHexieSubmitted(cache.totalEntries);
+        engine().ownership().recordFastHexieSubmitted(submittedEntries);
         return true;
     }
 

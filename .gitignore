@@ -46,6 +46,7 @@ forge*changelog.txt
 !/src/test/java/willow/train/hexie/core/api/vehicle/HuntingFrameTest.java
 !/src/test/java/willow/train/hexie/vehicle/runtime/VehicleHuntingMotionTest.java
 !/src/test/java/willow/train/hexie/compat/create/motion/SnapshotHuntingAnimationTest.java
+!/src/test/java/willow/train/hexie/render/rendererbridge/BogeyPartDeformationTest.java
 /tools/
 /scripts/
 /docs/bogie-side-beam-parametric-study.md

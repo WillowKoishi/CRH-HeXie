@@ -1048,7 +1048,7 @@ final class HexieRendererAdapter {
         // 5. Assembled Create trains & contraptions (StaticShell carriage shells, window-cut blocks, decals, boards, & bogeys)
         if (mc != null && mc.level != null && engine != null && net.neoforged.fml.ModList.get().isLoaded("create")) {
             BogeyGroups.collectWorldHostFrame(mc.level, engine, partialTick, poses);
-            CreateContraptionGroups.collectHostFrame(mc.level, engine, partialTick, poses);
+            CreateContraptionGroups.collectHostFrame(mc.level, engine, partialTick, poses, deforms);
         }
     }
 
