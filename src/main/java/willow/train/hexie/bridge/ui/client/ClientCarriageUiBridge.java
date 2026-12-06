@@ -1,5 +1,6 @@
 package willow.train.hexie.bridge.ui.client;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
@@ -61,6 +62,8 @@ public interface ClientCarriageUiBridge {
         long movementEpoch();
         void dismount(Player player, SnapshotCarriageView car, Vec3 localFeet);
         void resetMovement(Player player);
+        void renderPlayer(Player player, float partial, PoseStack stack, Runnable render);
+        void rotatePlayerModel(Player player, float partial, PoseStack stack, Vec3 rendererOffset, float scale);
     }
 
     CabHud cabHud();

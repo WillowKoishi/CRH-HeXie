@@ -1,12 +1,12 @@
 package willow.train.hexie.ui.events.sync;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
-import net.neoforged.neoforge.client.event.RenderPlayerEvent;
 import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.compat.SnapshotCarriageView;
@@ -83,19 +83,17 @@ public final class CarriageStandingClient {
     @SubscribeEvent public static void afterPlayer(PlayerTickEvent.Post event) {
         if (event.getEntity().level().isClientSide) HexieBridges.createPlayer().placeRemote(event.getEntity());
     }
-    @SubscribeEvent(priority = net.neoforged.bus.api.EventPriority.LOWEST) public static void beforeRender(RenderPlayerEvent.Pre event) {
-        var offset = modelOffset(event);
-        event.getPoseStack().translate(offset.x, offset.y, offset.z);
-    }
-    @SubscribeEvent public static void afterRender(RenderPlayerEvent.Post event) {
-        var offset = modelOffset(event);
-        event.getPoseStack().translate(-offset.x, -offset.y, -offset.z);
+    public static void renderPlayer(Player player, float partial, PoseStack stack, Runnable render) {
+        // LevelRenderer interpolates the model from xOld; Camera interpolates from xo.
+        var vanilla = new Vec3(player.xOld, player.yOld, player.zOld).lerp(player.position(), partial);
+        var offset = HexieBridges.createPlayer().renderOffset(player, partial, vanilla);
+        CarriagePlayerRenderPose.withPosition(stack, offset, render);
     }
 
-    private static Vec3 modelOffset(RenderPlayerEvent event) {
-        var player = event.getEntity();
-        // LevelRenderer interpolates the model from xOld; Camera interpolates from xo.
-        var vanilla = new Vec3(player.xOld, player.yOld, player.zOld).lerp(player.position(), event.getPartialTick());
-        return HexieBridges.createPlayer().renderOffset(player, event.getPartialTick(), vanilla);
+    public static void rotatePlayerModel(Player player, float partial, PoseStack stack, Vec3 rendererOffset, float scale) {
+        var carriage = HexieBridges.createPlayer().mountedOrStanding(player);
+        if (carriage != null) {
+            CarriagePlayerRenderPose.rotateModel(stack, carriage.presentationRotation(partial), rendererOffset, scale);
+        }
     }
 }

@@ -82,6 +82,7 @@
     "client.render.MixinContraptionRenderActors",
     "client.render.MixinCarriageBogeySuspensionRenderer",
     "client.render.MixinCarriageBogeySuspensionVisual",
+    "client.render.MixinCarriagePlayerRenderer",
     "client.render.MixinClientContraptionDoor",
     "client.render.MixinClientContraptionStickers",
     "client.render.MixinCurveBedLight",

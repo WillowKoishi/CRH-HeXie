@@ -1,5 +1,6 @@
 package willow.train.hexie.ui.bridge;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import javax.annotation.Nullable;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
@@ -138,6 +139,16 @@ final class ClientCarriageUi implements ClientCarriageUiBridge {
         @Override
         public void resetMovement(Player player) {
             CarriageStandingClient.resetMovement(player);
+        }
+
+        @Override
+        public void renderPlayer(Player player, float partial, PoseStack stack, Runnable render) {
+            CarriageStandingClient.renderPlayer(player, partial, stack, render);
+        }
+
+        @Override
+        public void rotatePlayerModel(Player player, float partial, PoseStack stack, Vec3 rendererOffset, float scale) {
+            CarriageStandingClient.rotatePlayerModel(player, partial, stack, rendererOffset, scale);
         }
     };
 
