@@ -12,6 +12,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Mirror;
@@ -23,6 +24,7 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DirectionProperty;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
@@ -100,6 +102,32 @@ public class FreePaintPanelBlock extends BaseEntityBlock {
                 be.setConfig(itemCfg);
             }
         }
+    }
+
+    @Override
+    public ItemStack getCloneItemStack(BlockState state, HitResult target, LevelReader level, BlockPos pos, Player player) {
+        return buildPickedStack(level, pos, player);
+    }
+
+    @Override
+    public ItemStack getCloneItemStack(LevelReader level, BlockPos pos, BlockState state) {
+        return buildPickedStack(level, pos, null);
+    }
+
+    private ItemStack buildPickedStack(LevelReader level, BlockPos pos, @Nullable Player player) {
+        ItemStack base = new ItemStack(this);
+        if (level.getBlockEntity(pos) instanceof FreePaintPanelBlockEntity be) {
+            FreePaintConfig cfg = be.config();
+            if (!cfg.equals(FreePaintConfig.DEFAULT)) {
+                ItemStack configured = new ItemStack(this);
+                ItemData.setTagElement(configured, FreePaintConfig.NBT_KEY, cfg.writeNbt());
+                if (player == null || player.getAbilities().instabuild
+                        || player.getInventory().findSlotMatchingItem(configured) != -1) {
+                    return configured;
+                }
+            }
+        }
+        return base;
     }
 
     @Override

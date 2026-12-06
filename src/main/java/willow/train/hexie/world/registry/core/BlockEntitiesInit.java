@@ -213,6 +213,13 @@ public class BlockEntitiesInit {
                     willow.train.hexie.world.blockentity.paint.FreePaintRoofBlockEntity::new,
                     BlockInit.FREE_PAINT_ROOF.get()).build(null));
 
+    public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<willow.train.hexie.world.blockentity.paint.FreePaintOmniBlockEntity>>
+            FREE_PAINT_OMNI = BLOCK_ENTITIES.register(
+            "free_paint_omni",
+            () -> BlockEntityType.Builder.of(
+                    willow.train.hexie.world.blockentity.paint.FreePaintOmniBlockEntity::new,
+                    BlockInit.FREE_PAINT_OMNI.get()).build(null));
+
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<willow.train.hexie.world.blockentity.modelworkbench.ModelWorkbenchBlockEntity>>
             MODEL_WORKBENCH = BLOCK_ENTITIES.register(
             "model_workbench",

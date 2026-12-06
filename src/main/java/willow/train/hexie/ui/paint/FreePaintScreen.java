@@ -100,8 +100,8 @@ public final class FreePaintScreen extends Screen {
     private PaintResolution resolution;
     private PaintBackMode backMode;
     private PaintSideMode sideMode;
-    private int thickness;
-    private int depthOffset;
+    private float thickness;
+    private float depthOffset;
     private int edgeColorRgb;
     private String presetId;
 
@@ -122,6 +122,12 @@ public final class FreePaintScreen extends Screen {
     private boolean panning3D = false;
     private boolean draggingThicknessSlider = false;
     private boolean draggingOffsetSlider = false;
+    private boolean sliderFineMode = false;
+    private double sliderFineAccum = 0.0;
+    private int viewportCtrlDragMode = 0; // 0=none, 1=Ctrl+Left offset, 2=Ctrl+Right thickness
+    private double viewportCtrlAccum = 0.0;
+    private static final double SLIDER_FINE_PX_PER_TENTH = 4.0;
+    private static final double VIEWPORT_FINE_PX_PER_TENTH = 3.0;
     private PaintFace strokeFace = null;
     private int lastPaintX = -1, lastPaintY = -1;
     private int shapeStartX = -1, shapeStartY = -1;
@@ -913,6 +919,17 @@ public final class FreePaintScreen extends Screen {
             viewport3D.render(gui, VIEW_X, VIEW_Y, VIEW_W, VIEW_H,
                     resolution.size(), thickness, depthOffset,
                     showGrid, activeFace, lastHoverHit, hideViewportBody, this::displayPixelsFor);
+            if (!hideViewportBody && (viewportCtrlDragMode != 0
+                    || ((draggingThicknessSlider || draggingOffsetSlider) && hasControlDown()))) {
+                boolean isPos = viewportCtrlDragMode == 1 || (viewportCtrlDragMode == 0 && draggingOffsetSlider);
+                String ctrlHud = isPos
+                        ? tr("gui.hexie.free_paint.ctrl_offset_hud", PaintLimits.formatSignedTenth(depthOffset))
+                        : tr("gui.hexie.free_paint.ctrl_thickness_hud", PaintLimits.formatTenth(thickness));
+                gui.fill(VIEW_X + 3, VIEW_Y + 3, VIEW_X + VIEW_W - 3, VIEW_Y + 15, 0xCC164A8A);
+                gui.renderOutline(VIEW_X + 3, VIEW_Y + 3, VIEW_W - 6, 12, 0xFF6AB3FF);
+                AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, ctrlHud, VIEW_W - 12),
+                        VIEW_X + VIEW_W / 2, VIEW_Y + 5, 0xFFFFFFFF);
+            }
             String hud = hideViewportBody
                     ? tr(entranceAnimator.currentStyle().langKey)
                     : lastHoverHit != null
@@ -1062,23 +1079,25 @@ public final class FreePaintScreen extends Screen {
 
         // Row 1: Thickness (1..16)
         int r1y = by + 4;
-        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.thickness", thickness), 58),
-                bx + 6, r1y + 3, AquaTheme.TEXT_PRIMARY);
+        boolean tFine = draggingThicknessSlider && hasControlDown();
+        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.thickness", PaintLimits.formatTenth(thickness)), 58),
+                bx + 6, r1y + 3, tFine ? AquaTheme.TEXT_HEADER_NAVY : AquaTheme.TEXT_PRIMARY);
         drawBtn(gui, bx + 64, r1y, 15, 14, "-", mouseX, mouseY, false);
         float tNorm = (thickness - PaintLimits.MIN_THICKNESS)
-                / (float) Math.max(1, PaintLimits.MAX_THICKNESS - PaintLimits.MIN_THICKNESS);
+                / Math.max(1.0f, PaintLimits.MAX_THICKNESS - PaintLimits.MIN_THICKNESS);
         boolean tSliderHov = draggingThicknessSlider || hit(mouseX, mouseY, bx + 82, r1y, 106, 14);
         AquaTheme.drawAquaSlider(gui, bx + 82, r1y, 106, tNorm, tSliderHov);
         drawBtn(gui, bx + 191, r1y, 15, 14, "+", mouseX, mouseY, false);
 
         // Row 2: Depth Offset (-8 .. +(16 - thickness))
         int r2y = by + 20;
-        int maxOff = Math.max(0, 16 - thickness);
-        int minOff = PaintLimits.MIN_DEPTH_OFFSET;
-        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.offset", depthOffset), 58),
-                bx + 6, r2y + 3, AquaTheme.TEXT_PRIMARY);
+        float maxOff = Math.max(0.0f, 16.0f - thickness);
+        float minOff = PaintLimits.MIN_DEPTH_OFFSET;
+        boolean oFine = draggingOffsetSlider && hasControlDown();
+        AquaTheme.drawText(gui, font, AquaTheme.trimText(font, tr("gui.hexie.free_paint.offset", PaintLimits.formatSignedTenth(depthOffset)), 58),
+                bx + 6, r2y + 3, oFine ? AquaTheme.TEXT_HEADER_NAVY : AquaTheme.TEXT_PRIMARY);
         drawBtn(gui, bx + 64, r2y, 15, 14, "-", mouseX, mouseY, false);
-        float oNorm = (depthOffset - minOff) / (float) Math.max(1, maxOff - minOff);
+        float oNorm = (depthOffset - minOff) / Math.max(1.0f, maxOff - minOff);
         boolean oSliderHov = draggingOffsetSlider || hit(mouseX, mouseY, bx + 82, r2y, 106, 14);
         AquaTheme.drawAquaSlider(gui, bx + 82, r2y, 106, oNorm, oSliderHov);
         drawBtn(gui, bx + 191, r2y, 15, 14, "+", mouseX, mouseY, false);
@@ -1095,7 +1114,7 @@ public final class FreePaintScreen extends Screen {
 
         var client = HexieBridges.Client.freePaintClient();
         List<PaintPresetEntry> presets = client != null
-                ? client.savedPresets().stream().filter(p -> !p.isRoof()).toList()
+                ? client.savedPresets().stream().filter(PaintPresetEntry::isFlatPanel).toList()
                 : List.of();
 
         // Source-List header + Finder pill count badge
@@ -1153,7 +1172,7 @@ public final class FreePaintScreen extends Screen {
             } else {
                 AquaTheme.drawText(gui, font, label, rx + 23, y0 + 3.5f, AquaTheme.TEXT_PRIMARY);
             }
-            String meta = entry.config().resolution().size() + "px · T:" + entry.config().thickness();
+            String meta = entry.config().resolution().size() + "px · T:" + PaintLimits.formatTenth(entry.config().thickness());
             AquaTheme.drawText(gui, font, meta, rx + 23, y0 + 14,
                     selected ? 0xFFE3F0FF : AquaTheme.TEXT_SECONDARY);
 
@@ -1212,20 +1231,20 @@ public final class FreePaintScreen extends Screen {
         double sliderX = VIEW_X + 82.0;
         double sliderW = 106.0;
         double norm = Mth.clamp((mx - sliderX - 7.0) / (sliderW - 14.0), 0.0, 1.0);
-        int next = PaintLimits.MIN_THICKNESS
-                + (int) Math.round(norm * (PaintLimits.MAX_THICKNESS - PaintLimits.MIN_THICKNESS));
+        float next = Math.round(PaintLimits.MIN_THICKNESS
+                + norm * (PaintLimits.MAX_THICKNESS - PaintLimits.MIN_THICKNESS));
         thickness = PaintLimits.clampThickness(next);
-        depthOffset = Math.min(depthOffset, Math.max(0, 16 - thickness));
+        depthOffset = PaintLimits.quantizeTenth(Math.min(depthOffset, Math.max(0.0f, 16.0f - thickness)));
     }
 
     private void applyOffsetFromSliderX(double mx) {
         double sliderX = VIEW_X + 82.0;
         double sliderW = 106.0;
-        int minOff = PaintLimits.MIN_DEPTH_OFFSET;
-        int maxOff = Math.max(0, 16 - thickness);
+        float minOff = PaintLimits.MIN_DEPTH_OFFSET;
+        float maxOff = Math.max(0.0f, 16.0f - thickness);
         double norm = Mth.clamp((mx - sliderX - 7.0) / (sliderW - 14.0), 0.0, 1.0);
-        int next = minOff + (int) Math.round(norm * (maxOff - minOff));
-        depthOffset = Math.max(minOff, Math.min(maxOff, next));
+        float next = Math.round(minOff + norm * (maxOff - minOff));
+        depthOffset = PaintLimits.quantizeTenth(Math.max(minOff, Math.min(maxOff, next)));
     }
 
     private String backModeLabel() {
@@ -1509,6 +1528,11 @@ public final class FreePaintScreen extends Screen {
         // Viewport interactions (3D or 2D)
         if (isInViewportLocal(mx, my)) {
             if (!view2DMode) {
+                if (hasControlDown() && (button == 0 || button == 1)) {
+                    viewportCtrlDragMode = button == 0 ? 1 : 2;
+                    viewportCtrlAccum = 0.0;
+                    return true;
+                }
                 if (button == 1) {
                     if (hasShiftDown()) panning3D = true;
                     else orbiting3D = true;
@@ -1697,33 +1721,42 @@ public final class FreePaintScreen extends Screen {
 
         // Center Metrics Inspector NSBox (y = 244..293): Interactive Aqua Sliders + Steppers
         int r1y = 248;
+        float stepDelta = hasControlDown() ? 0.1f : 1.0f;
         if (hit(mx, my, VIEW_X + 64, r1y, 15, 14)) {
-            thickness = PaintLimits.clampThickness(thickness - 1);
+            thickness = PaintLimits.clampThickness(thickness - stepDelta);
             return true;
         }
         if (hit(mx, my, VIEW_X + 82, r1y, 106, 14)) {
             draggingThicknessSlider = true;
-            applyThicknessFromSliderX(mx);
+            sliderFineAccum = 0.0;
+            sliderFineMode = hasControlDown();
+            if (!sliderFineMode) {
+                applyThicknessFromSliderX(mx);
+            }
             return true;
         }
         if (hit(mx, my, VIEW_X + 191, r1y, 15, 14)) {
-            thickness = PaintLimits.clampThickness(thickness + 1);
-            depthOffset = Math.min(depthOffset, Math.max(0, 16 - thickness));
+            thickness = PaintLimits.clampThickness(thickness + stepDelta);
+            depthOffset = PaintLimits.quantizeTenth(Math.min(depthOffset, Math.max(0.0f, 16.0f - thickness)));
             return true;
         }
         int r2y = 264;
-        int maxAllowedOffset = Math.max(0, 16 - thickness);
+        float maxAllowedOffset = Math.max(0.0f, 16.0f - thickness);
         if (hit(mx, my, VIEW_X + 64, r2y, 15, 14)) {
-            depthOffset = Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowedOffset, depthOffset - 1));
+            depthOffset = PaintLimits.quantizeTenth(Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowedOffset, depthOffset - stepDelta)));
             return true;
         }
         if (hit(mx, my, VIEW_X + 82, r2y, 106, 14)) {
             draggingOffsetSlider = true;
-            applyOffsetFromSliderX(mx);
+            sliderFineAccum = 0.0;
+            sliderFineMode = hasControlDown();
+            if (!sliderFineMode) {
+                applyOffsetFromSliderX(mx);
+            }
             return true;
         }
         if (hit(mx, my, VIEW_X + 191, r2y, 15, 14)) {
-            depthOffset = Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowedOffset, depthOffset + 1));
+            depthOffset = PaintLimits.quantizeTenth(Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowedOffset, depthOffset + stepDelta)));
             return true;
         }
 
@@ -1732,7 +1765,7 @@ public final class FreePaintScreen extends Screen {
         int rw = WIN_W - RIGHT_X - 12;
         var client = HexieBridges.Client.freePaintClient();
         List<PaintPresetEntry> presets = client != null
-                ? client.savedPresets().stream().filter(p -> !p.isRoof()).toList()
+                ? client.savedPresets().stream().filter(PaintPresetEntry::isFlatPanel).toList()
                 : List.of();
         boolean hasScroll = presets.size() > PRESET_VISIBLE_ROWS;
         int innerW = hasScroll ? (rw - 10) : (rw - 2);
@@ -1793,11 +1826,56 @@ public final class FreePaintScreen extends Screen {
         if (cropOverlay != null) return cropOverlay.mouseDragged(screenMx, screenMy, button);
         if (colorPicker != null) return colorPicker.mouseDragged(screenMx, screenMy);
         if (draggingThicknessSlider) {
-            applyThicknessFromSliderX(toLocalX(screenMx));
+            if (hasControlDown()) {
+                if (!sliderFineMode) { sliderFineMode = true; sliderFineAccum = 0.0; }
+                sliderFineAccum += (dx / uiScale);
+                int tenths = (int) (sliderFineAccum / SLIDER_FINE_PX_PER_TENTH);
+                if (tenths != 0) {
+                    thickness = PaintLimits.clampThickness(thickness + tenths * 0.1f);
+                    depthOffset = PaintLimits.quantizeTenth(Math.min(depthOffset, Math.max(0.0f, 16.0f - thickness)));
+                    sliderFineAccum -= tenths * SLIDER_FINE_PX_PER_TENTH;
+                }
+            } else {
+                sliderFineMode = false;
+                sliderFineAccum = 0.0;
+                applyThicknessFromSliderX(toLocalX(screenMx));
+            }
             return true;
         }
         if (draggingOffsetSlider) {
-            applyOffsetFromSliderX(toLocalX(screenMx));
+            if (hasControlDown()) {
+                if (!sliderFineMode) { sliderFineMode = true; sliderFineAccum = 0.0; }
+                sliderFineAccum += (dx / uiScale);
+                int tenths = (int) (sliderFineAccum / SLIDER_FINE_PX_PER_TENTH);
+                if (tenths != 0) {
+                    float maxOff = Math.max(0.0f, 16.0f - thickness);
+                    depthOffset = PaintLimits.quantizeTenth(Mth.clamp(depthOffset + tenths * 0.1f, PaintLimits.MIN_DEPTH_OFFSET, maxOff));
+                    sliderFineAccum -= tenths * SLIDER_FINE_PX_PER_TENTH;
+                }
+            } else {
+                sliderFineMode = false;
+                sliderFineAccum = 0.0;
+                applyOffsetFromSliderX(toLocalX(screenMx));
+            }
+            return true;
+        }
+        if (viewportCtrlDragMode != 0) {
+            float[] nDir = viewport3D.projectAxisScreenDir(0f, 0f, 1f);
+            double proj = (Math.hypot(nDir[0], nDir[1]) > 0.2f)
+                    ? ((dx * nDir[0] + dy * nDir[1]) / uiScale)
+                    : (dx / uiScale);
+            viewportCtrlAccum += proj;
+            int tenths = (int) (viewportCtrlAccum / VIEWPORT_FINE_PX_PER_TENTH);
+            if (tenths != 0) {
+                if (viewportCtrlDragMode == 1) {
+                    float maxOff = Math.max(0.0f, 16.0f - thickness);
+                    depthOffset = PaintLimits.quantizeTenth(Mth.clamp(depthOffset + tenths * 0.1f, PaintLimits.MIN_DEPTH_OFFSET, maxOff));
+                } else {
+                    thickness = PaintLimits.clampThickness(thickness + tenths * 0.1f);
+                    depthOffset = PaintLimits.quantizeTenth(Math.min(depthOffset, Math.max(0.0f, 16.0f - thickness)));
+                }
+                viewportCtrlAccum -= tenths * VIEWPORT_FINE_PX_PER_TENTH;
+            }
             return true;
         }
 
@@ -1871,6 +1949,10 @@ public final class FreePaintScreen extends Screen {
         panning3D = false;
         draggingThicknessSlider = false;
         draggingOffsetSlider = false;
+        sliderFineMode = false;
+        sliderFineAccum = 0.0;
+        viewportCtrlDragMode = 0;
+        viewportCtrlAccum = 0.0;
         strokeFace = null;
         shapeBaseSnapshot = null;
         return super.mouseReleased(toLocalX(screenMx), toLocalY(screenMy), button);
@@ -1893,7 +1975,7 @@ public final class FreePaintScreen extends Screen {
         if (hit(mx, my, rx, ry, rw, 154)) {
             var client = HexieBridges.Client.freePaintClient();
             int total = client != null
-                    ? (int) client.savedPresets().stream().filter(p -> !p.isRoof()).count()
+                    ? (int) client.savedPresets().stream().filter(PaintPresetEntry::isFlatPanel).count()
                     : 0;
             int maxScroll = Math.max(0, total - PRESET_VISIBLE_ROWS);
             presetScroll = Math.clamp(presetScroll + (scrollY < 0 ? 1 : -1), 0, maxScroll);

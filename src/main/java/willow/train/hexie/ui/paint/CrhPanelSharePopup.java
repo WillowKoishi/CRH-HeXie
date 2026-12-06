@@ -16,6 +16,7 @@ import net.minecraft.resources.ResourceLocation;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import willow.train.hexie.core.paint.CrhPanelBinaryCodec;
+import willow.train.hexie.core.paint.PaintLimits;
 import willow.train.hexie.core.paint.PaintFace;
 import willow.train.hexie.ui.screens.itrains.aqua.AquaTheme;
 
@@ -235,7 +236,7 @@ final class CrhPanelSharePopup implements AutoCloseable {
                 AquaTheme.drawText(gui, font, AquaTheme.trimText(font, dispName, rowW - 92),
                         rx + 28, ry + 3, AquaTheme.TEXT_PRIMARY);
                 String meta = typeTag + " · " + e.panel().resolution().size() + "px T:"
-                        + e.panel().thickness() + " O:" + e.panel().depthOffset()
+                        + PaintLimits.formatTenth(e.panel().thickness()) + " O:" + PaintLimits.formatSignedTenth(e.panel().depthOffset())
                         + " · " + CrhPanelStorage.formatBytes(e.byteSize())
                         + " · " + CrhPanelStorage.formatCodecSummary(e.codecs());
                 AquaTheme.drawText(gui, font, AquaTheme.trimText(font, meta, rowW - 92),

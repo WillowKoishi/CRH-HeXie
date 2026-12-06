@@ -86,6 +86,9 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         @Override public BlockEntityType<? extends BlockEntity> freePaintRoof() {
             return BlockEntitiesInit.FREE_PAINT_ROOF.get();
         }
+        @Override public BlockEntityType<? extends BlockEntity> freePaintOmni() {
+            return BlockEntitiesInit.FREE_PAINT_OMNI.get();
+        }
         @Override public BlockEntityType<? extends BlockEntity> modelWorkbench() {
             return BlockEntitiesInit.MODEL_WORKBENCH.get();
         }
@@ -162,6 +165,9 @@ final class WorldRegistryPorts implements WorldRegistryBridge {
         }
         @Override public Block freePaintRoof() {
             return BlockInit.FREE_PAINT_ROOF.get();
+        }
+        @Override public Block freePaintOmni() {
+            return BlockInit.FREE_PAINT_OMNI.get();
         }
         @Override public Block modelWorkbench() {
             return BlockInit.MODEL_WORKBENCH.get();

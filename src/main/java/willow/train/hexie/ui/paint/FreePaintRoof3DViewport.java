@@ -139,6 +139,18 @@ final class FreePaintRoof3DViewport implements AutoCloseable {
         return lastTargetScreenScale;
     }
 
+    /** Projects a model-space unit axis vector (ax, ay, az) into normalized 2D GUI screen direction. */
+    float[] projectAxisScreenDir(float ax, float ay, float az) {
+        if (!hasValidMatrix) return new float[]{ax, -ay};
+        Vector3f p0 = lastModelTransform.transformPosition(new Vector3f(0.5f, 0.5f, 0.5f));
+        Vector3f p1 = lastModelTransform.transformPosition(new Vector3f(0.5f + ax, 0.5f + ay, 0.5f + az));
+        float sx = p1.x - p0.x;
+        float sy = p1.y - p0.y;
+        float len = (float) Math.hypot(sx, sy);
+        if (len < 1e-4f) return new float[]{0f, 0f};
+        return new float[]{sx / len, sy / len};
+    }
+
     static float pivotY(FreePaintRoofConfig cfg) {
         if (cfg == null) cfg = FreePaintRoofConfig.DEFAULT;
         return 0.52f + ((cfg.wallHeight() - 5.0f) * 0.5f + cfg.verticalOffset()) / 16.0f;

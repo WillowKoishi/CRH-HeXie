@@ -29,12 +29,16 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintOmniBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.core.HexieConstants;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintOmniConfig;
+import willow.train.hexie.core.paint.FreePaintOmniGeometry;
 import willow.train.hexie.core.paint.FreePaintRoofConfig;
 import willow.train.hexie.core.paint.FreePaintRoofGeometry;
+import willow.train.hexie.core.paint.PaintFace;
 import willow.train.hexie.core.paint.PaintImageCodec;
 import willow.train.hexie.core.paint.PaintLimits;
 import willow.train.hexie.core.paint.RoofDefaultTextures;
@@ -57,26 +61,36 @@ import willow.train.hexie.render.sticker.BlockModelCutter;
 final class FreePaintGroups {
     static final ResourceLocation FREE_PAINT_BLOCK_ID = HexieConstants.asResource("free_paint_panel");
     static final ResourceLocation FREE_PAINT_ROOF_BLOCK_ID = HexieConstants.asResource("free_paint_roof");
+    static final ResourceLocation FREE_PAINT_OMNI_BLOCK_ID = HexieConstants.asResource("free_paint_omni");
     static final String DEFAULT_25G_FRONT_MAT = "tex:" + PaintLimits.DEFAULT_25G_PANEL_TEXTURE;
     static final String DEFAULT_25G_BACK_ID = "builtin_25g_back";
     private static final String DEFAULT_ROOF_SLOT_PREFIX = "builtin_25g_roof_";
+    private static final String DEFAULT_OMNI_FACE_PREFIX = "builtin_omni_";
 
     private static final long WORLD_FP_PAINT_PREFIX = 0x48585000_00000000L; // "HXP\0"
     private static final AtomicLong NEXT_WORLD_GROUP_ID = new AtomicLong(WORLD_FP_PAINT_PREFIX + 1L);
     private static final AtomicLong BAKE_REV_SEQ = new AtomicLong(1L);
 
     record Placement(BlockPos pos, Direction facing, FreePaintConfig config,
-                     FreePaintRoofConfig roofConfig, boolean acCutoutOpen) {
+                     FreePaintRoofConfig roofConfig, FreePaintOmniConfig omniConfig, boolean acCutoutOpen) {
         static Placement ofPanel(BlockPos pos, Direction facing, FreePaintConfig cfg) {
-            return new Placement(pos, facing, cfg, null, false);
+            return new Placement(pos, facing, cfg, null, null, false);
         }
 
         static Placement ofRoof(BlockPos pos, Direction facing, FreePaintRoofConfig cfg, boolean acOpen) {
-            return new Placement(pos, facing, null, cfg, acOpen);
+            return new Placement(pos, facing, null, cfg, null, acOpen);
+        }
+
+        static Placement ofOmni(BlockPos pos, Direction facing, FreePaintOmniConfig cfg) {
+            return new Placement(pos, facing, null, null, cfg, false);
         }
 
         boolean isRoof() {
             return roofConfig != null;
+        }
+
+        boolean isOmni() {
+            return omniConfig != null;
         }
 
         long signature() {
@@ -87,6 +101,9 @@ final class FreePaintGroups {
                 h = h * 31L + 7919L;
                 h = h * 31L + (acCutoutOpen ? 1L : 0L);
                 h = h * 31L + roofConfig.renderSignature();
+            } else if (omniConfig != null) {
+                h = h * 31L + 15485863L;
+                h = h * 31L + omniConfig.renderSignature();
             } else {
                 h = h * 31L + (config != null ? config.renderSignature() : 0L);
             }
@@ -123,8 +140,13 @@ final class FreePaintGroups {
         return FREE_PAINT_ROOF_BLOCK_ID.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()));
     }
 
+    static boolean isFreePaintOmniBlock(BlockState state) {
+        if (state == null || state.isAir()) return false;
+        return FREE_PAINT_OMNI_BLOCK_ID.equals(BuiltInRegistries.BLOCK.getKey(state.getBlock()));
+    }
+
     static boolean isAnyFreePaintBlock(BlockState state) {
-        return isFreePaintBlock(state) || isFreePaintRoofBlock(state);
+        return isFreePaintBlock(state) || isFreePaintRoofBlock(state) || isFreePaintOmniBlock(state);
     }
 
     static boolean isRoofAcOpen(BlockState state) {
@@ -170,6 +192,17 @@ final class FreePaintGroups {
         if (!BakedPaintTextureCache.contains(id)) {
             int size = 16;
             int[] argb = RoofDefaultTextures.generateDefaultPixels(slot, size);
+            ByteBuffer rgba = argbToDirectRgba(size, size, argb);
+            BakedPaintTextureCache.putOrUpdate(id, size, size, rgba, 1L);
+        }
+        return BakedPaintTextureCache.MATERIAL_PREFIX + id;
+    }
+
+    static String ensureDefaultOmniFaceBaked(PaintFace face) {
+        String id = DEFAULT_OMNI_FACE_PREFIX + face.name().toLowerCase(Locale.ROOT);
+        if (!BakedPaintTextureCache.contains(id)) {
+            int size = 16;
+            int[] argb = FreePaintOmniConfig.generateDefaultPixels(face, size);
             ByteBuffer rgba = argbToDirectRgba(size, size, argb);
             BakedPaintTextureCache.putOrUpdate(id, size, size, rgba, 1L);
         }
@@ -332,6 +365,31 @@ final class FreePaintGroups {
         return CompiledMesh.of(tris);
     }
 
+    static CompiledMesh compileSingleOmni(BlockPos pos, Direction facing, FreePaintOmniConfig cfg) {
+        if (cfg == null) cfg = FreePaintOmniConfig.DEFAULT;
+        double ox = pos.getX(), oy = pos.getY(), oz = pos.getZ();
+        var quads = FreePaintOmniGeometry.buildQuads(facing, cfg);
+        if (quads.isEmpty()) return CompiledMesh.EMPTY;
+
+        var tris = new ArrayList<CompiledMesh.Tri>(quads.size() * 2);
+        int faceId = 0;
+        for (var q : quads) {
+            String hash = cfg.effectiveHash(q.face());
+            String mat = (!hash.isEmpty() && ensureBakedTexture(hash))
+                    ? (BakedPaintTextureCache.MATERIAL_PREFIX + hash + ":cutout")
+                    : ensureDefaultOmniFaceBaked(q.face());
+            Vec n = new Vec(q.nx(), q.ny(), q.nz());
+            var v0 = new CompiledMesh.Vertex(new Vec(ox + q.x0(), oy + q.y0(), oz + q.z0()), n, q.u0(), q.v0());
+            var v1 = new CompiledMesh.Vertex(new Vec(ox + q.x1(), oy + q.y1(), oz + q.z1()), n, q.u1(), q.v1());
+            var v2 = new CompiledMesh.Vertex(new Vec(ox + q.x2(), oy + q.y2(), oz + q.z2()), n, q.u2(), q.v2());
+            var v3 = new CompiledMesh.Vertex(new Vec(ox + q.x3(), oy + q.y3(), oz + q.z3()), n, q.u3(), q.v3());
+            tris.add(new CompiledMesh.Tri(faceId, v0, v1, v2, mat, 0xFFFFFFFF, false));
+            tris.add(new CompiledMesh.Tri(faceId, v0, v2, v3, mat, 0xFFFFFFFF, false));
+            faceId++;
+        }
+        return CompiledMesh.of(tris);
+    }
+
     static boolean handleRender(FreePaintPanelBlockEntityView view) {
         return handleTrackedWorldRender(view.asBlockEntity(),
                 Placement.ofPanel(view.asBlockEntity().getBlockPos().immutable(),
@@ -343,6 +401,12 @@ final class FreePaintGroups {
         BlockState st = be.getBlockState();
         return handleTrackedWorldRender(be,
                 Placement.ofRoof(be.getBlockPos().immutable(), facingOf(st), view.config(), isRoofAcOpen(st)));
+    }
+
+    static boolean handleOmniRender(FreePaintOmniBlockEntityView view) {
+        BlockEntity be = view.asBlockEntity();
+        return handleTrackedWorldRender(be,
+                Placement.ofOmni(be.getBlockPos().immutable(), facingOf(be.getBlockState()), view.config()));
     }
 
     private static boolean handleTrackedWorldRender(BlockEntity be, Placement placement) {
@@ -434,6 +498,8 @@ final class FreePaintGroups {
             } else if (be instanceof FreePaintRoofBlockEntityView roofView) {
                 BlockState st = be.getBlockState();
                 live = Placement.ofRoof(pos, facingOf(st), roofView.config(), isRoofAcOpen(st));
+            } else if (be instanceof FreePaintOmniBlockEntityView omniView) {
+                live = Placement.ofOmni(pos, facingOf(be.getBlockState()), omniView.config());
             } else {
                 it.remove();
                 continue;
@@ -511,7 +577,9 @@ final class FreePaintGroups {
         for (Placement item : items) {
             CompiledMesh m = item.isRoof()
                     ? compileSingleRoof(item.pos(), item.facing(), item.roofConfig(), item.acCutoutOpen())
-                    : compileSinglePanel(item.pos(), item.facing(), item.config());
+                    : (item.isOmni()
+                            ? compileSingleOmni(item.pos(), item.facing(), item.omniConfig())
+                            : compileSinglePanel(item.pos(), item.facing(), item.config()));
             if (!m.isEmpty()) parts.add(m);
         }
         return parts.isEmpty() ? CompiledMesh.EMPTY : (parts.size() == 1 ? parts.getFirst() : CompiledMesh.merge(parts));

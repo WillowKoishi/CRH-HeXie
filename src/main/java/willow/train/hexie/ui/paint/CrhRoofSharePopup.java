@@ -182,7 +182,7 @@ final class CrhRoofSharePopup implements AutoCloseable {
                 String displayName = entry.roof().name().isEmpty() ? entry.fileName() : entry.roof().name();
                 String trimmed = AquaTheme.trimText(font, displayName, lw - 110);
                 AquaTheme.drawText(gui, font, trimmed, lx + 30, ry + 3, AquaTheme.TEXT_PRIMARY);
-                String meta = res + "px · H" + entry.roof().wallHeight() + " · " + entry.byteSize() + "B";
+                String meta = res + "px · H" + willow.train.hexie.core.paint.PaintLimits.formatTenth(entry.roof().wallHeight()) + " · " + entry.byteSize() + "B";
                 AquaTheme.drawText(gui, font, meta, lx + 30, ry + 14, AquaTheme.TEXT_SECONDARY);
 
                 int loadX = lx + lw - 66;

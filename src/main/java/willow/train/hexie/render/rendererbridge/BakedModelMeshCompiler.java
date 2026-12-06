@@ -236,6 +236,17 @@ final class BakedModelMeshCompiler {
                 }
                 continue;
             }
+            if (FreePaintGroups.isFreePaintOmniBlock(state)) {
+                var be = level.getBlockEntity(bp);
+                var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintOmniBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintOmniConfig.DEFAULT;
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleOmni(bp, FreePaintGroups.facingOf(state), cfg);
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
             var model = dispatcher.getBlockModel(state);
             // Iterate all render types so both vanilla JSON and NeoForge CompositeModel/OBJ (CRH1/CRH2) emit quads.
             var quads = new ArrayList<BakedQuad>();
@@ -313,6 +324,17 @@ final class BakedModelMeshCompiler {
                         ? view.config()
                         : willow.train.hexie.core.paint.FreePaintRoofConfig.DEFAULT;
                 CompiledMesh fpMesh = FreePaintGroups.compileSingleRoof(bp, FreePaintGroups.facingOf(state), cfg, FreePaintGroups.isRoofAcOpen(state));
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
+            if (FreePaintGroups.isFreePaintOmniBlock(state)) {
+                var be = level.getBlockEntity(bp);
+                var cfg = (be instanceof willow.train.hexie.bridge.world.BlockEntityViews.FreePaintOmniBlockEntityView view)
+                        ? view.config()
+                        : willow.train.hexie.core.paint.FreePaintOmniConfig.DEFAULT;
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleOmni(bp, FreePaintGroups.facingOf(state), cfg);
                 for (var t : fpMesh.triangles()) {
                     tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
                 }
@@ -402,6 +424,14 @@ final class BakedModelMeshCompiler {
                 }
                 continue;
             }
+            if (FreePaintGroups.isFreePaintOmniBlock(state)) {
+                var cfg = willow.train.hexie.core.paint.FreePaintOmniConfig.readNbt(info.nbt());
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleOmni(bp, FreePaintGroups.facingOf(state), cfg);
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
             CompiledMesh shell = HexieRendererAdapter.compiledShellModel(state);
             if (shell != null && !shell.isEmpty()) {
                 double ox = bp.getX(), oy = bp.getY(), oz = bp.getZ();
@@ -475,6 +505,14 @@ final class BakedModelMeshCompiler {
             if (FreePaintGroups.isFreePaintRoofBlock(state)) {
                 var cfg = willow.train.hexie.core.paint.FreePaintRoofConfig.readNbt(info.nbt());
                 CompiledMesh fpMesh = FreePaintGroups.compileSingleRoof(bp, FreePaintGroups.facingOf(state), cfg, FreePaintGroups.isRoofAcOpen(state));
+                for (var t : fpMesh.triangles()) {
+                    tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
+                }
+                continue;
+            }
+            if (FreePaintGroups.isFreePaintOmniBlock(state)) {
+                var cfg = willow.train.hexie.core.paint.FreePaintOmniConfig.readNbt(info.nbt());
+                CompiledMesh fpMesh = FreePaintGroups.compileSingleOmni(bp, FreePaintGroups.facingOf(state), cfg);
                 for (var t : fpMesh.triangles()) {
                     tris.add(new CompiledMesh.Tri(faceId++, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
                 }

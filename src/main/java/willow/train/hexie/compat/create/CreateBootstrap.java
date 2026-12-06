@@ -102,6 +102,12 @@ public final class CreateBootstrap {
             registrar.playToClient(willow.train.hexie.compat.create.paint.CreateFreePaintRoofSyncS2CPacket.TYPE,
                     willow.train.hexie.compat.create.paint.CreateFreePaintRoofSyncS2CPacket.CODEC,
                     willow.train.hexie.compat.create.paint.CreateFreePaintRoofSyncS2CPacket::handle);
+            registrar.playToServer(willow.train.hexie.compat.create.paint.CreateFreePaintOmniApplyC2SPacket.TYPE,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintOmniApplyC2SPacket.CODEC,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintOmniApplyC2SPacket::handle);
+            registrar.playToClient(willow.train.hexie.compat.create.paint.CreateFreePaintOmniSyncS2CPacket.TYPE,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintOmniSyncS2CPacket.CODEC,
+                    willow.train.hexie.compat.create.paint.CreateFreePaintOmniSyncS2CPacket::handle);
         }
 
         private static void registerCarriageAlias(RegisterEvent event) {

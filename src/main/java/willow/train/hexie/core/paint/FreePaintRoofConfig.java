@@ -25,8 +25,8 @@ import net.minecraft.network.FriendlyByteBuf;
 public record FreePaintRoofConfig(
         Map<RoofPaintSlot, String> slotHashes,
         PaintResolution resolution,
-        int wallHeight,
-        int verticalOffset,
+        float wallHeight,
+        float verticalOffset,
         boolean gutterEnabled,
         int gutterColorRgb,
         int edgeColorRgb,
@@ -34,12 +34,12 @@ public record FreePaintRoofConfig(
         String presetName
 ) {
     public static final String NBT_KEY = "FreePaintRoof";
-    public static final int MIN_WALL_HEIGHT = 0;
-    public static final int MAX_WALL_HEIGHT = 16;
-    public static final int DEFAULT_WALL_HEIGHT = 5;
-    public static final int MIN_VERTICAL_OFFSET = -8;
-    public static final int MAX_VERTICAL_OFFSET = 8;
-    public static final int DEFAULT_VERTICAL_OFFSET = 0;
+    public static final float MIN_WALL_HEIGHT = 0.0f;
+    public static final float MAX_WALL_HEIGHT = 16.0f;
+    public static final float DEFAULT_WALL_HEIGHT = 5.0f;
+    public static final float MIN_VERTICAL_OFFSET = -8.0f;
+    public static final float MAX_VERTICAL_OFFSET = 8.0f;
+    public static final float DEFAULT_VERTICAL_OFFSET = 0.0f;
     public static final int DEFAULT_GUTTER_COLOR = 0xE27920; // 25G rain gutter orange
     public static final int DEFAULT_EDGE_COLOR = 0x7A7E86;   // 25G carriage roof grey
 
@@ -75,12 +75,12 @@ public record FreePaintRoofConfig(
         presetName = PaintLimits.sanitizePresetName(presetName);
     }
 
-    public static int clampWallHeight(int h) {
-        return Math.max(MIN_WALL_HEIGHT, Math.min(MAX_WALL_HEIGHT, h));
+    public static float clampWallHeight(float h) {
+        return PaintLimits.quantizeTenth(Math.max(MIN_WALL_HEIGHT, Math.min(MAX_WALL_HEIGHT, h)));
     }
 
-    public static int clampVerticalOffset(int offset) {
-        return Math.max(MIN_VERTICAL_OFFSET, Math.min(MAX_VERTICAL_OFFSET, offset));
+    public static float clampVerticalOffset(float offset) {
+        return PaintLimits.quantizeTenth(Math.max(MIN_VERTICAL_OFFSET, Math.min(MAX_VERTICAL_OFFSET, offset)));
     }
 
     public String hash(RoofPaintSlot slot) {
@@ -123,7 +123,7 @@ public record FreePaintRoofConfig(
                 gutterEnabled, gutterColorRgb, edgeColorRgb, presetId, presetName);
     }
 
-    public FreePaintRoofConfig withGeometry(int newWallHeight, int newVerticalOffset) {
+    public FreePaintRoofConfig withGeometry(float newWallHeight, float newVerticalOffset) {
         return new FreePaintRoofConfig(slotHashes, resolution, newWallHeight, newVerticalOffset,
                 gutterEnabled, gutterColorRgb, edgeColorRgb, presetId, presetName);
     }
@@ -152,8 +152,8 @@ public record FreePaintRoofConfig(
             }
         }
         tag.putInt("Res", resolution.size());
-        tag.putInt("WallHeight", wallHeight);
-        tag.putInt("VerticalOffset", verticalOffset);
+        tag.putFloat("WallHeight", wallHeight);
+        tag.putFloat("VerticalOffset", verticalOffset);
         tag.putBoolean("GutterEnabled", gutterEnabled);
         tag.putInt("GutterColor", gutterColorRgb);
         tag.putInt("EdgeColor", edgeColorRgb);
@@ -174,8 +174,8 @@ public record FreePaintRoofConfig(
             }
         }
         int res = src.contains("Res") ? src.getInt("Res") : 16;
-        int wh = src.contains("WallHeight") ? src.getInt("WallHeight") : DEFAULT_WALL_HEIGHT;
-        int vo = src.contains("VerticalOffset") ? src.getInt("VerticalOffset") : DEFAULT_VERTICAL_OFFSET;
+        float wh = src.contains("WallHeight") ? src.getFloat("WallHeight") : DEFAULT_WALL_HEIGHT;
+        float vo = src.contains("VerticalOffset") ? src.getFloat("VerticalOffset") : DEFAULT_VERTICAL_OFFSET;
         boolean ge = !src.contains("GutterEnabled") || src.getBoolean("GutterEnabled");
         int gc = src.contains("GutterColor") ? src.getInt("GutterColor") : DEFAULT_GUTTER_COLOR;
         int ec = src.contains("EdgeColor") ? src.getInt("EdgeColor") : DEFAULT_EDGE_COLOR;
@@ -196,8 +196,8 @@ public record FreePaintRoofConfig(
             }
         }
         buf.writeVarInt(resolution.size());
-        buf.writeVarInt(wallHeight);
-        buf.writeVarInt(verticalOffset);
+        buf.writeFloat(wallHeight);
+        buf.writeFloat(verticalOffset);
         buf.writeBoolean(gutterEnabled);
         buf.writeInt(gutterColorRgb);
         buf.writeInt(edgeColorRgb);
@@ -215,8 +215,8 @@ public record FreePaintRoofConfig(
             }
         }
         int res = buf.readVarInt();
-        int wh = buf.readVarInt();
-        int vo = buf.readVarInt();
+        float wh = buf.readFloat();
+        float vo = buf.readFloat();
         boolean ge = buf.readBoolean();
         int gc = buf.readInt();
         int ec = buf.readInt();
@@ -232,8 +232,8 @@ public record FreePaintRoofConfig(
             h = h * 31L + Objects.hashCode(slotHashes.getOrDefault(slot, ""));
         }
         h = h * 31L + resolution.ordinal();
-        h = h * 31L + wallHeight;
-        h = h * 31L + verticalOffset;
+        h = h * 31L + Math.round(wallHeight * 10.0f);
+        h = h * 31L + Math.round(verticalOffset * 10.0f);
         h = h * 31L + (gutterEnabled ? 1 : 0);
         h = h * 31L + gutterColorRgb;
         h = h * 31L + edgeColorRgb;

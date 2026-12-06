@@ -67,6 +67,10 @@ public final class SyncBridgeBootstrap {
                 willow.train.hexie.sync.paint.FreePaintRoofApplyC2SPacket.CODEC, (p, c) -> p.handle(c));
         channel.playToServer(willow.train.hexie.sync.paint.FreePaintRoofPresetSaveC2SPacket.TYPE,
                 willow.train.hexie.sync.paint.FreePaintRoofPresetSaveC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.FreePaintOmniApplyC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.FreePaintOmniApplyC2SPacket.CODEC, (p, c) -> p.handle(c));
+        channel.playToServer(willow.train.hexie.sync.paint.FreePaintOmniPresetSaveC2SPacket.TYPE,
+                willow.train.hexie.sync.paint.FreePaintOmniPresetSaveC2SPacket.CODEC, (p, c) -> p.handle(c));
         channel.playToServer(willow.train.hexie.sync.modelworkbench.ModelWorkbenchApplyC2SPacket.TYPE,
                 willow.train.hexie.sync.modelworkbench.ModelWorkbenchApplyC2SPacket.CODEC, (p, c) -> p.handle(c));
         channel.playToServer(willow.train.hexie.sync.modelworkbench.ModelWorkbenchAssetChunkC2SPacket.TYPE,

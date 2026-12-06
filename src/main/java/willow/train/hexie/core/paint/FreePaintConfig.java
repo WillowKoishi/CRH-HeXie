@@ -22,8 +22,8 @@ public record FreePaintConfig(
         String bottomHash,
         String leftHash,
         String rightHash,
-        int thickness,
-        int depthOffset,
+        float thickness,
+        float depthOffset,
         int edgeColorRgb,
         String presetId,
         String presetName
@@ -217,7 +217,7 @@ public record FreePaintConfig(
                 topHash, bottomHash, leftHash, rightHash, thickness, depthOffset, edgeColorRgb, presetId, presetName);
     }
 
-    public FreePaintConfig withGeometry(int newThickness, int newDepthOffset) {
+    public FreePaintConfig withGeometry(float newThickness, float newDepthOffset) {
         return new FreePaintConfig(frontHash, backHash, resolution, backMode, sideMode,
                 topHash, bottomHash, leftHash, rightHash, newThickness, newDepthOffset, edgeColorRgb, presetId, presetName);
     }
@@ -243,8 +243,8 @@ public record FreePaintConfig(
         if (!bottomHash.isEmpty()) tag.putString("BottomHash", bottomHash);
         if (!leftHash.isEmpty()) tag.putString("LeftHash", leftHash);
         if (!rightHash.isEmpty()) tag.putString("RightHash", rightHash);
-        tag.putInt("Thickness", thickness);
-        tag.putInt("DepthOffset", depthOffset);
+        tag.putFloat("Thickness", thickness);
+        tag.putFloat("DepthOffset", depthOffset);
         tag.putInt("EdgeColor", edgeColorRgb);
         if (!presetId.isEmpty()) tag.putString("PresetId", presetId);
         if (!presetName.isEmpty()) tag.putString("PresetName", presetName);
@@ -264,8 +264,8 @@ public record FreePaintConfig(
         String bottom = src.getString("BottomHash");
         String left = src.getString("LeftHash");
         String right = src.getString("RightHash");
-        int thick = src.contains("Thickness") ? src.getInt("Thickness") : PaintLimits.DEFAULT_THICKNESS;
-        int offset = src.contains("DepthOffset") ? src.getInt("DepthOffset") : PaintLimits.DEFAULT_DEPTH_OFFSET;
+        float thick = src.contains("Thickness") ? src.getFloat("Thickness") : PaintLimits.DEFAULT_THICKNESS;
+        float offset = src.contains("DepthOffset") ? src.getFloat("DepthOffset") : PaintLimits.DEFAULT_DEPTH_OFFSET;
         int edge = src.contains("EdgeColor") ? src.getInt("EdgeColor") : DEFAULT_EDGE_COLOR;
         String pid = src.getString("PresetId");
         String pname = src.getString("PresetName");
@@ -283,8 +283,8 @@ public record FreePaintConfig(
         buf.writeUtf(bottomHash, 64);
         buf.writeUtf(leftHash, 64);
         buf.writeUtf(rightHash, 64);
-        buf.writeVarInt(thickness);
-        buf.writeVarInt(depthOffset);
+        buf.writeFloat(thickness);
+        buf.writeFloat(depthOffset);
         buf.writeInt(edgeColorRgb);
         buf.writeUtf(presetId, 64);
         buf.writeUtf(presetName, PaintLimits.MAX_PRESET_NAME_LENGTH);
@@ -300,8 +300,8 @@ public record FreePaintConfig(
         String bottom = buf.readUtf(64);
         String left = buf.readUtf(64);
         String right = buf.readUtf(64);
-        int thick = buf.readVarInt();
-        int offset = buf.readVarInt();
+        float thick = buf.readFloat();
+        float offset = buf.readFloat();
         int edge = buf.readInt();
         String pid = buf.readUtf(64);
         String pname = buf.readUtf(PaintLimits.MAX_PRESET_NAME_LENGTH);
@@ -321,8 +321,8 @@ public record FreePaintConfig(
         h = h * 31L + Objects.hashCode(bottomHash);
         h = h * 31L + Objects.hashCode(leftHash);
         h = h * 31L + Objects.hashCode(rightHash);
-        h = h * 31L + thickness;
-        h = h * 31L + depthOffset;
+        h = h * 31L + Math.round(thickness * 10.0f);
+        h = h * 31L + Math.round(depthOffset * 10.0f);
         h = h * 31L + edgeColorRgb;
         return h;
     }

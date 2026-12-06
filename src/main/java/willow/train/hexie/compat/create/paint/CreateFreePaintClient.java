@@ -15,10 +15,12 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import willow.train.hexie.bridge.HexieBridges;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintOmniBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.compat.create.panel.CreatePanelInteractionRay;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintOmniConfig;
 import willow.train.hexie.core.paint.FreePaintRoofConfig;
 
 /**
@@ -58,7 +60,8 @@ public final class CreateFreePaintClient {
         var blockKey = BuiltInRegistries.BLOCK.getKey(info.state().getBlock());
         boolean isPanel = CreateFreePaintApplyC2SPacket.FREE_PAINT_BLOCK_ID.equals(blockKey);
         boolean isRoof = CreateFreePaintRoofApplyC2SPacket.FREE_PAINT_ROOF_BLOCK_ID.equals(blockKey);
-        if (!isPanel && !isRoof) return;
+        boolean isOmni = CreateFreePaintOmniApplyC2SPacket.FREE_PAINT_OMNI_BLOCK_ID.equals(blockKey);
+        if (!isPanel && !isRoof && !isOmni) return;
 
         var client = HexieBridges.Client.freePaintClient();
         if (client == null) return;
@@ -67,6 +70,27 @@ public final class CreateFreePaintClient {
         event.setSwingHand(true);
 
         var clientBe = contraption.getBlockEntityClientSide(localPos);
+        if (isOmni) {
+            FreePaintOmniConfig initialOmni = (clientBe instanceof FreePaintOmniBlockEntityView view)
+                    ? view.config()
+                    : FreePaintOmniConfig.readNbt(info.nbt());
+            if (isBrush && player.isShiftKeyDown()) {
+                FreePaintOmniConfig active = client.activeOmniStampConfig();
+                if (active != null && !active.equals(FreePaintOmniConfig.DEFAULT)) {
+                    sendOmniApply(carrier, localPos, active);
+                    player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
+                } else {
+                    client.setActiveOmniStampConfig(initialOmni);
+                    player.displayClientMessage(Component.translatable("message.hexie.free_paint.sampled"), true);
+                }
+                return;
+            }
+            client.openCustomOmniEditor(
+                    initialOmni,
+                    Component.translatable("gui.hexie.free_paint.contraption_suffix").getString(),
+                    updated -> sendOmniApply(carrier, localPos, updated));
+            return;
+        }
         if (isRoof) {
             FreePaintRoofConfig initialRoof = (clientBe instanceof FreePaintRoofBlockEntityView view)
                     ? view.config()
@@ -140,6 +164,21 @@ public final class CreateFreePaintClient {
             }
         }
         PacketDistributor.sendToServer(new CreateFreePaintRoofApplyC2SPacket(
+                carrier.getId(), carrier.getUUID(), localPos, cfg, blobs));
+    }
+
+    private static void sendOmniApply(AbstractContraptionEntity carrier, BlockPos localPos, FreePaintOmniConfig cfg) {
+        var client = HexieBridges.Client.freePaintClient();
+        java.util.Map<String, byte[]> blobs = new java.util.LinkedHashMap<>();
+        if (client != null) {
+            for (String h : cfg.allReferencedHashes()) {
+                if (!client.serverKnowsHash(h)) {
+                    byte[] data = client.getCachedBlob(h);
+                    if (data != null && data.length > 0) blobs.put(h, data);
+                }
+            }
+        }
+        PacketDistributor.sendToServer(new CreateFreePaintOmniApplyC2SPacket(
                 carrier.getId(), carrier.getUUID(), localPos, cfg, blobs));
     }
 }

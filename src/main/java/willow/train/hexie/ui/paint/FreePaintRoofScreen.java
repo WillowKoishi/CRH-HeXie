@@ -127,8 +127,8 @@ public final class FreePaintRoofScreen extends Screen {
     private float uiScale = 1.0f;
 
     private PaintResolution resolution;
-    private int wallHeight;
-    private int verticalOffset;
+    private float wallHeight;
+    private float verticalOffset;
     private boolean gutterEnabled;
     private int gutterColorRgb;
     private int edgeColorRgb;
@@ -151,6 +151,14 @@ public final class FreePaintRoofScreen extends Screen {
     private boolean paintingStroke = false;
     private boolean orbiting3D = false;
     private boolean panning3D = false;
+    private boolean draggingWallHeightSlider = false;
+    private boolean draggingVOffsetSlider = false;
+    private boolean sliderFineMode = false;
+    private double sliderFineAccum = 0.0;
+    private int viewportCtrlDragMode = 0; // 0=none, 1=Ctrl+Left verticalOffset, 2=Ctrl+Right wallHeight
+    private double viewportCtrlAccum = 0.0;
+    private static final double SLIDER_FINE_PX_PER_TENTH = 4.0;
+    private static final double VIEWPORT_FINE_PX_PER_TENTH = 3.0;
     private RoofPaintSlot strokeSlot = null;
     private int lastPaintX = -1, lastPaintY = -1;
     private int shapeStartX = -1, shapeStartY = -1;
@@ -805,7 +813,7 @@ public final class FreePaintRoofScreen extends Screen {
         String lcdText = hideViewportBody
                 ? tr(entranceAnimator.currentStyle().langKey)
                 : resolution.size() + "px · "
-                        + tr("gui.hexie.free_paint_roof.lcd_spec", wallHeight, formatSigned(verticalOffset), acState);
+                        + tr("gui.hexie.free_paint_roof.lcd_spec", PaintLimits.formatTenth(wallHeight), formatSigned(verticalOffset), acState);
         AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, lcdText, lcdW - 10),
                 lcdX + lcdW / 2, lcdY + 5, AquaTheme.TEXT_LCD_TITLE);
 
@@ -920,6 +928,17 @@ public final class FreePaintRoofScreen extends Screen {
             viewport3D.render(gui, VIEW_X, VIEW_Y, VIEW_W, VIEW_H,
                     liveCfg, previewAcCutout, showGrid, activeSurface.zone, lastHoverHit,
                     hideViewportBody, slot -> slotPixels.get(slot));
+            if (!hideViewportBody && (viewportCtrlDragMode != 0
+                    || ((draggingWallHeightSlider || draggingVOffsetSlider) && hasControlDown()))) {
+                boolean isPos = viewportCtrlDragMode == 1 || (viewportCtrlDragMode == 0 && draggingVOffsetSlider);
+                String ctrlHud = isPos
+                        ? tr("gui.hexie.free_paint_roof.ctrl_offset_hud", formatSigned(verticalOffset))
+                        : tr("gui.hexie.free_paint_roof.ctrl_wall_hud", PaintLimits.formatTenth(wallHeight));
+                gui.fill(VIEW_X + 3, VIEW_Y + 3, VIEW_X + VIEW_W - 3, VIEW_Y + 15, 0xCC164A8A);
+                gui.renderOutline(VIEW_X + 3, VIEW_Y + 3, VIEW_W - 6, 12, 0xFF6AB3FF);
+                AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, ctrlHud, VIEW_W - 12),
+                        VIEW_X + VIEW_W / 2, VIEW_Y + 5, 0xFFFFFFFF);
+            }
             if (hideViewportBody) {
                 String hud = tr(entranceAnimator.currentStyle().langKey);
                 gui.fill(VIEW_X + 3, VIEW_Y + VIEW_H - 13, VIEW_X + VIEW_W - 3, VIEW_Y + VIEW_H - 2, 0x9910141C);
@@ -981,38 +1000,72 @@ public final class FreePaintRoofScreen extends Screen {
     }
 
     private void renderGeometryBar(GuiGraphics gui, int lmx, int lmy) {
-        int gx = VIEW_X, gy = 236, gw = VIEW_W, gh = 50;
-        gui.fill(gx, gy, gx + gw, gy + gh, 0xFFE5EAF2);
-        gui.renderOutline(gx, gy, gw, gh, AquaTheme.BORDER_INNER);
+        int gx = VIEW_X, gy = 234, gw = VIEW_W, gh = 54;
+        AquaTheme.drawGroupBox(gui, gx, gy, gw, gh);
 
-        // Row 1 (y=240): Red Wall Height (0..16) + Vertical Offset (-8..+8)
-        gui.fill(gx + 5, gy + 7, gx + 10, gy + 12, 0xFFE04842); // Red zone dot
-        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.wall_height"), gx + 13, gy + 6, AquaTheme.TEXT_PRIMARY);
-        drawPill(gui, gx + 54, gy + 3, 15, 14, "-", inRect(lmx, lmy, gx + 54, gy + 3, 15, 14), false);
-        AquaTheme.drawTextCentered(gui, font, String.valueOf(wallHeight), gx + 80, gy + 6, AquaTheme.TEXT_HEADER_NAVY);
-        drawPill(gui, gx + 91, gy + 3, 15, 14, "+", inRect(lmx, lmy, gx + 91, gy + 3, 15, 14), false);
+        // Row 1 (y=237): Red Wall Height (0..16) Aqua Slider + Steppers
+        int ry1 = gy + 3;
+        boolean wFine = draggingWallHeightSlider && hasControlDown();
+        gui.fill(gx + 5, ry1 + 5, gx + 9, ry1 + 9, 0xFFE04842); // Red zone dot
+        AquaTheme.drawText(gui, font,
+                AquaTheme.trimText(font, tr("gui.hexie.free_paint_roof.wall_height") + " " + PaintLimits.formatTenth(wallHeight), 44),
+                gx + 12, ry1 + 3, wFine ? AquaTheme.TEXT_HEADER_NAVY : AquaTheme.TEXT_PRIMARY);
+        drawPill(gui, gx + 58, ry1, 14, 14, "-", inRect(lmx, lmy, gx + 58, ry1, 14, 14), false);
+        float wNorm = (wallHeight - FreePaintRoofConfig.MIN_WALL_HEIGHT)
+                / Math.max(1.0f, FreePaintRoofConfig.MAX_WALL_HEIGHT - FreePaintRoofConfig.MIN_WALL_HEIGHT);
+        boolean wSliderHov = draggingWallHeightSlider || inRect(lmx, lmy, gx + 75, ry1, 148, 14);
+        AquaTheme.drawAquaSlider(gui, gx + 75, ry1, 148, wNorm, wSliderHov);
+        drawPill(gui, gx + 226, ry1, 14, 14, "+", inRect(lmx, lmy, gx + 226, ry1, 14, 14), false);
 
-        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.v_offset"), gx + 114, gy + 6, AquaTheme.TEXT_PRIMARY);
-        drawPill(gui, gx + 158, gy + 3, 15, 14, "-", inRect(lmx, lmy, gx + 158, gy + 3, 15, 14), false);
-        AquaTheme.drawTextCentered(gui, font, formatSigned(verticalOffset), gx + 186, gy + 6, AquaTheme.TEXT_HEADER_NAVY);
-        drawPill(gui, gx + 199, gy + 3, 15, 14, "+", inRect(lmx, lmy, gx + 199, gy + 3, 15, 14), false);
-        drawPill(gui, gx + 217, gy + 3, 24, 14, "0", inRect(lmx, lmy, gx + 217, gy + 3, 24, 14), false);
+        // Row 2 (y=253): Vertical Offset (-8..+8) Aqua Slider + Steppers + Reset 0
+        int ry2 = gy + 19;
+        boolean oFine = draggingVOffsetSlider && hasControlDown();
+        gui.fill(gx + 5, ry2 + 5, gx + 9, ry2 + 9, 0xFF30A46C); // Green vertical axis dot
+        AquaTheme.drawText(gui, font,
+                AquaTheme.trimText(font, tr("gui.hexie.free_paint_roof.v_offset") + " " + formatSigned(verticalOffset), 44),
+                gx + 12, ry2 + 3, oFine ? AquaTheme.TEXT_HEADER_NAVY : AquaTheme.TEXT_PRIMARY);
+        drawPill(gui, gx + 58, ry2, 14, 14, "-", inRect(lmx, lmy, gx + 58, ry2, 14, 14), false);
+        float oNorm = (verticalOffset - FreePaintRoofConfig.MIN_VERTICAL_OFFSET)
+                / Math.max(1.0f, FreePaintRoofConfig.MAX_VERTICAL_OFFSET - FreePaintRoofConfig.MIN_VERTICAL_OFFSET);
+        boolean oSliderHov = draggingVOffsetSlider || inRect(lmx, lmy, gx + 75, ry2, 126, 14);
+        AquaTheme.drawAquaSlider(gui, gx + 75, ry2, 126, oNorm, oSliderHov);
+        drawPill(gui, gx + 204, ry2, 14, 14, "+", inRect(lmx, lmy, gx + 204, ry2, 14, 14), false);
+        drawPill(gui, gx + 220, ry2, 20, 14, "0", inRect(lmx, lmy, gx + 220, ry2, 20, 14), false);
 
-        // Row 2 (y=263): Rain Gutter toggle + color swatch + Edge Trim color swatch
-        drawPill(gui, gx + 5, gy + 26, 52, 16,
+        // Row 3 (y=269): Rain Gutter toggle + color swatch + Edge Trim color swatch
+        int ry3 = gy + 35;
+        drawPill(gui, gx + 5, ry3, 52, 15,
                 gutterEnabled ? tr("gui.hexie.free_paint_roof.gutter_on") : tr("gui.hexie.free_paint_roof.gutter_off"),
-                inRect(lmx, lmy, gx + 5, gy + 26, 52, 16), gutterEnabled);
-        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.gutter_col"), gx + 62, gy + 30, AquaTheme.TEXT_SECONDARY);
-        AquaTheme.drawClickableSwatch(gui, gx + 98, gy + 27, 20, 14, gutterColorRgb,
-                inRect(lmx, lmy, gx + 98, gy + 27, 20, 14));
+                inRect(lmx, lmy, gx + 5, ry3, 52, 15), gutterEnabled);
+        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.gutter_col"), gx + 62, ry3 + 4, AquaTheme.TEXT_SECONDARY);
+        AquaTheme.drawClickableSwatch(gui, gx + 98, ry3 + 1, 20, 14, gutterColorRgb,
+                inRect(lmx, lmy, gx + 98, ry3 + 1, 20, 14));
 
-        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.edge_col"), gx + 128, gy + 30, AquaTheme.TEXT_SECONDARY);
-        AquaTheme.drawClickableSwatch(gui, gx + 164, gy + 27, 20, 14, edgeColorRgb,
-                inRect(lmx, lmy, gx + 164, gy + 27, 20, 14));
+        AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.edge_col"), gx + 128, ry3 + 4, AquaTheme.TEXT_SECONDARY);
+        AquaTheme.drawClickableSwatch(gui, gx + 164, ry3 + 1, 20, 14, edgeColorRgb,
+                inRect(lmx, lmy, gx + 164, ry3 + 1, 20, 14));
 
         // Quick tip badge
         AquaTheme.drawText(gui, font, tr("gui.hexie.free_paint_roof.wrench_badge"),
-                gx + 190, gy + 30, AquaTheme.TEXT_SECONDARY);
+                gx + 190, ry3 + 4, AquaTheme.TEXT_SECONDARY);
+    }
+
+    private void applyWallHeightFromSliderX(double mx) {
+        double sliderX = VIEW_X + 75.0;
+        double sliderW = 148.0;
+        double norm = Mth.clamp((mx - sliderX - 7.0) / (sliderW - 14.0), 0.0, 1.0);
+        float next = Math.round(FreePaintRoofConfig.MIN_WALL_HEIGHT
+                + norm * (FreePaintRoofConfig.MAX_WALL_HEIGHT - FreePaintRoofConfig.MIN_WALL_HEIGHT));
+        wallHeight = FreePaintRoofConfig.clampWallHeight(next);
+    }
+
+    private void applyVOffsetFromSliderX(double mx) {
+        double sliderX = VIEW_X + 75.0;
+        double sliderW = 126.0;
+        double norm = Mth.clamp((mx - sliderX - 7.0) / (sliderW - 14.0), 0.0, 1.0);
+        float next = Math.round(FreePaintRoofConfig.MIN_VERTICAL_OFFSET
+                + norm * (FreePaintRoofConfig.MAX_VERTICAL_OFFSET - FreePaintRoofConfig.MIN_VERTICAL_OFFSET));
+        verticalOffset = FreePaintRoofConfig.clampVerticalOffset(next);
     }
 
     private void renderRightSidebar(GuiGraphics gui, int lmx, int lmy, float partialTick) {
@@ -1042,7 +1095,7 @@ public final class FreePaintRoofScreen extends Screen {
                 String trimmed = AquaTheme.trimText(font, entry.name(), lw - 44);
                 AquaTheme.drawText(gui, font, trimmed, lx + 6, ry + 4, AquaTheme.TEXT_PRIMARY);
                 FreePaintRoofConfig rc = entry.roofConfig();
-                String sub = (rc != null ? rc.resolution().size() + "px · H" + rc.wallHeight() : "");
+                String sub = (rc != null ? rc.resolution().size() + "px · H" + PaintLimits.formatTenth(rc.wallHeight()) : "");
                 AquaTheme.drawText(gui, font, sub, lx + 6, ry + 16, AquaTheme.TEXT_SECONDARY);
 
                 int expX = lx + lw - 38;
@@ -1157,6 +1210,11 @@ public final class FreePaintRoofScreen extends Screen {
                     return true;
                 }
             } else if (!view2DMode) {
+                if (hasControlDown() && (button == 0 || button == 1)) {
+                    viewportCtrlDragMode = button == 0 ? 1 : 2;
+                    viewportCtrlAccum = 0.0;
+                    return true;
+                }
                 if (button == 1) {
                     if (hasShiftDown()) panning3D = true;
                     else orbiting3D = true;
@@ -1302,38 +1360,58 @@ public final class FreePaintRoofScreen extends Screen {
             if (inRect(lmx, lmy, 110, 47, 118, 15)) { selectSurface(SurfaceGroup.CROWN); return true; }
         }
 
-        // Geometry bar controls
-        int gx = VIEW_X, gy = 236;
-        if (inRect(lmx, lmy, gx + 54, gy + 3, 15, 14)) {
-            wallHeight = FreePaintRoofConfig.clampWallHeight(wallHeight - 1);
+        // Geometry bar controls (gy = 234, rows at ry1 = 237, ry2 = 253, ry3 = 269)
+        int gx = VIEW_X, gy = 234;
+        int ry1 = gy + 3, ry2 = gy + 19, ry3 = gy + 35;
+        float stepDelta = hasControlDown() ? 0.1f : 1.0f;
+        if (inRect(lmx, lmy, gx + 58, ry1, 14, 14)) {
+            wallHeight = FreePaintRoofConfig.clampWallHeight(wallHeight - stepDelta);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 91, gy + 3, 15, 14)) {
-            wallHeight = FreePaintRoofConfig.clampWallHeight(wallHeight + 1);
+        if (inRect(lmx, lmy, gx + 75, ry1, 148, 14)) {
+            draggingWallHeightSlider = true;
+            sliderFineAccum = 0.0;
+            sliderFineMode = hasControlDown();
+            if (!sliderFineMode) {
+                applyWallHeightFromSliderX(lmx);
+            }
             return true;
         }
-        if (inRect(lmx, lmy, gx + 158, gy + 3, 15, 14)) {
-            verticalOffset = FreePaintRoofConfig.clampVerticalOffset(verticalOffset - 1);
+        if (inRect(lmx, lmy, gx + 226, ry1, 14, 14)) {
+            wallHeight = FreePaintRoofConfig.clampWallHeight(wallHeight + stepDelta);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 199, gy + 3, 15, 14)) {
-            verticalOffset = FreePaintRoofConfig.clampVerticalOffset(verticalOffset + 1);
+        if (inRect(lmx, lmy, gx + 58, ry2, 14, 14)) {
+            verticalOffset = FreePaintRoofConfig.clampVerticalOffset(verticalOffset - stepDelta);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 217, gy + 3, 24, 14)) {
+        if (inRect(lmx, lmy, gx + 75, ry2, 126, 14)) {
+            draggingVOffsetSlider = true;
+            sliderFineAccum = 0.0;
+            sliderFineMode = hasControlDown();
+            if (!sliderFineMode) {
+                applyVOffsetFromSliderX(lmx);
+            }
+            return true;
+        }
+        if (inRect(lmx, lmy, gx + 204, ry2, 14, 14)) {
+            verticalOffset = FreePaintRoofConfig.clampVerticalOffset(verticalOffset + stepDelta);
+            return true;
+        }
+        if (inRect(lmx, lmy, gx + 220, ry2, 20, 14)) {
             verticalOffset = 0;
             return true;
         }
-        if (inRect(lmx, lmy, gx + 5, gy + 26, 52, 16)) {
+        if (inRect(lmx, lmy, gx + 5, ry3, 52, 15)) {
             gutterEnabled = !gutterEnabled;
             return true;
         }
-        if (inRect(lmx, lmy, gx + 98, gy + 27, 20, 14)) {
+        if (inRect(lmx, lmy, gx + 98, ry3 + 1, 20, 14)) {
             colorPicker = new AquaColorPicker((int) mouseX, (int) mouseY, width, height, gutterColorRgb,
                     rgb -> gutterColorRgb = rgb & 0xFFFFFF, () -> colorPicker = null);
             return true;
         }
-        if (inRect(lmx, lmy, gx + 164, gy + 27, 20, 14)) {
+        if (inRect(lmx, lmy, gx + 164, ry3 + 1, 20, 14)) {
             colorPicker = new AquaColorPicker((int) mouseX, (int) mouseY, width, height, edgeColorRgb,
                     rgb -> edgeColorRgb = rgb & 0xFFFFFF, () -> colorPicker = null);
             return true;
@@ -1411,6 +1489,56 @@ public final class FreePaintRoofScreen extends Screen {
         if (cropOverlay != null) return cropOverlay.mouseDragged(mouseX, mouseY, button);
         if (hasModalPopup()) return true;
 
+        if (draggingWallHeightSlider) {
+            if (hasControlDown()) {
+                if (!sliderFineMode) { sliderFineMode = true; sliderFineAccum = 0.0; }
+                sliderFineAccum += (dragX / uiScale);
+                int tenths = (int) (sliderFineAccum / SLIDER_FINE_PX_PER_TENTH);
+                if (tenths != 0) {
+                    wallHeight = FreePaintRoofConfig.clampWallHeight(wallHeight + tenths * 0.1f);
+                    sliderFineAccum -= tenths * SLIDER_FINE_PX_PER_TENTH;
+                }
+            } else {
+                sliderFineMode = false;
+                sliderFineAccum = 0.0;
+                applyWallHeightFromSliderX(toLocalX(mouseX));
+            }
+            return true;
+        }
+        if (draggingVOffsetSlider) {
+            if (hasControlDown()) {
+                if (!sliderFineMode) { sliderFineMode = true; sliderFineAccum = 0.0; }
+                sliderFineAccum += (dragX / uiScale);
+                int tenths = (int) (sliderFineAccum / SLIDER_FINE_PX_PER_TENTH);
+                if (tenths != 0) {
+                    verticalOffset = FreePaintRoofConfig.clampVerticalOffset(verticalOffset + tenths * 0.1f);
+                    sliderFineAccum -= tenths * SLIDER_FINE_PX_PER_TENTH;
+                }
+            } else {
+                sliderFineMode = false;
+                sliderFineAccum = 0.0;
+                applyVOffsetFromSliderX(toLocalX(mouseX));
+            }
+            return true;
+        }
+        if (viewportCtrlDragMode != 0) {
+            float[] yDir = viewport3D.projectAxisScreenDir(0f, 1f, 0f);
+            double proj = (Math.hypot(yDir[0], yDir[1]) > 0.2f)
+                    ? ((dragX * yDir[0] + dragY * yDir[1]) / uiScale)
+                    : (-dragY / uiScale);
+            viewportCtrlAccum += proj;
+            int tenths = (int) (viewportCtrlAccum / VIEWPORT_FINE_PX_PER_TENTH);
+            if (tenths != 0) {
+                if (viewportCtrlDragMode == 1) {
+                    verticalOffset = FreePaintRoofConfig.clampVerticalOffset(verticalOffset + tenths * 0.1f);
+                } else {
+                    wallHeight = FreePaintRoofConfig.clampWallHeight(wallHeight + tenths * 0.1f);
+                }
+                viewportCtrlAccum -= tenths * VIEWPORT_FINE_PX_PER_TENTH;
+            }
+            return true;
+        }
+
         if (orbiting3D) {
             viewport3D.orbit(dragX / uiScale, dragY / uiScale);
             return true;
@@ -1443,6 +1571,12 @@ public final class FreePaintRoofScreen extends Screen {
         paintingStroke = false;
         orbiting3D = false;
         panning3D = false;
+        draggingWallHeightSlider = false;
+        draggingVOffsetSlider = false;
+        sliderFineMode = false;
+        sliderFineAccum = 0.0;
+        viewportCtrlDragMode = 0;
+        viewportCtrlAccum = 0.0;
         strokeSlot = null;
         lastPaintX = -1;
         lastPaintY = -1;
@@ -1540,8 +1674,8 @@ public final class FreePaintRoofScreen extends Screen {
         return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
-    private static String formatSigned(int v) {
-        return v > 0 ? ("+" + v) : String.valueOf(v);
+    private static String formatSigned(float v) {
+        return PaintLimits.formatSignedTenth(v);
     }
 
     private static boolean inRect(double mx, double my, int x, int y, int w, int h) {

@@ -1489,6 +1489,12 @@ public static final DeferredHolder<Block, DF11GPanel3Wide> DF11G_PANEL_CR = regi
                     BlockBehaviour.Properties.of().mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion()),
             obj -> () -> HexieBridges.itemFactory().createFreePaintRoofItem(obj.get(), new Item.Properties()));
 
+    public static final DeferredHolder<Block, willow.train.hexie.world.blocks.paint.FreePaintOmniBlock> FREE_PAINT_OMNI = register(
+            "free_paint_omni",
+            () -> new willow.train.hexie.world.blocks.paint.FreePaintOmniBlock(
+                    BlockBehaviour.Properties.of().mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion()),
+            obj -> () -> HexieBridges.itemFactory().createFreePaintOmniItem(obj.get(), new Item.Properties()));
+
     public static final DeferredHolder<Block, willow.train.hexie.world.blocks.modelworkbench.ModelWorkbenchBlock> MODEL_WORKBENCH = register(
             "model_workbench",
             () -> new willow.train.hexie.world.blocks.modelworkbench.ModelWorkbenchBlock(

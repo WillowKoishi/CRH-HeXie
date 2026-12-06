@@ -43,6 +43,7 @@ public interface WorldRegistryBridge {
         BlockEntityType<? extends BlockEntity> freePlace();
         BlockEntityType<? extends BlockEntity> freePaintPanel();
         BlockEntityType<? extends BlockEntity> freePaintRoof();
+        BlockEntityType<? extends BlockEntity> freePaintOmni();
         BlockEntityType<? extends BlockEntity> modelWorkbench();
         BlockEntityType<? extends BlockEntity> modelWorkbenchCollider();
     }
@@ -75,6 +76,7 @@ public interface WorldRegistryBridge {
         Block window25zLevel();
         Block freePaintPanel();
         Block freePaintRoof();
+        Block freePaintOmni();
         Block modelWorkbench();
         Block modelWorkbenchCollider();
     }

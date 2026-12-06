@@ -26,9 +26,11 @@ import net.neoforged.neoforge.common.NeoForge;
 import org.joml.Matrix4f;
 import willow.train.hexie.bridge.HexieBridges;
 import willow.train.hexie.bridge.paint.FreePaintClientBridge;
+import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintOmniBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintPanelBlockEntityView;
 import willow.train.hexie.bridge.world.BlockEntityViews.FreePaintRoofBlockEntityView;
 import willow.train.hexie.core.paint.FreePaintConfig;
+import willow.train.hexie.core.paint.FreePaintOmniConfig;
 import willow.train.hexie.core.paint.FreePaintRoofConfig;
 import willow.train.hexie.core.paint.PaintLimits;
 import willow.train.hexie.core.paint.PaintPresetEntry;
@@ -54,6 +56,7 @@ public final class FreePaintClientController implements FreePaintClientBridge {
 
     private volatile FreePaintConfig activeStampConfig = FreePaintConfig.DEFAULT;
     private volatile FreePaintRoofConfig activeRoofStampConfig = FreePaintRoofConfig.DEFAULT;
+    private volatile FreePaintOmniConfig activeOmniStampConfig = FreePaintOmniConfig.DEFAULT;
     private volatile long serverManifestVersion = 0L;
 
     private FreePaintClientController() {}
@@ -222,6 +225,63 @@ public final class FreePaintClientController implements FreePaintClientBridge {
     }
 
     @Override
+    public void openWorldOmniEditor(BlockPos pos) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) return;
+        BlockEntity be = mc.level.getBlockEntity(pos);
+        FreePaintOmniConfig initial = (be instanceof FreePaintOmniBlockEntityView view)
+                ? view.config() : FreePaintOmniConfig.DEFAULT;
+        var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromBlock(pos);
+        mc.setScreen(new FreePaintOmniScreen(initial, "", anchor, updated -> {
+            activeOmniStampConfig = updated;
+            Map<String, byte[]> blobs = new LinkedHashMap<>();
+            for (String h : updated.allReferencedHashes()) {
+                if (!serverKnowsHash(h)) {
+                    byte[] data = diskCache.get(h);
+                    if (data != null && data.length > 0) blobs.put(h, data);
+                }
+            }
+            HexieBridges.sync().sendFreePaintOmniApply(pos, updated, blobs);
+        }));
+    }
+
+    @Override
+    public void openCustomOmniEditor(FreePaintOmniConfig initialConfig, String titleSuffix,
+                                     Consumer<FreePaintOmniConfig> onApply) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) return;
+        var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromHit();
+        mc.setScreen(new FreePaintOmniScreen(
+                initialConfig != null ? initialConfig : FreePaintOmniConfig.DEFAULT,
+                titleSuffix != null ? titleSuffix : "",
+                anchor,
+                updated -> {
+                    activeOmniStampConfig = updated;
+                    if (onApply != null) onApply.accept(updated);
+                }));
+    }
+
+    @Override
+    public void openOmniStudioEditor() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) return;
+        mc.setScreen(new FreePaintOmniScreen(activeOmniStampConfig, "Studio",
+                updated -> activeOmniStampConfig = updated));
+    }
+
+    @Override
+    public FreePaintOmniConfig activeOmniStampConfig() {
+        return activeOmniStampConfig;
+    }
+
+    @Override
+    public void setActiveOmniStampConfig(FreePaintOmniConfig config) {
+        if (config != null) {
+            this.activeOmniStampConfig = config;
+        }
+    }
+
+    @Override
     public byte[] getOrRequestBlob(String hash) {
         if (!PaintLimits.isValidHash(hash)) return null;
         byte[] data = diskCache.get(hash);
@@ -353,12 +413,18 @@ public final class FreePaintClientController implements FreePaintClientBridge {
         if (list.isEmpty()) return List.of();
         Item panelItem = HexieBridges.worldRegistry().blockInit().freePaintPanel().asItem();
         Item roofItem = HexieBridges.worldRegistry().blockInit().freePaintRoof().asItem();
+        Item omniItem = HexieBridges.worldRegistry().blockInit().freePaintOmni().asItem();
         List<ItemStack> stacks = new ArrayList<>(list.size());
         for (PaintPresetEntry entry : list) {
             if (entry.isRoof() && entry.roofConfig() != null) {
                 ItemStack stack = new ItemStack(roofItem);
                 ItemData.setTagElement(stack, FreePaintRoofConfig.NBT_KEY,
                         entry.roofConfig().withPreset(entry.id(), entry.name()).writeNbt());
+                stacks.add(stack);
+            } else if (entry.isOmni() && entry.omniConfig() != null) {
+                ItemStack stack = new ItemStack(omniItem);
+                ItemData.setTagElement(stack, FreePaintOmniConfig.NBT_KEY,
+                        entry.omniConfig().withPreset(entry.id(), entry.name()).writeNbt());
                 stacks.add(stack);
             } else {
                 ItemStack stack = new ItemStack(panelItem);
