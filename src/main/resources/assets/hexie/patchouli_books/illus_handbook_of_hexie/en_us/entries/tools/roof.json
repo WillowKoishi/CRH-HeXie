@@ -1,0 +1,32 @@
+{
+  "name": "hexie.handbook.entry.tools.roof.name",
+  "category": "hexie:tools",
+  "icon": "hexie:free_paint_roof",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:free_paint_roof",
+      "text": "hexie.handbook.entry.tools.roof.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.tools.roof.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/entries/roof.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.tools.roof.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:tools/brush",
+        "hexie:reference/series25"
+      ]
+    }
+  ]
+}

@@ -2,7 +2,13 @@
 
 CRH-Hexie (Hexie meaning Harmony,a slogan of China Railway from 2008) is a Chinese-style railway mod,which is a railway decoration mod built with art assets from KuaYue 0.3.9n. Lay your first track. Assemble a complete train. Bring the Chinese railways you know to life in a world of blocks.
 
-Requires Create 6.0.10 or later. Also compatible with tracks from Create: simurail.
+Railway features such as tracks, train assembly and driving use Create 6.0.10. Hexie also supports tracks from Create: Simurail.
+
+## In-game handbook / 游戏内手册
+
+The **Hexie Handbook** uses the optional Patchouli mod (NeoForge 1.21.1, build 93). Install Patchouli on the client and server to use the book in multiplayer. Find it in the CRH Hexie creative tab, or combine one book and one iron nugget in any crafting grid. It follows your Minecraft language in Simplified Chinese and English.
+
+《和谐图鉴》需要可选模组帕秋莉（NeoForge 1.21.1，第 93 版）。联机使用手册时，客户端与服务端均需安装。可在「CRH和谐」创造栏中取得，也可用一本书和一粒铁粒无序合成。手册随游戏语言显示简体中文或英文。
 
 ![banner](https://cdn.modrinth.com/data/cached_images/1823ec142f3a8b09986fe9296ea3cf69f61f5747_0.webp)
 
@@ -12,7 +18,7 @@ Requires Create 6.0.10 or later. Also compatible with tracks from Create: simura
 
 CRH Hexie offers several track types in 1,435 mm standard gauge, with the railhead raised to 0.75 m. So your trains line up properly with Chinese-standard 1.25 m platforms. A little lift. A much better fit.
 
-Ballast is built right in. Simply right-click with a block in hand to change its material. Less time wrestling with slab alignment and ballast around curves. More time bringing your railway to life.
+Hold Standard Gauge Track and sneak-right-click the air to set its ballast preset. The stack uses that material for new straights and curves. You can also right-click existing standard track with a suitable block to change its ballast.
 
 ![railway](https://cdn.modrinth.com/data/cached_images/3a95b7515c0a24fee1b6e981f63f2c592735d67a.jpeg)
 
@@ -30,7 +36,7 @@ Customize the distance between the carriage floor and the rails. Fine-tune bogie
 
 CRH Hexie also improves how players move with trains. Walk around. Jump freely. Enjoy the freedom to move on board.
 
-CRH Hexie provides a novel method for calculating train speed, which involves comprehensively calculating the maximum running speed of the entire train based on the power of the bogies; accordingly, the power of the bogies for trailers and passenger coach is set to 0.
+A Hexie train’s achievable speed depends on its bogeys’ traction and power, overall mass and running resistance. For example, CRH1A trailer and SKTB200 bogeys can brake without providing traction.
 
 The coupler system lets you connect carriages and freely rearrange your train. Adapters bring different coupler types together, too. From a single carriage to a complete train, build the formation you have in mind.
 

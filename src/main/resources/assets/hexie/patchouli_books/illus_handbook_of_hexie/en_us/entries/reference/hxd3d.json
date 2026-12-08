@@ -1,0 +1,20 @@
+{
+  "name": "hexie.handbook.entry.reference.hxd3d.name",
+  "category": "hexie:reference",
+  "icon": "hexie:hxd3d_front",
+  "sortnum": 7,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:hxd3d_front",
+      "text": "hexie.handbook.entry.reference.hxd3d.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_types",
+        "hexie:vehicles/parts"
+      ]
+    }
+  ]
+}

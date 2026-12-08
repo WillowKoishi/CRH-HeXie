@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.reference.compatibility.name",
+  "category": "hexie:reference",
+  "icon": "minecraft:redstone",
+  "sortnum": 13,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.compatibility.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.compatibility.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:start/get_book",
+        "hexie:reference/rendering"
+      ]
+    }
+  ]
+}

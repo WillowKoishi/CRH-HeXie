@@ -1,0 +1,25 @@
+{
+  "name": "hexie.handbook.entry.tools.brush.name",
+  "category": "hexie:tools",
+  "icon": "hexie:free_paint_brush",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:free_paint_brush",
+      "text": "hexie.handbook.entry.tools.brush.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.tools.brush.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:tools/panel",
+        "hexie:tools/roof",
+        "hexie:tools/omni"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "name": "hexie.handbook.entry.reference.troubleshooting.name",
+  "category": "hexie:reference",
+  "icon": "hexie:harmony_wrench",
+  "sortnum": 14,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.troubleshooting.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.troubleshooting.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/assembly",
+        "hexie:vehicles/couplers",
+        "hexie:driving/manual",
+        "hexie:studio/open"
+      ]
+    }
+  ]
+}

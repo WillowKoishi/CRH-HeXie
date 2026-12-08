@@ -1,0 +1,33 @@
+{
+  "name": "hexie.handbook.entry.vehicles.couplers.name",
+  "category": "hexie:vehicles",
+  "icon": "hexie:general_janney_coupler",
+  "sortnum": 4,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:general_janney_coupler",
+      "text": "hexie.handbook.entry.vehicles.couplers.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.vehicles.couplers.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/diagrams/couplers.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.vehicles.couplers.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:studio/formation",
+        "hexie:driving/shunting",
+        "hexie:reference/crh2a"
+      ]
+    }
+  ]
+}

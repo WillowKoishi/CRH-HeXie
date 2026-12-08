@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.track.signals.name",
+  "category": "hexie:track",
+  "icon": "minecraft:redstone_torch",
+  "sortnum": 5,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.track.signals.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.track.signals.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:driving/mtcs",
+        "hexie:driving/schedules"
+      ]
+    }
+  ]
+}

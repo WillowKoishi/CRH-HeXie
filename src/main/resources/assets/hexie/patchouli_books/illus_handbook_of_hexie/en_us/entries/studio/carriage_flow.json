@@ -1,0 +1,33 @@
+{
+  "name": "hexie.handbook.entry.studio.carriage_flow.name",
+  "category": "hexie:studio",
+  "icon": "hexie:itrains",
+  "sortnum": 7,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.carriage_flow.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.carriage_flow.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/entries/carriage_flow.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.studio.carriage_flow.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:studio/open",
+        "hexie:tools/window",
+        "hexie:tools/decal",
+        "hexie:tools/free_place"
+      ]
+    }
+  ]
+}

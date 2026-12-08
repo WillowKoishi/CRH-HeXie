@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.tools.free_place.name",
+  "category": "hexie:tools",
+  "icon": "hexie:free_place",
+  "sortnum": 7,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:free_place",
+      "text": "hexie.handbook.entry.tools.free_place.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.tools.free_place.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:studio/carriage_flow",
+        "hexie:reference/interior"
+      ]
+    }
+  ]
+}

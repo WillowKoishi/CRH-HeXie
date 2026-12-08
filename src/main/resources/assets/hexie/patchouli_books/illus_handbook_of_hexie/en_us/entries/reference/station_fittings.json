@@ -1,0 +1,20 @@
+{
+  "name": "hexie.handbook.entry.reference.station_fittings.name",
+  "category": "hexie:reference",
+  "icon": "hexie:ground_station_sign",
+  "sortnum": 9,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:ground_station_sign",
+      "text": "hexie.handbook.entry.reference.station_fittings.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:track/platform_height",
+        "hexie:track/signals"
+      ]
+    }
+  ]
+}

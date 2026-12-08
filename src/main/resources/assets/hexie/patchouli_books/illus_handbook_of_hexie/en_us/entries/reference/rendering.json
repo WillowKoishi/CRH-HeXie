@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.reference.rendering.name",
+  "category": "hexie:reference",
+  "icon": "minecraft:glass",
+  "sortnum": 12,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.rendering.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.rendering.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:reference/compatibility",
+        "hexie:reference/troubleshooting"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "hexie.handbook.entry.studio.bogeys.name",
+  "category": "hexie:studio",
+  "icon": "hexie:harmony_wrench",
+  "sortnum": 4,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.bogeys.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_adjust",
+        "hexie:studio/carriage_flow"
+      ]
+    }
+  ]
+}

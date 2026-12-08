@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.studio.formation.name",
+  "category": "hexie:studio",
+  "icon": "hexie:itrains",
+  "sortnum": 6,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.formation.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.formation.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/couplers",
+        "hexie:studio/open"
+      ]
+    }
+  ]
+}

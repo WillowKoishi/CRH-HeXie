@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.start.get_book.name",
+  "category": "hexie:start",
+  "icon": "minecraft:book",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.start.get_book.page_1"
+    },
+    {
+      "type": "patchouli:crafting",
+      "recipe": "hexie:hexie_handbook"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:start/creative",
+        "hexie:reference/compatibility"
+      ]
+    }
+  ]
+}

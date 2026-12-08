@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.driving.hud.name",
+  "category": "hexie:driving",
+  "icon": "minecraft:clock",
+  "sortnum": 4,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.hud.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.hud.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:driving/take_controls",
+        "hexie:driving/mtcs"
+      ]
+    }
+  ]
+}

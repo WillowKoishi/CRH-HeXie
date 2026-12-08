@@ -1,0 +1,20 @@
+{
+  "name": "hexie.handbook.entry.track.track_types.name",
+  "category": "hexie:track",
+  "icon": "minecraft:rail",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.track.track_types.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:track/platform_height",
+        "hexie:track/ballast",
+        "hexie:vehicles/bogey_types"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.start.first_track.name",
+  "category": "hexie:start",
+  "icon": "minecraft:rail",
+  "sortnum": 4,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.start.first_track.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.start.first_track.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:track/track_types",
+        "hexie:vehicles/assembly",
+        "hexie:driving/take_controls"
+      ]
+    }
+  ]
+}

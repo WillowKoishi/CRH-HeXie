@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.driving.manual.name",
+  "category": "hexie:driving",
+  "icon": "minecraft:compass",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.manual.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.manual.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:driving/shunting",
+        "hexie:driving/mtcs"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "name": "hexie.handbook.entry.start.creative.name",
+  "category": "hexie:start",
+  "icon": "hexie:itrains",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.start.creative.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:start/first_track",
+        "hexie:vehicles/parts",
+        "hexie:reference/station_fittings"
+      ]
+    }
+  ]
+}

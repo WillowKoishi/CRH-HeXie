@@ -1,0 +1,20 @@
+{
+  "name": "hexie.handbook.entry.reference.df11g.name",
+  "category": "hexie:reference",
+  "icon": "hexie:df11g_front2",
+  "sortnum": 6,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:df11g_front2",
+      "text": "hexie.handbook.entry.reference.df11g.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_types",
+        "hexie:track/curves"
+      ]
+    }
+  ]
+}

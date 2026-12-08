@@ -1,0 +1,32 @@
+{
+  "name": "hexie.handbook.entry.tools.decal.name",
+  "category": "hexie:tools",
+  "icon": "hexie:custom_sticker",
+  "sortnum": 6,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:custom_sticker",
+      "text": "hexie.handbook.entry.tools.decal.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.tools.decal.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/entries/decal.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.tools.decal.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:tools/window",
+        "hexie:studio/carriage_flow"
+      ]
+    }
+  ]
+}

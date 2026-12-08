@@ -1,0 +1,36 @@
+{
+  "name": "hexie.handbook.entry.tools.omni.name",
+  "category": "hexie:tools",
+  "icon": "hexie:free_paint_omni",
+  "sortnum": 4,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:free_paint_omni",
+      "text": "hexie.handbook.entry.tools.omni.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.tools.omni.page_2"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.tools.omni.page_3"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/entries/omni.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.tools.omni.page_4"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:tools/brush",
+        "hexie:tools/panel"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "name": "hexie.handbook.entry.vehicles.assembly.name",
+  "category": "hexie:vehicles",
+  "icon": "minecraft:minecart",
+  "sortnum": 5,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.vehicles.assembly.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.vehicles.assembly.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/diagrams/assembly.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.vehicles.assembly.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/couplers",
+        "hexie:driving/take_controls",
+        "hexie:reference/troubleshooting"
+      ]
+    }
+  ]
+}

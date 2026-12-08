@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.vehicles.bogey_types.name",
+  "category": "hexie:vehicles",
+  "icon": "minecraft:minecart",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.vehicles.bogey_types.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.vehicles.bogey_types.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_adjust",
+        "hexie:vehicles/assembly",
+        "hexie:vehicles/speed"
+      ]
+    }
+  ]
+}

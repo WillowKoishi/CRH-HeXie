@@ -1,0 +1,19 @@
+{
+  "name": "hexie.handbook.entry.reference.interior.name",
+  "category": "hexie:reference",
+  "icon": "hexie:seat_yz",
+  "sortnum": 10,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.interior.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:tools/free_place",
+        "hexie:vehicles/parts"
+      ]
+    }
+  ]
+}

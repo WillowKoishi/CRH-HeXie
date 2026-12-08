@@ -1,0 +1,20 @@
+{
+  "name": "hexie.handbook.entry.studio.appearance.name",
+  "category": "hexie:studio",
+  "icon": "hexie:carriage25g_endface_dc600",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.appearance.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:studio/markings",
+        "hexie:reference/series25",
+        "hexie:tools/panel"
+      ]
+    }
+  ]
+}

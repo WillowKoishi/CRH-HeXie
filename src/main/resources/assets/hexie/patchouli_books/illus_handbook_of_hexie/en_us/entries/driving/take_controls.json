@@ -1,0 +1,25 @@
+{
+  "name": "hexie.handbook.entry.driving.take_controls.name",
+  "category": "hexie:driving",
+  "icon": "hexie:crh1a_driving_console",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.take_controls.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.take_controls.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:driving/manual",
+        "hexie:driving/hud",
+        "hexie:reference/crh1a",
+        "hexie:reference/crh2a"
+      ]
+    }
+  ]
+}

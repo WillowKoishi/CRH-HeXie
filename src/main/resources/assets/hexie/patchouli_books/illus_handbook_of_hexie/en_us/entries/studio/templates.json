@@ -1,0 +1,19 @@
+{
+  "name": "hexie.handbook.entry.studio.templates.name",
+  "category": "hexie:studio",
+  "icon": "hexie:itrains",
+  "sortnum": 5,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.templates.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:studio/open",
+        "hexie:studio/markings"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "name": "hexie.handbook.entry.reference.qj.name",
+  "category": "hexie:reference",
+  "icon": "minecraft:minecart",
+  "sortnum": 8,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.qj.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_types",
+        "hexie:vehicles/bogey_adjust"
+      ]
+    }
+  ]
+}

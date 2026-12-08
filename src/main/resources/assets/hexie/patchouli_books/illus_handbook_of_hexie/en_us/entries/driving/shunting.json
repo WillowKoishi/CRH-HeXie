@@ -1,0 +1,23 @@
+{
+  "name": "hexie.handbook.entry.driving.shunting.name",
+  "category": "hexie:driving",
+  "icon": "hexie:general_janney_coupler",
+  "sortnum": 5,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.shunting.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.shunting.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/couplers",
+        "hexie:driving/manual"
+      ]
+    }
+  ]
+}

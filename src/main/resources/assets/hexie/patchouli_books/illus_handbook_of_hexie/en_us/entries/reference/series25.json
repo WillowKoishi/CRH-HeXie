@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.reference.series25.name",
+  "category": "hexie:reference",
+  "icon": "hexie:carriage25g_endface_dc600",
+  "sortnum": 4,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:carriage25g_endface_dc600",
+      "text": "hexie.handbook.entry.reference.series25.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.series25.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_types",
+        "hexie:studio/appearance"
+      ]
+    }
+  ]
+}

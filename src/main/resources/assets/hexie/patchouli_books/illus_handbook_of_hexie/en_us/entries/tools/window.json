@@ -1,0 +1,32 @@
+{
+  "name": "hexie.handbook.entry.tools.window.name",
+  "category": "hexie:tools",
+  "icon": "hexie:window_sticker",
+  "sortnum": 5,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:window_sticker",
+      "text": "hexie.handbook.entry.tools.window.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.tools.window.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/entries/window.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.tools.window.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:tools/decal",
+        "hexie:studio/carriage_flow"
+      ]
+    }
+  ]
+}

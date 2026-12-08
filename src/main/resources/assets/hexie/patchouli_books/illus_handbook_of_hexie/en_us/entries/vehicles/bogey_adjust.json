@@ -1,0 +1,25 @@
+{
+  "name": "hexie.handbook.entry.vehicles.bogey_adjust.name",
+  "category": "hexie:vehicles",
+  "icon": "hexie:harmony_wrench",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:harmony_wrench",
+      "text": "hexie.handbook.entry.vehicles.bogey_adjust.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.vehicles.bogey_adjust.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_types",
+        "hexie:studio/bogeys",
+        "hexie:track/platform_height"
+      ]
+    }
+  ]
+}

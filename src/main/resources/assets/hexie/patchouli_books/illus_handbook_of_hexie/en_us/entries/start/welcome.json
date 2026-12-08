@@ -1,0 +1,20 @@
+{
+  "name": "hexie.handbook.entry.start.welcome.name",
+  "category": "hexie:start",
+  "icon": "hexie:crh_logo",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.start.welcome.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:start/get_book",
+        "hexie:start/first_track",
+        "hexie:vehicles/assembly"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.studio.markings.name",
+  "category": "hexie:studio",
+  "icon": "hexie:itrains",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.markings.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.markings.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:studio/appearance",
+        "hexie:studio/templates",
+        "hexie:reference/crh2a"
+      ]
+    }
+  ]
+}

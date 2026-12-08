@@ -1,0 +1,25 @@
+{
+  "name": "hexie.handbook.entry.reference.crh2a.name",
+  "category": "hexie:reference",
+  "icon": "hexie:crh2a_head",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:crh2a_head",
+      "text": "hexie.handbook.entry.reference.crh2a.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.crh2a.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/couplers",
+        "hexie:studio/markings",
+        "hexie:driving/take_controls"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.driving.schedules.name",
+  "category": "hexie:driving",
+  "icon": "minecraft:paper",
+  "sortnum": 6,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.schedules.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.schedules.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:driving/mtcs",
+        "hexie:track/signals",
+        "hexie:reference/troubleshooting"
+      ]
+    }
+  ]
+}

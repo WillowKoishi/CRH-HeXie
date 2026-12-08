@@ -1,0 +1,19 @@
+{
+  "name": "hexie.handbook.entry.reference.motion.name",
+  "category": "hexie:reference",
+  "icon": "minecraft:minecart",
+  "sortnum": 11,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.motion.page_1"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/couplers",
+        "hexie:vehicles/speed"
+      ]
+    }
+  ]
+}

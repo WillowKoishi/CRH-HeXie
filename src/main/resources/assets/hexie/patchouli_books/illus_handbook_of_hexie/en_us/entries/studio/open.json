@@ -1,0 +1,33 @@
+{
+  "name": "hexie.handbook.entry.studio.open.name",
+  "category": "hexie:studio",
+  "icon": "hexie:itrains",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:itrains",
+      "text": "hexie.handbook.entry.studio.open.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.open.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/entries/itrains_static.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.studio.open.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:studio/markings",
+        "hexie:studio/carriage_flow",
+        "hexie:studio/formation"
+      ]
+    }
+  ]
+}

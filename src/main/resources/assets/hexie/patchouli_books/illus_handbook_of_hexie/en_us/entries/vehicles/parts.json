@@ -1,0 +1,25 @@
+{
+  "name": "hexie.handbook.entry.vehicles.parts.name",
+  "category": "hexie:vehicles",
+  "icon": "hexie:carriage25g_floor_dc600",
+  "sortnum": 1,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:carriage25g_floor_dc600",
+      "text": "hexie.handbook.entry.vehicles.parts.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.vehicles.parts.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_types",
+        "hexie:vehicles/assembly",
+        "hexie:reference/series25"
+      ]
+    }
+  ]
+}

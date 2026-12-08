@@ -1,0 +1,30 @@
+{
+  "name": "hexie.handbook.entry.track.ballast.name",
+  "category": "hexie:track",
+  "icon": "minecraft:cobblestone",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.track.ballast.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.track.ballast.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/entries/ballast.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.track.ballast.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:track/curves"
+      ]
+    }
+  ]
+}

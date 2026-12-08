@@ -1,0 +1,31 @@
+{
+  "name": "hexie.handbook.entry.track.platform_height.name",
+  "category": "hexie:track",
+  "icon": "minecraft:stone_slab",
+  "sortnum": 2,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.track.platform_height.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.track.platform_height.page_2"
+    },
+    {
+      "type": "patchouli:image",
+      "images": [
+        "hexie:textures/patchouli/diagrams/platform_height.png"
+      ],
+      "border": true,
+      "text": "hexie.handbook.entry.track.platform_height.page_3"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/bogey_adjust",
+        "hexie:reference/station_fittings"
+      ]
+    }
+  ]
+}

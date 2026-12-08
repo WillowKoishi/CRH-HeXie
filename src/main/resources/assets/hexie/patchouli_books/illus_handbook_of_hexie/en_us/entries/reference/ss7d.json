@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.reference.ss7d.name",
+  "category": "hexie:reference",
+  "icon": "hexie:ss7d_head",
+  "sortnum": 5,
+  "pages": [
+    {
+      "type": "patchouli:spotlight",
+      "item": "hexie:ss7d_head",
+      "text": "hexie.handbook.entry.reference.ss7d.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.reference.ss7d.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:vehicles/couplers",
+        "hexie:vehicles/bogey_adjust"
+      ]
+    }
+  ]
+}

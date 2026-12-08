@@ -1,0 +1,24 @@
+{
+  "name": "hexie.handbook.entry.driving.mtcs.name",
+  "category": "hexie:driving",
+  "icon": "minecraft:compass",
+  "sortnum": 3,
+  "pages": [
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.mtcs.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.driving.mtcs.page_2"
+    },
+    {
+      "type": "patchouli:relations",
+      "entries": [
+        "hexie:driving/hud",
+        "hexie:driving/schedules",
+        "hexie:track/signals"
+      ]
+    }
+  ]
+}
