@@ -1,0 +1,215 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev.legacyforge'
+}
+
+base {
+    archivesName = "Hexie-${mc_1_20_1_version}-Forge"
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+legacyForge {
+    version = forge_1_20_1_version
+
+    runs {
+        client {
+            client()
+            gameDirectory = file('run/client')
+        }
+        server {
+            server()
+            gameDirectory = file('run/server')
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+            sourceSet(project(':core').sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+    implementation project(':core')
+}
+
+def adapted1201DataDir = layout.buildDirectory.dir('generated/adapted-1201-data')
+def adaptDataFor1201 = tasks.register('adaptDataFor1201') {
+    group = 'build'
+    description = 'Adapts shared MC 1.21.1 recipes, loot_table, advancement, and tag directories to MC 1.20.1 Forge format.'
+
+    def sharedDirs = [
+            rootProject.file('resources/core-main'),
+            rootProject.file('resources/core-generated'),
+            rootProject.file('resources/common')
+    ] + rootProject.ext.hexieBuiltinPacks.collect { pack ->
+        rootProject.file("resources/packs/${pack}")
+    }
+    sharedDirs.each { dir ->
+        inputs.files(fileTree(dir: new File(dir, 'data'), include: '**/*'))
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    outputs.dir(adapted1201DataDir)
+
+    doLast {
+        def outRoot = adapted1201DataDir.get().asFile
+        if (outRoot.exists()) outRoot.deleteDir()
+        outRoot.mkdirs()
+
+        def parser = new groovy.json.JsonSlurper()
+        def generator = new groovy.json.JsonGenerator.Options().disableUnicodeEscaping().build()
+
+        def rewriteRecipeFor1201 = { Map recipe ->
+            def type = recipe.type?.toString() ?: ''
+            if (recipe.result instanceof Map) {
+                def res = new LinkedHashMap<String, Object>(recipe.result as Map)
+                def itemId = res.remove('id') ?: res.get('item')
+                if (type == 'minecraft:stonecutting') {
+                    recipe.result = itemId
+                    if (!recipe.containsKey('count')) {
+                        recipe.count = res.get('count') ?: 1
+                    }
+                } else {
+                    if (itemId != null) res.put('item', itemId)
+                    recipe.result = res
+                }
+            }
+            // Strip NeoForge-only 1.21.1 conditions if any
+            recipe.remove('neoforge:conditions')
+            return recipe
+        }
+
+        def rewriteAdvancementFor1201 = { Map adv ->
+            if (adv.display instanceof Map) {
+                def disp = new LinkedHashMap<String, Object>(adv.display as Map)
+                if (disp.icon instanceof Map) {
+                    def icon = new LinkedHashMap<String, Object>(disp.icon as Map)
+                    def iconId = icon.remove('id')
+                    if (iconId != null && !icon.containsKey('item')) icon.put('item', iconId)
+                    disp.icon = icon
+                }
+                adv.display = disp
+            }
+            if (adv.criteria instanceof Map) {
+                def nextCrit = new LinkedHashMap<String, Object>()
+                (adv.criteria as Map).each { k, v ->
+                    if (v instanceof Map) {
+                        def cm = new LinkedHashMap<String, Object>(v as Map)
+                        if (cm.conditions instanceof Map) {
+                            def cond = new LinkedHashMap<String, Object>(cm.conditions as Map)
+                            if (cond.items instanceof List) {
+                                cond.items = (cond.items as List).collect { entry ->
+                                    if (entry instanceof Map) {
+                                        def em = new LinkedHashMap<String, Object>(entry as Map)
+                                        if (em.items instanceof CharSequence) {
+                                            em.items = [em.items.toString()]
+                                        }
+                                        return em
+                                    }
+                                    return entry
+                                }
+                            }
+                            cm.conditions = cond
+                        }
+                        nextCrit[k.toString()] = cm
+                    } else {
+                        nextCrit[k.toString()] = v
+                    }
+                }
+                adv.criteria = nextCrit
+            }
+            return adv
+        }
+
+        def seenRel = new HashSet<String>()
+        sharedDirs.each { File baseDir ->
+            File dataDir = new File(baseDir, 'data')
+            if (!dataDir.isDirectory()) return
+            fileTree(dataDir).each { File src ->
+                if (!src.isFile()) return
+                def rel = 'data/' + dataDir.toPath().relativize(src.toPath()).toString().replace('\\', '/')
+                if (rel.startsWith('data/hexie/creative_catalog/')) return
+                if (!seenRel.add(rel)) return
+
+                def dstRel = rel
+                        .replaceFirst('^data/([^/]+)/loot_table/', 'data/$1/loot_tables/')
+                        .replaceFirst('^data/([^/]+)/recipe/', 'data/$1/recipes/')
+                        .replaceFirst('^data/([^/]+)/advancement/', 'data/$1/advancements/')
+                        .replaceFirst('^data/([^/]+)/tags/block/', 'data/$1/tags/blocks/')
+                        .replaceFirst('^data/([^/]+)/tags/item/', 'data/$1/tags/items/')
+                        .replaceFirst('^data/c/tags/', 'data/forge/tags/')
+                File dst = new File(outRoot, dstRel)
+                dst.parentFile.mkdirs()
+
+                if (dstRel.matches('^data/[^/]+/recipes/.*\\.json$')) {
+                    def parsed = parser.parseText(src.getText('UTF-8'))
+                    if (parsed instanceof Map) {
+                        def adapted = rewriteRecipeFor1201(new LinkedHashMap<String, Object>(parsed))
+                        dst.setText(groovy.json.JsonOutput.prettyPrint(generator.toJson(adapted)) + '\n', 'UTF-8')
+                    } else {
+                        dst.bytes = src.bytes
+                    }
+                } else if (dstRel.matches('^data/[^/]+/advancements/.*\\.json$')) {
+                    def parsed = parser.parseText(src.getText('UTF-8'))
+                    if (parsed instanceof Map) {
+                        def adapted = rewriteAdvancementFor1201(new LinkedHashMap<String, Object>(parsed))
+                        dst.setText(groovy.json.JsonOutput.prettyPrint(generator.toJson(adapted)) + '\n', 'UTF-8')
+                    } else {
+                        dst.bytes = src.bytes
+                    }
+                } else {
+                    dst.bytes = src.bytes
+                }
+            }
+        }
+    }
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    dependsOn(rootProject.ext.hexieMergeLangTask, rootProject.ext.hexieMergeCatalogTask, adaptDataFor1201)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    def props = [
+            mod_id             : mod_id,
+            mod_name           : mod_name,
+            mod_version        : mod_version,
+            mod_license        : mod_license,
+            minecraft_version  : mc_1_20_1_version,
+            forge_version_range: '[47,)'
+    ]
+    inputs.properties(props)
+    filesMatching('META-INF/mods.toml') {
+        expand(props)
+    }
+
+    // Shared assets (non-data) from core + all 9 built-in packs
+    def sharedDirs = [
+            rootProject.file('resources/core-main'),
+            rootProject.file('resources/core-generated'),
+            rootProject.file('resources/common')
+    ] + rootProject.ext.hexieBuiltinPacks.collect { pack ->
+        rootProject.file("resources/packs/${pack}")
+    }
+    sharedDirs.each { dir ->
+        from(dir) {
+            exclude 'assets/hexie/lang/**'
+            exclude 'data/**'
+        }
+    }
+    from(adapted1201DataDir)
+    from(rootProject.ext.hexieMergedLangDir)
+    from(rootProject.ext.hexieMergedCreativeCatalogDir)
+}
+
+tasks.named('jar', Jar).configure {
+    dependsOn(':core:classes')
+    from(project(':core').sourceSets.main.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

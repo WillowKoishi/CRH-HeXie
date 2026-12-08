@@ -1,0 +1,114 @@
+package willow.train.hexie.mc.neoforge1211.signage.client;
+
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import javax.imageio.ImageIO;
+import net.minecraft.client.Minecraft;
+import net.minecraft.resources.ResourceLocation;
+import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import willow.train.hexie.HexieCore;
+
+/** Lazy metadata cache for mod GUI image resources shared by {@link RenderablePicture} and image buttons. */
+public final class GuiImageCache {
+    private static final Logger LOGGER = LoggerFactory.getLogger(GuiImageCache.class);
+
+    private static boolean loaded;
+    private static final List<ImageData> PENDING_IMAGES = new ArrayList<>();
+    private static final Map<ResourceLocation, ImageData> GUI_IMAGES = new HashMap<>();
+
+    private GuiImageCache() {}
+
+    private static ImageData register(ResourceLocation location, @Nullable Integer index) {
+        // A registered path names one image, so only the first index is valid.
+        if (index != null && index != 0) {
+            return null;
+        }
+        try (InputStream stream = Minecraft.getInstance().getResourceManager()
+                .getResourceOrThrow(location).open()) {
+            return new ImageData(location, stream, true);
+        } catch (IOException exception) {
+            LOGGER.warn("Could not load GUI image {}", location, exception);
+            return null;
+        }
+    }
+
+    public static ImageData register(String path, @Nullable Integer index) {
+        if (index != null && index != 0) {
+            return null;
+        }
+        ResourceLocation location = ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, path);
+        ImageData cached = GUI_IMAGES.get(location);
+        if (cached != null) {
+            return cached;
+        }
+        if (!loaded) {
+            ImageData pending = new ImageData(location);
+            PENDING_IMAGES.add(pending);
+            GUI_IMAGES.put(location, pending);
+            return pending;
+        }
+        ImageData image = register(location, index);
+        if (image != null) {
+            GUI_IMAGES.put(location, image);
+        }
+        return image;
+    }
+
+    public static void loadPendingImages() {
+        if (loaded) {
+            return;
+        }
+        loaded = true;
+        for (ImageData pending : PENDING_IMAGES) {
+            ImageData image = register(pending.location, 0);
+            if (image == null) {
+                continue;
+            }
+            try {
+                pending.setImage(image.image);
+                pending.bytes = image.bytes;
+            } catch (IOException exception) {
+                LOGGER.warn("Could not decode GUI image {}", pending.location, exception);
+            }
+        }
+        PENDING_IMAGES.clear();
+    }
+
+    public static class ImageData {
+        public int width, height;
+        public final ResourceLocation location;
+        public BufferedImage image;
+        public byte[] bytes;
+
+        public ImageData(ResourceLocation location) {
+            this.location = location;
+        }
+
+        public void setImage(BufferedImage image) throws IOException {
+            if (image == null) {
+                throw new IOException("Unsupported image: " + location);
+            }
+            this.image = image;
+            this.width = image.getWidth();
+            this.height = image.getHeight();
+        }
+
+        public ImageData(ResourceLocation location, InputStream imageStream, boolean fromJar) throws IOException {
+            this.location = location;
+            this.bytes = imageStream.readAllBytes();
+            setImage(ImageIO.read(new ByteArrayInputStream(bytes)));
+        }
+
+        public double aspectRatio() {
+            return (double) width / (double) height;
+        }
+    }
+}

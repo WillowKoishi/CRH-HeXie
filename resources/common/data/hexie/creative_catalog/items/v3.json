@@ -1,0 +1,24 @@
+{
+  "entries": [
+    {
+      "item": "hexie:carriage_assembly_bench",
+      "order": 100,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:blueprint_table",
+      "order": 101,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:harmony_floppy",
+      "order": 102,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:harmony_hard_drive",
+      "order": 103,
+      "category": "hexie:utility"
+    }
+  ]
+}

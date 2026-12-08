@@ -1,0 +1,27 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "P": {
+      "item": "minecraft:paper"
+    },
+    "S": {
+      "item": "hexie:weathering_resistant_steel_board"
+    },
+    "T": {
+      "item": "minecraft:cartography_table"
+    },
+    "I": {
+      "item": "minecraft:iron_ingot"
+    }
+  },
+  "pattern": [
+    "PPP",
+    "STS",
+    "I I"
+  ],
+  "result": {
+    "id": "hexie:blueprint_table",
+    "count": 1
+  }
+}

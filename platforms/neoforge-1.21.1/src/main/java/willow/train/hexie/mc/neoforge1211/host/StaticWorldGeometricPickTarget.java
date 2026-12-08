@@ -1,0 +1,658 @@
+package willow.train.hexie.mc.neoforge1211.host;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Predicate;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.picking.ControlInputLayout;
+import willow.train.hexie.base.picking.ControlState;
+import willow.train.hexie.base.picking.ControlStepRepeater;
+import willow.train.hexie.base.picking.PickableTarget;
+import willow.train.hexie.base.picking.SurfaceRay;
+import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.carbody.CouplerAdapterRules;
+import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
+import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
+import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceBlock;
+import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
+import willow.train.hexie.mc.neoforge1211.packs.shared.PackHeadCollisionGeometry;
+import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlock;
+import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlockEntity;
+import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
+import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.render.GizmoOverlaySubmission;
+import willow.train.hexie.render.RenderPose;
+import willow.train.hexie.traincontrol.cab.CabConsoleGeometry;
+import willow.train.hexie.traincontrol.cab.ControlSurface;
+import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
+import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
+
+/**
+ * Client-side Z0 {@link PickableTarget} registered into {@code HexieCore.rayPicker()} providing exact geometric
+ * picking for static world vehicle targets (replacing legacy {@code ClientGeometricPicker} / {@code NativeControlSurface}):
+ * <ul>
+ *   <li>Fine driving-console control picking delegated strictly to {@code :core} {@link CabConsoleGeometry} &amp; {@link ControlSurface};</li>
+ *   <li>Held-control detent stepping delegated strictly to {@code :core} {@link ControlStepRepeater};</li>
+ *   <li>Exact JSON coupler &amp; animated door/end-face shape clipping, oversized head shells, and display apertures;</li>
+ *   <li>Verbatim {@link #winsAgainstVanilla} &amp; {@code StickerMode}/{@code FreePlaceBlockType} placement-tool guard;</li>
+ *   <li>Pure API-6 Channel E {@link GizmoOverlaySubmission} outline generation.</li>
+ * </ul>
+ */
+public final class StaticWorldGeometricPickTarget implements PickableTarget {
+    /** Verbatim {@code ClientGeometricPicker.vertex} RGBA {@code (0, 0, 0, 102)}. */
+    public static final int OUTLINE_COLOR_ARGB = 0x66000000;
+    public static final String OUTLINE_CHANNEL_ID = "hexie:static_geometric_pick_outline";
+
+    /** Live handle state &amp; animation source for static world driving consoles. */
+    public record ConsolePoseState(ControlState controls, ControlSurface.Animation animation) {
+        public static ConsolePoseState neutral(ConsoleKind kind) {
+            return new ConsolePoseState(
+                    HandleState.NEUTRAL.toControlState(kind),
+                    HandleState.NEUTRAL.toAnimation());
+        }
+    }
+
+    @FunctionalInterface
+    public interface ConsoleStateProvider {
+        ConsolePoseState resolve(ClientLevel level, BlockPos pos, BlockState state, ConsoleKind kind, float partialTick);
+    }
+
+    public record StaticHitPayload(
+            BlockPos targetPos,
+            Direction face,
+            Vec3 hitLocation,
+            String kind,
+            CabConsoleGeometry.ControlHit consoleHit
+    ) {
+        public StaticHitPayload(BlockPos targetPos, Direction face, Vec3 hitLocation, String kind) {
+            this(targetPos, face, hitLocation, kind, null);
+        }
+
+        public BlockHitResult toBlockHitResult() {
+            return new BlockHitResult(hitLocation, face, targetPos, false);
+        }
+
+        /** Verbatim {@code ClientGeometricPicker.Selection.outsideOwner}. */
+        public boolean outsideOwner() {
+            Vec3 local = hitLocation.subtract(Vec3.atLowerCornerOf(targetPos));
+            return local.x < 0.0 || local.x > 1.0
+                    || local.y < 0.0 || local.y > 1.0
+                    || local.z < 0.0 || local.z > 1.0;
+        }
+
+        public boolean hasControlHit() {
+            return consoleHit != null;
+        }
+    }
+
+    private static final UUID STATIC_WORLD_UUID = new UUID(0x5354415449435752L, 0x4C4447454F4D0001L);
+    private static volatile ConsoleStateProvider consoleStateProvider =
+            (level, pos, state, kind, partialTick) -> ConsolePoseState.neutral(kind);
+
+    private final ControlStepRepeater stepRepeater = new ControlStepRepeater();
+
+    public static void setConsoleStateProvider(ConsoleStateProvider provider) {
+        consoleStateProvider = provider != null
+                ? provider
+                : (level, pos, state, kind, partialTick) -> ConsolePoseState.neutral(kind);
+    }
+
+    /** Verbatim {@code ClientGeometricPicker.winsAgainstVanilla} (distance tie preserves vanilla selection). */
+    public static boolean winsAgainstVanilla(Vec3 eye, Vec3 geometricPoint, HitResult vanilla) {
+        return NeoForgeRayPickBridge.winsAgainstVanilla(eye, geometricPoint, vanilla);
+    }
+
+    /** Verbatim {@code ClientGeometricPicker.use} guard protecting {@code StickerMode} &amp; {@code FreePlaceBlockType}. */
+    public static boolean isClientDrivenPlacementTool(ItemStack held) {
+        return NeoForgeRayPickBridge.isClientDrivenPlacementTool(held);
+    }
+
+    /** Verbatim {@code ClientGeometricPicker.use} reroute predicate for right-click interaction hooks. */
+    public static boolean shouldRerouteUse(Player player, InteractionHand hand, Vec3 eye,
+                                           StaticHitPayload hit, HitResult vanilla) {
+        if (player == null || hit == null || NeoForgeRayPickBridge.isClientDrivenPlacementTool(player, hand)) {
+            return false;
+        }
+        return winsAgainstVanilla(eye, hit.hitLocation(), vanilla) || hit.outsideOwner();
+    }
+
+    /** Delegates held {@code STEP_HOLD} detent stepping directly to {@code :core} {@link ControlStepRepeater}. */
+    public ControlStepRepeater stepRepeater() {
+        return stepRepeater;
+    }
+
+    public List<ControlInputLayout.Binding> tickStepHold(
+            List<ControlInputLayout.Binding> bindings,
+            Predicate<ControlInputLayout.Binding> physicallyDown) {
+        return stepRepeater.tick(bindings, physicallyDown);
+    }
+
+    public void resetStepHold() {
+        stepRepeater.reset();
+    }
+
+    /** Delegates static world driving-console entry-region containment directly to {@code :core} {@link CabConsoleGeometry}. */
+    public static boolean canEnterConsoleAt(BlockState state, BlockPos pos, Vec3 worldPoint) {
+        if (pos == null || worldPoint == null) return false;
+        ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) return false;
+        Face facing = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+        return CabConsoleGeometry.canEnterWorld(kind, facing, NeoForgeLevelBlockSpace.toCell(pos),
+                NeoForgeRayPickBridge.toVec(worldPoint));
+    }
+
+    /** Fine 3D static driving-console control pick delegating strictly to {@code :core} {@link CabConsoleGeometry}. */
+    public static Optional<CabConsoleGeometry.ControlHit> pickConsoleControl(
+            ClientLevel level, BlockPos pos, BlockState state,
+            Vec3 eye, Vec3 unitDir, double maxDistance, float partialTick) {
+        if (level == null || pos == null || state == null || maxDistance <= 0.0 || !Double.isFinite(maxDistance)) {
+            return Optional.empty();
+        }
+        ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) return Optional.empty();
+        SurfaceRay ray = NeoForgeRayPickBridge.toSurfaceRay(eye, unitDir);
+        if (ray == null) return Optional.empty();
+        Face face = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+        Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
+        ConsolePoseState pose = resolveConsolePose(level, pos, state, kind, partialTick);
+        return CabConsoleGeometry.pickWorld(kind, face, cell, ray, maxDistance, pose.controls(), pose.animation());
+    }
+
+    /**
+     * Builds an API-6 Channel E {@link GizmoOverlaySubmission} selection outline for a winning geometric hit,
+     * replacing legacy {@code ClientGeometricPicker.outline} via pure-Java wireframe primitives.
+     */
+    public static Optional<GizmoOverlaySubmission> buildOutlineSubmission(
+            ClientLevel level, StaticHitPayload hit, HitResult vanilla, Vec3 eye) {
+        if (level == null || hit == null || eye == null || !winsAgainstVanilla(eye, hit.hitLocation(), vanilla)) {
+            return Optional.empty();
+        }
+        BlockPos pos = hit.targetPos();
+        if (!NeoForgeRayPickBridge.isChunkLoaded(level, pos)) {
+            return Optional.empty();
+        }
+        BlockState state = level.getBlockState(pos);
+        VoxelShape outline = state.getShape(level, pos, CollisionContext.empty());
+        Vec3 local = hit.hitLocation().subtract(Vec3.atLowerCornerOf(pos));
+        List<GizmoOverlaySubmission.GizmoPrimitive> primitives = new ArrayList<>();
+        if (!outline.isEmpty() && outline.bounds().inflate(1e-6).contains(local)) {
+            appendShapeBoxes(primitives, outline, pos);
+        } else {
+            ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+            if (kind != null && kind != ConsoleKind.CRH2A_STANDARD) {
+                var bounds = CabConsoleGeometry.worldControlBounds(
+                        kind,
+                        NeoForgeLevelBlockSpace.toFace(horizontalFacing(state)),
+                        NeoForgeLevelBlockSpace.toCell(pos));
+                if (bounds != null) {
+                    primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
+                            bounds.min(), bounds.max(), OUTLINE_COLOR_ARGB, 1.0f, true));
+                }
+            } else {
+                TargetSpec spec = oversizedBoundsFor(state);
+                if (spec != null) {
+                    AABB worldBox = spec.localBounds().move(pos);
+                    primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
+                            new Vec(worldBox.minX, worldBox.minY, worldBox.minZ),
+                            new Vec(worldBox.maxX, worldBox.maxY, worldBox.maxZ),
+                            OUTLINE_COLOR_ARGB, 1.0f, true));
+                } else if (!outline.isEmpty()) {
+                    appendShapeBoxes(primitives, outline, pos);
+                }
+            }
+        }
+        if (primitives.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(new GizmoOverlaySubmission(OUTLINE_CHANNEL_ID, 0L, RenderPose.IDENTITY, primitives));
+    }
+
+    @Override
+    public Category category() {
+        return Category.CARBODY_OPENING;
+    }
+
+    @Override
+    public Optional<Hit> raycast(Query query, double maxDistance) {
+        if (query == null || !Double.isFinite(maxDistance) || maxDistance <= 0.0) return Optional.empty();
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        if (level == null) return Optional.empty();
+        if (!query.dimensionId().isEmpty()
+                && !level.dimension().location().toString().equals(query.dimensionId())) {
+            return Optional.empty();
+        }
+        // Client-driven placement tools (随心贴 / 随心放) must not be hijacked by oversized geometric picking.
+        if (mc.player != null && isClientDrivenPlacementTool(mc.player.getMainHandItem())) {
+            return Optional.empty();
+        }
+
+        Vec3 eye = new Vec3(query.eye().x(), query.eye().y(), query.eye().z());
+        Vec3 dir = new Vec3(query.unitDirection().x(), query.unitDirection().y(), query.unitDirection().z());
+        SurfaceRay surfaceRay = new SurfaceRay(query.eye(), query.unitDirection());
+        Vec3 end = eye.add(dir.scale(maxDistance));
+        float partialTick = mc.getTimer().getGameTimeDeltaPartialTick(true);
+
+        // Inflate sweep to 8.5m horizontally so CRH2A's 8-block nose root is always discovered.
+        AABB sweep = new AABB(eye, end).inflate(8.5, 4.5, 8.5);
+        int minX = (int) Math.floor(sweep.minX), maxX = (int) Math.floor(sweep.maxX);
+        int minY = Math.max(level.getMinBuildHeight(), (int) Math.floor(sweep.minY));
+        int maxY = Math.min(level.getMaxBuildHeight() - 1, (int) Math.floor(sweep.maxY));
+        int minZ = (int) Math.floor(sweep.minZ), maxZ = (int) Math.floor(sweep.maxZ);
+        if (minY > maxY) return Optional.empty();
+
+        Hit best = null;
+        double bestDist = maxDistance;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                cursor.set(x, minY, z);
+                if (!NeoForgeRayPickBridge.isChunkLoaded(level, cursor)) continue;
+                for (int y = minY; y <= maxY; y++) {
+                    cursor.set(x, y, z);
+                    BlockState state = level.getBlockState(cursor);
+                    if (state.isAir()) continue;
+
+                    // 1. Fine 3D driving-console picking via :core CabConsoleGeometry & ControlSurface (Z4-C06).
+                    ConsoleKind consoleKind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+                    if (consoleKind != null) {
+                        if (consoleKind != ConsoleKind.CRH2A_STANDARD) {
+                            Face face = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+                            Cell cell = new Cell(x, y, z);
+                            var coreBounds = CabConsoleGeometry.worldControlBounds(consoleKind, face, cell);
+                            if (coreBounds != null) {
+                                AABB broadphase = toMcAabb(coreBounds).inflate(CabConsoleGeometry.ENTRY_BOUNDS_EPSILON);
+                                if (broadphase.contains(eye) || broadphase.clip(eye, end).isPresent()) {
+                                    BlockPos consolePos = cursor.immutable();
+                                    ConsolePoseState pose = resolveConsolePose(level, consolePos, state, consoleKind, partialTick);
+                                    Optional<CabConsoleGeometry.ControlHit> hitOpt = CabConsoleGeometry.pickWorld(
+                                            consoleKind, face, cell, surfaceRay, bestDist, pose.controls(), pose.animation());
+                                    if (hitOpt.isPresent() && hitOpt.get().distance() < bestDist) {
+                                        CabConsoleGeometry.ControlHit controlHit = hitOpt.get();
+                                        bestDist = controlHit.distance();
+                                        end = eye.add(dir.scale(bestDist));
+                                        Vec3 hitPt = NeoForgeRayPickBridge.toVec3(controlHit.point());
+                                        Direction hitFace = NeoForgeLevelBlockSpace.toDirection(controlHit.face());
+                                        StaticHitPayload payload = new StaticHitPayload(
+                                                consolePos, hitFace, hitPt, "driving_console", controlHit);
+                                        best = new Hit(
+                                                Category.CARBODY_OPENING,
+                                                STATIC_WORLD_UUID,
+                                                "driving_console:" + controlHit.control().id()
+                                                        + "@" + consolePos.getX() + "," + consolePos.getY() + "," + consolePos.getZ(),
+                                                bestDist,
+                                                controlHit.point(),
+                                                false,
+                                                payload);
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    Block block = state.getBlock();
+
+                    // 2. Exact coupler geometry clipping (UniversalCouplerBlock JSON CouplerShapeSet + mounted adapter bounds).
+                    if (block instanceof UniversalCouplerBlock coupler) {
+                        Direction facing = horizontalFacing(state);
+                        if (coupler.geometry() != null) {
+                            boolean open = state.hasProperty(UniversalCouplerBlock.OPEN)
+                                    && state.getValue(UniversalCouplerBlock.OPEN);
+                            VoxelShape shape = coupler.geometry().shape(facing, open);
+                            BlockHitResult clip = shape.clip(eye, end, cursor);
+                            if (clip != null) {
+                                Vec3 hitPt = clip.getLocation();
+                                double dist = hitPt.distanceTo(eye);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    end = eye.add(dir.scale(bestDist));
+                                    BlockPos pos = cursor.immutable();
+                                    StaticHitPayload payload = new StaticHitPayload(pos, clip.getDirection(), hitPt, "coupler");
+                                    best = new Hit(
+                                            Category.CARBODY_OPENING,
+                                            STATIC_WORLD_UUID,
+                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                            dist,
+                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                            false,
+                                            payload);
+                                }
+                            }
+                        } else {
+                            AABB worldBox = rotateBox(new AABB(0.05, 0.15, -0.55, 0.95, 1.05, 1.05), facing).move(x, y, z);
+                            Optional<Vec3> clip = worldBox.clip(eye, end);
+                            if (clip.isPresent()) {
+                                Vec3 hitPt = clip.get();
+                                double dist = hitPt.distanceTo(eye);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    end = eye.add(dir.scale(bestDist));
+                                    BlockPos pos = cursor.immutable();
+                                    StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(worldBox, hitPt), hitPt, "coupler");
+                                    best = new Hit(
+                                            Category.CARBODY_OPENING,
+                                            STATIC_WORLD_UUID,
+                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                            dist,
+                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                            false,
+                                            payload);
+                                }
+                            }
+                        }
+                        if (level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity couplerBe
+                                && couplerBe.adapter() != null) {
+                            CouplerAdapterRules.CouplerSurfaceMesh mesh = coupler.couplerSurfaceMesh();
+                            boolean exactAdapterHit = false;
+                            if (mesh != null) {
+                                Vec localEye = new Vec(eye.x - x, eye.y - y, eye.z - z);
+                                Vec localEnd = new Vec(end.x - x, end.y - y, end.z - z);
+                                CouplerAdapterRules.HitClassification surfaceHit = CouplerAdapterRules.clipLocal(
+                                        mesh,
+                                        NeoForgeLevelBlockSpace.toFace(facing),
+                                        couplerBe.coverProgress(partialTick),
+                                        coupler.defaultCouplerModelId(),
+                                        couplerBe.adapterItemId(),
+                                        couplerBe.rescueKnuckleProgress(partialTick),
+                                        localEye,
+                                        localEnd);
+                                if (surfaceHit != null) {
+                                    exactAdapterHit = true;
+                                    Vec3 hitPt = new Vec3(x + surfaceHit.point().x(), y + surfaceHit.point().y(), z + surfaceHit.point().z());
+                                    double dist = hitPt.distanceTo(eye);
+                                    if (dist < bestDist) {
+                                        bestDist = dist;
+                                        end = eye.add(dir.scale(bestDist));
+                                        BlockPos pos = cursor.immutable();
+                                        Direction hitFace = NeoForgeLevelBlockSpace.toDirection(surfaceHit.face());
+                                        StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "coupler");
+                                        best = new Hit(
+                                                Category.CARBODY_OPENING,
+                                                STATIC_WORLD_UUID,
+                                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                                dist,
+                                                new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                                false,
+                                                payload);
+                                    }
+                                }
+                            }
+                            if (!exactAdapterHit) {
+                                AABB adapterWorldBox = mountedAdapterWorldBounds(coupler, couplerBe.adapter(), facing, x, y, z);
+                                Optional<Vec3> clip = adapterWorldBox.clip(eye, end);
+                                if (clip.isPresent()) {
+                                    Vec3 hitPt = clip.get();
+                                    double dist = hitPt.distanceTo(eye);
+                                    if (dist < bestDist) {
+                                        bestDist = dist;
+                                        end = eye.add(dir.scale(bestDist));
+                                        BlockPos pos = cursor.immutable();
+                                        StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(adapterWorldBox, hitPt), hitPt, "coupler");
+                                        best = new Hit(
+                                                Category.CARBODY_OPENING,
+                                                STATIC_WORLD_UUID,
+                                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                                dist,
+                                                new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                                false,
+                                                payload);
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 2b. Exact 25G DC600V end-face picking (protruding coupler, mounted adapter, swinging door & wall).
+                    if (block instanceof PackEndFaceBlocks.Carriage25GEndFaceBlock) {
+                        Direction facing = horizontalFacing(state);
+                        UniversalCouplerBlockEntity be = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity u
+                                ? u : null;
+                        float doorProgress = be != null
+                                ? be.coverProgress(partialTick)
+                                : (state.hasProperty(PackEndFaceBlocks.Carriage25GEndFaceBlock.OPEN)
+                                        && state.getValue(PackEndFaceBlocks.Carriage25GEndFaceBlock.OPEN) ? 1.0f : 0.0f);
+                        boolean hasAdapter = be != null && be.adapter() != null;
+                        Optional<PackHeadGeometryCatalog.RayHit> hitOpt = PackHeadCollisionGeometry.pickCarriage25gEndFace(
+                                cursor, facing, doorProgress, hasAdapter, eye, end);
+                        if (hitOpt.isPresent()) {
+                            PackHeadGeometryCatalog.RayHit h = hitOpt.get();
+                            Vec3 hitPt = new Vec3(x + h.point().x(), y + h.point().y(), z + h.point().z());
+                            double dist = hitPt.distanceTo(eye);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                end = eye.add(dir.scale(bestDist));
+                                Direction hitFace = Direction.getNearest(h.normal().x(), h.normal().y(), h.normal().z());
+                                BlockPos pos = cursor.immutable();
+                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "carriage25g_endface");
+                                best = new Hit(
+                                        Category.CARBODY_OPENING,
+                                        STATIC_WORLD_UUID,
+                                        "carriage25g_endface@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                        dist,
+                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                        false,
+                                        payload);
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 3. Exact animated custom doors (incl. CRH1/CRH2 swing/slide leaves) & protruding OBJ end-faces.
+                    if (block instanceof CustomRenderedDoorBlock || block instanceof OBJRenderableEndFaceBlock) {
+                        VoxelShape shape = state.getShape(level, cursor, CollisionContext.empty());
+                        if (!shape.isEmpty()) {
+                            BlockHitResult clip = shape.clip(eye, end, cursor);
+                            if (clip != null) {
+                                Vec3 hitPt = clip.getLocation();
+                                double dist = hitPt.distanceTo(eye);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    end = eye.add(dir.scale(bestDist));
+                                    BlockPos resolvedPos = resolveDoorHitPos(state, cursor, hitPt);
+                                    StaticHitPayload payload = new StaticHitPayload(
+                                            resolvedPos, clip.getDirection(), hitPt, "door");
+                                    best = new Hit(
+                                            Category.CARBODY_OPENING,
+                                            STATIC_WORLD_UUID,
+                                            "door@" + resolvedPos.getX() + "," + resolvedPos.getY() + "," + resolvedPos.getZ(),
+                                            dist,
+                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                            false,
+                                            payload);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 4. Oversized EMU/loco head shells & mounted passenger display apertures.
+                    TargetSpec spec = oversizedBoundsFor(state);
+                    if (spec == null) continue;
+
+                    AABB worldBox = spec.localBounds().move(x, y, z);
+                    // Skip enclosing hollow head shell self-hit when the player's eye is inside the cab interior.
+                    if (spec.hollowShell() && worldBox.contains(eye)) continue;
+                    Optional<Vec3> clip = worldBox.clip(eye, end);
+                    if (clip.isEmpty()) continue;
+                    Vec3 hitPt = clip.get();
+                    double dist = hitPt.distanceTo(eye);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        end = eye.add(dir.scale(bestDist));
+                        Direction hitFace = nearestFace(worldBox, hitPt);
+                        BlockPos pos = cursor.immutable();
+                        StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, spec.kind());
+                        best = new Hit(
+                                Category.CARBODY_OPENING,
+                                STATIC_WORLD_UUID,
+                                spec.kind() + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                dist,
+                                new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                false,
+                                payload);
+                    }
+                }
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    private record TargetSpec(String kind, AABB localBounds, boolean hollowShell) {}
+
+    private static TargetSpec oversizedBoundsFor(BlockState state) {
+        Block block = state.getBlock();
+        Direction facing = horizontalFacing(state);
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+        if (id != null && HexieCore.MOD_ID.equals(id.getNamespace())) {
+            switch (id.getPath()) {
+                case "crh2a_head" -> {
+                    return new TargetSpec("crh2_head",
+                            rotateBox(new AABB(-2.0, 0.0, -8.0, 3.0, 4.2, 1.5), facing), true);
+                }
+                case "crh1a_head" -> {
+                    return new TargetSpec("crh1_head",
+                            rotateBox(new AABB(-1.4, 0.0, -3.1, 2.4, 4.0, 1.0), facing), true);
+                }
+                case "ss7d_head" -> {
+                    return new TargetSpec("ss7d_head",
+                            rotateBox(new AABB(-1.5, 0.0, -2.2, 2.5, 4.0, 1.2), facing), true);
+                }
+                case "cr200j_front" -> {
+                    // CR200J nose protrudes into +Z up to +4.625 (verbatim CR200jFrontRenderer).
+                    return new TargetSpec("cr200j_front",
+                            rotateBox(new AABB(-1.5, 0.0, -1.2, 2.5, 4.0, 4.625), facing), true);
+                }
+                case "carriage25g_endface_dc600" -> {
+                    return new TargetSpec("carriage25g_endface",
+                            PackHeadCollisionGeometry.controlBounds(
+                                    PackHeadGeometryCatalog.HeadShellKind.CARRIAGE25G_ENDFACE, facing),
+                            true);
+                }
+                case "crh2a_endface" -> {
+                    return new TargetSpec("crh2a_endface",
+                            rotateBox(new AABB(-19.0 / 16.0, -0.0875, -0.85, 35.0 / 16.0, 3.9125, 1.0), facing), true);
+                }
+                case "crh1a_endface" -> {
+                    return new TargetSpec("crh1a_endface",
+                            rotateBox(new AABB(-18.6 / 16.0, -0.2 / 16.0, -0.90, 34.6 / 16.0, 60.0 / 16.0, 1.0), facing), true);
+                }
+                default -> { }
+            }
+        }
+        if (PassengerDisplayPanel.supports(block) && PanelDisplayMount.get(state) != PanelDisplayMount.NONE) {
+            return new TargetSpec("display_panel",
+                    rotateBox(new AABB(-0.05, 0.45, -0.15, 1.05, 1.05, 0.35), facing), false);
+        }
+        return null;
+    }
+
+    private static AABB mountedAdapterWorldBounds(
+            UniversalCouplerBlock coupler,
+            CouplerCellData.AdapterRecord adapter,
+            Direction facing,
+            int x, int y, int z) {
+        double totalDepth = 0.0;
+        for (CouplerCellData.AdapterRecord layer : adapter.items()) {
+            totalDepth += Math.max(0.15, layer.thickness());
+        }
+        double contactZ = coupler.couplerSurfaceMesh() != null
+                ? coupler.couplerSurfaceMesh().contact().z()
+                : (CouplerAdapterRules.AUTO_MODEL.equals(coupler.defaultCouplerModelId()) ? -0.2140625 : 0.0);
+        AABB local = new AABB(0.05, 0.15, contactZ - totalDepth - 0.15, 0.95, 1.05, contactZ + 0.15);
+        return rotateBox(local, facing).move(x, y, z);
+    }
+
+    private static ConsolePoseState resolveConsolePose(
+            ClientLevel level, BlockPos pos, BlockState state, ConsoleKind kind, float partialTick) {
+        ConsolePoseState resolved = consoleStateProvider.resolve(level, pos, state, kind, partialTick);
+        if (resolved == null || resolved.controls() == null) {
+            return ConsolePoseState.neutral(kind);
+        }
+        return resolved.animation() != null
+                ? resolved
+                : new ConsolePoseState(resolved.controls(), ControlSurface.Animation.AT_TARGET);
+    }
+
+    private static BlockPos resolveDoorHitPos(BlockState state, BlockPos cursor, Vec3 hitPt) {
+        if (state.getBlock() instanceof DoorBlock && state.hasProperty(DoorBlock.HALF)) {
+            BlockPos root = state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER
+                    ? cursor.below()
+                    : cursor.immutable();
+            return hitPt.y >= root.getY() + 1.0 ? root.above() : root;
+        }
+        return cursor.immutable();
+    }
+
+    private static Direction horizontalFacing(BlockState state) {
+        return state.hasProperty(HorizontalDirectionalBlock.FACING)
+                ? state.getValue(HorizontalDirectionalBlock.FACING)
+                : Direction.NORTH;
+    }
+
+    private static void appendShapeBoxes(
+            List<GizmoOverlaySubmission.GizmoPrimitive> out, VoxelShape shape, BlockPos pos) {
+        for (AABB box : shape.toAabbs()) {
+            AABB worldBox = box.move(pos);
+            out.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
+                    new Vec(worldBox.minX, worldBox.minY, worldBox.minZ),
+                    new Vec(worldBox.maxX, worldBox.maxY, worldBox.maxZ),
+                    OUTLINE_COLOR_ARGB, 1.0f, true));
+        }
+    }
+
+    private static AABB toMcAabb(willow.train.hexie.base.spatial.model.AABB b) {
+        return new AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
+    }
+
+    private static AABB rotateBox(AABB box, Direction facing) {
+        return switch (facing) {
+            case SOUTH -> new AABB(1.0 - box.maxX, box.minY, 1.0 - box.maxZ, 1.0 - box.minX, box.maxY, 1.0 - box.minZ);
+            case EAST -> new AABB(1.0 - box.maxZ, box.minY, box.minX, 1.0 - box.minZ, box.maxY, box.maxX);
+            case WEST -> new AABB(box.minZ, box.minY, 1.0 - box.maxX, box.maxZ, box.maxY, 1.0 - box.minX);
+            default -> box;
+        };
+    }
+
+    private static Direction nearestFace(AABB box, Vec3 pt) {
+        double dMinX = Math.abs(pt.x - box.minX), dMaxX = Math.abs(pt.x - box.maxX);
+        double dMinY = Math.abs(pt.y - box.minY), dMaxY = Math.abs(pt.y - box.maxY);
+        double dMinZ = Math.abs(pt.z - box.minZ), dMaxZ = Math.abs(pt.z - box.maxZ);
+        double best = dMinX;
+        Direction face = Direction.WEST;
+        if (dMaxX < best) { best = dMaxX; face = Direction.EAST; }
+        if (dMinY < best) { best = dMinY; face = Direction.DOWN; }
+        if (dMaxY < best) { best = dMaxY; face = Direction.UP; }
+        if (dMinZ < best) { best = dMinZ; face = Direction.NORTH; }
+        if (dMaxZ < best) { face = Direction.SOUTH; }
+        return face;
+    }
+}

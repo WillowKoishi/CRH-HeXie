@@ -1,0 +1,504 @@
+package willow.train.hexie.running.dynamics;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import willow.train.hexie.base.math.MathClamp;
+import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.consist.model.BogeyDefinition;
+import willow.train.hexie.consist.model.CarriageDefinition;
+import willow.train.hexie.consist.model.CouplingConnection;
+import willow.train.hexie.consist.model.DerailState;
+import willow.train.hexie.consist.model.DerailState.DerailedPose;
+import willow.train.hexie.consist.model.DerailState.Reason;
+import willow.train.hexie.consist.model.TrainCommand;
+import willow.train.hexie.running.feedback.ConsistMotionStep;
+import willow.train.hexie.running.feedback.ConsistMotionStep.BogeyTrackSample;
+import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BodyPose;
+import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BogeyPosition;
+import willow.train.hexie.running.kinematics.VehicleConstraintSolver.Solution;
+import willow.train.hexie.running.runtime.VehicleRuntime;
+import willow.train.hexie.track.engine.Direction;
+import willow.train.hexie.track.engine.RegionPatch;
+import willow.train.hexie.track.graph.TrackGeometry;
+
+/**
+ * Default API-5 {@link DynamicsSolver}: wraps HeXie's authoritative {@link VehicleRuntime}
+ * (semi-implicit substeps + rigid/simultaneous bogey & coupler constraints) with Create-faithful
+ * end-of-track stop, missing-edge derailment, high-stress derailment, train-on-train collision
+ * crash/rebound, and derailed coast-down deceleration.
+ */
+public final class DefaultRailDynamicsSolver implements DynamicsSolver {
+    public static final String ID = "hexie:default_rail";
+    public static final DefaultRailDynamicsSolver INSTANCE = new DefaultRailDynamicsSolver();
+
+    /** Create Train.java:449 high-stress derailment threshold in blocks/metres. */
+    public static final double HIGH_STRESS_THRESHOLD_M = 4.0;
+    /** Create Train.java:736 crash rebound cap: 0.5 blocks/tick = 10.0 m/s at 20 Hz. */
+    public static final double MAX_CRASH_REBOUND_MPS = 10.0;
+    /** Create Train.java:646 explosion/severe-impact threshold: 0.2 blocks/tick = 4.0 m/s at 20 Hz. */
+    public static final double SEVERE_COLLISION_SPEED_MPS = 4.0;
+    /** Create Train.java:695 vertical exclusion envelope for train-on-train collision checks. */
+    public static final double COLLISION_VERTICAL_TOLERANCE_M = 3.0;
+    /** Horizontal XZ bogey-to-bogey overlap radius (metres) triggering Create-style bogey-overlap derailment. */
+    public static final double BOGEY_OVERLAP_RADIUS_M = 1.25;
+    /** Legacy constant kept for source compatibility with callers referencing sphere radius. */
+    public static final double COLLISION_SPHERE_RADIUS_M = 0.125;
+    /** Create Train.java:589 standstill snap threshold (Mth.equal(speed, 0)). */
+    public static final double STANDSTILL_EPSILON_MPS = 1e-5;
+    /** Margin inside [minDist, maxDist] when clamping a consist cleanly at a track end. */
+    private static final double TRACK_END_MARGIN_M = 1e-4;
+    private static final double TICKS_PER_SECOND = 20.0;
+
+    private DefaultRailDynamicsSolver() {}
+
+    @Override
+    public String id() { return ID; }
+
+    @Override
+    public DynamicsOutput solve(DynamicsInput input) {
+        Objects.requireNonNull(input, "input");
+        VehicleRuntime runtime = input.runtime();
+        double dt = input.dtSeconds();
+        List<CarriageDefinition> defs = runtime.definitions();
+        if (defs.isEmpty()) {
+            return new DynamicsOutput(runtime.placement(), input.currentDerailState(),
+                    Map.of(), Map.of(), Map.of(), 0.0, 0.0, false, false, null, null, 0.0, List.of());
+        }
+
+        // 1. Already derailed: never auto-reattach; apply Create's speed /= 3 per tick slowdown in place.
+        if (input.currentDerailState().isDerailed()) {
+            return tickAlreadyDerailed(input, defs);
+        }
+
+        // 2. Missing/destroyed track edge under any bogey -> derail immediately (RegionPatch / TrackNetwork).
+        DerailState missingEdge = checkMissingTrackEdge(input, defs);
+        if (missingEdge != null) {
+            haltRuntimeConsists(runtime, defs);
+            return buildDerailedOutput(input, defs, missingEdge, false, null, null, 0.0);
+        }
+
+        // Snapshot pre-tick positions for exact deltaS calculation.
+        Map<UUID, Double> beforeBogeyDist = new LinkedHashMap<>();
+        runtime.placement().bogeyPositions().forEach((id, pos) -> beforeBogeyDist.put(id, pos.distance()));
+        Map<UUID, Double> beforeCarRefDist = new LinkedHashMap<>();
+        for (CarriageDefinition def : defs) {
+            UUID refBogey = def.referenceBogey().id();
+            beforeCarRefDist.put(def.id(), beforeBogeyDist.get(refBogey));
+        }
+
+        // Apply commanded throttle/brake inputs.
+        for (var entry : input.commandsByCarriage().entrySet()) {
+            if (runtime.placement().bodyPoses().containsKey(entry.getKey())) {
+                runtime.controls(entry.getKey(), entry.getValue());
+            }
+        }
+
+        // 3. Advance physics + rigid/simultaneous kinematics via VehicleRuntime.
+        runtime.tick(dt, input.heldCarriages(), input.pausedCarriages());
+
+        // 4. Inspect solver failure (end-of-track stop vs incompatible track vs constraint failure).
+        boolean hitTrackEnd = false;
+        DerailState nextDerailState = DerailState.ON_TRACK;
+        String failure = runtime.constraintFailure().orElse(null);
+        if (failure != null) {
+            if (isRouteEndFailure(failure)) {
+                clampAtTrackEnd(runtime, defs);
+                hitTrackEnd = true;
+                nextDerailState = DerailState.atTrackEnd(failure);
+            } else if (isIncompatibleTrackFailure(failure)) {
+                // Create Train.java:424: incompatible track blocks & stops without derailing.
+                haltRuntimeConsists(runtime, defs);
+                hitTrackEnd = true;
+                nextDerailState = DerailState.atTrackEnd(failure);
+            } else {
+                DerailState derailed = captureDerailedState(runtime, defs, Reason.CONSTRAINT_FAILURE, failure, 0.0, true);
+                haltRuntimeConsists(runtime, defs);
+                return buildDerailedOutput(input, defs, derailed, false, null, null, 0.0);
+            }
+        } else if (input.currentDerailState().isAtTrackEnd()) {
+            // Stay AT_TRACK_END if still parked at the boundary; clear to ON_TRACK once moved strictly inward.
+            if (isAnyBogeyAtTrackEnd(runtime, defs)) {
+                double speed = primarySpeed(runtime, defs);
+                if (Math.abs(speed) <= STANDSTILL_EPSILON_MPS) {
+                    hitTrackEnd = true;
+                    nextDerailState = input.currentDerailState();
+                }
+            }
+        }
+
+        // 5. High-stress derailment check (Create Train.java:449: maxStress > 4.0).
+        double maxStress = computeMaxStress(runtime, defs);
+        if (maxStress > HIGH_STRESS_THRESHOLD_M) {
+            String msg = "High track/coupler stress (" + String.format(java.util.Locale.ROOT, "%.3f", maxStress) + "m > 4.0m)";
+            DerailState derailed = captureDerailedState(runtime, defs, Reason.HIGH_STRESS, msg, 0.0, true);
+            haltRuntimeConsists(runtime, defs);
+            return buildDerailedOutput(input, defs, derailed, false, null, null, 0.0);
+        }
+
+        // 6. Create-style carbody pass-through + bogey-overlap derailment check.
+        CollisionHit collision = checkTrainCollision(input, defs);
+        if (collision != null) {
+            double ourSpeed = primarySpeed(runtime, defs);
+            double combinedSpeed = Math.abs(ourSpeed) + Math.abs(collision.otherSpeedMps);
+            // Create crash(): speed = -clamp(speed, -0.5 blocks/tick, 0.5 blocks/tick) = -clamp(v, -10, 10) m/s.
+            double reboundSpeed = -MathClamp.clamp(ourSpeed, -MAX_CRASH_REBOUND_MPS, MAX_CRASH_REBOUND_MPS);
+            DerailState derailed = captureDerailedState(runtime, defs, Reason.COLLISION,
+                    "Bogey overlap collision with train " + collision.otherTrainId, reboundSpeed, false);
+            haltRuntimeConsists(runtime, defs);
+            return buildDerailedOutput(input, defs, derailed, true,
+                    collision.otherTrainId, collision.point, combinedSpeed);
+        }
+
+        // 7. Build normal/at-track-end output + API-2 ConsistMotionStep.
+        return buildNormalOutput(input, defs, beforeCarRefDist, nextDerailState, hitTrackEnd);
+    }
+
+    private DynamicsOutput tickAlreadyDerailed(DynamicsInput input, List<CarriageDefinition> defs) {
+        double dt = input.dtSeconds();
+        double decay = Math.pow(1.0 / 3.0, dt * TICKS_PER_SECOND);
+        DerailState prev = input.currentDerailState();
+        Map<UUID, DerailedPose> nextPoses = new LinkedHashMap<>();
+        Map<UUID, Double> carSpeeds = new LinkedHashMap<>();
+        Map<UUID, Double> bogeySpeeds = new LinkedHashMap<>();
+        Map<UUID, Double> carDeltaS = new LinkedHashMap<>();
+        double representativeSpeed = 0.0;
+
+        for (int i = 0; i < defs.size(); i++) {
+            CarriageDefinition def = defs.get(i);
+            DerailedPose oldPose = prev.derailedCarriages().get(def.id());
+            if (oldPose == null) {
+                BodyPose bp = input.runtime().placement().bodyPoses().get(def.id());
+                Point3 pos = bp == null ? new Point3(0, 0, 0) : toPoint3(bp.position());
+                oldPose = new DerailedPose(pos, bp == null ? 0 : bp.yaw(),
+                        bp == null ? 0 : bp.pitch(), bp == null ? 0 : bp.roll(), 0.0);
+            }
+            double nextSpeed = oldPose.residualSpeedMps() * decay;
+            if (Math.abs(nextSpeed) < STANDSTILL_EPSILON_MPS) nextSpeed = 0.0;
+            // Advance along north-forward (-Z) body heading by nextSpeed * dt.
+            double dx = -Math.sin(oldPose.yaw()) * Math.cos(oldPose.pitch()) * nextSpeed * dt;
+            double dy = Math.sin(oldPose.pitch()) * nextSpeed * dt;
+            double dz = -Math.cos(oldPose.yaw()) * Math.cos(oldPose.pitch()) * nextSpeed * dt;
+            Point3 nextPos = oldPose.position().plus(new Point3(dx, dy, dz));
+            nextPoses.put(def.id(), new DerailedPose(nextPos, oldPose.yaw(), oldPose.pitch(), oldPose.roll(), nextSpeed));
+            carSpeeds.put(def.id(), nextSpeed);
+            carDeltaS.put(def.id(), 0.0);
+            for (BogeyDefinition bogey : def.bogeys()) bogeySpeeds.put(bogey.id(), 0.0);
+            if (i == 0) representativeSpeed = nextSpeed;
+        }
+
+        DerailState updated = DerailState.derailed(prev.reason(), prev.detail(), nextPoses);
+        haltRuntimeConsists(input.runtime(), defs);
+        ConsistMotionStep step = buildFeedbackStep(input, defs, updated, 0.0, representativeSpeed);
+        return new DynamicsOutput(input.runtime().placement(), updated, carSpeeds, bogeySpeeds, carDeltaS,
+                0.0, representativeSpeed, false, false, null, null, 0.0, List.of(step));
+    }
+
+    private DerailState checkMissingTrackEdge(DynamicsInput input, List<CarriageDefinition> defs) {
+        RouteBinding binding = input.routeBinding();
+        if (binding == null) return null;
+        Set<Long> removedIds = new HashSet<>();
+        for (RegionPatch patch : input.recentTrackPatches()) {
+            removedIds.addAll(patch.removed());
+        }
+        Solution placement = input.runtime().placement();
+        for (CarriageDefinition def : defs) {
+            for (BogeyDefinition bogey : def.bogeys()) {
+                BogeyPosition pos = placement.bogeyPositions().get(bogey.id());
+                if (pos == null) continue;
+                RouteBinding.EdgePosition edgePos = binding.locateEdge(pos.distance());
+                boolean removedByPatch = removedIds.contains(edgePos.edgeId());
+                boolean absentFromGraph = binding.network() != null && !binding.network().hasEdge(edgePos.edgeId());
+                if (removedByPatch || absentFromGraph) {
+                    // TrainSimulationWorld rebinds RouteBinding onto valid tangent-aligned replacement edges
+                    // prior to solver.solve(); any edge still missing here has no valid bound rail beneath the bogey.
+                    String detail = "Track edge " + edgePos.edgeId() + " removed beneath bogey " + bogey.id();
+                    return captureDerailedState(input.runtime(), defs, Reason.MISSING_TRACK_EDGE, detail, 0.0, false);
+                }
+            }
+        }
+        return null;
+    }
+
+    private void clampAtTrackEnd(VehicleRuntime runtime, List<CarriageDefinition> defs) {
+        double minDist = runtime.path().minimumDistance();
+        double maxDist = runtime.path().maximumDistance();
+        Solution placement = runtime.placement();
+        for (List<UUID> groupIds : runtime.consistGroups()) {
+            if (groupIds.isEmpty()) continue;
+            UUID leadCar = groupIds.get(0);
+            double failed = runtime.failedTravel(leadCar);
+            double dir = Math.abs(failed) > 1e-12 ? Math.signum(failed)
+                    : (Math.abs(runtime.speed(leadCar)) > 1e-12 ? Math.signum(runtime.speed(leadCar))
+                    : runtime.tractionDirection(leadCar));
+            if (dir == 0) {
+                runtime.speedForConsist(leadCar, 0.0);
+                continue;
+            }
+            UUID extremeBogey = null;
+            UUID extremeCar = null;
+            double extremeDist = dir > 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+            for (UUID carId : groupIds) {
+                CarriageDefinition def = runtime.definition(carId);
+                for (BogeyDefinition bogey : def.bogeys()) {
+                    BogeyPosition pos = placement.bogeyPositions().get(bogey.id());
+                    if (pos == null) continue;
+                    if ((dir > 0 && pos.distance() > extremeDist) || (dir < 0 && pos.distance() < extremeDist)) {
+                        extremeDist = pos.distance();
+                        extremeBogey = bogey.id();
+                        extremeCar = carId;
+                    }
+                }
+            }
+            if (extremeBogey != null) {
+                double distToBoundary = dir > 0 ? (maxDist - extremeDist) : (extremeDist - minDist);
+                double maxAllowedSnap = Math.abs(failed) + 0.5;
+                // Only snap a group that was genuinely crossing this track boundary on this tick;
+                // never teleport trailing/uncoupled groups across the route to the track end!
+                if (Math.abs(failed) > 1e-12 && distToBoundary >= -1e-6 && distToBoundary <= maxAllowedSnap) {
+                    double target = dir > 0
+                            ? Math.max(extremeDist, maxDist - TRACK_END_MARGIN_M)
+                            : Math.min(extremeDist, minDist + TRACK_END_MARGIN_M);
+                    target = MathClamp.clamp(target, minDist, maxDist);
+                    try {
+                        runtime.stopAtTrackPoint(extremeCar, extremeBogey, target);
+                    } catch (RuntimeException ignored) {
+                        // Already at or constrained near boundary: zero speed without disturbing placement.
+                        runtime.speedForConsist(leadCar, 0.0);
+                    }
+                } else {
+                    runtime.speedForConsist(leadCar, 0.0);
+                }
+            } else {
+                runtime.speedForConsist(leadCar, 0.0);
+            }
+        }
+    }
+
+    private boolean isAnyBogeyAtTrackEnd(VehicleRuntime runtime, List<CarriageDefinition> defs) {
+        double minDist = runtime.path().minimumDistance();
+        double maxDist = runtime.path().maximumDistance();
+        for (CarriageDefinition def : defs) {
+            for (BogeyDefinition bogey : def.bogeys()) {
+                BogeyPosition pos = runtime.placement().bogeyPositions().get(bogey.id());
+                if (pos == null) continue;
+                if (pos.distance() <= minDist + 1e-3 || pos.distance() >= maxDist - 1e-3) return true;
+            }
+        }
+        return false;
+    }
+
+    private double computeMaxStress(VehicleRuntime runtime, List<CarriageDefinition> defs) {
+        Solution placement = runtime.placement();
+        double maxStress = 0.0;
+        for (CarriageDefinition def : defs) {
+            List<BogeyDefinition> bogeys = def.bogeys();
+            for (BogeyDefinition bogey : bogeys) {
+                BogeyPosition bp = placement.bogeyPositions().get(bogey.id());
+                if (bp != null) {
+                    double offRail = Math.sqrt(bp.offRailOffset().dot(bp.offRailOffset()));
+                    maxStress = Math.max(maxStress, offRail);
+                }
+            }
+            if (bogeys.size() >= 2) {
+                BogeyDefinition low = bogeys.get(0), high = bogeys.get(0);
+                for (BogeyDefinition b : bogeys) {
+                    if (b.offset() < low.offset()) low = b;
+                    if (b.offset() > high.offset()) high = b;
+                }
+                if (!low.id().equals(high.id())) {
+                    Point3 deltaBody = high.mount().bodyPoint().plus(new Point3(
+                            -low.mount().bodyPoint().x(), -low.mount().bodyPoint().y(), -low.mount().bodyPoint().z()));
+                    double targetSpan = Math.sqrt(deltaBody.x() * deltaBody.x()
+                            + deltaBody.y() * deltaBody.y() + deltaBody.z() * deltaBody.z());
+                    BogeyPosition pLow = placement.bogeyPositions().get(low.id());
+                    BogeyPosition pHigh = placement.bogeyPositions().get(high.id());
+                    if (pLow != null && pHigh != null) {
+                        TrackGeometry.Vector diff = pHigh.track().position().subtract(pLow.track().position());
+                        double actualSpan = Math.sqrt(diff.dot(diff));
+                        maxStress = Math.max(maxStress, Math.abs(targetSpan - actualSpan));
+                    }
+                }
+            }
+        }
+        for (CouplingConnection conn : runtime.connections()) {
+            var e1 = placement.endpointPoses().get(conn.first());
+            var e2 = placement.endpointPoses().get(conn.second());
+            if (e1 != null && e2 != null) {
+                TrackGeometry.Vector diff = e1.complete().subtract(e2.complete());
+                maxStress = Math.max(maxStress, Math.sqrt(diff.dot(diff)));
+            }
+        }
+        return maxStress;
+    }
+
+    private record CollisionHit(UUID otherTrainId, Point3 point, double otherSpeedMps) {}
+
+    /**
+     * Create-style carbody pass-through with bogey-overlap derailment: uncoupled carriage body
+     * segments pass through freely without collision or rebound; two uncoupled trains derail
+     * ({@link Reason#COLLISION}) only when their bogeys overlap within {@link #BOGEY_OVERLAP_RADIUS_M}
+     * horizontally (XZ) and {@link #COLLISION_VERTICAL_TOLERANCE_M} vertically (Y).
+     */
+    private CollisionHit checkTrainCollision(DynamicsInput input, List<CarriageDefinition> defs) {
+        if (input.otherTrains().isEmpty()) return null;
+        String dim = input.routeBinding() == null ? "minecraft:overworld" : input.routeBinding().dimensionId();
+        Solution placement = input.runtime().placement();
+
+        List<Point3> ownBogeys = new ArrayList<>();
+        for (CarriageDefinition def : defs) {
+            for (BogeyDefinition bogey : def.bogeys()) {
+                BogeyPosition bp = placement.bogeyPositions().get(bogey.id());
+                if (bp != null) {
+                    ownBogeys.add(toPoint3(bp.position()));
+                }
+            }
+        }
+        if (ownBogeys.isEmpty()) return null;
+
+        double radiusSq = BOGEY_OVERLAP_RADIUS_M * BOGEY_OVERLAP_RADIUS_M;
+        for (TrainCollisionHull other : input.otherTrains()) {
+            if (other.trainId().equals(input.trainId()) || !other.dimensionId().equals(dim)) continue;
+            List<Point3> otherBogeys = other.bogeyPositions();
+            if (otherBogeys.isEmpty()) continue;
+            for (Point3 own : ownBogeys) {
+                for (Point3 otherBogey : otherBogeys) {
+                    if (Math.abs(own.y() - otherBogey.y()) >= COLLISION_VERTICAL_TOLERANCE_M) {
+                        continue;
+                    }
+                    double dx = own.x() - otherBogey.x();
+                    double dz = own.z() - otherBogey.z();
+                    if (dx * dx + dz * dz < radiusSq) {
+                        Point3 contact = new Point3(
+                                (own.x() + otherBogey.x()) * 0.5,
+                                (own.y() + otherBogey.y()) * 0.5,
+                                (own.z() + otherBogey.z()) * 0.5);
+                        return new CollisionHit(other.trainId(), contact, other.speedMps());
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private DerailState captureDerailedState(VehicleRuntime runtime, List<CarriageDefinition> defs,
+                                             Reason reason, String detail, double speedOverride, boolean forceZeroSpeed) {
+        Map<UUID, DerailedPose> poses = new LinkedHashMap<>();
+        Solution placement = runtime.placement();
+        for (CarriageDefinition def : defs) {
+            BodyPose bp = placement.bodyPoses().get(def.id());
+            Point3 pos = bp == null ? new Point3(0, 0, 0) : toPoint3(bp.position());
+            double speed = forceZeroSpeed ? 0.0 : (speedOverride != 0.0 ? speedOverride : runtime.speed(def.id()));
+            poses.put(def.id(), new DerailedPose(pos, bp == null ? 0 : bp.yaw(),
+                    bp == null ? 0 : bp.pitch(), bp == null ? 0 : bp.roll(), speed));
+        }
+        return DerailState.derailed(reason, detail, poses);
+    }
+
+    private DynamicsOutput buildDerailedOutput(DynamicsInput input, List<CarriageDefinition> defs,
+                                               DerailState derailState, boolean collided,
+                                               UUID collidedWith, Point3 collisionPoint, double combinedSpeed) {
+        Map<UUID, Double> carSpeeds = new LinkedHashMap<>();
+        Map<UUID, Double> bogeySpeeds = new LinkedHashMap<>();
+        Map<UUID, Double> carDeltaS = new LinkedHashMap<>();
+        double representativeSpeed = 0.0;
+        for (int i = 0; i < defs.size(); i++) {
+            CarriageDefinition def = defs.get(i);
+            DerailedPose pose = derailState.derailedCarriages().get(def.id());
+            double speed = pose == null ? 0.0 : pose.residualSpeedMps();
+            carSpeeds.put(def.id(), speed);
+            carDeltaS.put(def.id(), 0.0);
+            for (BogeyDefinition bogey : def.bogeys()) bogeySpeeds.put(bogey.id(), 0.0);
+            if (i == 0) representativeSpeed = speed;
+        }
+        ConsistMotionStep step = buildFeedbackStep(input, defs, derailState, 0.0, representativeSpeed);
+        return new DynamicsOutput(input.runtime().placement(), derailState, carSpeeds, bogeySpeeds, carDeltaS,
+                0.0, representativeSpeed, false, collided, collidedWith, collisionPoint, combinedSpeed, List.of(step));
+    }
+
+    private DynamicsOutput buildNormalOutput(DynamicsInput input, List<CarriageDefinition> defs,
+                                             Map<UUID, Double> beforeCarRefDist, DerailState derailState,
+                                             boolean hitTrackEnd) {
+        VehicleRuntime runtime = input.runtime();
+        Solution placement = runtime.placement();
+        Map<UUID, Double> carSpeeds = new LinkedHashMap<>();
+        Map<UUID, Double> bogeySpeeds = new LinkedHashMap<>();
+        Map<UUID, Double> carDeltaS = new LinkedHashMap<>();
+        for (CarriageDefinition def : defs) {
+            carSpeeds.put(def.id(), runtime.speed(def.id()));
+            UUID refBogey = def.referenceBogey().id();
+            double afterDist = placement.bogeyPositions().get(refBogey).distance();
+            carDeltaS.put(def.id(), afterDist - beforeCarRefDist.get(def.id()));
+            for (BogeyDefinition bogey : def.bogeys()) {
+                bogeySpeeds.put(bogey.id(), runtime.bogeySpeed(bogey.id()));
+            }
+        }
+        UUID leadCar = defs.get(0).id();
+        double consistDeltaS = carDeltaS.get(leadCar);
+        double consistSpeed = carSpeeds.get(leadCar);
+        ConsistMotionStep step = buildFeedbackStep(input, defs, derailState, consistDeltaS, consistSpeed);
+        return new DynamicsOutput(placement, derailState, carSpeeds, bogeySpeeds, carDeltaS,
+                consistDeltaS, consistSpeed, hitTrackEnd, false, null, null, 0.0, List.of(step));
+    }
+
+    private ConsistMotionStep buildFeedbackStep(DynamicsInput input, List<CarriageDefinition> defs,
+                                                DerailState derailState, double deltaS, double speedMps) {
+        VehicleRuntime runtime = input.runtime();
+        Solution placement = runtime.placement();
+        RouteBinding binding = input.routeBinding();
+        List<BogeyTrackSample> samples = new ArrayList<>();
+        for (CarriageDefinition def : defs) {
+            for (BogeyDefinition bogey : def.bogeys()) {
+                BogeyPosition bp = placement.bogeyPositions().get(bogey.id());
+                if (bp == null) continue;
+                long edgeId = -1L;
+                double edgeArcLength = bp.distance();
+                Direction edgeDir = Direction.FORWARD;
+                if (binding != null) {
+                    RouteBinding.EdgePosition ep = binding.locateEdge(bp.distance());
+                    edgeId = ep.edgeId();
+                    edgeArcLength = ep.edgeArcLengthM();
+                    edgeDir = ep.direction();
+                }
+                double bSpeed = derailState.isDerailed() ? 0.0 : runtime.bogeySpeed(bogey.id());
+                double rpm = bSpeed * 60.0 / (2.0 * Math.PI * bogey.parameters().wheelRadiusM());
+                double driveRpm = Math.abs(rpm) * bogey.parameters().driveRatio();
+                samples.add(new BogeyTrackSample(bogey.id(), def.id(), edgeId, edgeArcLength, edgeDir,
+                        bp.distance(), toPoint3(bp.position()), toPoint3(bp.track().tangent()),
+                        toPoint3(bp.track().normal()), rpm, driveRpm));
+            }
+        }
+        boolean stopped = Math.abs(speedMps) <= STANDSTILL_EPSILON_MPS;
+        boolean doorsReady = stopped && (input.doorsReadyOverride() || !derailState.isDerailed());
+        int dir = speedMps > STANDSTILL_EPSILON_MPS ? 1 : (speedMps < -STANDSTILL_EPSILON_MPS ? -1 : 0);
+        return new ConsistMotionStep(input.trainId(), input.tickIndex(), input.dtSeconds(),
+                deltaS, speedMps, dir, stopped, doorsReady, derailState, samples);
+    }
+
+    private static void haltRuntimeConsists(VehicleRuntime runtime, List<CarriageDefinition> defs) {
+        for (CarriageDefinition def : defs) {
+            runtime.speedForConsist(def.id(), 0.0);
+        }
+    }
+
+    private static double primarySpeed(VehicleRuntime runtime, List<CarriageDefinition> defs) {
+        return defs.isEmpty() ? 0.0 : runtime.speed(defs.get(0).id());
+    }
+
+    private static boolean isRouteEndFailure(String message) {
+        return message.contains("outside the supplied route");
+    }
+
+    private static boolean isIncompatibleTrackFailure(String message) {
+        return message.contains("is not allowed on the travelled railway");
+    }
+
+    private static Point3 toPoint3(TrackGeometry.Vector v) {
+        return new Point3(v.x(), v.y(), v.z());
+    }
+}

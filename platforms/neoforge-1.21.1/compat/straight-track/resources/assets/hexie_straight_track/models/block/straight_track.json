@@ -1,0 +1,6 @@
+{
+  "parent": "hexie:block/track/standard/z_ortho",
+  "textures": {
+    "particle": "minecraft:block/cobblestone"
+  }
+}

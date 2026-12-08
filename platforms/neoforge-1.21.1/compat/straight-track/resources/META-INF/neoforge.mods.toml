@@ -1,0 +1,32 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+
+[[mods]]
+modId="hexie_straight_track"
+version="1.0.0"
+displayName="HeXie Straight Track Compat"
+description='''
+Standalone external straight-track compatibility mod feeding HeXie V3's canonical Z1 track network via ExternalTrackSink.
+'''
+
+[[dependencies.hexie_straight_track]]
+modId="neoforge"
+type="required"
+versionRange="[21.1,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_straight_track]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_straight_track]]
+modId="hexie"
+type="required"
+versionRange="[1.1.0,)"
+ordering="AFTER"
+side="BOTH"

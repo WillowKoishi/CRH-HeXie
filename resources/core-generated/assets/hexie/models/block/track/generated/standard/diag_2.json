@@ -1,0 +1,6 @@
+{
+  "parent": "hexie:block/track/standard/diag_2",
+  "textures": {
+    "particle": "hexie:block/crafting/weathering_resistant_steel_block_0"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "S": {
+      "item": "hexie:weathering_resistant_steel_ingot"
+    },
+    "F": {
+      "item": "hexie:harmony_floppy"
+    },
+    "R": {
+      "item": "minecraft:redstone_block"
+    },
+    "D": {
+      "item": "minecraft:diamond"
+    }
+  },
+  "pattern": [
+    "SDS",
+    "RFR",
+    "SSS"
+  ],
+  "result": {
+    "id": "hexie:harmony_hard_drive",
+    "count": 1
+  }
+}

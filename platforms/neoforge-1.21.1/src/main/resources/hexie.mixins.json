@@ -1,0 +1,46 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "willow.train.hexie.mc.neoforge1211.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "EntityAccessor",
+    "MixinCarriageDismountTracking",
+    "MixinCarriagePassengerTracking",
+    "MixinCarriageTerrainRead",
+    "MixinCarriageCollisionChunks",
+    "MixinCarriageTrackingTick",
+    "MixinOccupiedCarriageServerTick",
+    "MixinCarriagePlayerPosition",
+    "MixinCarriagePlayerTick",
+    "MixinCarriagePlayerTravel",
+    "MixinServerCarriagePlayerConnection",
+    "MixinStructureTemplateStickers"
+  ],
+  "client": [
+    "CameraAccessor",
+    "CarriageFlowCreativeScreenMixin",
+    "CarriageFlowContainerScreenMixin",
+    "CreativeModeInventoryScreenAccessor",
+    "ItemPickerMenuAccessor",
+    "ItemBackgroundHotbarMixin",
+    "MixinWorkbenchCamera",
+    "MixinCabKeyboardCapture",
+    "MixinCabMouseCapture",
+    "MixinTextInputKeyboard",
+    "MixinDrivingConsoleLook",
+    "MixinCarriageEntityMove",
+    "MixinCarriageLivingWalkState",
+    "MixinCarriagePlayerRenderer",
+    "MixinCarriagePlayerTerrain",
+    "MixinCarriageWorldTeleport",
+    "MixinDrivingConsoleDismountSync",
+    "MixinOccupiedCarriageTick",
+    "MixinLocalPlayerCarriageSync",
+    "MixinRemotePlayerCarriageSync",
+    "MixinSodiumChunkVertexConsumer"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

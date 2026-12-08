@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.hexie.renderer.neoforge.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "MixinBlockOcclusionCut",
+    "MixinSectionCompilerCut"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

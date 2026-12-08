@@ -16,7 +16,12 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-    - name: Set up JDK 21
+    - name: Set up JDK 17 (core)
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+    - name: Set up JDK 21 (1.21.1 NeoForge)
       uses: actions/setup-java@v4
       with:
         java-version: '21'
@@ -27,7 +32,7 @@ jobs:
     - name: make gradle wrapper executable
       run: chmod +x ./gradlew
     - name: Build main mod and font mod
-      run: ./gradlew build
+      run: ./gradlew build1211
 
     - name: Upload main mod and font mod
       id: upload-jar

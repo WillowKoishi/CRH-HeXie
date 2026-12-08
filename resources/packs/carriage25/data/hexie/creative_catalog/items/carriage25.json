@@ -1,0 +1,95 @@
+{
+  "default_category": "hexie:carriage_25g_scale",
+  "entries": [
+    {
+      "item": "hexie:carriage25g_floor_dc600",
+      "order": 10,
+      "legacy_order": 17,
+      "creative_order": 167
+    },
+    {
+      "item": "hexie:carriage25g_panel_bottom",
+      "order": 20,
+      "legacy_order": 18,
+      "creative_order": 168
+    },
+    {
+      "item": "hexie:carriage25g_panel_upper",
+      "order": 30,
+      "legacy_order": 19,
+      "creative_order": 169
+    },
+    {
+      "item": "hexie:carriage25g_carport_mid",
+      "order": 40,
+      "legacy_order": 20,
+      "creative_order": 170
+    },
+    {
+      "item": "hexie:carriage25g_carport_side",
+      "order": 50,
+      "legacy_order": 21,
+      "creative_order": 171
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld29",
+      "order": 60,
+      "legacy_order": 22,
+      "creative_order": 172,
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld29",
+      "order": 96,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld40",
+      "order": 70,
+      "legacy_order": 23,
+      "creative_order": 173,
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:carriage25g_ac_kld40",
+      "order": 97,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/blue_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:carriage25g_foldingdoor_ladder",
+      "order": 80,
+      "legacy_order": 24,
+      "creative_order": 174
+    },
+    {
+      "item": "hexie:carriage25g_folding_door",
+      "order": 90,
+      "legacy_order": 25,
+      "creative_order": 175
+    },
+    {
+      "item": "hexie:carriage25g_endface_dc600",
+      "order": 100,
+      "legacy_order": 26,
+      "creative_order": 176
+    }
+  ]
+}

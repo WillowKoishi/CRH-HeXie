@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "S": {
+      "item": "hexie:weathering_resistant_steel_board"
+    },
+    "W": {
+      "item": "minecraft:white_dye"
+    },
+    "P": {
+      "item": "minecraft:paper"
+    }
+  },
+  "pattern": [
+    "SPS",
+    "PWP",
+    "SPS"
+  ],
+  "result": {
+    "id": "hexie:free_paint_panel",
+    "count": 4
+  }
+}

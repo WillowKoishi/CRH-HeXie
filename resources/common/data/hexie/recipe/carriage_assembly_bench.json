@@ -1,0 +1,27 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "key": {
+    "S": {
+      "item": "hexie:weathering_resistant_steel_board"
+    },
+    "I": {
+      "item": "minecraft:iron_ingot"
+    },
+    "C": {
+      "item": "minecraft:crafting_table"
+    },
+    "R": {
+      "item": "minecraft:redstone"
+    }
+  },
+  "pattern": [
+    "SSS",
+    "ICI",
+    "IRI"
+  ],
+  "result": {
+    "id": "hexie:carriage_assembly_bench",
+    "count": 1
+  }
+}

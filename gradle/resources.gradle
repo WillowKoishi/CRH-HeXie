@@ -1,0 +1,409 @@
+// =============================================================================
+// Shared Resource Pipeline (lang, creative_catalog, and font-pack patterns)
+// =============================================================================
+
+def artifactBuildDate = new Date().format('yyMMdd', TimeZone.getTimeZone('Asia/Shanghai'))
+ext.hexieArtifactBuildDate = artifactBuildDate
+ext.hexieArtifactArchiveVersion = "${mod_version}-${artifactBuildDate}"
+
+def builtinPacks = [
+        'crh1a', 'crh2a', 'cr200j', 'series25', 'carriage25',
+        'ss7d', 'df11g', 'hxd3d', 'qj'
+]
+ext.hexieBuiltinPacks = builtinPacks
+ext.hexieFontResourcePatterns = [
+        'assets/hexie/sign_fonts/**',
+        'META-INF/licenses/sign-fonts/**',
+        'META-INF/licenses/tex-gyre/**'
+]
+ext.hexieSharedResourceDirs = {
+    [
+            rootProject.file('resources/core-main'),
+            rootProject.file('resources/core-generated'),
+            rootProject.file('resources/common')
+    ] + builtinPacks.collect { pack ->
+        rootProject.file("resources/packs/${pack}")
+    }
+}
+
+def mergedLangDir = layout.buildDirectory.dir('generated/merged-lang')
+def mergeLangFiles = tasks.register('mergeLangFiles') {
+    group = 'build'
+    description = 'Merges translation files from core, renderer, all 9 built-in packs, and common overlay.'
+
+    def baseLangDirs = [
+            layout.projectDirectory.dir('resources/core-generated/assets/hexie/lang'),
+            layout.projectDirectory.dir('resources/core-main/assets/hexie/lang'),
+            layout.projectDirectory.dir('platforms/neoforge-1.21.1/renderer/resources/assets/hexie/lang')
+    ] + builtinPacks.collect { pack ->
+        layout.projectDirectory.dir("resources/packs/${pack}/assets/hexie/lang")
+    }
+    def commonOverlayLangDir = layout.projectDirectory.dir('resources/common/assets/hexie/lang')
+
+    (baseLangDirs + [commonOverlayLangDir]).each { dir ->
+        inputs.files(fileTree(dir: dir, include: '*.json'))
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    outputs.dir(mergedLangDir)
+
+    doLast {
+        def outRoot = mergedLangDir.get().file('assets/hexie/lang').asFile
+        if (outRoot.exists()) outRoot.deleteDir()
+        outRoot.mkdirs()
+
+        def parser = new groovy.json.JsonSlurper()
+        def mergedByLocale = new LinkedHashMap<String, LinkedHashMap<String, Object>>()
+        def packOriginsByLocale = new LinkedHashMap<String, Map<String, String>>()
+
+        def ingestDir = { File dir, boolean isOverlay ->
+            if (!dir.isDirectory()) return
+            def files = dir.listFiles({ File f -> f.isFile() && f.name.endsWith('.json') } as FileFilter)
+            if (files == null) return
+            files.sort { it.name }
+            files.each { File langFile ->
+                def parsed = parser.parseText(langFile.getText('UTF-8'))
+                if (!(parsed instanceof Map)) {
+                    throw new GradleException("Language file must be a JSON object: ${langFile}")
+                }
+                def locale = langFile.name
+                def merged = mergedByLocale.computeIfAbsent(locale) { new LinkedHashMap<String, Object>() }
+                def origins = packOriginsByLocale.computeIfAbsent(locale) { new LinkedHashMap<String, String>() }
+                def relSource = projectDir.toPath().relativize(langFile.toPath()).toString().replace('\\', '/')
+                parsed.each { k, v ->
+                    String key = k.toString()
+                    if (!isOverlay && origins.containsKey(key)
+                            && origins[key].startsWith('resources/packs/')
+                            && relSource.startsWith('resources/packs/')) {
+                        throw new GradleException("Duplicate pack translation key '${key}' in ${locale}: ${origins[key]} vs ${relSource}")
+                    }
+                    origins[key] = relSource
+                    merged[key] = v
+                }
+            }
+        }
+
+        baseLangDirs.each { d -> ingestDir(d.asFile, false) }
+        ingestDir(commonOverlayLangDir.asFile, true)
+
+        def generator = new groovy.json.JsonGenerator.Options().disableUnicodeEscaping().build()
+        mergedByLocale.each { locale, entries ->
+            def sb = new StringBuilder('{\n')
+            int idx = 0
+            int total = entries.size()
+            entries.each { k, v ->
+                sb.append('  ').append(generator.toJson(k)).append(': ').append(generator.toJson(v))
+                if (++idx < total) sb.append(',')
+                sb.append('\n')
+            }
+            sb.append('}\n')
+            new File(outRoot, locale).setText(sb.toString(), 'UTF-8')
+        }
+    }
+}
+
+def mergedCreativeCatalogDir = layout.buildDirectory.dir('generated/merged-creative-catalog')
+def mergeCreativeCatalog = tasks.register('mergeCreativeCatalog') {
+    group = 'build'
+    description = 'Merges and validates creative_catalog into data/hexie/creative_catalog.json.'
+    dependsOn mergeLangFiles
+
+    def catalogRoots = [
+            layout.projectDirectory.dir('resources/core-main/data/hexie/creative_catalog'),
+            layout.projectDirectory.dir('resources/common/data/hexie/creative_catalog')
+    ] + builtinPacks.collect { pack ->
+        layout.projectDirectory.dir("resources/packs/${pack}/data/hexie/creative_catalog")
+    }
+    def assetRoots = [
+            layout.projectDirectory.dir('resources/core-main/assets'),
+            layout.projectDirectory.dir('resources/core-generated/assets')
+    ] + builtinPacks.collect { pack ->
+        layout.projectDirectory.dir("resources/packs/${pack}/assets")
+    }
+
+    catalogRoots.each { dir ->
+        inputs.files(fileTree(dir: dir, include: '**/*.json'))
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    assetRoots.each { root ->
+        inputs.files(fileTree(dir: root, include: '*/textures/gui/item_backgrounds/**'))
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    inputs.dir(mergedLangDir)
+    outputs.dir(mergedCreativeCatalogDir)
+
+    doLast {
+        def parser = new groovy.json.JsonSlurper()
+        def banners = new LinkedHashMap<String, Map>()
+        def categories = new LinkedHashMap<String, Map>()
+        def categoryItems = new LinkedHashMap<String, List<Map>>()
+        def categorySeenItems = new LinkedHashMap<String, Set<String>>()
+        def indexFragments = []
+        def backgroundSizes = [:]
+
+        def relPath = { File f -> projectDir.toPath().relativize(f.toPath()).toString().replace('\\', '/') }
+        def sortedJsonFiles = { File dir ->
+            if (!dir.isDirectory()) return []
+            def files = dir.listFiles({ File f -> f.isFile() && f.name.endsWith('.json') } as FileFilter)
+            if (files == null) return []
+            files.sort { it.name }
+            return files as List
+        }
+
+        catalogRoots.each { rootDir ->
+            File root = rootDir.asFile
+            if (!root.isDirectory()) return
+            sortedJsonFiles(new File(root, 'index')).each { File f ->
+                def parsed = parser.parseText(f.getText('UTF-8'))
+                if (!(parsed instanceof Map)) throw new GradleException("Invalid index JSON: ${relPath(f)}")
+                indexFragments << [origin: relPath(f), data: parsed]
+            }
+            sortedJsonFiles(new File(root, 'banners')).each { File f ->
+                def parsed = parser.parseText(f.getText('UTF-8'))
+                if (!(parsed instanceof Map) || !parsed.id) throw new GradleException("Invalid banner JSON: ${relPath(f)}")
+                String id = parsed.id.toString()
+                if (banners.containsKey(id)) throw new GradleException("Duplicate banner '${id}'")
+                banners[id] = new LinkedHashMap(parsed)
+            }
+            sortedJsonFiles(new File(root, 'categories')).each { File f ->
+                def parsed = parser.parseText(f.getText('UTF-8'))
+                if (!(parsed instanceof Map) || !parsed.id) throw new GradleException("Invalid category JSON: ${relPath(f)}")
+                String id = parsed.id.toString()
+                if (categories.containsKey(id)) throw new GradleException("Duplicate category '${id}'")
+                categories[id] = new LinkedHashMap(parsed)
+                categoryItems[id] = []
+                categorySeenItems[id] = new HashSet<String>()
+            }
+        }
+
+        catalogRoots.each { rootDir ->
+            File root = rootDir.asFile
+            if (!root.isDirectory()) return
+            sortedJsonFiles(new File(root, 'items')).each { File f ->
+                def parsed = parser.parseText(f.getText('UTF-8'))
+                if (!(parsed instanceof Map) || !(parsed.entries instanceof List)) return
+                String defaultCat = parsed.default_category?.toString()
+                parsed.entries.each { rawEntry ->
+                    if (!(rawEntry instanceof Map) || !rawEntry.item) return
+                    String itemId = rawEntry.item.toString()
+                    String catId = rawEntry.category?.toString() ?: defaultCat
+                    if (!catId || !categories.containsKey(catId)) {
+                        throw new GradleException("Item '${itemId}' in ${relPath(f)} references unknown category '${catId}'")
+                    }
+                    if (!categorySeenItems[catId].add(itemId)) {
+                        throw new GradleException("Duplicate item '${itemId}' in category '${catId}' (${relPath(f)})")
+                    }
+                    def normalized = new LinkedHashMap<String, Object>()
+                    normalized['item'] = itemId
+                    normalized['order'] = rawEntry.containsKey('order') ? (rawEntry.order as Number).intValue() : 0
+                    if (rawEntry.containsKey('legacy_order')) normalized['legacy_order'] = (rawEntry.legacy_order as Number).intValue()
+                    if (rawEntry.containsKey('creative_order')) normalized['creative_order'] = (rawEntry.creative_order as Number).intValue()
+                    if (rawEntry.when_mod_loaded) normalized['when_mod_loaded'] = rawEntry.when_mod_loaded.toString()
+                    if (rawEntry.visibility) normalized['visibility'] = rawEntry.visibility.toString()
+                    if (rawEntry.containsKey('gui_background')) {
+                        def bg = rawEntry.gui_background as Map
+                        String texture = bg.texture?.toString()
+                        int frames = (bg.frames as Number).intValue()
+                        int frameTime = (bg.frame_time as Number).intValue()
+                        if (!backgroundSizes.containsKey(texture)) {
+                            def parts = texture.split(':', 2)
+                            File png = assetRoots.collect { assetRoot -> new File(assetRoot.asFile, "${parts[0]}/${parts[1]}") }.find { it.isFile() }
+                            if (png == null) throw new GradleException("Missing GUI background texture '${texture}'")
+                            def image = javax.imageio.ImageIO.read(png)
+                            backgroundSizes[texture] = [image.width, image.height]
+                        }
+                        if (backgroundSizes[texture] != [16, 16 * frames]) {
+                            throw new GradleException("Invalid GUI background dimensions for '${texture}'")
+                        }
+                        normalized['gui_background'] = [texture: texture, frames: frames, frame_time: frameTime]
+                    }
+                    categoryItems[catId] << normalized
+                }
+            }
+        }
+
+        int schemaVersion = 1
+        def tabBuilders = new LinkedHashMap<String, Map>()
+        def setStrictScalar = { Map target, Map origins, String key, Object val, String origin, String ctx ->
+            if (!target.containsKey(key)) { target[key] = val; origins[key] = origin }
+            else if (target[key] != val) throw new GradleException("Conflicting '${key}' on ${ctx}")
+        }
+        def addSectionEntries = { List<Map> targetList, Map<String, String> seenCats, List rawSections, String origin, String ctx ->
+            (rawSections ?: []).each { rawSec ->
+                String catId = rawSec.category.toString()
+                if (seenCats.containsKey(catId)) throw new GradleException("Duplicate section '${catId}' in ${ctx}")
+                seenCats[catId] = origin
+                def secCopy = new LinkedHashMap<String, Object>()
+                secCopy['category'] = catId
+                if (rawSec.containsKey('banner')) secCopy['banner'] = rawSec.banner
+                int secOrder = rawSec.containsKey('order') ? (rawSec.order as Number).intValue() : 0
+                targetList << [order: secOrder, category: catId, data: secCopy]
+            }
+        }
+
+        indexFragments.each { frag ->
+            String origin = frag.origin as String
+            Map data = frag.data as Map
+            if (data.containsKey('schema_version') && data.schema_version != null) {
+                schemaVersion = (data.schema_version as Number).intValue()
+            }
+            (data.tabs ?: []).each { rawTab ->
+                String tid = rawTab.id.toString()
+                Map tb = tabBuilders.computeIfAbsent(tid) {
+                    [id: tid, scalars: new LinkedHashMap<>(), scalarOrigins: new LinkedHashMap<>(),
+                     sections: [], sectionCats: new LinkedHashMap<>(), extraCreative: new LinkedHashSet<>(),
+                     subTabs: new LinkedHashMap<>()]
+                }
+                ['order', 'hide_title', 'show_sidebar', 'extra_items_category', 'create_registrate_category', 'default_sub_tab'].each { field ->
+                    if (rawTab.containsKey(field) && rawTab[field] != null) {
+                        def val = field == 'order' ? (rawTab[field] as Number).intValue() : rawTab[field]
+                        setStrictScalar(tb.scalars as Map, tb.scalarOrigins as Map, field, val, origin, "tab '${tid}'")
+                    }
+                }
+                (rawTab.extra_creative_categories ?: []).each { cid -> (tb.extraCreative as Set).add(cid.toString()) }
+                addSectionEntries(tb.sections as List, tb.sectionCats as Map, rawTab.sections as List, origin, "tab '${tid}'")
+                (rawTab.sub_tabs ?: []).each { rawSub ->
+                    String sid = rawSub.id.toString()
+                    Map sb = (tb.subTabs as Map).computeIfAbsent(sid) {
+                        [id: sid, scalars: new LinkedHashMap<>(), scalarOrigins: new LinkedHashMap<>(),
+                         sections: [], sectionCats: new LinkedHashMap<>()]
+                    }
+                    ['order', 'label', 'icon_texture'].each { field ->
+                        if (rawSub.containsKey(field) && rawSub[field] != null) {
+                            def val = field == 'order' ? (rawSub[field] as Number).intValue() : rawSub[field]
+                            setStrictScalar(sb.scalars as Map, sb.scalarOrigins as Map, field, val, origin, "tab '${tid}' sub '${sid}'")
+                        }
+                    }
+                    if (rawSub.icon && !(sb.scalars as Map).containsKey('icon')) (sb.scalars as Map)['icon'] = rawSub.icon.toString()
+                    addSectionEntries(sb.sections as List, sb.sectionCats as Map, rawSub.sections as List, origin, "tab '${tid}' sub '${sid}'")
+                }
+            }
+        }
+
+        def sortedTabBuilders = new ArrayList<Map>(tabBuilders.values())
+        sortedTabBuilders.sort { a, b ->
+            int oa = (a.scalars.containsKey('order') ? a.scalars.order : 0) as int
+            int ob = (b.scalars.containsKey('order') ? b.scalars.order : 0) as int
+            int cmp = Integer.compare(oa, ob)
+            return cmp != 0 ? cmp : a.id.toString().compareTo(b.id.toString())
+        }
+        List<Map> tabs = []
+        Map<String, Map> tabById = [:]
+        sortedTabBuilders.each { tb ->
+            def outTab = new LinkedHashMap<String, Object>()
+            outTab['id'] = tb.id
+            ['hide_title', 'show_sidebar', 'extra_items_category', 'create_registrate_category', 'default_sub_tab'].each { field ->
+                if ((tb.scalars as Map).containsKey(field)) outTab[field] = (tb.scalars as Map)[field]
+            }
+            if (!(tb.extraCreative as Set).isEmpty()) outTab['extra_creative_categories'] = new ArrayList<String>(tb.extraCreative as Set)
+            def rawTabSections = new ArrayList<Map>(tb.sections as List)
+            rawTabSections.sort { a, b ->
+                int cmp = Integer.compare(a.order as int, b.order as int)
+                return cmp != 0 ? cmp : a.category.toString().compareTo(b.category.toString())
+            }
+            if (!rawTabSections.isEmpty()) outTab['sections'] = rawTabSections.collect { it.data }
+            def rawSubTabs = new ArrayList<Map>((tb.subTabs as Map).values())
+            rawSubTabs.sort { a, b ->
+                int oa = (a.scalars.containsKey('order') ? a.scalars.order : 0) as int
+                int ob = (b.scalars.containsKey('order') ? b.scalars.order : 0) as int
+                int cmp = Integer.compare(oa, ob)
+                return cmp != 0 ? cmp : a.id.toString().compareTo(b.id.toString())
+            }
+            if (!rawSubTabs.isEmpty()) {
+                outTab['sub_tabs'] = rawSubTabs.collect { sb ->
+                    def outSub = new LinkedHashMap<String, Object>()
+                    outSub['id'] = sb.id
+                    outSub['label'] = (sb.scalars as Map)['label']
+                    if ((sb.scalars as Map).containsKey('icon')) outSub['icon'] = (sb.scalars as Map)['icon']
+                    if ((sb.scalars as Map).containsKey('icon_texture')) outSub['icon_texture'] = (sb.scalars as Map)['icon_texture']
+                    def subSecs = new ArrayList<Map>(sb.sections as List)
+                    subSecs.sort { a, b ->
+                        int cmp = Integer.compare(a.order as int, b.order as int)
+                        return cmp != 0 ? cmp : a.category.toString().compareTo(b.category.toString())
+                    }
+                    outSub['sections'] = subSecs.collect { it.data }
+                    return outSub
+                }
+            }
+            tabs << outTab
+            tabById[tb.id.toString()] = outTab
+        }
+
+        def mergedCategories = new LinkedHashMap<String, Map>()
+        categories.each { id, c ->
+            def copy = new LinkedHashMap<String, Object>(c)
+            def items = new ArrayList<Map>(categoryItems[id])
+            items.sort { a, b ->
+                int cmp = Integer.compare((a.order as Number).intValue(), (b.order as Number).intValue())
+                return cmp != 0 ? cmp : a.item.toString().compareTo(b.item.toString())
+            }
+            copy['items'] = items
+            mergedCategories[id] = copy
+        }
+
+        def paletteEntries = new LinkedHashMap<String, List<Map>>()
+        mergedCategories.each { cid, c ->
+            (c.legacy_palettes ?: []).each { palName ->
+                String pname = palName.toString()
+                def list = paletteEntries.computeIfAbsent(pname) { [] }
+                (c.items as List<Map>).each { entry ->
+                    int ord = entry.containsKey('legacy_order') ? (entry.legacy_order as Number).intValue() : (entry.order as Number).intValue()
+                    list << [item: entry.item.toString(), order: ord]
+                }
+            }
+        }
+        def mergedPalettes = new LinkedHashMap<String, List<String>>()
+        paletteEntries.each { pname, list ->
+            list.sort { a, b ->
+                int cmp = Integer.compare((a.order as Number).intValue(), (b.order as Number).intValue())
+                return cmp != 0 ? cmp : a.item.toString().compareTo(b.item.toString())
+            }
+            def dedup = new LinkedHashSet<String>()
+            list.each { dedup.add(it.item.toString()) }
+            mergedPalettes[pname] = new ArrayList<String>(dedup)
+        }
+
+        def carriageTab = tabById['hexie:hexie_normalspeedpassagecarriagetab']
+        def carriageCreativeCandidates = new LinkedHashMap<String, Integer>()
+        if (carriageTab != null) {
+            def collectCatIds = new LinkedHashSet<String>()
+            def collectRecursive
+            collectRecursive = { String cid ->
+                if (!collectCatIds.add(cid)) return
+                (mergedCategories[cid]?.include_categories ?: []).each { collectRecursive(it.toString()) }
+            }
+            (carriageTab.sub_tabs ?: []).each { sub -> (sub.sections ?: []).each { sec -> collectRecursive(sec.category.toString()) } }
+            (carriageTab.extra_creative_categories ?: []).each { cid -> collectRecursive(cid.toString()) }
+            int fallbackOrd = 100000
+            collectCatIds.each { cid ->
+                (mergedCategories[cid]?.items ?: []).each { entry ->
+                    String itemId = entry.item.toString()
+                    int cOrd = entry.containsKey('creative_order') ? (entry.creative_order as Number).intValue() : (fallbackOrd++)
+                    if (!carriageCreativeCandidates.containsKey(itemId)) carriageCreativeCandidates[itemId] = cOrd
+                }
+            }
+        }
+        def legacyCreativeNames = carriageCreativeCandidates.entrySet()
+                .sort { a, b ->
+                    int cmp = Integer.compare(a.value, b.value)
+                    return cmp != 0 ? cmp : a.key.compareTo(b.key)
+                }
+                .collect { it.key.contains(':') ? it.key.split(':', 2)[1] : it.key }
+
+        def mergedCatalog = new LinkedHashMap<String, Object>()
+        mergedCatalog['schema_version'] = schemaVersion
+        mergedCatalog['banners'] = banners
+        mergedCatalog['categories'] = mergedCategories
+        mergedCatalog['tabs'] = tabs
+        mergedCatalog['legacy_palettes'] = mergedPalettes
+        mergedCatalog['legacy_creative_names'] = legacyCreativeNames
+
+        def output = mergedCreativeCatalogDir.get().file('data/hexie/creative_catalog.json').asFile
+        output.parentFile.mkdirs()
+        output.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(mergedCatalog)) + '\n', 'UTF-8')
+    }
+}
+
+ext.hexieMergedLangDir = mergedLangDir
+ext.hexieMergedCreativeCatalogDir = mergedCreativeCatalogDir
+ext.hexieMergeLangTask = mergeLangFiles
+ext.hexieMergeCatalogTask = mergeCreativeCatalog

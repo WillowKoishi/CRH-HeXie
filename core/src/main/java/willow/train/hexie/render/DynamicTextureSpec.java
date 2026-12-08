@@ -1,0 +1,72 @@
+package willow.train.hexie.render;
+
+import java.nio.ByteBuffer;
+import java.util.Objects;
+
+/**
+ * Channel B — Dynamic RGBA pixel surface uploaded to the renderer's {@code ImageSource} registry
+ * (used for FreePaint panels, FreeSticker decals, dynamic LED/LCD displays, and signage atlases).
+ */
+public final class DynamicTextureSpec {
+    public enum Format { SRGB8_ALPHA8 }
+    public enum RowOrder { TOP_DOWN, BOTTOM_UP }
+
+    private final String textureId;
+    private final long revision;
+    private final int width;
+    private final int height;
+    private final int strideBytes;
+    private final RowOrder rowOrder;
+    private final Format format;
+    private final byte[] rgbaPixels;
+
+    public DynamicTextureSpec(
+            String textureId,
+            long revision,
+            int width,
+            int height,
+            int strideBytes,
+            RowOrder rowOrder,
+            Format format,
+            byte[] rgbaPixels) {
+        this.textureId = Objects.requireNonNull(textureId, "textureId");
+        if (textureId.isBlank()) throw new IllegalArgumentException("Blank textureId");
+        this.revision = revision;
+        if (width <= 0 || height <= 0) {
+            throw new IllegalArgumentException("Invalid texture dimensions: " + width + "x" + height);
+        }
+        if (strideBytes < 4L * width) {
+            throw new IllegalArgumentException("strideBytes < 4 * width: " + strideBytes);
+        }
+        this.rowOrder = Objects.requireNonNull(rowOrder, "rowOrder");
+        this.format = Objects.requireNonNull(format, "format");
+        Objects.requireNonNull(rgbaPixels, "rgbaPixels");
+        long required = (height - 1L) * strideBytes + 4L * width;
+        if (rgbaPixels.length < required) {
+            throw new IllegalArgumentException("rgbaPixels buffer too small: " + rgbaPixels.length + " < " + required);
+        }
+        this.width = width;
+        this.height = height;
+        this.strideBytes = strideBytes;
+        this.rgbaPixels = rgbaPixels.clone();
+    }
+
+    public static DynamicTextureSpec tightTopDown(String textureId, long revision, int width, int height, byte[] rgba) {
+        return new DynamicTextureSpec(textureId, revision, width, height, width * 4,
+                RowOrder.TOP_DOWN, Format.SRGB8_ALPHA8, rgba);
+    }
+
+    public String textureId() { return textureId; }
+    public long revision() { return revision; }
+    public int width() { return width; }
+    public int height() { return height; }
+    public int strideBytes() { return strideBytes; }
+    public RowOrder rowOrder() { return rowOrder; }
+    public Format format() { return format; }
+    public byte[] rgbaPixelsCopy() { return rgbaPixels.clone(); }
+
+    /** Returns a read-only {@link ByteBuffer} view over the immutable internal RGBA buffer without an extra array copy. */
+    public ByteBuffer asReadOnlyByteBuffer() {
+        return ByteBuffer.wrap(rgbaPixels).asReadOnlyBuffer();
+    }
+}

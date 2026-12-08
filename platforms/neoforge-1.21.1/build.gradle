@@ -1,0 +1,232 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev'
+}
+
+def artifactLoaderName = 'NeoForge'
+def artifactArchiveVersion = rootProject.ext.hexieArtifactArchiveVersion
+
+base {
+    archivesName = "Hexie-${mc_1_21_1_version}-${artifactLoaderName}"
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+    withSourcesJar()
+}
+
+repositories {
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+    maven {
+        url = 'https://maven.ryanhcode.dev/releases'
+        content {
+            includeGroup 'dev.ryanhcode.sable-companion'
+            includeGroup 'dev.simulated_team.simulated'
+        }
+    }
+    mavenCentral()
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir 'renderer/java'
+        }
+        resources {
+            srcDir 'renderer/resources'
+        }
+    }
+    straightTrackCompat {
+        java {
+            srcDirs = ['compat/straight-track/java']
+        }
+        resources {
+            srcDirs = ['compat/straight-track/resources']
+        }
+    }
+}
+
+neoForge {
+    version = neoforge_1_21_1_version
+
+    addModdingDependenciesTo(sourceSets.straightTrackCompat)
+
+    runs {
+        client {
+            client()
+            gameDirectory = file('run/client')
+        }
+        server {
+            server()
+            gameDirectory = file('run/server')
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+            sourceSet(project(':core').sourceSets.main)
+        }
+        hexie_straight_track {
+            sourceSet(sourceSets.straightTrackCompat)
+        }
+    }
+}
+
+def sodium08Outer = configurations.detachedConfiguration(dependencies.create('maven.modrinth:sodium:uMOpc5uV'))
+sodium08Outer.transitive = false
+def sodium08Inner = layout.projectDirectory.file('.gradle/extracted-deps/sodium-neoforge-0.8.13+mc1.21.1-mod.jar').asFile
+
+def extractSodium08 = tasks.register('extractSodium08') {
+    outputs.file(sodium08Inner)
+    doLast {
+        if (!sodium08Inner.isFile()) {
+            sodium08Inner.parentFile.mkdirs()
+            def outerJar = sodium08Outer.singleFile
+            def zip = new java.util.zip.ZipFile(outerJar)
+            try {
+                def entry = zip.getEntry('META-INF/jarjar/net.caffeinemc.sodium-neoforge-0.8.13+mc1.21.1-mod.jar')
+                if (entry == null) {
+                    throw new GradleException("Missing nested Sodium 0.8.13 mod jar inside ${outerJar}")
+                }
+                zip.getInputStream(entry).withCloseable { ins ->
+                    sodium08Inner.withOutputStream { outs -> outs << ins }
+                }
+            } finally {
+                zip.close()
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation project(':core')
+
+    straightTrackCompatImplementation project(':core')
+    straightTrackCompatImplementation sourceSets.main.output
+
+    // Compile-only optional graphics/sublevel hooks for the built-in standalone renderer
+    compileOnly files(sodium08Inner) { builtBy(extractSodium08) }
+    compileOnly('maven.modrinth:iris:KduFYu4t') { transitive = false }
+    compileOnly('maven.modrinth:sodium:Pb3OXVqC') { transitive = false }
+    compileOnly('maven.modrinth:sable:fg9dTRz9') { transitive = false }
+    compileOnly('dev.ryanhcode.sable-companion:sable-companion-common-1.21.1:1.6.0') { transitive = false }
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    dependsOn(rootProject.ext.hexieMergeLangTask, rootProject.ext.hexieMergeCatalogTask)
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+
+    def props = [
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_version            : mod_version,
+            mod_license            : mod_license,
+            minecraft_version      : mc_1_21_1_version,
+            neo_version            : neoforge_1_21_1_version,
+            neoforge_version_range : '[21.1,)'
+    ]
+    inputs.properties(props)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(props)
+    }
+
+    rootProject.ext.hexieSharedResourceDirs().each { dir ->
+        from(dir) {
+            exclude 'assets/hexie/lang/**'
+            exclude 'data/hexie/creative_catalog/**'
+        }
+    }
+    from(rootProject.ext.hexieMergedLangDir)
+    from(rootProject.ext.hexieMergedCreativeCatalogDir)
+}
+
+tasks.withType(Jar).configureEach {
+    archiveVersion = artifactArchiveVersion
+    if (name != 'fontsJar') {
+        if (rootProject.file('LICENSE.txt').isFile()) {
+            from(rootProject.file('LICENSE.txt')) { into 'META-INF' }
+        }
+        if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
+            from(rootProject.file('THIRD_PARTY_NOTICES.txt')) { into 'META-INF' }
+        }
+        if (rootProject.file('art_assets').isDirectory()) {
+            from(rootProject.file('art_assets')) {
+                include 'LICENSE.txt', 'README.md'
+                into 'META-INF/licenses/hexie-art'
+            }
+        }
+    }
+}
+
+def fontsJar = tasks.register('fontsJar', Jar) {
+    group = 'build'
+    description = 'Packages sign fonts and their licenses into a separate HeXie Fonts mod jar.'
+    archiveBaseName = "Hexie-Fonts-${mc_1_21_1_version}-${artifactLoaderName}"
+    archiveVersion = artifactArchiveVersion
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+
+    def fontPatterns = rootProject.ext.hexieFontResourcePatterns
+    rootProject.ext.hexieSharedResourceDirs().each { dir ->
+        from(dir) { include fontPatterns }
+    }
+    from(rootProject.file('resources/fonts/common'))
+    from(rootProject.file('resources/fonts/neoforge-1.21.1')) {
+        filesMatching('META-INF/neoforge.mods.toml') {
+            expand(mod_version: mod_version, minecraft_version: mc_1_21_1_version)
+        }
+    }
+    inputs.property('mod_version', mod_version)
+    inputs.property('minecraft_version', mc_1_21_1_version)
+}
+
+def artSourcesZip = tasks.register('artSourcesZip', Zip) {
+    group = 'build'
+    description = 'Packages editable artwork sources alongside release artifacts.'
+    archiveBaseName = base.archivesName
+    archiveVersion = artifactArchiveVersion
+    archiveClassifier = 'art-sources'
+    destinationDirectory = layout.buildDirectory.dir('sources')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    if (rootProject.file('art_assets').isDirectory()) {
+        from(rootProject.file('art_assets')) { into 'art_assets' }
+    }
+    if (rootProject.file('LICENSE.txt').isFile()) {
+        from(rootProject.file('LICENSE.txt'))
+    }
+    if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
+        from(rootProject.file('THIRD_PARTY_NOTICES.txt'))
+    }
+    from(rootProject.file('resources/core-main/META-INF/licenses')) {
+        exclude 'sign-fonts/**', 'tex-gyre/**'
+        into 'META-INF/licenses'
+    }
+}
+
+tasks.named('sourcesJar', Jar).configure {
+    destinationDirectory = layout.buildDirectory.dir('sources')
+    from(project(':core').sourceSets.main.allJava)
+    from(rootProject.file('resources/fonts/common/META-INF/THIRD_PARTY_NOTICES.txt')) {
+        into 'META-INF/licenses/sign-fonts'
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.named('jar', Jar).configure {
+    dependsOn(':core:classes', fontsJar)
+    from(project(':core').sourceSets.main.output)
+    exclude rootProject.ext.hexieFontResourcePatterns
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.named('assemble').configure {
+    dependsOn(fontsJar, artSourcesZip)
+}

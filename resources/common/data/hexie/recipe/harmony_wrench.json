@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "key": {
+    "S": {
+      "item": "hexie:weathering_resistant_steel_ingot"
+    },
+    "G": {
+      "item": "minecraft:gold_ingot"
+    },
+    "I": {
+      "item": "minecraft:iron_ingot"
+    }
+  },
+  "pattern": [
+    "S S",
+    " G ",
+    " I "
+  ],
+  "result": {
+    "id": "hexie:harmony_wrench",
+    "count": 1
+  }
+}

@@ -1,0 +1,503 @@
+package willow.train.hexie.mc.neoforge1211.custom.client;
+
+import java.awt.image.BufferedImage;
+import java.io.InputStream;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import javax.imageio.ImageIO;
+import net.minecraft.client.Minecraft;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.ItemStack;
+import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.asset.AssetKind;
+import willow.train.hexie.custom.asset.CustomClientAssetManager;
+import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
+import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
+import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
+import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
+import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager;
+import willow.train.hexie.custom.workbench.WorkbenchMeshData;
+import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.NeoForgeCustomRegistries;
+import willow.train.hexie.render.DynamicTextureSpec;
+
+/**
+ * Thin NeoForge 1.21.1 client shell over pure {@code :core} {@link CustomClientAssetManager} and
+ * {@link ModelWorkbenchSessionManager}.
+ *
+ * <p>Lifecycle invariants:
+ * <ul>
+ *   <li>Persistent SHA-256 disk caches ({@code hexie_cache/paints/}, {@code hexie_workbench_cache/},
+ *       {@code hexie_cache/stickers/}) are strictly append-only and never evicted on manifest delta,
+ *       resource reload, or disconnect.</li>
+ *   <li>{@link #onResourceReload()} ({@code F3+T}) invalidates only the resource-pack-derived default
+ *       25G front texture and bumps {@link #generation()}, preserving saved presets and server hashes.</li>
+ *   <li>{@link #onServerDisconnect()} clears only temporary per-session manifest, preset, request,
+ *       download, and workbench editor/door runtime state on logout.</li>
+ * </ul>
+ */
+public final class CustomClientAssetCache {
+    public record DecodedRgba(int width, int height, byte[] rgbaTopDown, long revision) {
+        public static DecodedRgba from(CustomClientAssetManager.RgbaImage img) {
+            return img == null ? null : new DecodedRgba(img.width(), img.height(), img.rgba(), img.revision());
+        }
+    }
+
+    private static final ResourceLocation DEFAULT_25G_FRONT_RES =
+            ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "textures/block/carriage25g_panel_bottom.png");
+
+    private static final CustomClientAssetManager MANAGER = new CustomClientAssetManager();
+    private static final ModelWorkbenchSessionManager WORKBENCH_SESSION = new ModelWorkbenchSessionManager(MANAGER);
+
+    private static final Object CONFIG_LOCK = new Object();
+    private static final Object PACK_TEX_LOCK = new Object();
+
+    private static volatile Path overrideCacheDir;
+    private static volatile boolean cacheDirConfigured;
+    private static volatile boolean packDefault25GAttempted;
+
+    static {
+        WORKBENCH_SESSION.setAssetRequestHandler(hash -> {
+            if (canSendToServer() && hash != null && !hash.isEmpty()) {
+                MANAGER.requestMissingAsset(hash.toLowerCase(Locale.ROOT));
+            }
+        });
+        installRecoveryReceivers();
+    }
+
+    public static void installRecoveryReceivers() {
+        CustomNetworkHandlers.setClientRecoveryReceivers(
+                CustomClientAssetCache::onPaintMissing,
+                CustomClientAssetCache::onStickerImageMissing,
+                CustomClientAssetCache::onStickerImageReceived,
+                CustomClientAssetCache::getVerifiedPaintBlob);
+    }
+
+    private CustomClientAssetCache() {}
+
+    public static CustomClientAssetManager manager() {
+        ensureConfigured();
+        return MANAGER;
+    }
+
+    public static ModelWorkbenchSessionManager workbenchSession() {
+        ensureConfigured();
+        return WORKBENCH_SESSION;
+    }
+
+    public static void setCacheDirOverride(Path dir) {
+        synchronized (CONFIG_LOCK) {
+            overrideCacheDir = dir;
+            if (dir != null) {
+                MANAGER.configureCacheDir(dir);
+                cacheDirConfigured = true;
+            } else {
+                cacheDirConfigured = false;
+            }
+        }
+    }
+
+    private static void ensureConfigured() {
+        if (cacheDirConfigured) return;
+        synchronized (CONFIG_LOCK) {
+            if (cacheDirConfigured) return;
+            Path override = overrideCacheDir;
+            if (override != null) {
+                MANAGER.configureCacheDir(override);
+                cacheDirConfigured = true;
+                return;
+            }
+            Minecraft mc = safeMinecraft();
+            if (mc != null && mc.gameDirectory != null) {
+                MANAGER.configureGameDir(mc.gameDirectory.toPath());
+                cacheDirConfigured = true;
+            }
+        }
+    }
+
+    public static long generation() {
+        return MANAGER.generation();
+    }
+
+    public static long presetRevision() {
+        return MANAGER.presetRevision();
+    }
+
+    public static long serverManifestVersion() {
+        return MANAGER.serverManifestVersion();
+    }
+
+    public static PanelConfig activeBrushPanelConfig() {
+        return MANAGER.activeStampConfig();
+    }
+
+    public static void setActiveBrushPanelConfig(PanelConfig cfg) {
+        MANAGER.setActiveStampConfig(cfg);
+    }
+
+    public static RoofConfig activeBrushRoofConfig() {
+        return MANAGER.activeRoofStampConfig();
+    }
+
+    public static void setActiveBrushRoofConfig(RoofConfig cfg) {
+        MANAGER.setActiveRoofStampConfig(cfg);
+    }
+
+    public static OmniConfig activeBrushOmniConfig() {
+        return MANAGER.activeOmniStampConfig();
+    }
+
+    public static void setActiveBrushOmniConfig(OmniConfig cfg) {
+        MANAGER.setActiveOmniStampConfig(cfg);
+    }
+
+    public static void putLocalBlob(String hash, byte[] bytes) {
+        ensureConfigured();
+        MANAGER.putBlob(hash, bytes, true);
+    }
+
+    public static boolean putLocalBlob(AssetKind kind, String hash, byte[] bytes) {
+        ensureConfigured();
+        return MANAGER.putBlob(kind, hash, bytes, true);
+    }
+
+    public static byte[] acceptDownloadChunk(String hash, int idx, int total, byte[] chunk) {
+        ensureConfigured();
+        return MANAGER.acceptDownloadChunk(hash, idx, total, chunk);
+    }
+
+    public static byte[] acceptDownloadChunk(AssetKind kind, String hash, int idx, int total, byte[] chunk) {
+        ensureConfigured();
+        return MANAGER.acceptDownloadChunk(kind, hash, idx, total, chunk, true);
+    }
+
+    public static boolean hasCachedBlob(String hash) {
+        ensureConfigured();
+        return MANAGER.hasCachedBlob(hash);
+    }
+
+    public static Set<String> indexedPaintHashesSnapshot() {
+        ensureConfigured();
+        return MANAGER.indexedPaintHashesSnapshot();
+    }
+
+    public static byte[] getCachedBlob(String hash) {
+        ensureConfigured();
+        return MANAGER.rawBlob(hash);
+    }
+
+    public static byte[] getVerifiedPaintBlob(String hash) {
+        ensureConfigured();
+        return MANAGER.getVerifiedPaintBlob(hash);
+    }
+
+    public static byte[] getRawBlob(String hash) {
+        ensureConfigured();
+        byte[] hit = MANAGER.rawBlob(hash);
+        if (hit != null) return hit;
+        requestAssetOnMiss(hash);
+        return null;
+    }
+
+    public static byte[] getOrRequestPaintBlob(String hash) {
+        ensureConfigured();
+        return MANAGER.rawBlobOrRequest(hash);
+    }
+
+    public static void requestMissingPaintHashes(Collection<String> hashes) {
+        ensureConfigured();
+        MANAGER.requestMissingAll(hashes);
+    }
+
+    public static void requestMissingStickerHash(String hash) {
+        ensureConfigured();
+        MANAGER.requestMissingSticker(hash);
+    }
+
+    public static boolean serverKnowsHash(String hash) {
+        return MANAGER.serverKnowsHash(hash);
+    }
+
+    public static void markServerKnowsHash(String hash) {
+        MANAGER.markServerKnowsHash(hash);
+    }
+
+    public static Set<String> serverKnownHashes() {
+        return MANAGER.serverKnownHashes();
+    }
+
+    public static Map<String, byte[]> collectMissingBlobsForUpload(Collection<String> hashes) {
+        ensureConfigured();
+        return MANAGER.collectVerifiedPaintBlobs(hashes);
+    }
+
+    public static Map<String, byte[]> collectVerifiedPaintBlobs(Collection<String> hashes) {
+        ensureConfigured();
+        return MANAGER.collectVerifiedPaintBlobs(hashes);
+    }
+
+    public static void uploadMissingPaintBlobs(Collection<String> hashes) {
+        ensureConfigured();
+        Map<String, byte[]> blobs = MANAGER.collectVerifiedPaintBlobs(hashes);
+        for (var e : blobs.entrySet()) {
+            CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, e.getKey(), e.getValue());
+            MANAGER.markServerKnowsHash(e.getKey());
+        }
+    }
+
+    public static List<PaintPresetEntry> savedPresets() {
+        return MANAGER.savedPresets();
+    }
+
+    public static List<PaintPresetEntry> savedPanelPresets() {
+        return MANAGER.savedPanelPresets();
+    }
+
+    public static List<PaintPresetEntry> savedRoofPresets() {
+        return MANAGER.savedRoofPresets();
+    }
+
+    public static List<PaintPresetEntry> savedOmniPresets() {
+        return MANAGER.savedOmniPresets();
+    }
+
+    public static List<ItemStack> buildSyncedPresetStacks() {
+        List<PaintPresetEntry> presets = MANAGER.savedPresets();
+        if (presets.isEmpty()) return List.of();
+        List<ItemStack> out = new ArrayList<>(presets.size());
+        for (PaintPresetEntry entry : presets) {
+            if (entry.isOmni() && entry.omniConfig() != null) {
+                out.add(FreePaintOmniBlockItem.withConfig(
+                        NeoForgeCustomRegistries.FREE_PAINT_OMNI_ITEM.get(),
+                        entry.omniConfig().withPreset(entry.id(), entry.name())));
+            } else if (entry.isRoof() && entry.roofConfig() != null) {
+                out.add(FreePaintRoofBlockItem.withConfig(
+                        NeoForgeCustomRegistries.FREE_PAINT_ROOF_ITEM.get(),
+                        entry.roofConfig().withPreset(entry.id(), entry.name())));
+            } else {
+                out.add(FreePaintPanelBlockItem.withConfig(
+                        NeoForgeCustomRegistries.FREE_PAINT_PANEL_ITEM.get(),
+                        entry.panelConfig().withPreset(entry.id(), entry.name())));
+            }
+        }
+        return out;
+    }
+
+    public static void addPresetChangeListener(Runnable listener) {
+        MANAGER.addPresetChangeListener(listener);
+    }
+
+    public static void removePresetChangeListener(Runnable listener) {
+        MANAGER.removePresetChangeListener(listener);
+    }
+
+    public static void onPaintManifestSync(long version, Set<String> serverHashes, List<PaintPresetEntry> presets) {
+        ensureConfigured();
+        List<String> immediateMissing = MANAGER.applyManifest(version, serverHashes, presets);
+        CustomNetworkHandlers.sendPaintSyncAck(version, immediateMissing);
+    }
+
+    public static void onPaintManifestDelta(long version, List<String> addedHashes, List<String> removedHashes,
+                                            List<PaintPresetEntry> upsertedPresets, List<String> removedPresetIds) {
+        ensureConfigured();
+        MANAGER.applyManifestDelta(version, addedHashes, removedHashes, upsertedPresets, removedPresetIds);
+    }
+
+    public static void onPaintBatchReceived(Map<String, byte[]> blobs) {
+        ensureConfigured();
+        MANAGER.onPaintBatchReceived(blobs);
+    }
+
+    public static void onPaintMissing(List<String> missingHashes, boolean requestRecovery) {
+        ensureConfigured();
+        Map<String, byte[]> toRestore = MANAGER.onServerReportedMissingPaint(missingHashes, requestRecovery);
+        if (!toRestore.isEmpty() && canSendToServer()) {
+            for (var entry : toRestore.entrySet()) {
+                CustomNetworkHandlers.sendPaintRestore(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    public static void onStickerImageReceived(String hash, byte[] pngBytes) {
+        ensureConfigured();
+        MANAGER.onStickerImageReceived(hash, pngBytes);
+    }
+
+    public static void onStickerImageMissing(String hash) {
+        ensureConfigured();
+        Optional<byte[]> toRestore = MANAGER.onServerReportedMissingSticker(hash);
+        if (toRestore.isPresent() && canSendToServer()) {
+            CustomNetworkHandlers.sendStickerImageRestore(hash, toRestore.get());
+        }
+    }
+
+    /** Drains due exponential-backoff requests for paint, sticker, and generic assets every client tick. */
+    public static void tickPaintBatchQueue() {
+        if (!canSendToServer()) return;
+        ensureConfigured();
+        List<String> paintBatch = MANAGER.drainPendingRequests(PaintLimits.MAX_BATCH_REQUEST);
+        if (!paintBatch.isEmpty()) {
+            CustomNetworkHandlers.sendPaintBatchRequest(paintBatch);
+        }
+        List<String> stickerBatch = MANAGER.drainPendingStickerRequests(4);
+        for (String hash : stickerBatch) {
+            CustomNetworkHandlers.sendStickerImageRequest(hash);
+        }
+        List<String> assetBatch = MANAGER.drainPendingAssetRequests(4);
+        for (String hash : assetBatch) {
+            CustomNetworkHandlers.sendAssetRequest(hash);
+        }
+    }
+
+    /** Decodes a PNG blob by SHA-256 hash into top-down RGBA bytes for API-6 Channel B. */
+    public static DecodedRgba rgbaForHash(String hash) {
+        ensureConfigured();
+        CustomClientAssetManager.RgbaImage img = MANAGER.rgbaForHash(hash);
+        if (img != null) {
+            return DecodedRgba.from(img);
+        }
+        if (hash != null && !hash.isEmpty() && !MANAGER.hasCachedBlob(hash)) {
+            requestAssetOnMiss(hash);
+        }
+        return null;
+    }
+
+    /** Resolves a decoded {@link WorkbenchMeshData} by SHA-256 hash (or {@code builtin:cube}). */
+    public static WorkbenchMeshData meshForHash(String hash) {
+        ensureConfigured();
+        WorkbenchMeshData mesh = MANAGER.meshForHash(hash);
+        if (!mesh.isEmpty()) {
+            return mesh;
+        }
+        if (hash != null && !hash.isEmpty() && !"builtin:cube".equals(hash) && !MANAGER.hasCachedBlob(hash)) {
+            requestAssetOnMiss(hash);
+        }
+        return mesh;
+    }
+
+    public static DecodedRgba default25GFrontRgba() {
+        if (!packDefault25GAttempted) {
+            synchronized (PACK_TEX_LOCK) {
+                if (!packDefault25GAttempted) {
+                    Minecraft mc = safeMinecraft();
+                    if (mc != null && mc.getResourceManager() != null) {
+                        packDefault25GAttempted = true;
+                        CustomClientAssetManager.RgbaImage fromRes = tryLoadResourceRgba(mc, DEFAULT_25G_FRONT_RES);
+                        if (fromRes != null) {
+                            MANAGER.setDefault25GFront(fromRes);
+                        }
+                    }
+                }
+            }
+        }
+        return DecodedRgba.from(MANAGER.default25GFront());
+    }
+
+    public static DecodedRgba default25GBackRgba() {
+        return DecodedRgba.from(MANAGER.default25GBack());
+    }
+
+    public static DecodedRgba defaultRoofSlotRgba(RoofPaintSlot slot) {
+        return DecodedRgba.from(MANAGER.defaultRoofSlot(slot));
+    }
+
+    public static DecodedRgba defaultOmniFaceRgba(PaintFace face) {
+        return DecodedRgba.from(MANAGER.defaultOmniFace(face));
+    }
+
+    public static DynamicTextureSpec toTextureSpec(String textureId, DecodedRgba img) {
+        return DynamicTextureSpec.tightTopDown(textureId, img.revision(), img.width(), img.height(), img.rgbaTopDown());
+    }
+
+    public static DynamicTextureSpec toTextureSpec(String textureId, CustomClientAssetManager.RgbaImage img) {
+        return img.toTextureSpec(textureId);
+    }
+
+    /**
+     * Resource-pack reload hook ({@code F3+T}): invalidates ONLY the pack-derived default 25G front
+     * texture and bumps {@link #generation()}, preserving saved presets, server hashes, and all caches.
+     */
+    public static void onResourceReload() {
+        synchronized (PACK_TEX_LOCK) {
+            packDefault25GAttempted = false;
+        }
+        WORKBENCH_SESSION.onResourceReload();
+    }
+
+    /**
+     * Server disconnect hook: clears ONLY temporary per-session state (manifest, presets, fetch queues,
+     * download staging, workbench editor/door runtimes); persistent SHA-256 disk caches stay intact.
+     */
+    public static void onServerDisconnect() {
+        WORKBENCH_SESSION.onServerDisconnect();
+    }
+
+    /** Compatibility alias delegating to {@link #onServerDisconnect()} (never invoke on F3+T reload). */
+    public static void clearTemporarySession() {
+        onServerDisconnect();
+    }
+
+    /** Full in-memory reset (primarily for tests); persistent SHA-256 disk caches remain intact. */
+    public static void clearAll() {
+        synchronized (PACK_TEX_LOCK) {
+            packDefault25GAttempted = false;
+        }
+        WORKBENCH_SESSION.onServerDisconnect();
+        MANAGER.clearMemoryCachesForTest();
+    }
+
+    private static void requestAssetOnMiss(String hash) {
+        if (!canSendToServer() || hash == null) return;
+        String key = hash.trim().toLowerCase(Locale.ROOT);
+        if (MANAGER.serverKnowsHash(key)) {
+            MANAGER.requestMissing(key);
+        } else if (StickerClientController.isKnownDecalHash(key)) {
+            MANAGER.requestMissingSticker(key);
+        } else {
+            MANAGER.requestMissingAsset(key);
+        }
+    }
+
+    private static boolean canSendToServer() {
+        Minecraft mc = safeMinecraft();
+        return mc != null && mc.player != null && mc.getConnection() != null;
+    }
+
+    private static Minecraft safeMinecraft() {
+        try {
+            return Minecraft.getInstance();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static CustomClientAssetManager.RgbaImage tryLoadResourceRgba(Minecraft mc, ResourceLocation loc) {
+        try {
+            var res = mc.getResourceManager().getResource(loc);
+            if (res.isEmpty()) return null;
+            try (InputStream in = res.get().open()) {
+                BufferedImage img = ImageIO.read(in);
+                if (img == null || img.getWidth() <= 0 || img.getHeight() <= 0) return null;
+                int w = img.getWidth();
+                int h = img.getHeight();
+                int[] argb = img.getRGB(0, 0, w, h, null, 0, w);
+                long rev = Math.max(1L, MANAGER.generation() + 1L);
+                return new CustomClientAssetManager.RgbaImage(w, h, CustomClientAssetManager.argbToRgba(argb), rev);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+}

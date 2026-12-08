@@ -1,0 +1,199 @@
+package willow.train.hexie.mc.neoforge1211.host;
+
+import java.util.Optional;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.picking.ControlState;
+import willow.train.hexie.base.picking.PickableTarget;
+import willow.train.hexie.base.picking.SurfaceRay;
+import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.custom.sticker.StickerData;
+import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockType;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.traincontrol.cab.CabConsoleGeometry;
+import willow.train.hexie.traincontrol.cab.ControlSurface;
+import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
+
+/**
+ * Unified server/client Z0 {@link willow.train.hexie.base.picking.RayPickService} bridge for MC 1.21.1 NeoForge.
+ * Strictly common-safe (zero {@code net.minecraft.client.*} references) so dedicated servers and clients share:
+ * <ul>
+ *   <li>Z0 ray picking across floating rails, moving carriages, control surfaces, and static geometric targets;</li>
+ *   <li>Verbatim {@code ClientGeometricPicker.winsAgainstVanilla} and {@code StickerMode}/{@code FreePlaceBlockType} guards;</li>
+ *   <li>Non-chunk-loading target lookup helpers ported from {@code ControlInputTargets};</li>
+ *   <li>Direct delegation to {@code :core} {@link CabConsoleGeometry} / {@link ControlSurface}.</li>
+ * </ul>
+ */
+public final class NeoForgeRayPickBridge {
+    private NeoForgeRayPickBridge() {}
+
+    public static Optional<PickableTarget.Hit> pick(Player player, double reachMeters, int categoryMask) {
+        return pick(player, reachMeters, categoryMask, 1.0f);
+    }
+
+    public static Optional<PickableTarget.Hit> pick(Player player, double reachMeters, int categoryMask, float partialTick) {
+        if (player == null || !Double.isFinite(reachMeters) || reachMeters < 0.0) return Optional.empty();
+        Vec3 eye = player.getEyePosition(partialTick);
+        Vec3 look = player.getViewVector(partialTick);
+        String dimId = player.level() != null ? player.level().dimension().location().toString() : "minecraft:overworld";
+        return HexieCore.rayPicker().pick(
+                new Vec(eye.x, eye.y, eye.z),
+                new Vec(look.x, look.y, look.z),
+                reachMeters,
+                categoryMask,
+                dimId);
+    }
+
+    public static Optional<PickableTarget.Hit> pickAll(Player player, double reachMeters) {
+        return pick(player, reachMeters, PickableTarget.Query.allCategoriesMask());
+    }
+
+    public static Optional<PickableTarget.Hit> pickCarriageBody(Player player, double reachMeters) {
+        return pick(player, reachMeters, PickableTarget.Query.maskOf(PickableTarget.Category.CARRIAGE_BODY));
+    }
+
+    public static Optional<PickableTarget.Hit> pickFloatingRail(Player player, double reachMeters) {
+        return pick(player, reachMeters, PickableTarget.Query.maskOf(PickableTarget.Category.TRACK_PLACEMENT));
+    }
+
+    public static Optional<PickableTarget.Hit> pickControlSurface(Player player, double reachMeters) {
+        return pick(player, reachMeters, PickableTarget.Query.maskOf(PickableTarget.Category.CONTROL_SURFACE));
+    }
+
+    public static Optional<PickableTarget.Hit> pickStaticWorldGeometric(Player player, double reachMeters) {
+        return pick(player, reachMeters, PickableTarget.Query.maskOf(PickableTarget.Category.CARBODY_OPENING));
+    }
+
+    public static Vec toVec(Vec3 v) {
+        return new Vec(v.x, v.y, v.z);
+    }
+
+    public static Vec3 toVec3(Vec v) {
+        return new Vec3(v.x(), v.y(), v.z());
+    }
+
+    public static SurfaceRay toSurfaceRay(Vec3 eye, Vec3 direction) {
+        if (eye == null || direction == null) return null;
+        if (!Double.isFinite(eye.x) || !Double.isFinite(eye.y) || !Double.isFinite(eye.z)) return null;
+        double lenSq = direction.lengthSqr();
+        if (!Double.isFinite(lenSq) || lenSq <= 0.0) return null;
+        double inv = 1.0 / Math.sqrt(lenSq);
+        return new SurfaceRay(
+                new Vec(eye.x, eye.y, eye.z),
+                new Vec(direction.x * inv, direction.y * inv, direction.z * inv));
+    }
+
+    /**
+     * Verbatim {@code ClientGeometricPicker.winsAgainstVanilla}:
+     * all three positions are in rendered world space; a distance tie preserves vanilla selection.
+     */
+    public static boolean winsAgainstVanilla(Vec3 eye, Vec3 geometricPoint, HitResult vanilla) {
+        if (eye == null || geometricPoint == null) return false;
+        return vanilla == null || vanilla.getType() == HitResult.Type.MISS
+                || eye.distanceToSqr(geometricPoint) < eye.distanceToSqr(vanilla.getLocation());
+    }
+
+    /**
+     * Verbatim {@code ClientGeometricPicker.use} guard:
+     * client-driven placement tools (随心贴 / 随心放) must never be rerouted to geometric block use.
+     */
+    public static boolean isClientDrivenPlacementTool(ItemStack held) {
+        if (held == null || held.isEmpty()) return false;
+        if (FreePlaceBlockType.fromItem(held) != null) return true;
+        if (held.getItem() instanceof CustomStickerItem) return true;
+        ResourceLocation id = BuiltInRegistries.ITEM.getKey(held.getItem());
+        return id != null && StickerData.StickerMode.fromItemId(id.toString()) != null;
+    }
+
+    public static boolean isClientDrivenPlacementTool(Player player, InteractionHand hand) {
+        return player != null && hand != null && isClientDrivenPlacementTool(player.getItemInHand(hand));
+    }
+
+    /** Resolves a loaded chunk without triggering synchronous chunk generation or loading (verbatim {@code ControlInputTargets}). */
+    public static LevelChunk loadedChunk(Level level, BlockPos position) {
+        if (level == null || position == null) return null;
+        int x = position.getX() >> 4;
+        int z = position.getZ() >> 4;
+        if (level instanceof ServerLevel server) {
+            return server.getChunkSource().getChunkNow(x, z);
+        }
+        return level.getChunk(x, z, ChunkStatus.FULL, false) instanceof LevelChunk chunk ? chunk : null;
+    }
+
+    public static boolean isChunkLoaded(Level level, BlockPos position) {
+        return loadedChunk(level, position) != null;
+    }
+
+    /** Reads an existing {@link BlockEntity} strictly if its chunk is already loaded without creating a new BE. */
+    public static BlockEntity blockEntityIfLoaded(Level level, BlockPos position) {
+        LevelChunk chunk = loadedChunk(level, position);
+        return chunk == null ? null : chunk.getBlockEntity(position, LevelChunk.EntityCreationType.CHECK);
+    }
+
+    /** Verbatim {@code ControlInputTargets.seatDiscoveryLoaded} non-loading neighbor chunk readiness check. */
+    public static boolean seatDiscoveryLoaded(Level level, Entity vehicle, BlockPos console) {
+        if (level == null || vehicle == null || vehicle.isRemoved() || console == null) return false;
+        if (loadedChunk(level, console) == null) return false;
+        BlockPos base = vehicle.blockPosition();
+        for (Direction facing : Direction.Plane.HORIZONTAL) {
+            if (loadedChunk(level, base.relative(facing)) == null) return false;
+        }
+        return true;
+    }
+
+    /** Resolves {@link ConsoleKind} from a static world driving console {@link BlockState}, or {@code null} if not a console. */
+    public static ConsoleKind resolveConsoleKind(BlockState state) {
+        if (state == null || state.isAir()) return null;
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        if (id == null || !HexieCore.MOD_ID.equals(id.getNamespace())) return null;
+        String path = id.getPath();
+        if (!path.endsWith("_driving_console")) return null;
+        return ConsoleKind.fromBlockPath(path);
+    }
+
+    /** Common-safe fine 3D driving console ray pick delegating strictly to {@code :core} {@link CabConsoleGeometry}. */
+    public static Optional<CabConsoleGeometry.ControlHit> pickConsoleControl(
+            BlockPos pos,
+            BlockState state,
+            Vec3 eye,
+            Vec3 direction,
+            double reachMeters,
+            ControlState controls,
+            ControlSurface.Animation animation) {
+        if (pos == null || !Double.isFinite(reachMeters) || reachMeters <= 0.0) return Optional.empty();
+        ConsoleKind kind = resolveConsoleKind(state);
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) return Optional.empty();
+        SurfaceRay ray = toSurfaceRay(eye, direction);
+        if (ray == null) return Optional.empty();
+        Direction facing = state.hasProperty(HorizontalDirectionalBlock.FACING)
+                ? state.getValue(HorizontalDirectionalBlock.FACING)
+                : Direction.NORTH;
+        Face face = NeoForgeLevelBlockSpace.toFace(facing);
+        return CabConsoleGeometry.pickWorld(
+                kind,
+                face,
+                NeoForgeLevelBlockSpace.toCell(pos),
+                ray,
+                reachMeters,
+                controls != null ? controls : ControlState.EMPTY,
+                animation != null ? animation : ControlSurface.Animation.AT_TARGET);
+    }
+}

@@ -1,0 +1,17 @@
+{
+  "variants": {
+    "axis=x": {
+      "model": "hexie:block/bogey/hx_standard/cw2_top",
+      "x": 90,
+      "y": 90
+    },
+    "axis=y": {
+      "model": "hexie:block/bogey/hx_standard/cw2_top"
+    },
+    "axis=z": {
+      "model": "hexie:block/bogey/hx_standard/cw2_top",
+      "x": 90,
+      "y": 180
+    }
+  }
+}

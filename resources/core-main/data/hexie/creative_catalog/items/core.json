@@ -1,0 +1,379 @@
+{
+  "entries": [
+    {
+      "item": "hexie:harmony_wrench",
+      "order": 10,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/purple_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:general_janney_coupler",
+      "order": 20,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:crh2a_rescue_coupler",
+      "order": 30,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:brush",
+      "order": 40,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:colored_brush",
+      "order": 50,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:itrains",
+      "order": 55,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/purple_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:green_brush",
+      "order": 60,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:laquered_board_item",
+      "order": 70,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:sticker_item",
+      "order": 80,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:window_sticker",
+      "order": 90,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:custom_sticker",
+      "order": 91,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:free_place",
+      "order": 95,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:free_paint_panel",
+      "order": 97,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:free_paint_omni",
+      "order": 98,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:free_paint_roof",
+      "order": 94,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:free_paint_brush",
+      "order": 99,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:model_workbench",
+      "order": 100,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:free_place_soft_seat",
+      "order": 96,
+      "category": "hexie:utility",
+      "gui_background": {
+        "texture": "hexie:textures/gui/item_backgrounds/elite_new.png",
+        "frames": 10,
+        "frame_time": 4
+      }
+    },
+    {
+      "item": "hexie:weathering_resistant_steel_ingot",
+      "order": 110,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:weathering_resistant_steel_nugget",
+      "order": 120,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:weathering_resistant_steel_board",
+      "order": 130,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:ticket",
+      "order": 140,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:red_ticket",
+      "order": 150,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:card",
+      "order": 160,
+      "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:ground_station_sign",
+      "order": 10,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:ticket_vendor",
+      "order": 20,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:turns_a_block",
+      "order": 30,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:turns_b_block",
+      "order": 40,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:train_panel_sign_block",
+      "order": 50,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:megaphone",
+      "order": 60,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:smooth_quartz_panel_half",
+      "order": 70,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:smooth_quartz_panel_4",
+      "order": 80,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:smooth_quartz_panel_2",
+      "order": 90,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:smooth_quartz_angle_22_up",
+      "order": 100,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:clay_slab",
+      "order": 110,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:clay_stairs",
+      "order": 120,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:green_fence",
+      "order": 130,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:green_fence_45",
+      "order": 140,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:weathering_resistant_steel_block_0",
+      "order": 150,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:exposed_weathering_steel_block",
+      "order": 160,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:yellowing_weathering_steel_block",
+      "order": 170,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:rusted_weathering_steel_block",
+      "order": 180,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:stably_rusted_weathering_steel_block",
+      "order": 190,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:fully_rusted_weathering_steel_block",
+      "order": 200,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:waxed_weathering_resistant_steel_block_0",
+      "order": 210,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:waxed_exposed_weathering_steel_block",
+      "order": 220,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:waxed_yellowing_weathering_steel_block",
+      "order": 230,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:waxed_rusted_weathering_steel_block",
+      "order": 240,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:waxed_stably_rusted_weathering_steel_block",
+      "order": 250,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:waxed_fully_rusted_weathering_steel_block",
+      "order": 260,
+      "category": "hexie:building_blocks"
+    },
+    {
+      "item": "hexie:seat_rz",
+      "order": 10,
+      "category": "hexie:interior"
+    },
+    {
+      "item": "hexie:seat_yz",
+      "order": 20,
+      "category": "hexie:interior"
+    },
+    {
+      "item": "hexie:yz_seat22",
+      "order": 30,
+      "category": "hexie:interior"
+    },
+    {
+      "item": "hexie:ceilin_shelf",
+      "order": 40,
+      "category": "hexie:interior"
+    },
+    {
+      "item": "hexie:yz_table",
+      "order": 50,
+      "category": "hexie:interior"
+    },
+    {
+      "item": "hexie:boiling_water_place",
+      "order": 60,
+      "category": "hexie:interior"
+    },
+    {
+      "item": "hexie:original_25z_floor_carpet",
+      "order": 70,
+      "category": "hexie:interior"
+    },
+    {
+      "item": "hexie:train_diet_1",
+      "order": 10,
+      "category": "hexie:dining"
+    },
+    {
+      "item": "hexie:crh_logo",
+      "order": 10,
+      "category": "hexie:emu_shared"
+    },
+    {
+      "item": "hexie:panel_text",
+      "order": 20,
+      "category": "hexie:emu_shared"
+    },
+    {
+      "item": "hexie:scharfenberg_coupler",
+      "order": 30,
+      "category": "hexie:emu_shared"
+    },
+    {
+      "item": "hexie:test_driving_console",
+      "order": 40,
+      "category": "hexie:emu_shared"
+    },
+    {
+      "item": "hexie:pantograph",
+      "order": 10,
+      "category": "hexie:locos_shared"
+    },
+    {
+      "item": "hexie:carriage_type_sign",
+      "order": 20,
+      "category": "hexie:locos_shared"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "hexie:block/blueprint_table" },
+    "facing=east":  { "model": "hexie:block/blueprint_table", "y": 90 },
+    "facing=south": { "model": "hexie:block/blueprint_table", "y": 180 },
+    "facing=west":  { "model": "hexie:block/blueprint_table", "y": 270 }
+  }
+}

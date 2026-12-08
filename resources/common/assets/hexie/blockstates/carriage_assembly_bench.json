@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "hexie:block/carriage_assembly_bench" },
+    "facing=east":  { "model": "hexie:block/carriage_assembly_bench", "y": 90 },
+    "facing=south": { "model": "hexie:block/carriage_assembly_bench", "y": 180 },
+    "facing=west":  { "model": "hexie:block/carriage_assembly_bench", "y": 270 }
+  }
+}

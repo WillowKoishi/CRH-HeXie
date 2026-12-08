@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "key": {
+    "S": {
+      "item": "hexie:weathering_resistant_steel_board"
+    },
+    "P": {
+      "item": "hexie:free_paint_panel"
+    },
+    "I": {
+      "item": "minecraft:iron_ingot"
+    }
+  },
+  "pattern": [
+    "SPS",
+    "I I"
+  ],
+  "result": {
+    "id": "hexie:free_paint_roof",
+    "count": 4
+  }
+}

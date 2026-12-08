@@ -1,0 +1,6 @@
+{
+  "parent": "hexie:block/track/tieless/z_ortho",
+  "textures": {
+    "particle": "hexie:block/crafting/weathering_resistant_steel_block_0"
+  }
+}

@@ -1,0 +1,1067 @@
+package willow.train.hexie.track.graph;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiPredicate;
+import java.util.function.Consumer;
+import java.util.function.LongPredicate;
+import java.util.function.Predicate;
+import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.track.engine.ArcLengthTable;
+import willow.train.hexie.track.engine.BoundaryPort;
+import willow.train.hexie.track.engine.DirectedEdge;
+import willow.train.hexie.track.engine.Direction;
+import willow.train.hexie.track.engine.EdgeGeometry;
+import willow.train.hexie.track.engine.EndState;
+import willow.train.hexie.track.engine.Id;
+import willow.train.hexie.track.engine.RailwayGraph;
+import willow.train.hexie.track.engine.RegionKey;
+import willow.train.hexie.track.engine.RegionPatch;
+import willow.train.hexie.track.engine.RegionSnapshot;
+import willow.train.hexie.track.engine.RouteCursor;
+import willow.train.hexie.track.engine.RouteSearch;
+import willow.train.hexie.track.engine.SignalAnchor;
+import willow.train.hexie.track.engine.SignalPathIndex;
+import willow.train.hexie.track.spi.EdgeAttributes;
+import willow.train.hexie.track.spi.ExternalTrackSink;
+import willow.train.hexie.track.spi.PortalLink;
+import willow.train.hexie.track.spi.RailwayBackendHost;
+import willow.train.hexie.track.spi.SignalAnchorFeed;
+import willow.train.hexie.track.spi.StationDirectoryFeed;
+import willow.train.hexie.track.spi.TurnoutBackend;
+import willow.train.hexie.track.spi.VehicleTrackProfile;
+
+/**
+ * Owning runtime instance of a region-paged canonical track network: combines L1 macro topology
+ * ({@link RailwayGraph}, {@link EdgeAttributes}, {@link PortalLink}, {@link StationDirectoryFeed},
+ * {@link SignalAnchor}), L0 paged geometry ({@link ArcLengthTable.Cache} + O(1) spatial chunk index),
+ * {@link RailwayBackendHost}, and {@link RegionPatch} listeners.
+ * Thread-affinity: use on the owning level's tick thread.
+ */
+public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, StationDirectoryFeed {
+    public static final int DEFAULT_ARC_CACHE_CAPACITY = 4096;
+    private static final int MAX_AUTO_ARC_CACHE_CAPACITY = 65536;
+    private static final double SPATIAL_BUCKET_MAX_RADIUS = 256.0;
+
+    private final Id dimension;
+    private final long networkId;
+    private final RailwayGraph graph;
+    private final ArcLengthTable.Cache arcCache;
+    private final boolean autoGrowArcCache;
+    private final Map<Long, EdgeAttributes> edgeAttributes = new HashMap<>();
+    private final Map<Long, PortalLink> portalLinks = new LinkedHashMap<>();
+    private final Map<Long, SignalAnchor> signalAnchors = new LinkedHashMap<>();
+    private final Map<String, StationAnchor> stations = new LinkedHashMap<>();
+    private final Map<Long, Set<String>> stationIdsByEdge = new HashMap<>();
+    private final Map<String, LineMetadata> lines = new LinkedHashMap<>();
+    private final Map<Long, Set<Long>> spatialByChunk = new HashMap<>();
+    private final Map<Long, Set<Long>> spatialChunksByEdge = new HashMap<>();
+    private final List<Consumer<RegionPatch>> patchListeners = new CopyOnWriteArrayList<>();
+    private RailwayBackendHost backendHost = RailwayBackendHost.MINIMAL;
+    private long topologyRevision = 1L;
+
+    public TrackNetwork(Id dimension, long networkId) {
+        this(dimension, networkId, DEFAULT_ARC_CACHE_CAPACITY, true);
+    }
+
+    public TrackNetwork(Id dimension, long networkId, int arcCacheCapacity) {
+        this(dimension, networkId, arcCacheCapacity, false);
+    }
+
+    private TrackNetwork(Id dimension, long networkId, int arcCacheCapacity, boolean autoGrowArcCache) {
+        this.dimension = Objects.requireNonNull(dimension, "dimension");
+        this.networkId = networkId;
+        this.graph = new RailwayGraph(dimension, networkId);
+        this.arcCache = new ArcLengthTable.Cache(arcCacheCapacity);
+        this.autoGrowArcCache = autoGrowArcCache;
+    }
+
+    public Id dimension() { return dimension; }
+    public long networkId() { return networkId; }
+    public RailwayGraph graph() { return graph; }
+    public ArcLengthTable.Cache arcCache() { return arcCache; }
+    public long topologyRevision() { return topologyRevision; }
+
+    /** Raises the underlying L0 arc-length LRU cache high-water capacity to at least {@code minCapacity}. */
+    public void ensureArcCacheCapacity(int minCapacity) {
+        arcCache.ensureCapacity(minCapacity);
+    }
+
+    public RailwayBackendHost backendHost() {
+        return backendHost;
+    }
+
+    public void setBackendHost(RailwayBackendHost backendHost) {
+        this.backendHost = Objects.requireNonNull(backendHost, "backendHost");
+    }
+
+    public void addPatchListener(Consumer<RegionPatch> listener) {
+        patchListeners.add(Objects.requireNonNull(listener, "listener"));
+    }
+
+    public void removePatchListener(Consumer<RegionPatch> listener) {
+        patchListeners.remove(listener);
+    }
+
+    @Override
+    public RegionKey region(long chunkKey) {
+        return graph.region(chunkKey);
+    }
+
+    @Override
+    public void addEdge(RailwayGraph.TrackEdge edge) {
+        graph.addEdge(edge);
+        indexSpatialEdge(graph.geometry(edge.geometry().edgeId()));
+        maybeGrowArcCache();
+        topologyRevision++;
+    }
+
+    @Override
+    public void loadPage(RegionKey region, long revision, List<BoundaryPort> boundary) {
+        graph.loadPage(region, revision, boundary);
+        topologyRevision++;
+    }
+
+    @Override
+    public void setAvailability(RegionKey region, EndState availability) {
+        graph.setAvailability(region, availability);
+    }
+
+    @Override
+    public void locateSwitch(long nodeId, RegionKey region) {
+        graph.locateSwitch(nodeId, region);
+    }
+
+    @Override
+    public List<RegionPatch> editChunk(long chunkKey, Collection<RailwayGraph.TrackEdge> replacements,
+                                       Set<Long> removed, Map<RegionKey, List<BoundaryPort>> boundaries) {
+        List<RegionPatch> patches = graph.editChunk(chunkKey, replacements, removed, boundaries);
+        if (removed != null) {
+            for (Long removedId : removed) {
+                if (!graph.hasEdge(removedId)) {
+                    unindexSpatialEdge(removedId);
+                    edgeAttributes.remove(removedId);
+                }
+            }
+        }
+        if (replacements != null) {
+            for (RailwayGraph.TrackEdge replacement : replacements) {
+                long id = replacement.geometry().edgeId();
+                if (graph.hasEdge(id)) {
+                    indexSpatialEdge(graph.geometry(id));
+                }
+            }
+        }
+        maybeGrowArcCache();
+        topologyRevision++;
+        for (RegionPatch patch : patches) {
+            for (Consumer<RegionPatch> listener : patchListeners) {
+                listener.accept(patch);
+            }
+        }
+        return patches;
+    }
+
+    @Override
+    public EdgeGeometry measureEdge(long edgeId, long fromNode, long toNode, long revision, TrackGeometry geometry) {
+        return new EdgeGeometry(edgeId, fromNode, toNode, revision, GraphTrackGeometry.centreline(geometry));
+    }
+
+    @Override
+    public void setEdgeAttributes(long edgeId, EdgeAttributes attributes) {
+        if (attributes == null || EdgeAttributes.DEFAULT.equals(attributes)) {
+            edgeAttributes.remove(edgeId);
+        } else {
+            edgeAttributes.put(edgeId, attributes);
+        }
+        topologyRevision++;
+    }
+
+    @Override
+    public EdgeAttributes edgeAttributes(long edgeId) {
+        return edgeAttributes.getOrDefault(edgeId, EdgeAttributes.DEFAULT);
+    }
+
+    @Override
+    public void addPortalLink(PortalLink link) {
+        Objects.requireNonNull(link, "link");
+        portalLinks.put(link.portalId(), link);
+        topologyRevision++;
+    }
+
+    @Override
+    public void removePortalLink(long portalId) {
+        if (portalLinks.remove(portalId) != null) {
+            topologyRevision++;
+        }
+    }
+
+    @Override
+    public Collection<PortalLink> portalLinks() {
+        return Collections.unmodifiableCollection(portalLinks.values());
+    }
+
+    /** L1 lightweight macro-topology summary of a single edge for system maps and dispatchers. */
+    public record L1EdgeSummary(
+            long edgeId,
+            long fromNode,
+            long toNode,
+            double lengthM,
+            Point3 startPos,
+            Point3 endPos,
+            EdgeAttributes attributes) {}
+
+    /**
+     * Produces a lightweight L1 topology snapshot of every indexed edge without churning L0 arc-length caches.
+     */
+    public List<L1EdgeSummary> l1TopologySummary() {
+        List<L1EdgeSummary> summaries = new ArrayList<>(graph.edgeCount());
+        for (long edgeId : graph.allEdgeIds()) {
+            EdgeGeometry geom = graph.geometry(edgeId);
+            List<Point3> samples = geom.samples();
+            summaries.add(new L1EdgeSummary(
+                    edgeId,
+                    geom.fromNode(),
+                    geom.toNode(),
+                    polylineLength(samples),
+                    samples.get(0),
+                    samples.get(samples.size() - 1),
+                    edgeAttributes(edgeId)));
+        }
+        return List.copyOf(summaries);
+    }
+
+    private static double polylineLength(List<Point3> samples) {
+        double total = 0.0;
+        for (int i = 1; i < samples.size(); i++) {
+            Point3 a = samples.get(i - 1);
+            Point3 b = samples.get(i);
+            total += Math.hypot(Math.hypot(b.x() - a.x(), b.y() - a.y()), b.z() - a.z());
+        }
+        return total;
+    }
+
+    private void maybeGrowArcCache() {
+        if (!autoGrowArcCache) return;
+        int count = graph.edgeCount();
+        int cap = arcCache.capacity();
+        if (count > cap && cap < MAX_AUTO_ARC_CACHE_CAPACITY) {
+            int nextCap = Math.min(MAX_AUTO_ARC_CACHE_CAPACITY, Math.max(count, cap * 2));
+            arcCache.ensureCapacity(nextCap);
+        }
+    }
+
+    private void indexSpatialEdge(EdgeGeometry geometry) {
+        long edgeId = geometry.edgeId();
+        unindexSpatialEdge(edgeId);
+        Set<Long> chunks = new LinkedHashSet<>();
+        List<Point3> samples = geometry.samples();
+        for (int i = 1; i < samples.size(); i++) {
+            collectSegmentChunks(samples.get(i - 1), samples.get(i), chunks);
+        }
+        spatialChunksByEdge.put(edgeId, chunks);
+        for (long chunkKey : chunks) {
+            spatialByChunk.computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>()).add(edgeId);
+        }
+    }
+
+    private void unindexSpatialEdge(long edgeId) {
+        Set<Long> oldChunks = spatialChunksByEdge.remove(edgeId);
+        if (oldChunks == null) return;
+        for (long chunkKey : oldChunks) {
+            Set<Long> bucket = spatialByChunk.get(chunkKey);
+            if (bucket != null) {
+                bucket.remove(edgeId);
+                if (bucket.isEmpty()) {
+                    spatialByChunk.remove(chunkKey);
+                }
+            }
+        }
+    }
+
+    private static void collectSegmentChunks(Point3 a, Point3 b, Set<Long> outChunks) {
+        double x0 = a.x();
+        double z0 = a.z();
+        double x1 = b.x();
+        double z1 = b.z();
+        int cx = (int) Math.floor(x0 / 16.0);
+        int cz = (int) Math.floor(z0 / 16.0);
+        int cx1 = (int) Math.floor(x1 / 16.0);
+        int cz1 = (int) Math.floor(z1 / 16.0);
+        outChunks.add(RegionKey.chunkKey(cx, cz));
+        if (cx == cx1 && cz == cz1) {
+            return;
+        }
+        if (cx == cx1) {
+            int step = cz1 > cz ? 1 : -1;
+            while (cz != cz1) {
+                cz += step;
+                outChunks.add(RegionKey.chunkKey(cx, cz));
+            }
+            return;
+        }
+        if (cz == cz1) {
+            int step = cx1 > cx ? 1 : -1;
+            while (cx != cx1) {
+                cx += step;
+                outChunks.add(RegionKey.chunkKey(cx, cz));
+            }
+            return;
+        }
+        double dx = x1 - x0;
+        double dz = z1 - z0;
+        int stepX = dx > 0.0 ? 1 : -1;
+        int stepZ = dz > 0.0 ? 1 : -1;
+        double nextBoundX = (cx + (stepX > 0 ? 1 : 0)) * 16.0;
+        double nextBoundZ = (cz + (stepZ > 0 ? 1 : 0)) * 16.0;
+        double tMaxX = (nextBoundX - x0) / dx;
+        double tMaxZ = (nextBoundZ - z0) / dz;
+        double tDeltaX = 16.0 / Math.abs(dx);
+        double tDeltaZ = 16.0 / Math.abs(dz);
+        int maxSteps = Math.abs(cx1 - cx) + Math.abs(cz1 - cz) + 2;
+        for (int step = 0; step < maxSteps && (cx != cx1 || cz != cz1); step++) {
+            if (cx == cx1) {
+                cz += stepZ;
+            } else if (cz == cz1) {
+                cx += stepX;
+            } else if (tMaxX < tMaxZ) {
+                cx += stepX;
+                tMaxX += tDeltaX;
+            } else if (tMaxZ < tMaxX) {
+                cz += stepZ;
+                tMaxZ += tDeltaZ;
+            } else {
+                outChunks.add(RegionKey.chunkKey(cx + stepX, cz));
+                outChunks.add(RegionKey.chunkKey(cx, cz + stepZ));
+                cx += stepX;
+                cz += stepZ;
+                tMaxX += tDeltaX;
+                tMaxZ += tDeltaZ;
+            }
+            outChunks.add(RegionKey.chunkKey(cx, cz));
+        }
+        outChunks.add(RegionKey.chunkKey(cx1, cz1));
+    }
+
+    public RegionSnapshot snapshot(RegionKey region) {
+        return graph.snapshot(region);
+    }
+
+    public boolean hasEdge(long edgeId) {
+        return graph.hasEdge(edgeId);
+    }
+
+    public EndState endState(DirectedEdge incoming) {
+        return graph.endState(incoming);
+    }
+
+    public GraphTrackGeometry arcLength(long edgeId) {
+        return new GraphTrackGeometry(arcCache.get(graph.geometry(edgeId)));
+    }
+
+    /** Result of walking connected edges around an anchor edge in this network. */
+    public record ConnectedRoute(TrackRoute route, List<DirectedEdge> edges, double anchorRouteDistanceM) {}
+
+    /** Closest projection of a world point onto a directed edge in this network. */
+    public record NearestEdge(DirectedEdge edge, double arcOffsetMeters, double distanceMeters) {}
+
+    /**
+     * Heading-aware closest projection of a world point onto a directed edge in this network.
+     *
+     * <p>When {@link #directedEdge()} has {@link Direction#BACKWARD}, {@link #distanceAlongEdge()} is
+     * measured along the reversed traversal direction ({@code edgeLength - forwardArcOffset}) and
+     * {@link #tangent()} is unit-length pointing along the chosen traversal direction.
+     */
+    public record NearestEdgeHit(
+            DirectedEdge directedEdge,
+            double distanceAlongEdge,
+            Point3 pointOnTrack,
+            Point3 tangent,
+            double perpendicularDist) {
+        public NearestEdgeHit {
+            Objects.requireNonNull(directedEdge, "directedEdge");
+            Objects.requireNonNull(pointOnTrack, "pointOnTrack");
+            Objects.requireNonNull(tangent, "tangent");
+            if (!Double.isFinite(distanceAlongEdge) || distanceAlongEdge < 0.0) {
+                throw new IllegalArgumentException("distanceAlongEdge must be finite and non-negative");
+            }
+            if (!Double.isFinite(perpendicularDist) || perpendicularDist < 0.0) {
+                throw new IllegalArgumentException("perpendicularDist must be finite and non-negative");
+            }
+        }
+
+        /** Compact projection view compatible with {@link NearestEdge} callers. */
+        public NearestEdge toNearestEdge() {
+            return new NearestEdge(directedEdge, distanceAlongEdge, perpendicularDist);
+        }
+    }
+
+    public Set<Long> allEdgeIds() {
+        return graph.allEdgeIds();
+    }
+
+    /**
+     * Picks the smoothest forward continuation edge exiting the end node of {@code incoming}
+     * (excluding immediate U-turn {@code incoming.reverse()} and acute turnbacks with dot &lt; 0.15).
+     * Consults any {@link TurnoutBackend} configured on {@link #backendHost()}.
+     */
+    public Optional<DirectedEdge> nextContinuation(DirectedEdge incoming) {
+        return nextContinuation(incoming, null, backendHost.turnoutBackend().orElse(null));
+    }
+
+    /** Gauge/electrification-aware continuation using any {@link TurnoutBackend} on {@link #backendHost()}. */
+    public Optional<DirectedEdge> nextContinuation(DirectedEdge incoming, VehicleTrackProfile profile) {
+        return nextContinuation(incoming, profile, backendHost.turnoutBackend().orElse(null));
+    }
+
+    /**
+     * Picks the next forward continuation edge exiting the end node of {@code incoming},
+     * honoring explicit {@link TurnoutBackend} routing state, {@link EdgeAttributes.TravelRule},
+     * and {@link VehicleTrackProfile} compatibility.
+     */
+    public Optional<DirectedEdge> nextContinuation(
+            DirectedEdge incoming,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend) {
+        return nextContinuationInternal(incoming, profile, turnoutBackend, false);
+    }
+
+    private Optional<DirectedEdge> nextContinuationInternal(
+            DirectedEdge incoming,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend,
+            boolean checkReverseTravelRule) {
+        if (incoming == null || !graph.hasEdge(incoming.edgeId())) return Optional.empty();
+        EdgeGeometry inGeom = graph.geometry(incoming.edgeId());
+        long exitNode = incoming.direction() == Direction.FORWARD ? inGeom.toNode() : inGeom.fromNode();
+        Set<DirectedEdge> candidates = graph.exitsFrom(exitNode);
+        if (candidates.isEmpty()) return Optional.empty();
+
+        DirectedEdge reverseSelf = incoming.reverse();
+        if (turnoutBackend != null) {
+            Optional<TurnoutBackend.TurnoutState> turnoutState = turnoutBackend.queryTurnout(exitNode);
+            if (turnoutState.isPresent()) {
+                DirectedEdge activeBranch = turnoutState.get().activeBranchByIncoming().get(incoming);
+                if (activeBranch != null) {
+                    if (!activeBranch.equals(reverseSelf)
+                            && candidates.contains(activeBranch)
+                            && graph.hasEdge(activeBranch.edgeId())
+                            && turnoutBackend.isTurnAllowed(exitNode, incoming, activeBranch)
+                            && isEdgeCompatible(activeBranch, profile, checkReverseTravelRule)) {
+                        return Optional.of(activeBranch);
+                    }
+                    return Optional.empty();
+                }
+            }
+        }
+
+        GraphTrackGeometry inTrack = arcLength(incoming.edgeId());
+        TrackGeometry.Vector inTan = incoming.direction() == Direction.FORWARD
+                ? inTrack.sample(1.0).tangent()
+                : inTrack.sample(0.0).tangent().scale(-1.0);
+
+        DirectedEdge best = null;
+        double bestDot = 0.15;
+        for (DirectedEdge cand : candidates) {
+            if (cand.equals(reverseSelf) || !graph.hasEdge(cand.edgeId())) continue;
+            if (turnoutBackend != null && !turnoutBackend.isTurnAllowed(exitNode, incoming, cand)) continue;
+            if (!isEdgeCompatible(cand, profile, checkReverseTravelRule)) continue;
+            GraphTrackGeometry cTrack = arcLength(cand.edgeId());
+            TrackGeometry.Vector cTan = cand.direction() == Direction.FORWARD
+                    ? cTrack.sample(0.0).tangent()
+                    : cTrack.sample(1.0).tangent().scale(-1.0);
+            double dot = inTan.x() * cTan.x() + inTan.y() * cTan.y() + inTan.z() * cTan.z();
+            if (dot > bestDot || (best != null && dot == bestDot && isEarlierEdge(cand, best))) {
+                bestDot = dot;
+                best = cand;
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    private boolean isEdgeCompatible(
+            DirectedEdge candidate,
+            VehicleTrackProfile profile,
+            boolean checkReverseTravelRule) {
+        EdgeAttributes attrs = edgeAttributes(candidate.edgeId());
+        Direction effectiveDir = checkReverseTravelRule ? candidate.direction().opposite() : candidate.direction();
+        if (!attrs.allowsDirection(effectiveDir)) {
+            return false;
+        }
+        return profile == null || profile.supports(attrs);
+    }
+
+    private static boolean isEarlierEdge(DirectedEdge a, DirectedEdge b) {
+        int cmp = Long.compare(a.edgeId(), b.edgeId());
+        return cmp < 0 || (cmp == 0 && a.direction().ordinal() < b.direction().ordinal());
+    }
+
+    /** Walks up to {@code maxMeters} forward from {@code fromEdge} along smooth connected continuations. */
+    public List<DirectedEdge> walkForward(DirectedEdge fromEdge, double maxMeters, Set<Long> blockedEdgeIds) {
+        return walkForward(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null));
+    }
+
+    /**
+     * Walks up to {@code maxMeters} forward from {@code fromEdge} along connected continuations,
+     * with directed-edge cycle protection (no fixed edge-count cap) and optional vehicle profile / turnout backend.
+     */
+    public List<DirectedEdge> walkForward(
+            DirectedEdge fromEdge,
+            double maxMeters,
+            Set<Long> blockedEdgeIds,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend) {
+        List<DirectedEdge> out = new ArrayList<>();
+        if (fromEdge == null || !graph.hasEdge(fromEdge.edgeId()) || !Double.isFinite(maxMeters) || maxMeters <= 0.0) {
+            return out;
+        }
+        Set<DirectedEdge> visited = new HashSet<>();
+        visited.add(fromEdge);
+        DirectedEdge cur = fromEdge;
+        double acc = 0.0;
+        while (acc < maxMeters) {
+            Optional<DirectedEdge> nextOpt = nextContinuation(cur, profile, turnoutBackend);
+            if (nextOpt.isEmpty()) break;
+            DirectedEdge next = nextOpt.get();
+            if (blockedEdgeIds != null && blockedEdgeIds.contains(next.edgeId())) break;
+            if (!visited.add(next)) break;
+            out.add(next);
+            acc += arcLength(next.edgeId()).length();
+            cur = next;
+        }
+        return out;
+    }
+
+    /**
+     * Builds a connected {@link TrackRoute} spanning backward and forward from {@code anchorEdge}
+     * through {@link RailwayGraph} junctions, returning the exact route distance of {@code anchorArcOffsetMeters}.
+     */
+    public ConnectedRoute buildConnectedRoute(DirectedEdge anchorEdge, double anchorArcOffsetMeters,
+                                              double minBackwardMeters, double minForwardMeters) {
+        return buildConnectedRoute(
+                anchorEdge,
+                anchorArcOffsetMeters,
+                minBackwardMeters,
+                minForwardMeters,
+                null,
+                backendHost.turnoutBackend().orElse(null));
+    }
+
+    /**
+     * Builds a connected {@link TrackRoute} spanning backward and forward from {@code anchorEdge}
+     * with directed-edge cycle protection (no 1024-edge cap) and optional vehicle profile / turnout backend.
+     */
+    public ConnectedRoute buildConnectedRoute(
+            DirectedEdge anchorEdge,
+            double anchorArcOffsetMeters,
+            double minBackwardMeters,
+            double minForwardMeters,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend) {
+        Objects.requireNonNull(anchorEdge, "anchorEdge");
+        if (!graph.hasEdge(anchorEdge.edgeId())) {
+            throw new IllegalArgumentException("Unknown anchor edge: " + anchorEdge.edgeId());
+        }
+        Set<DirectedEdge> used = new HashSet<>();
+        used.add(anchorEdge);
+
+        // Walk backward from anchor.reverse()
+        List<DirectedEdge> backwardReversed = new ArrayList<>();
+        double backLen = 0.0;
+        DirectedEdge curBack = anchorEdge.reverse();
+        while (backLen < minBackwardMeters) {
+            Optional<DirectedEdge> nextOpt = nextContinuationInternal(curBack, profile, turnoutBackend, true);
+            if (nextOpt.isEmpty()) break;
+            DirectedEdge next = nextOpt.get();
+            DirectedEdge forwardEquivalent = next.reverse();
+            if (!used.add(forwardEquivalent)) break;
+            backwardReversed.add(forwardEquivalent);
+            backLen += arcLength(next.edgeId()).length();
+            curBack = next;
+        }
+
+        // Walk forward from anchor
+        List<DirectedEdge> forward = new ArrayList<>();
+        double fwdLen = 0.0;
+        DirectedEdge curFwd = anchorEdge;
+        while (fwdLen < minForwardMeters) {
+            Optional<DirectedEdge> nextOpt = nextContinuation(curFwd, profile, turnoutBackend);
+            if (nextOpt.isEmpty()) break;
+            DirectedEdge next = nextOpt.get();
+            if (!used.add(next)) break;
+            forward.add(next);
+            fwdLen += arcLength(next.edgeId()).length();
+            curFwd = next;
+        }
+
+        List<DirectedEdge> ordered = new ArrayList<>(backwardReversed.size() + 1 + forward.size());
+        for (int i = backwardReversed.size() - 1; i >= 0; i--) {
+            ordered.add(backwardReversed.get(i));
+        }
+        ordered.add(anchorEdge);
+        ordered.addAll(forward);
+
+        List<TrackRoute.DirectedSegment> segs = new ArrayList<>(ordered.size());
+        for (DirectedEdge de : ordered) {
+            segs.add(new TrackRoute.DirectedSegment(arcLength(de.edgeId()), de.direction() == Direction.BACKWARD));
+        }
+        TrackRoute route = TrackRoute.directed(segs);
+        double anchorLen = arcLength(anchorEdge.edgeId()).length();
+        double clampedLocal = Math.max(0.0, Math.min(anchorLen, anchorArcOffsetMeters));
+        double anchorRouteDist = Math.min(
+                route.length(), route.segmentStart(backwardReversed.size()) + clampedLocal);
+        return new ConnectedRoute(route, List.copyOf(ordered), anchorRouteDist);
+    }
+
+    /**
+     * Finds the nearest directed edge and edge-local arc offset to {@code worldPos} within {@code maxDistanceMeters}.
+     * Defaults to {@link Direction#FORWARD}; use {@link #findNearestEdge(Point3, Point3, double)} or
+     * {@link #findNearestEdge(Point3, double, Point3)} when a preferred travel heading is known.
+     */
+    public Optional<NearestEdge> findNearestEdge(Point3 worldPos, double maxDistanceMeters) {
+        return findNearestEdge(worldPos, (Point3) null, maxDistanceMeters, null)
+                .map(NearestEdgeHit::toNearestEdge);
+    }
+
+    /** Vehicle-profile-filtered nearest edge convenience overload. */
+    public Optional<NearestEdge> findNearestEdge(
+            Point3 worldPos, double maxDistanceMeters, VehicleTrackProfile profile) {
+        return findNearestEdge(worldPos, (Point3) null, maxDistanceMeters, profile)
+                .map(NearestEdgeHit::toNearestEdge);
+    }
+
+    /**
+     * Heading-aware convenience overload returning {@link NearestEdge}; delegates to
+     * {@link #findNearestEdge(Point3, Point3, double)}.
+     */
+    public Optional<NearestEdge> findNearestEdge(
+            Point3 position, double maxRadius, Point3 preferredForward) {
+        return findNearestEdge(position, preferredForward, maxRadius, null)
+                .map(NearestEdgeHit::toNearestEdge);
+    }
+
+    /**
+     * Finds the nearest directed edge to {@code worldPos} within {@code maxDistanceMeters}, choosing
+     * {@link Direction#FORWARD} when {@code edgeTangent.dot(preferredForwardDir) >= 0} (or when
+     * {@code preferredForwardDir} is null/near-zero) and {@link Direction#BACKWARD} otherwise (flipping
+     * {@code distanceAlongEdge = edgeLength - forwardArcOffset} and negating the returned unit tangent).
+     *
+     * <p>Uses O(1) spatial chunk buckets when {@code maxDistanceMeters <= 256.0}.
+     */
+    public Optional<NearestEdgeHit> findNearestEdge(
+            Point3 worldPos, Point3 preferredForwardDir, double maxDistanceMeters) {
+        return findNearestEdge(worldPos, preferredForwardDir, maxDistanceMeters, null);
+    }
+
+    /**
+     * Heading-aware, vehicle-profile-filtered nearest-edge search backed by O(1) spatial chunk buckets
+     * when {@code maxDistanceMeters <= 256.0}.
+     *
+     * <p>Never returns NaN; strictly rejects null/non-finite {@code worldPos} or non-finite/{@code <= 0}
+     * {@code maxDistanceMeters}.
+     */
+    public Optional<NearestEdgeHit> findNearestEdge(
+            Point3 worldPos,
+            Point3 preferredForwardDir,
+            double maxDistanceMeters,
+            VehicleTrackProfile profile) {
+        if (!isFinite(worldPos) || !Double.isFinite(maxDistanceMeters) || maxDistanceMeters <= 0.0) {
+            return Optional.empty();
+        }
+        Point3 preferredUnit = null;
+        if (isFinite(preferredForwardDir)) {
+            double prefLen = Math.hypot(
+                    Math.hypot(preferredForwardDir.x(), preferredForwardDir.y()),
+                    preferredForwardDir.z());
+            if (Double.isFinite(prefLen) && prefLen >= 1e-6) {
+                preferredUnit = new Point3(
+                        preferredForwardDir.x() / prefLen,
+                        preferredForwardDir.y() / prefLen,
+                        preferredForwardDir.z() / prefLen);
+            }
+        }
+
+        final Collection<Long> candidateEdgeIds;
+        if (maxDistanceMeters <= SPATIAL_BUCKET_MAX_RADIUS) {
+            int minCx = (int) Math.floor((worldPos.x() - maxDistanceMeters) / 16.0);
+            int maxCx = (int) Math.floor((worldPos.x() + maxDistanceMeters) / 16.0);
+            int minCz = (int) Math.floor((worldPos.z() - maxDistanceMeters) / 16.0);
+            int maxCz = (int) Math.floor((worldPos.z() + maxDistanceMeters) / 16.0);
+            Set<Long> localEdges = new LinkedHashSet<>();
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                for (int cz = minCz; cz <= maxCz; cz++) {
+                    long ck = RegionKey.chunkKey(cx, cz);
+                    Set<Long> graphBucket = graph.edgesInChunk(ck);
+                    if (!graphBucket.isEmpty()) {
+                        localEdges.addAll(graphBucket);
+                    }
+                    Set<Long> spatialBucket = spatialByChunk.get(ck);
+                    if (spatialBucket != null && !spatialBucket.isEmpty()) {
+                        localEdges.addAll(spatialBucket);
+                    }
+                }
+            }
+            candidateEdgeIds = localEdges;
+        } else {
+            candidateEdgeIds = graph.allEdgeIds();
+        }
+
+        double maxDistSq = maxDistanceMeters * maxDistanceMeters;
+        double maxDistSqUpper = Double.isFinite(maxDistSq) ? Math.nextUp(maxDistSq) : Double.POSITIVE_INFINITY;
+
+        double minDistSq = Double.POSITIVE_INFINITY;
+        List<ProjectionCandidate> candidates = new ArrayList<>();
+
+        for (Long boxedEdgeId : candidateEdgeIds) {
+            long edgeId = boxedEdgeId;
+            if (!graph.hasEdge(edgeId)) {
+                continue;
+            }
+            if (profile != null && !profile.supports(edgeAttributes(edgeId))) {
+                continue;
+            }
+            EdgeGeometry geom = graph.geometry(edgeId);
+            List<Point3> pts = geom.samples();
+            double cumArc = 0.0;
+            for (int i = 0; i < pts.size() - 1; i++) {
+                Point3 a = pts.get(i);
+                Point3 b = pts.get(i + 1);
+                double dx = b.x() - a.x();
+                double dy = b.y() - a.y();
+                double dz = b.z() - a.z();
+                double segLenSq = dx * dx + dy * dy + dz * dz;
+                if (!Double.isFinite(segLenSq) || segLenSq < 1e-12) {
+                    if (Double.isFinite(segLenSq) && segLenSq > 0.0) {
+                        cumArc += Math.sqrt(segLenSq);
+                    }
+                    continue;
+                }
+                double segLen = Math.sqrt(segLenSq);
+                if (!Double.isFinite(segLen) || segLen <= 0.0) {
+                    continue;
+                }
+                double t = ((worldPos.x() - a.x()) * dx
+                        + (worldPos.y() - a.y()) * dy
+                        + (worldPos.z() - a.z()) * dz) / segLenSq;
+                if (!Double.isFinite(t)) {
+                    cumArc += segLen;
+                    continue;
+                }
+                t = Math.max(0.0, Math.min(1.0, t));
+                double qx = a.x() + dx * t;
+                double qy = a.y() + dy * t;
+                double qz = a.z() + dz * t;
+                double px = qx - worldPos.x();
+                double py = qy - worldPos.y();
+                double pz = qz - worldPos.z();
+                double distSq = px * px + py * py + pz * pz;
+                if (!Double.isFinite(distSq)) {
+                    cumArc += segLen;
+                    continue;
+                }
+                if (distSq <= maxDistSqUpper && distSq <= minDistSq + 1e-12) {
+                    double perpDist = Math.sqrt(Math.max(0.0, distSq));
+                    if (Double.isFinite(perpDist) && perpDist <= maxDistanceMeters) {
+                        if (distSq < minDistSq) {
+                            minDistSq = distSq;
+                            double pruneThreshold = minDistSq + 1e-12;
+                            candidates.removeIf(prev -> prev.distSq > pruneThreshold);
+                        }
+                        if (distSq <= minDistSq + 1e-12) {
+                            double tx = dx / segLen;
+                            double ty = dy / segLen;
+                            double tz = dz / segLen;
+                            double alignAbs = preferredUnit != null
+                                    ? Math.abs(tx * preferredUnit.x() + ty * preferredUnit.y() + tz * preferredUnit.z())
+                                    : 0.0;
+                            candidates.add(new ProjectionCandidate(
+                                    edgeId, i, distSq, perpDist, alignAbs,
+                                    cumArc + t * segLen, qx, qy, qz, tx, ty, tz));
+                        }
+                    }
+                }
+                cumArc += segLen;
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            return Optional.empty();
+        }
+
+        double distThreshold = minDistSq + 1e-12;
+        List<ProjectionCandidate> nearestCandidates = new ArrayList<>(candidates.size());
+        for (ProjectionCandidate c : candidates) {
+            if (c.distSq <= distThreshold) {
+                nearestCandidates.add(c);
+            }
+        }
+        if (nearestCandidates.isEmpty()) {
+            return Optional.empty();
+        }
+
+        List<ProjectionCandidate> alignedCandidates = nearestCandidates;
+        if (preferredUnit != null) {
+            double maxAlignAbs = Double.NEGATIVE_INFINITY;
+            for (ProjectionCandidate c : nearestCandidates) {
+                if (c.alignAbs > maxAlignAbs) {
+                    maxAlignAbs = c.alignAbs;
+                }
+            }
+            double alignThreshold = maxAlignAbs - 1e-9;
+            alignedCandidates = new ArrayList<>(nearestCandidates.size());
+            for (ProjectionCandidate c : nearestCandidates) {
+                if (c.alignAbs >= alignThreshold) {
+                    alignedCandidates.add(c);
+                }
+            }
+        }
+
+        ProjectionCandidate best = null;
+        for (ProjectionCandidate c : alignedCandidates) {
+            if (best == null || compareProjectionCandidates(c, best) < 0) {
+                best = c;
+            }
+        }
+        if (best == null) {
+            return Optional.empty();
+        }
+
+        double edgeLen = arcLength(best.edgeId).length();
+        double clampedForwardArc = Math.max(0.0, Math.min(edgeLen, best.forwardArc));
+        Point3 canonicalTangent = new Point3(best.tx, best.ty, best.tz);
+
+        Direction direction = Direction.FORWARD;
+        if (preferredUnit != null) {
+            double dot = canonicalTangent.dot(preferredUnit);
+            if (Double.isFinite(dot) && dot < 0.0) {
+                direction = Direction.BACKWARD;
+            }
+        }
+
+        double distanceAlongEdge = direction == Direction.FORWARD
+                ? clampedForwardArc
+                : Math.max(0.0, Math.min(edgeLen, edgeLen - clampedForwardArc));
+        Point3 directedTangent = direction == Direction.FORWARD
+                ? canonicalTangent
+                : canonicalTangent.scale(-1.0);
+        Point3 pointOnTrack = new Point3(best.qx, best.qy, best.qz);
+
+        return Optional.of(new NearestEdgeHit(
+                new DirectedEdge(best.edgeId, direction),
+                distanceAlongEdge,
+                pointOnTrack,
+                directedTangent,
+                best.perpDist));
+    }
+
+    private record ProjectionCandidate(
+            long edgeId,
+            int segmentIndex,
+            double distSq,
+            double perpDist,
+            double alignAbs,
+            double forwardArc,
+            double qx, double qy, double qz,
+            double tx, double ty, double tz) {}
+
+    private static int compareProjectionCandidates(ProjectionCandidate a, ProjectionCandidate b) {
+        int cmp = Long.compare(a.edgeId, b.edgeId);
+        if (cmp != 0) return cmp;
+        cmp = Double.compare(a.distSq, b.distSq);
+        if (cmp != 0) return cmp;
+        return Integer.compare(a.segmentIndex, b.segmentIndex);
+    }
+
+    private static boolean isFinite(Point3 p) {
+        return p != null && Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z());
+    }
+
+    public RouteSearch search(RouteCursor start, LongPredicate goal, BiPredicate<DirectedEdge, DirectedEdge> allowedTurn) {
+        return new RouteSearch(graph, arcCache, start, goal, allowedTurn);
+    }
+
+    /** Creates a budgeted resumable weighted A* search honoring vehicle profile and any host turnout backend. */
+    public RouteSearch searchWeightedAStar(
+            RouteCursor start,
+            LongPredicate goal,
+            Point3 goalPosition,
+            VehicleTrackProfile profile) {
+        return searchWeightedAStar(start, goal, goalPosition, profile, null);
+    }
+
+    /** Creates a budgeted resumable weighted A* search honoring vehicle gauge/electrification profile and turnout backend. */
+    public RouteSearch searchWeightedAStar(
+            RouteCursor start,
+            LongPredicate goal,
+            Point3 goalPosition,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend) {
+        TurnoutBackend effectiveTurnout = turnoutBackend != null
+                ? turnoutBackend
+                : backendHost.turnoutBackend().orElse(null);
+        BiPredicate<DirectedEdge, DirectedEdge> allowedTurn = (in, out) -> {
+            if (!edgeAttributes(out.edgeId()).allowsDirection(out.direction())) {
+                return false;
+            }
+            if (effectiveTurnout != null) {
+                EdgeGeometry g = graph.geometry(in.edgeId());
+                long node = in.direction() == Direction.FORWARD ? g.toNode() : g.fromNode();
+                return effectiveTurnout.isTurnAllowed(node, in, out);
+            }
+            return true;
+        };
+        Predicate<Long> edgeFilter = profile == null
+                ? id -> true
+                : id -> profile.supports(edgeAttributes(id));
+        return RouteSearch.weightedAStar(graph, arcCache, start, goal, goalPosition, allowedTurn, edgeFilter);
+    }
+
+    public SignalPathIndex signalPathIndex(List<DirectedEdge> route, Collection<SignalAnchor> signals, boolean closed) {
+        List<SignalPathIndex.Leg> legs = new ArrayList<>(route.size());
+        for (DirectedEdge edge : route) {
+            legs.add(new SignalPathIndex.Leg(edge, arcCache.get(graph.geometry(edge.edgeId())).lengthM()));
+        }
+        return new SignalPathIndex(legs, signals, closed);
+    }
+
+    public SignalPathIndex signalPathIndex(List<DirectedEdge> route, boolean closed) {
+        return signalPathIndex(route, signalAnchors.values(), closed);
+    }
+
+    @Override
+    public void updateSignalAnchors(Collection<SignalAnchor> anchors) {
+        Objects.requireNonNull(anchors, "anchors");
+        for (SignalAnchor anchor : anchors) {
+            Objects.requireNonNull(anchor, "anchor");
+            signalAnchors.put(anchor.signalId(), anchor);
+        }
+        topologyRevision++;
+    }
+
+    @Override
+    public void removeSignalAnchors(Collection<Long> signalIds) {
+        Objects.requireNonNull(signalIds, "signalIds");
+        for (Long id : signalIds) {
+            signalAnchors.remove(id);
+        }
+        topologyRevision++;
+    }
+
+    @Override
+    public Collection<SignalAnchor> allSignalAnchors() {
+        return Collections.unmodifiableCollection(signalAnchors.values());
+    }
+
+    @Override
+    public void updateStations(Collection<StationAnchor> anchors) {
+        Objects.requireNonNull(anchors, "anchors");
+        for (StationAnchor anchor : anchors) {
+            Objects.requireNonNull(anchor, "anchor");
+            StationAnchor previous = stations.put(anchor.stationId(), anchor);
+            if (previous != null && previous.edgeId() != anchor.edgeId()) {
+                Set<String> oldBucket = stationIdsByEdge.get(previous.edgeId());
+                if (oldBucket != null) {
+                    oldBucket.remove(previous.stationId());
+                    if (oldBucket.isEmpty()) {
+                        stationIdsByEdge.remove(previous.edgeId());
+                    }
+                }
+            }
+            stationIdsByEdge.computeIfAbsent(anchor.edgeId(), ignored -> new LinkedHashSet<>())
+                    .add(anchor.stationId());
+        }
+        topologyRevision++;
+    }
+
+    @Override
+    public void removeStations(Collection<String> stationIds) {
+        Objects.requireNonNull(stationIds, "stationIds");
+        for (String stationId : stationIds) {
+            StationAnchor removed = stations.remove(stationId);
+            if (removed != null) {
+                Set<String> bucket = stationIdsByEdge.get(removed.edgeId());
+                if (bucket != null) {
+                    bucket.remove(stationId);
+                    if (bucket.isEmpty()) {
+                        stationIdsByEdge.remove(removed.edgeId());
+                    }
+                }
+            }
+        }
+        topologyRevision++;
+    }
+
+    @Override
+    public Collection<StationAnchor> allStations() {
+        return Collections.unmodifiableCollection(stations.values());
+    }
+
+    @Override
+    public List<StationAnchor> stationsOnEdge(long edgeId) {
+        Set<String> ids = stationIdsByEdge.get(edgeId);
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        List<StationAnchor> result = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            StationAnchor anchor = stations.get(id);
+            if (anchor != null) {
+                result.add(anchor);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    @Override
+    public void updateLines(Collection<LineMetadata> lineMetadatas) {
+        Objects.requireNonNull(lineMetadatas, "lines");
+        for (LineMetadata line : lineMetadatas) {
+            Objects.requireNonNull(line, "line");
+            lines.put(line.lineId(), line);
+        }
+        topologyRevision++;
+    }
+
+    @Override
+    public void removeLines(Collection<String> lineIds) {
+        Objects.requireNonNull(lineIds, "lineIds");
+        for (String lineId : lineIds) {
+            lines.remove(lineId);
+        }
+        topologyRevision++;
+    }
+
+    @Override
+    public Collection<LineMetadata> allLines() {
+        return Collections.unmodifiableCollection(lines.values());
+    }
+
+    /** Registry keyed by owning level object, namespaced dimension ID, and network ID. */
+    public static final class Manager {
+        private record NetworkKey(Id dimension, long networkId) {}
+        private final Map<Object, Map<NetworkKey, TrackNetwork>> levels = new IdentityHashMap<>();
+
+        public synchronized TrackNetwork network(Object levelKey, String dimensionId, long networkId) {
+            Objects.requireNonNull(levelKey, "levelKey");
+            NetworkKey key = new NetworkKey(Id.parse(dimensionId), networkId);
+            return levels.computeIfAbsent(levelKey, ignored -> new HashMap<>())
+                    .computeIfAbsent(key, k -> new TrackNetwork(k.dimension(), k.networkId()));
+        }
+
+        public synchronized void releaseLevel(Object levelKey) {
+            levels.remove(levelKey);
+        }
+    }
+}

@@ -1,0 +1,310 @@
+package willow.train.hexie.mc.neoforge1211.builder;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Optional;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResultHolder;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.level.Level;
+import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.asset.ContentAssetStore;
+import willow.train.hexie.base.picking.PickableTarget;
+import willow.train.hexie.builder.carrier.DeployAndPickupService;
+import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.consist.ConsistPickTarget;
+import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
+import willow.train.hexie.running.runtime.TrainSimulationWorld;
+import willow.train.hexie.track.engine.DirectedEdge;
+import willow.train.hexie.track.engine.Direction;
+import willow.train.hexie.track.graph.TrackNetwork;
+
+/**
+ * Harmony Floppy ({@link StorageMediaRef.MediaKind#FLOPPY}) and Harmony Hard Drive
+ * ({@link StorageMediaRef.MediaKind#HARD_DRIVE}) native MC 1.21.1 item.
+ *
+ * <p>Routes 100% of carriage pickup ({@code ON_TRACK} / {@code AT_TRACK_END} / {@code DERAILED})
+ * and 4.5m floating-rail deployment strictly through Z0 {@link willow.train.hexie.base.picking.RayPickService}
+ * and Z6 {@link DeployAndPickupService}, resolving CarriageFlow prefab floppies lazily through Z9A
+ * {@link CarriageFlowPrefabBridge#resolveIfPrefab}. Strictly obeys Turn 12 Bans #1 and #6:
+ * zero 36m auto-coupling and zero raw {@code .crh} bytes in item NBT.
+ */
+public final class HarmonyMediaItem extends Item {
+    public static final String PREFAB_SCHEMATIC_TAG = "HexiePrefabSchematic";
+    public static final String PREFAB_MODEL_ID_TAG = "HexiePrefabModelId";
+    public static final String PREFAB_TITLE_TAG = "HexiePrefabTitle";
+    public static final String PREFAB_ICON_TAG = "HexiePrefabSchematicIcon";
+    public static final String DEPLOY_REVERSED_TAG = "HexieDeployReversed";
+
+    private static final double CARRIAGE_PICKUP_REACH_M = 6.0;
+    private final StorageMediaRef.MediaKind mediaKind;
+
+    public HarmonyMediaItem(StorageMediaRef.MediaKind mediaKind, Properties props) {
+        super(props.stacksTo(1));
+        this.mediaKind = mediaKind;
+    }
+
+    public StorageMediaRef.MediaKind mediaKind() { return mediaKind; }
+
+    public StorageMediaRef readRef(ItemStack stack) {
+        return NeoForgeMediaItemCodec.read(stack, mediaKind);
+    }
+
+    public void writeRef(ItemStack stack, StorageMediaRef ref) {
+        clearPrefabTags(stack);
+        NeoForgeMediaItemCodec.write(stack, ref);
+    }
+
+    /** Returns {@code true} if {@code stack} is a Harmony Floppy carrying a lightweight CarriageFlow prefab reference. */
+    public static boolean hasPrefabSchematic(ItemStack stack) {
+        if (stack == null || stack.isEmpty()
+                || !(stack.getItem() instanceof HarmonyMediaItem media)
+                || media.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
+            return false;
+        }
+        CustomData cd = stack.get(DataComponents.CUSTOM_DATA);
+        if (cd == null) return false;
+        CompoundTag tag = cd.copyTag();
+        return tag.contains(PREFAB_SCHEMATIC_TAG, Tag.TAG_STRING)
+                && !tag.getString(PREFAB_SCHEMATIC_TAG).isBlank();
+    }
+
+    /** Returns {@code true} if {@code stack} holds either a compiled {@link StorageMediaRef} or a CarriageFlow prefab reference. */
+    public boolean isLoadedOrPrefab(ItemStack stack) {
+        return readRef(stack).isLoaded() || hasPrefabSchematic(stack);
+    }
+
+    /** Reads the display title recorded on a CarriageFlow prefab floppy, falling back to its model ID if blank. */
+    public static String readPrefabTitle(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return "";
+        CustomData cd = stack.get(DataComponents.CUSTOM_DATA);
+        if (cd == null) return "";
+        CompoundTag tag = cd.copyTag();
+        String title = tag.contains(PREFAB_TITLE_TAG, Tag.TAG_STRING) ? tag.getString(PREFAB_TITLE_TAG).trim() : "";
+        if (!title.isEmpty()) return title;
+        return tag.contains(PREFAB_MODEL_ID_TAG, Tag.TAG_STRING) ? tag.getString(PREFAB_MODEL_ID_TAG).trim() : "";
+    }
+
+    /** Returns {@code true} if the player left-clicked to flip deploy direction 180° (front/back). */
+    public static boolean isDeployReversed(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return false;
+        CustomData cd = stack.get(DataComponents.CUSTOM_DATA);
+        if (cd == null || cd.isEmpty()) return false;
+        return cd.copyTag().getBoolean(DEPLOY_REVERSED_TAG);
+    }
+
+    /** Sets the 180° deploy orientation flip flag on a Harmony Floppy / Hard Drive stack. */
+    public static void setDeployReversed(ItemStack stack, boolean reversed) {
+        if (stack == null || stack.isEmpty()) return;
+        CustomData existing = stack.get(DataComponents.CUSTOM_DATA);
+        CompoundTag root = existing != null ? existing.copyTag() : new CompoundTag();
+        if (reversed) {
+            root.putBoolean(DEPLOY_REVERSED_TAG, true);
+        } else {
+            root.remove(DEPLOY_REVERSED_TAG);
+        }
+        if (root.isEmpty()) {
+            stack.remove(DataComponents.CUSTOM_DATA);
+        } else {
+            stack.set(DataComponents.CUSTOM_DATA, CustomData.of(root));
+        }
+    }
+
+    /** Toggles the 180° deploy orientation flip flag and returns the new value. */
+    public static boolean toggleDeployReversed(ItemStack stack) {
+        boolean next = !isDeployReversed(stack);
+        setDeployReversed(stack, next);
+        return next;
+    }
+
+    /** Strips lightweight CarriageFlow prefab metadata and programmatic item name when overwriting or consuming a prefab stack. */
+    public static void clearPrefabTags(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return;
+        CustomData cd = stack.get(DataComponents.CUSTOM_DATA);
+        if (cd == null) return;
+        CompoundTag tag = cd.copyTag();
+        boolean removed = false;
+        if (tag.contains(PREFAB_SCHEMATIC_TAG)) { tag.remove(PREFAB_SCHEMATIC_TAG); removed = true; }
+        if (tag.contains(PREFAB_MODEL_ID_TAG)) { tag.remove(PREFAB_MODEL_ID_TAG); removed = true; }
+        if (tag.contains(PREFAB_TITLE_TAG)) { tag.remove(PREFAB_TITLE_TAG); removed = true; }
+        if (tag.contains(PREFAB_ICON_TAG)) { tag.remove(PREFAB_ICON_TAG); removed = true; }
+        if (removed) {
+            if (tag.isEmpty()) {
+                stack.remove(DataComponents.CUSTOM_DATA);
+            } else {
+                stack.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+            }
+            stack.remove(DataComponents.ITEM_NAME);
+        }
+    }
+
+    @Override
+    public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        if (level.isClientSide) return InteractionResultHolder.pass(stack);
+
+        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
+        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
+        if (sim == null || storeOpt.isEmpty()) return InteractionResultHolder.pass(stack);
+        ContentAssetStore assetStore = storeOpt.get();
+
+        StorageMediaRef ref = readRef(stack);
+        boolean prefabFloppy = false;
+        if (ref.isEmpty() && mediaKind == StorageMediaRef.MediaKind.FLOPPY) {
+            // Check CarriageFlow prefab floppy BEFORE entering empty-media pickup so a prefab stack
+            // is never accidentally overwritten by right-clicking a live carriage.
+            boolean taggedPrefab = hasPrefabSchematic(stack);
+            try {
+                Optional<StorageMediaRef> prefabOpt = CarriageFlowPrefabBridge.resolveIfPrefab(
+                        stack, assetStore, HexieCore.bogeys(), HexieCore.couplers());
+                if (prefabOpt.isPresent() && prefabOpt.get().isLoaded()) {
+                    ref = prefabOpt.get();
+                    prefabFloppy = true;
+                } else if (taggedPrefab) {
+                    player.displayClientMessage(Component.literal("Invalid prefab carriage schematic")
+                            .withStyle(ChatFormatting.RED), true);
+                    return InteractionResultHolder.fail(stack);
+                }
+            } catch (IOException ex) {
+                player.displayClientMessage(Component.literal("Prefab load failed: " + ex.getMessage())
+                        .withStyle(ChatFormatting.RED), true);
+                return InteractionResultHolder.fail(stack);
+            }
+        }
+
+        if (ref.isEmpty()) {
+            // Sole authorized manual pickup & derailment recovery path (via Z0 RayPickService)
+            Optional<PickableTarget.Hit> hitOpt = NeoForgeRayPickBridge.pickCarriageBody(player, CARRIAGE_PICKUP_REACH_M);
+            if (hitOpt.isEmpty() || !(hitOpt.get().payload() instanceof ConsistPickTarget.HitPayload payload)) {
+                return InteractionResultHolder.pass(stack);
+            }
+            try {
+                DeployAndPickupService.PickupResult res = mediaKind == StorageMediaRef.MediaKind.FLOPPY
+                        ? DeployAndPickupService.pickUpCarriageWithFloppy(
+                                payload.carriageId(), sim.consists(), assetStore,
+                                HexieCore.archives(), "", player.getGameProfile().getName(),
+                                System.currentTimeMillis(), "3.0.0")
+                        : DeployAndPickupService.pickUpConsistWithHardDrive(
+                                payload.trainId(), sim.consists(), assetStore,
+                                HexieCore.archives(), "", player.getGameProfile().getName(),
+                                System.currentTimeMillis(), "3.0.0");
+                if (res.success() && res.populatedMedia() != null) {
+                    writeRef(stack, res.populatedMedia());
+                    NeoForgeHexieServerState.markSavedDirty();
+                    player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
+                    return InteractionResultHolder.success(stack);
+                }
+                player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.RED), true);
+                return InteractionResultHolder.fail(stack);
+            } catch (IOException ex) {
+                player.displayClientMessage(Component.literal("Pickup failed: " + ex.getMessage()).withStyle(ChatFormatting.RED), true);
+                return InteractionResultHolder.fail(stack);
+            }
+        }
+
+        // Loaded or resolved prefab media: 4.5m floating-rail Z0 raycast -> standalone deployment (ZERO 36m auto-coupling!)
+        Optional<PickableTarget.Hit> railOpt = NeoForgeRayPickBridge.pickFloatingRail(
+                player, DeployAndPickupService.MAX_FLOATING_RAIL_RAYCAST_METERS);
+        if (railOpt.isEmpty() || !(railOpt.get().payload() instanceof DeployAndPickupService.RailHit railHit)) {
+            player.displayClientMessage(Component.literal("Aim within 4.5m of a track to deploy")
+                    .withStyle(ChatFormatting.YELLOW), true);
+            return InteractionResultHolder.pass(stack);
+        }
+        try {
+            String dimId = level.dimension().location().toString();
+            TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dimId);
+            DeployAndPickupService.RailHit effectiveHit = railHit;
+            if (isDeployReversed(stack) && railHit.edge() != null) {
+                DirectedEdge origEdge = railHit.edge();
+                Direction flippedDir = origEdge.direction() == Direction.FORWARD
+                        ? Direction.BACKWARD : Direction.FORWARD;
+                double edgeLen = (network != null && network.hasEdge(origEdge.edgeId()))
+                        ? network.arcLength(origEdge.edgeId()).length()
+                        : railHit.arcOffsetMeters();
+                double flippedOffset = Math.max(0.0, Math.min(edgeLen, edgeLen - railHit.arcOffsetMeters()));
+                effectiveHit = new DeployAndPickupService.RailHit(
+                        new DirectedEdge(origEdge.edgeId(), flippedDir),
+                        flippedOffset,
+                        railHit.hitPoint());
+            }
+            DeployAndPickupService.DeployResult res = DeployAndPickupService.deployOntoRail(
+                    ref, effectiveHit, sim.consists(), assetStore,
+                    HexieCore.archives(), HexieCore.bogeys(), HexieCore.couplers(), dimId);
+            if (res.success() && res.spawnedConsist() != null) {
+                try {
+                    sim.attachConsistToTrack(res.spawnedConsist(), dimId,
+                            network, effectiveHit.edge(), effectiveHit.arcOffsetMeters());
+                } catch (RuntimeException attachFailure) {
+                    try {
+                        sim.consists().pickUpConsistWithHardDrive(res.spawnedConsist().trainId());
+                    } catch (RuntimeException ignored) {
+                        // Already absent
+                    }
+                    player.displayClientMessage(Component.literal("Deploy failed: " + attachFailure.getMessage())
+                            .withStyle(ChatFormatting.RED), true);
+                    return InteractionResultHolder.fail(stack);
+                }
+                NeoForgeHexieServerState.markSavedDirty();
+                if (!prefabFloppy || !player.getAbilities().instabuild) {
+                    writeRef(stack, StorageMediaRef.empty(mediaKind));
+                }
+                player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
+                return InteractionResultHolder.success(stack);
+            }
+            player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.RED), true);
+            return InteractionResultHolder.fail(stack);
+        } catch (IOException ex) {
+            player.displayClientMessage(Component.literal("Deploy failed: " + ex.getMessage()).withStyle(ChatFormatting.RED), true);
+            return InteractionResultHolder.fail(stack);
+        }
+    }
+
+    @Override
+    public boolean isFoil(ItemStack stack) {
+        return readRef(stack).isLoaded();
+    }
+
+    @Override
+    public void appendHoverText(ItemStack stack, TooltipContext ctx, List<Component> tooltip, TooltipFlag flag) {
+        StorageMediaRef ref = readRef(stack);
+        if (ref.isEmpty()) {
+            if (hasPrefabSchematic(stack)) {
+                String title = readPrefabTitle(stack);
+                if (!title.isEmpty()) {
+                    tooltip.add(Component.literal(title).withStyle(ChatFormatting.AQUA));
+                }
+                tooltip.add(Component.translatable("tooltip.hexie.media.prefab_carriage")
+                        .withStyle(ChatFormatting.GRAY));
+                tooltip.add(Component.translatable("tooltip.hexie.media.flip_hint")
+                        .withStyle(ChatFormatting.DARK_GRAY));
+                return;
+            }
+            tooltip.add(Component.translatable("tooltip.hexie.media.empty").withStyle(ChatFormatting.GRAY));
+            return;
+        }
+        String label = ref.title().isEmpty() ? "(Untitled)" : ref.title();
+        tooltip.add(Component.literal(label).withStyle(ChatFormatting.AQUA));
+        tooltip.add(Component.literal(
+                ref.carriageCount() + " car(s) | " + ref.blockCount() + " blocks | floor " + ref.floorHeight())
+                .withStyle(ChatFormatting.GRAY));
+        tooltip.add(Component.translatable(isDeployReversed(stack)
+                        ? "gui.hexie.media.deploy_direction.reversed"
+                        : "gui.hexie.media.deploy_direction.forward")
+                .withStyle(isDeployReversed(stack) ? ChatFormatting.GOLD : ChatFormatting.GREEN));
+        tooltip.add(Component.translatable("tooltip.hexie.media.flip_hint")
+                .withStyle(ChatFormatting.DARK_GRAY));
+        tooltip.add(Component.literal("SHA-256: " + ref.archiveHash().hex().substring(0, 12))
+                .withStyle(ChatFormatting.DARK_GRAY));
+    }
+}

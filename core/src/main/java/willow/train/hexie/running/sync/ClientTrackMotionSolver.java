@@ -1,0 +1,694 @@
+package willow.train.hexie.running.sync;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import willow.train.hexie.base.math.MathClamp;
+import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.consist.model.DerailState;
+import willow.train.hexie.consist.sync.ConsistSyncProtocol;
+import willow.train.hexie.consist.sync.RegionSync;
+import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
+import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BodyPose;
+import willow.train.hexie.running.runtime.TrainSimulationWorld;
+import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
+import willow.train.hexie.running.sync.TrainMotionProtocol.BogeyMeta;
+import willow.train.hexie.running.sync.TrainMotionProtocol.CarriageMeta;
+import willow.train.hexie.running.sync.TrainMotionProtocol.FallbackBogeyPose;
+import willow.train.hexie.running.sync.TrainMotionProtocol.FallbackCarriagePose;
+import willow.train.hexie.running.sync.TrainMotionProtocol.RouteEdgeRef;
+import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMetaMsg;
+import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMotionBatchMsg;
+import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMotionEntry;
+import willow.train.hexie.track.engine.ArcLengthTable;
+import willow.train.hexie.track.engine.EdgeGeometry;
+import willow.train.hexie.track.engine.RegionKey;
+import willow.train.hexie.track.engine.RegionSnapshot;
+import willow.train.hexie.track.graph.GraphTrackGeometry;
+import willow.train.hexie.track.graph.TrackGeometry;
+import willow.train.hexie.track.graph.TrackGeometry.Vector;
+import willow.train.hexie.track.graph.TrackRoute;
+
+/**
+ * Pure-Java client-side L0 region geometry cache and on-track scalar motion solver.
+ *
+ * <p>Reconstructs exact 3D carriage {@link BodyPose}s and per-bogey {@link ClientCarriagePose.BogeySample}s
+ * (including superelevation/cant normals and 180-degree reversed carriages) directly from compact 5 Hz
+ * scalar motion heartbeats and cached L0 {@link EdgeGeometry} polylines, with smooth exponential
+ * convergence and seamless fallback when derailed or missing track regions.
+ */
+public final class ClientTrackMotionSolver {
+    public static final int DEFAULT_ARC_CACHE_CAPACITY = 4_096;
+    private static final double SNAP_DISCREPANCY_M = 1.0;
+    private static final double CONVERGENCE_ALPHA = 0.35;
+    private static final double MAX_ACCEL_EXTRAPOLATION_S = 0.25;
+
+    private static final class ActiveTrainMotion {
+        final UUID trainId;
+        long metaRevision;
+        DerailState.Status derailStatus = DerailState.Status.ON_TRACK;
+        boolean onTrack;
+        boolean stopped = true;
+        double speedMps;
+        double accelMps2;
+        long anchorEdgeId;
+        boolean anchorForward = true;
+        double anchorEdgeDistM;
+        int routeRevision;
+        List<RouteEdgeRef> routeEdges = List.of();
+        List<Float> bogeyOffsetsFromAnchorM = List.of();
+        List<FallbackCarriagePose> fallbackPoses = List.of();
+
+        TrackRoute cachedRoute;
+        int cachedRouteRevision = Integer.MIN_VALUE;
+        long[] cachedEdgeRevs;
+
+        boolean hasLocalAnchor;
+        double localAnchorRouteDistM;
+        double serverAnchorRouteDistM;
+        double serverSampleAgeSeconds;
+
+        Map<UUID, ClientCarriagePose> lastSolvedPoses = Map.of();
+
+        ActiveTrainMotion(UUID trainId) {
+            this.trainId = trainId;
+        }
+    }
+
+    private RegionSync.Cache regionCache = new RegionSync.Cache();
+    private final Map<RegionKey, Set<Long>> regionEdges = new HashMap<>();
+    private final Map<Long, EdgeGeometry> edgeCache = new HashMap<>();
+    private final ArcLengthTable.Cache arcCache;
+    private final Map<UUID, TrainMetaMsg> metas = new LinkedHashMap<>();
+    private final Map<UUID, ActiveTrainMotion> activeTrains = new LinkedHashMap<>();
+
+    public ClientTrackMotionSolver() {
+        this(DEFAULT_ARC_CACHE_CAPACITY);
+    }
+
+    public ClientTrackMotionSolver(int arcCacheCapacity) {
+        this.arcCache = new ArcLengthTable.Cache(arcCacheCapacity);
+    }
+
+    /**
+     * Applies an incoming Channel 1 {@link ConsistSyncProtocol.RegionMsg} to the client L0 region
+     * cache and O(1) edge index. Returns a {@link RegionKey} requesting {@code GET_REGION} recovery
+     * if a {@link ConsistSyncProtocol.RegionMsg.Delta} encounters a missing page or revision gap.
+     */
+    public Optional<RegionKey> onRegionMsg(ConsistSyncProtocol.RegionMsg msg) {
+        Objects.requireNonNull(msg, "msg");
+        if (msg instanceof ConsistSyncProtocol.RegionMsg.Snapshot s) {
+            RegionKey key = s.page().page().key();
+            if (s.subscribe()) {
+                regionCache.subscribe(key);
+            }
+            regionCache.receive(s.page());
+            RegionSnapshot activeSnap = regionCache.page(key).orElse(null);
+            if (activeSnap != null) {
+                replaceRegionEdges(key, activeSnap.edges());
+            }
+            return Optional.empty();
+        }
+        if (msg instanceof ConsistSyncProtocol.RegionMsg.Delta d) {
+            Optional<RegionKey> missing = regionCache.receive(d.patch());
+            if (missing.isPresent()) {
+                return missing;
+            }
+            RegionKey key = d.patch().key();
+            RegionSnapshot activeSnap = regionCache.page(key).orElse(null);
+            if (activeSnap != null) {
+                Set<Long> owned = regionEdges.computeIfAbsent(key, ignored -> new HashSet<>());
+                for (long removedId : d.patch().removed()) {
+                    owned.remove(removedId);
+                    if (!isEdgeInAnyRegion(removedId)) {
+                        edgeCache.remove(removedId);
+                    }
+                }
+                for (Map.Entry<Long, EdgeGeometry> e : d.patch().changed().entrySet()) {
+                    owned.add(e.getKey());
+                    edgeCache.put(e.getKey(), e.getValue());
+                }
+            }
+            return Optional.empty();
+        }
+        if (msg instanceof ConsistSyncProtocol.RegionMsg.Leave l) {
+            RegionKey key = l.key();
+            regionCache.unsubscribe(key);
+            Set<Long> owned = regionEdges.remove(key);
+            if (owned != null) {
+                for (long edgeId : owned) {
+                    if (!isEdgeInAnyRegion(edgeId)) {
+                        edgeCache.remove(edgeId);
+                    }
+                }
+            }
+            return Optional.empty();
+        }
+        return Optional.empty();
+    }
+
+    /** Installs or updates static metadata for one train consist. */
+    public void onTrainMeta(TrainMetaMsg msg) {
+        Objects.requireNonNull(msg, "msg");
+        TrainMetaMsg prev = metas.get(msg.trainId());
+        if (prev == null || msg.metaRevision() >= prev.metaRevision()) {
+            metas.put(msg.trainId(), msg);
+            ActiveTrainMotion active = activeTrains.get(msg.trainId());
+            if (active != null && (prev == null || msg.metaRevision() > prev.metaRevision())) {
+                active.lastSolvedPoses = Map.of();
+            }
+        }
+    }
+
+    /** Applies an incoming Channel 2 {@link TrainMotionBatchMsg}, updating scalar samples and removals. */
+    public void onTrainMotionBatch(TrainMotionBatchMsg batch) {
+        Objects.requireNonNull(batch, "batch");
+        for (UUID removed : batch.removedTrainIds()) {
+            activeTrains.remove(removed);
+            metas.remove(removed);
+        }
+        for (TrainMotionEntry entry : batch.updatedTrains()) {
+            ActiveTrainMotion m = activeTrains.computeIfAbsent(entry.trainId(), ActiveTrainMotion::new);
+
+            // Preserve old local anchor as edge-relative coordinate if route edges are changing
+            boolean hadRouteBefore = m.hasLocalAnchor && m.cachedRoute != null && !m.routeEdges.isEmpty();
+            long prevLocalEdgeId = 0L;
+            boolean prevLocalForward = true;
+            double prevLocalEdgeDist = 0.0;
+            if (hadRouteBefore) {
+                double clampedPrev = MathClamp.clamp(
+                        m.localAnchorRouteDistM, m.cachedRoute.minimumDistance(), m.cachedRoute.maximumDistance());
+                TrackRoute.Location loc = m.cachedRoute.locate(clampedPrev);
+                int segIdx = loc.segmentIndex();
+                if (segIdx >= 0 && segIdx < m.routeEdges.size()) {
+                    RouteEdgeRef ref = m.routeEdges.get(segIdx);
+                    prevLocalEdgeId = ref.edgeId();
+                    prevLocalForward = ref.forward();
+                    prevLocalEdgeDist = MathClamp.clamp(
+                            clampedPrev - m.cachedRoute.segmentStart(segIdx),
+                            0.0,
+                            m.cachedRoute.segmentLength(segIdx));
+                } else {
+                    hadRouteBefore = false;
+                }
+            }
+
+            boolean routeEdgesReplaced = !entry.routeEdges().isEmpty();
+            if (routeEdgesReplaced) {
+                m.routeEdges = entry.routeEdges();
+                m.cachedRoute = null;
+                m.cachedEdgeRevs = null;
+            }
+
+            boolean metaRevisionChanged = m.hasLocalAnchor && entry.metaRevision() != m.metaRevision;
+            m.metaRevision = entry.metaRevision();
+            m.derailStatus = entry.derailStatus();
+            m.onTrack = entry.onTrack();
+            m.stopped = entry.stopped();
+            m.speedMps = entry.speedMps();
+            m.accelMps2 = entry.accelMps2();
+            m.anchorEdgeId = entry.anchorEdgeId();
+            m.anchorForward = entry.anchorForward();
+            m.anchorEdgeDistM = entry.anchorEdgeDistM();
+            m.routeRevision = entry.routeRevision();
+            m.bogeyOffsetsFromAnchorM = entry.bogeyOffsetsFromAnchorM();
+            m.fallbackPoses = entry.fallbackPoses();
+            m.serverSampleAgeSeconds = 0.0;
+
+            if (!m.onTrack || !m.fallbackPoses.isEmpty()) {
+                m.hasLocalAnchor = false;
+                continue;
+            }
+
+            TrackRoute route = ensureRoute(m);
+            if (route != null) {
+                Double serverS = locateAnchorOnRoute(route, m.routeEdges,
+                        m.anchorEdgeId, m.anchorForward, m.anchorEdgeDistM);
+                if (serverS != null) {
+                    m.serverAnchorRouteDistM = serverS;
+                    if (!m.hasLocalAnchor) {
+                        m.localAnchorRouteDistM = serverS;
+                        m.hasLocalAnchor = true;
+                    } else {
+                        double localS = m.localAnchorRouteDistM;
+                        if (routeEdgesReplaced && hadRouteBefore) {
+                            Double remapped = locateAnchorOnRoute(route, m.routeEdges,
+                                    prevLocalEdgeId, prevLocalForward, prevLocalEdgeDist);
+                            localS = remapped != null ? remapped : serverS;
+                        }
+                        if (metaRevisionChanged || Math.abs(serverS - localS) >= SNAP_DISCREPANCY_M) {
+                            m.localAnchorRouteDistM = serverS;
+                        } else {
+                            m.localAnchorRouteDistM = localS;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Advances client dead-reckoning by {@code dtSeconds} and solves world-space {@link ClientCarriagePose}s
+     * for every tracked carriage across all active trains.
+     */
+    public Map<UUID, ClientCarriagePose> advanceAndSolve(double dtSeconds) {
+        double dt = (Double.isFinite(dtSeconds) && dtSeconds > 0.0) ? dtSeconds : 0.0;
+        Map<UUID, ClientCarriagePose> result = new LinkedHashMap<>();
+
+        for (ActiveTrainMotion m : activeTrains.values()) {
+            TrainMetaMsg meta = metas.get(m.trainId);
+            if (meta == null) {
+                continue;
+            }
+
+            // 1. Fallback path (derailed, unanchored, or server-indicated missing L0 regions)
+            if (!m.fallbackPoses.isEmpty()) {
+                Map<UUID, ClientCarriagePose> solved = reconstructFallbackPoses(meta, m);
+                m.lastSolvedPoses = solved;
+                result.putAll(solved);
+                continue;
+            }
+
+            // 2. Scalar on-track path via local L0 edgeCache + TrackRoute
+            if (m.onTrack) {
+                int expectedBogeys = countBogeys(meta);
+                if (expectedBogeys == m.bogeyOffsetsFromAnchorM.size()) {
+                    TrackRoute route = ensureRoute(m);
+                    if (route != null) {
+                        Double serverS = locateAnchorOnRoute(route, m.routeEdges,
+                                m.anchorEdgeId, m.anchorForward, m.anchorEdgeDistM);
+                        if (serverS != null) {
+                            m.serverAnchorRouteDistM = serverS;
+                            if (!m.hasLocalAnchor) {
+                                m.localAnchorRouteDistM = serverS;
+                                m.hasLocalAnchor = true;
+                            }
+                            double currentSpeed = advanceAnchor(m, route, dt);
+                            Map<UUID, ClientCarriagePose> solved = solveOnTrackTrain(meta, m, route, currentSpeed);
+                            m.lastSolvedPoses = solved;
+                            result.putAll(solved);
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 3. Temporarily missing local L0 edge or mismatched metadata: hold last valid solved pose gently
+            if (!m.lastSolvedPoses.isEmpty()) {
+                result.putAll(m.lastSolvedPoses);
+            }
+        }
+        return result.isEmpty() ? Map.of() : Collections.unmodifiableMap(result);
+    }
+
+    /** Clears all session state (active trains, metadata, L0 region cache, edge index) on disconnect/logout. */
+    public void clearSession() {
+        activeTrains.clear();
+        metas.clear();
+        edgeCache.clear();
+        regionEdges.clear();
+        regionCache = new RegionSync.Cache();
+    }
+
+    public Optional<EdgeGeometry> cachedEdge(long edgeId) {
+        return Optional.ofNullable(edgeCache.get(edgeId));
+    }
+
+    public int cachedEdgeCount() {
+        return edgeCache.size();
+    }
+
+    public Optional<TrainMetaMsg> trainMeta(UUID trainId) {
+        return trainId == null ? Optional.empty() : Optional.ofNullable(metas.get(trainId));
+    }
+
+    public Set<UUID> activeTrainIds() {
+        return Set.copyOf(activeTrains.keySet());
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal motion advancement & rigid carriage pose reconstruction
+    // -------------------------------------------------------------------------
+
+    private static double advanceAnchor(ActiveTrainMotion m, TrackRoute route, double dt) {
+        double maxLen = route.length();
+        if (m.stopped) {
+            double target = MathClamp.clamp(m.serverAnchorRouteDistM, 0.0, maxLen);
+            double diff = target - m.localAnchorRouteDistM;
+            if (Math.abs(diff) < 1e-4 || Math.abs(diff) >= SNAP_DISCREPANCY_M) {
+                m.localAnchorRouteDistM = target;
+            } else {
+                m.localAnchorRouteDistM = MathClamp.clamp(
+                        m.localAnchorRouteDistM + CONVERGENCE_ALPHA * diff, 0.0, maxLen);
+            }
+            return 0.0;
+        }
+
+        double t0 = m.serverSampleAgeSeconds;
+        double t1 = t0 + dt;
+        m.serverSampleAgeSeconds = t1;
+
+        double accelT0 = Math.min(t0, MAX_ACCEL_EXTRAPOLATION_S);
+        double accelT1 = Math.min(t1, MAX_ACCEL_EXTRAPOLATION_S);
+        double v0 = m.speedMps + m.accelMps2 * accelT0;
+        double v1 = m.speedMps + m.accelMps2 * accelT1;
+
+        double serverExtrap = MathClamp.clamp(
+                m.serverAnchorRouteDistM + m.speedMps * t1 + 0.5 * m.accelMps2 * accelT1 * accelT1,
+                0.0,
+                maxLen);
+        double localStep = dt > 0.0 ? (v0 * dt + 0.5 * m.accelMps2 * dt * dt) : 0.0;
+        double predicted = MathClamp.clamp(m.localAnchorRouteDistM + localStep, 0.0, maxLen);
+        double err = serverExtrap - predicted;
+        if (Math.abs(err) >= SNAP_DISCREPANCY_M) {
+            m.localAnchorRouteDistM = serverExtrap;
+        } else {
+            m.localAnchorRouteDistM = MathClamp.clamp(predicted + CONVERGENCE_ALPHA * err, 0.0, maxLen);
+        }
+        return v1;
+    }
+
+    private static Map<UUID, ClientCarriagePose> solveOnTrackTrain(
+            TrainMetaMsg meta, ActiveTrainMotion m, TrackRoute route, double currentSpeedMps) {
+        Map<UUID, ClientCarriagePose> out = new LinkedHashMap<>(meta.carriages().size() * 2);
+        double maxLen = route.length();
+        int flatOffsetIdx = 0;
+
+        for (CarriageMeta car : meta.carriages()) {
+            List<BogeyMeta> bogeys = car.bogeys();
+            List<TrackGeometry.Sample> samples = new ArrayList<>(bogeys.size());
+            Map<UUID, ClientCarriagePose.BogeySample> bogeyMap = new LinkedHashMap<>(Math.max(4, bogeys.size() * 2));
+            double tanSign = car.reversed() ? -1.0 : 1.0;
+
+            for (BogeyMeta bm : bogeys) {
+                float offsetM = m.bogeyOffsetsFromAnchorM.get(flatOffsetIdx++);
+                double s = MathClamp.clamp(m.localAnchorRouteDistM + offsetM, 0.0, maxLen);
+                TrackGeometry.Sample sample = route.sample(s);
+                samples.add(sample);
+
+                Point3 pos = new Point3(sample.position().x(), sample.position().y(), sample.position().z());
+                Point3 tan = new Point3(
+                        sample.tangent().x() * tanSign,
+                        sample.tangent().y() * tanSign,
+                        sample.tangent().z() * tanSign);
+                Point3 up = new Point3(sample.normal().x(), sample.normal().y(), sample.normal().z());
+                double wheelRpm = (currentSpeedMps * tanSign) * 60.0 / (2.0 * Math.PI * bm.wheelRadiusM());
+                Point3 bodyMount = new Point3(bm.mountX(), bm.mountY(), bm.mountZ());
+                bogeyMap.put(bm.bogeyId(), new ClientCarriagePose.BogeySample(
+                        bm.bogeyId(), bm.modelId(), pos, tan, up, wheelRpm, bm.reversed(), bodyMount));
+            }
+
+            BodyPose bodyPose = solveBodyPose(car, samples);
+            out.put(car.carriageId(), new ClientCarriagePose(
+                    meta.trainId(), car.carriageId(), bodyPose, bogeyMap, currentSpeedMps, m.derailStatus));
+        }
+        return out;
+    }
+
+    /**
+     * Exact rigid-body pose reconstruction matching {@code RigidCarriageSolver.shape} and
+     * {@code TrainSimulationWorld.resolveEffectiveBodyPose} for both forward and 180-degree
+     * reversed carriages, including superelevation/cant normals.
+     */
+    private static BodyPose solveBodyPose(CarriageMeta car, List<TrackGeometry.Sample> samples) {
+        List<BogeyMeta> bogeys = car.bogeys();
+        if (bogeys.isEmpty() || samples.isEmpty()) {
+            return new BodyPose(new Vector(0.0, 0.0, 0.0), 0.0, 0.0, 0.0);
+        }
+        if (bogeys.size() == 1) {
+            return singleBogeyBodyPose(bogeys.get(0), samples.get(0), car.reversed());
+        }
+
+        // Canonical rear bogey has maximum mountZ (minimum offset = -mountZ); front has minimum mountZ.
+        int rearIdx = 0;
+        int frontIdx = 0;
+        for (int i = 1; i < bogeys.size(); i++) {
+            if (bogeys.get(i).mountZ() > bogeys.get(rearIdx).mountZ()) {
+                rearIdx = i;
+            }
+            if (bogeys.get(i).mountZ() < bogeys.get(frontIdx).mountZ()) {
+                frontIdx = i;
+            }
+        }
+        if (rearIdx == frontIdx) {
+            return singleBogeyBodyPose(bogeys.get(0), samples.get(0), car.reversed());
+        }
+
+        BogeyMeta rear = bogeys.get(rearIdx);
+        BogeyMeta front = bogeys.get(frontIdx);
+        TrackGeometry.Sample sRear = samples.get(rearIdx);
+        TrackGeometry.Sample sFront = samples.get(frontIdx);
+
+        Vector pivotRear = resolveTrackPivot(rear, sRear, car.reversed());
+        Vector pivotFront = resolveTrackPivot(front, sFront, car.reversed());
+
+        Point3 pRear = new Point3(rear.mountX(), rear.mountY(), rear.mountZ());
+        Point3 pFront = new Point3(front.mountX(), front.mountY(), front.mountZ());
+        Vector localChord = new Vector(
+                pFront.x() - pRear.x(),
+                pFront.y() - pRear.y(),
+                pFront.z() - pRear.z());
+        Vector worldChord = pivotFront.subtract(pivotRear);
+        if (length(localChord) < 1e-9 || length(worldChord) < 1e-9) {
+            return singleBogeyBodyPose(rear, sRear, car.reversed());
+        }
+
+        Vector localForward = localChord.normalized();
+        Vector localUp = perpendicular(new Vector(0.0, 1.0, 0.0), localForward);
+        Vector localRight = cross(localForward, localUp);
+
+        Vector forward = worldChord.normalized();
+        Vector avgNormal = add(sRear.normal(), sFront.normal());
+        Vector up = perpendicular(avgNormal, forward);
+        Vector right = cross(forward, up);
+
+        Vector y = add(add(right.scale(localRight.y()), up.scale(localUp.y())), forward.scale(localForward.y()));
+        Vector z = add(add(right.scale(localRight.z()), up.scale(localUp.z())), forward.scale(localForward.z()));
+        Vector x = add(add(right.scale(localRight.x()), up.scale(localUp.x())), forward.scale(localForward.x()));
+
+        BodyPose rotation = new BodyPose(
+                new Vector(0.0, 0.0, 0.0),
+                Math.atan2(z.x(), z.z()),
+                Math.asin(MathClamp.clamp(-z.y(), -1.0, 1.0)),
+                Math.atan2(x.y(), y.y()));
+        Vector midAttachment = add(pivotRear, pivotFront).scale(0.5);
+        Point3 midBodyPoint = new Point3(
+                (pRear.x() + pFront.x()) * 0.5,
+                (pRear.y() + pFront.y()) * 0.5,
+                (pRear.z() + pFront.z()) * 0.5);
+        return new BodyPose(
+                midAttachment.subtract(rotation.rotate(midBodyPoint)),
+                rotation.yaw(), rotation.pitch(), rotation.roll());
+    }
+
+    private static BodyPose singleBogeyBodyPose(BogeyMeta bm, TrackGeometry.Sample sample, boolean carReversed) {
+        BodyPose trackFrame = VehicleConstraintSolver.trackFrame(sample);
+        Vector pivot = resolveTrackPivot(bm, sample, carReversed);
+        BodyPose frame = carReversed
+                ? new BodyPose(trackFrame.position(), trackFrame.yaw() + Math.PI, -trackFrame.pitch(), -trackFrame.roll())
+                : trackFrame;
+        Point3 mount = new Point3(bm.mountX(), bm.mountY(), bm.mountZ());
+        Vector bodyPos = pivot.subtract(frame.rotate(mount));
+        return new BodyPose(bodyPos, frame.yaw(), frame.pitch(), frame.roll());
+    }
+
+    /**
+     * Evaluates the world-space rail attachment pivot {@code trackFrame.transform(runtimeTrackPivot)},
+     * matching {@code RigidCarriageSolver.rail} and {@code TrainSimulationWorld.reversedForRuntime}.
+     */
+    private static Vector resolveTrackPivot(BogeyMeta bm, TrackGeometry.Sample sample, boolean carReversed) {
+        BodyPose trackFrame = VehicleConstraintSolver.trackFrame(sample);
+        Point3 pivot = carReversed
+                ? new Point3(-bm.trackPivotX(), bm.trackPivotY(), -bm.trackPivotZ())
+                : new Point3(bm.trackPivotX(), bm.trackPivotY(), bm.trackPivotZ());
+        return trackFrame.transform(pivot);
+    }
+
+    private static Map<UUID, ClientCarriagePose> reconstructFallbackPoses(TrainMetaMsg meta, ActiveTrainMotion m) {
+        Map<UUID, CarriageMeta> carMetaById = new HashMap<>(meta.carriages().size() * 2);
+        for (CarriageMeta cm : meta.carriages()) {
+            carMetaById.put(cm.carriageId(), cm);
+        }
+        Map<UUID, ClientCarriagePose> out = new LinkedHashMap<>(m.fallbackPoses.size() * 2);
+        for (FallbackCarriagePose fbCar : m.fallbackPoses) {
+            CarriageMeta cm = carMetaById.get(fbCar.carriageId());
+            Map<UUID, BogeyMeta> bogeyMetaById = new HashMap<>();
+            if (cm != null) {
+                for (BogeyMeta bm : cm.bogeys()) {
+                    bogeyMetaById.put(bm.bogeyId(), bm);
+                }
+            }
+            Map<UUID, ClientCarriagePose.BogeySample> bogeyMap = new LinkedHashMap<>(Math.max(4, fbCar.bogeys().size() * 2));
+            for (FallbackBogeyPose fbBogey : fbCar.bogeys()) {
+                BogeyMeta bm = bogeyMetaById.get(fbBogey.bogeyId());
+                String modelId = bm != null ? bm.modelId() : "hexie:dt206";
+                boolean reversed = bm != null && bm.reversed();
+                Point3 mount = bm != null
+                        ? new Point3(bm.mountX(), bm.mountY(), bm.mountZ())
+                        : new Point3(0.0, 0.0, 0.0);
+                bogeyMap.put(fbBogey.bogeyId(), new ClientCarriagePose.BogeySample(
+                        fbBogey.bogeyId(),
+                        modelId,
+                        new Point3(fbBogey.posX(), fbBogey.posY(), fbBogey.posZ()),
+                        new Point3(fbBogey.tanX(), fbBogey.tanY(), fbBogey.tanZ()),
+                        new Point3(fbBogey.upX(), fbBogey.upY(), fbBogey.upZ()),
+                        fbBogey.wheelRpm(),
+                        reversed,
+                        mount));
+            }
+            BodyPose bp = new BodyPose(
+                    new Vector(fbCar.posX(), fbCar.posY(), fbCar.posZ()),
+                    fbCar.yaw(), fbCar.pitch(), fbCar.roll());
+            out.put(fbCar.carriageId(), new ClientCarriagePose(
+                    meta.trainId(), fbCar.carriageId(), bp, bogeyMap, m.speedMps, m.derailStatus));
+        }
+        return out;
+    }
+
+    // -------------------------------------------------------------------------
+    // Cached TrackRoute management & L0 edge index maintenance
+    // -------------------------------------------------------------------------
+
+    private TrackRoute ensureRoute(ActiveTrainMotion m) {
+        if (m.routeEdges.isEmpty()) return null;
+        int n = m.routeEdges.size();
+        if (m.cachedRoute != null
+                && m.cachedRouteRevision == m.routeRevision
+                && m.cachedEdgeRevs != null
+                && m.cachedEdgeRevs.length == n) {
+            boolean allMatch = true;
+            for (int i = 0; i < n; i++) {
+                EdgeGeometry g = edgeCache.get(m.routeEdges.get(i).edgeId());
+                if (g == null || g.geometryRevision() != m.cachedEdgeRevs[i]) {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch) {
+                return m.cachedRoute;
+            }
+        }
+
+        List<TrackRoute.DirectedSegment> segs = new ArrayList<>(n);
+        long[] revs = new long[n];
+        for (int i = 0; i < n; i++) {
+            RouteEdgeRef ref = m.routeEdges.get(i);
+            EdgeGeometry g = edgeCache.get(ref.edgeId());
+            if (g == null) {
+                return null;
+            }
+            revs[i] = g.geometryRevision();
+            GraphTrackGeometry geom = new GraphTrackGeometry(arcCache.get(g));
+            segs.add(new TrackRoute.DirectedSegment(geom, !ref.forward()));
+        }
+        try {
+            TrackRoute route = TrackRoute.directed(segs);
+            m.cachedRoute = route;
+            m.cachedRouteRevision = m.routeRevision;
+            m.cachedEdgeRevs = revs;
+            return route;
+        } catch (RuntimeException ex) {
+            m.cachedRoute = null;
+            m.cachedEdgeRevs = null;
+            return null;
+        }
+    }
+
+    private static Double locateAnchorOnRoute(
+            TrackRoute route,
+            List<RouteEdgeRef> edges,
+            long anchorEdgeId,
+            boolean anchorForward,
+            double anchorEdgeDistM) {
+        int segIdx = -1;
+        for (int i = 0; i < edges.size(); i++) {
+            RouteEdgeRef ref = edges.get(i);
+            if (ref.edgeId() == anchorEdgeId && ref.forward() == anchorForward) {
+                segIdx = i;
+                break;
+            }
+        }
+        if (segIdx < 0) {
+            for (int i = 0; i < edges.size(); i++) {
+                if (edges.get(i).edgeId() == anchorEdgeId) {
+                    segIdx = i;
+                    break;
+                }
+            }
+        }
+        if (segIdx < 0 || segIdx >= route.segmentCount()) {
+            return null;
+        }
+        double segLen = route.segmentLength(segIdx);
+        double clampedLocal = MathClamp.clamp(anchorEdgeDistM, 0.0, segLen);
+        return MathClamp.clamp(route.segmentStart(segIdx) + clampedLocal, 0.0, route.length());
+    }
+
+    private void replaceRegionEdges(RegionKey key, Map<Long, EdgeGeometry> nextEdges) {
+        Set<Long> prev = regionEdges.put(key, new HashSet<>(nextEdges.keySet()));
+        if (prev != null) {
+            for (long oldId : prev) {
+                if (!nextEdges.containsKey(oldId) && !isEdgeInAnyRegion(oldId)) {
+                    edgeCache.remove(oldId);
+                }
+            }
+        }
+        for (Map.Entry<Long, EdgeGeometry> entry : nextEdges.entrySet()) {
+            long id = entry.getKey();
+            EdgeGeometry incoming = entry.getValue();
+            EdgeGeometry existing = edgeCache.get(id);
+            if (existing == null || incoming.geometryRevision() >= existing.geometryRevision()) {
+                edgeCache.put(id, incoming);
+            }
+        }
+    }
+
+    private boolean isEdgeInAnyRegion(long edgeId) {
+        for (Set<Long> ids : regionEdges.values()) {
+            if (ids.contains(edgeId)) return true;
+        }
+        return false;
+    }
+
+    private static int countBogeys(TrainMetaMsg meta) {
+        int total = 0;
+        for (CarriageMeta cm : meta.carriages()) {
+            total += cm.bogeys().size();
+        }
+        return total;
+    }
+
+    private static Vector add(Vector a, Vector b) {
+        return new Vector(a.x() + b.x(), a.y() + b.y(), a.z() + b.z());
+    }
+
+    private static double length(Vector v) {
+        return Math.sqrt(v.dot(v));
+    }
+
+    private static Vector cross(Vector a, Vector b) {
+        return new Vector(
+                a.y() * b.z() - a.z() * b.y(),
+                a.z() * b.x() - a.x() * b.z(),
+                a.x() * b.y() - a.y() * b.x());
+    }
+
+    private static Vector perpendicular(Vector up, Vector forward) {
+        Vector perp = up.subtract(forward.scale(up.dot(forward)));
+        if (length(perp) < 1e-12) {
+            Vector fallback = Math.abs(forward.y()) < 0.9
+                    ? new Vector(0.0, 1.0, 0.0)
+                    : new Vector(1.0, 0.0, 0.0);
+            perp = fallback.subtract(forward.scale(fallback.dot(forward)));
+        }
+        return perp.normalized();
+    }
+}

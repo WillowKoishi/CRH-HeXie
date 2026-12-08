@@ -1,0 +1,78 @@
+package willow.train.hexie.builder.carrier;
+
+import java.util.Objects;
+import willow.train.hexie.base.asset.AssetHash;
+import willow.train.hexie.builder.archive.CrhArchive;
+import willow.train.hexie.running.bogey.BogeyTuning;
+
+/**
+ * Lightweight item metadata stored on Harmony Floppy ({@link MediaKind#FLOPPY}) and
+ * Harmony Hard Drive ({@link MediaKind#HARD_DRIVE}) stacks.
+ *
+ * <p><strong>Hard V3 invariant:</strong> Item NBT NEVER holds raw {@code .crh} bytes; it carries
+ * ONLY this lightweight summary plus the SHA-256 {@link AssetHash} referencing {@code ContentAssetStore}.
+ */
+public record StorageMediaRef(
+        MediaKind mediaKind,
+        AssetHash archiveHash,
+        String title,
+        int carriageCount,
+        int blockCount,
+        double totalLengthMeters,
+        int floorHeight
+) {
+    public enum MediaKind {
+        /** Harmony Floppy (和谐软盘): stores a single carriage (.crh CARRIAGE). */
+        FLOPPY(CrhArchive.Kind.CARRIAGE),
+        /** Harmony Hard Drive (和谐硬盘): stores a complete multi-carriage consist (.crh CONSIST). */
+        HARD_DRIVE(CrhArchive.Kind.CONSIST);
+
+        private final CrhArchive.Kind archiveKind;
+        MediaKind(CrhArchive.Kind archiveKind) { this.archiveKind = archiveKind; }
+        public CrhArchive.Kind archiveKind() { return archiveKind; }
+    }
+
+    public StorageMediaRef {
+        Objects.requireNonNull(mediaKind, "mediaKind");
+        title = title == null ? "" : title.trim();
+        if (carriageCount < 0 || blockCount < 0 || !Double.isFinite(totalLengthMeters) || totalLengthMeters < 0.0) {
+            throw new IllegalArgumentException("Invalid StorageMediaRef metrics");
+        }
+        floorHeight = Math.max(BogeyTuning.MIN_HEIGHT, Math.min(BogeyTuning.MAX_HEIGHT, floorHeight));
+        if (archiveHash != null && mediaKind == MediaKind.FLOPPY && carriageCount != 1) {
+            throw new IllegalArgumentException("Loaded Harmony Floppy must contain exactly 1 carriage");
+        }
+        if (archiveHash != null && carriageCount < 1) {
+            throw new IllegalArgumentException("Loaded media must contain at least 1 carriage");
+        }
+    }
+
+    public static StorageMediaRef empty(MediaKind kind) {
+        return new StorageMediaRef(kind, null, "", 0, 0, 0.0, BogeyTuning.ORIGINAL_HEIGHT);
+    }
+
+    public static StorageMediaRef fromArchive(MediaKind kind, AssetHash archiveHash, CrhArchive archive) {
+        Objects.requireNonNull(archiveHash, "archiveHash");
+        Objects.requireNonNull(archive, "archive");
+        if (kind == MediaKind.FLOPPY && archive.kind() != CrhArchive.Kind.CARRIAGE) {
+            throw new IllegalArgumentException("Harmony Floppy only accepts CARRIAGE archives");
+        }
+        return new StorageMediaRef(
+                kind,
+                archiveHash,
+                archive.title(),
+                archive.carriages().size(),
+                archive.totalBlockCount(),
+                archive.totalLengthMeters(),
+                archive.floorHeight()
+        );
+    }
+
+    public boolean isEmpty() {
+        return archiveHash == null;
+    }
+
+    public boolean isLoaded() {
+        return archiveHash != null;
+    }
+}

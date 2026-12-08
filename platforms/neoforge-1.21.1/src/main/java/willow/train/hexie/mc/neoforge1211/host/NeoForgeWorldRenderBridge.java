@@ -1,0 +1,1175 @@
+package willow.train.hexie.mc.neoforge1211.host;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.RenderType;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.BlockAndTintGetter;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import willow.train.hexie.HexieCore;
+import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
+import willow.train.hexie.animation.emitter.BlockLightInspector;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.AssetAvailability;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.HandleLookup;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.MountedDisplayLayout;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldBogey;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldCell;
+import willow.train.hexie.animation.graph.CarriageRenderEmitter;
+import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.math.Quat;
+import willow.train.hexie.base.picking.PickableTarget;
+import willow.train.hexie.base.space.BlockId;
+import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
+import willow.train.hexie.base.space.payload.BogeyCellData;
+import willow.train.hexie.base.space.payload.CellPayload;
+import willow.train.hexie.base.space.payload.HeadCellData;
+import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.builder.archive.CrhArchive;
+import willow.train.hexie.builder.archive.CrhArchiveCodec;
+import willow.train.hexie.builder.carrier.DeployAndPickupService;
+import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.custom.CustomSceneEmitter;
+import willow.train.hexie.custom.freeplace.FreePlaceConfig;
+import willow.train.hexie.custom.freeplace.FreePlaceModel;
+import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
+import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
+import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
+import willow.train.hexie.custom.sticker.StickerData;
+import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
+import willow.train.hexie.custom.sticker.StickerData.StickerMode;
+import willow.train.hexie.custom.sticker.StickerPlaneMath;
+import willow.train.hexie.custom.workbench.WorkbenchMeshData;
+import willow.train.hexie.custom.workbench.WorkbenchModels;
+import willow.train.hexie.mc.neoforge1211.base.ItemData;
+import willow.train.hexie.mc.neoforge1211.builder.BuilderNetworkHandlers;
+import willow.train.hexie.mc.neoforge1211.builder.CarriageAssemblyBenchBlockEntity;
+import willow.train.hexie.mc.neoforge1211.builder.HarmonyMediaItem;
+import willow.train.hexie.mc.neoforge1211.carbody.PanelExtensionBridge;
+import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.client.CrhPanelStorage;
+import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
+import willow.train.hexie.mc.neoforge1211.custom.client.FreePlaceClientController;
+import willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchScreen;
+import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
+import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
+import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
+import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
+import willow.train.hexie.mc.neoforge1211.render.NeoForgeBlockLightInspector;
+import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
+import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.packs.crh2a.Crh2aPack;
+import willow.train.hexie.render.ActionGroupFrame;
+import willow.train.hexie.render.DynamicTextureSpec;
+import willow.train.hexie.render.GizmoOverlaySubmission;
+import willow.train.hexie.render.InstanceParams;
+import willow.train.hexie.render.ModelPartRef;
+import willow.train.hexie.render.OpeningCutoutSubmission;
+import willow.train.hexie.render.ProceduralMeshSpec;
+import willow.train.hexie.render.RenderPose;
+import willow.train.hexie.render.RenderSubmission;
+import willow.train.hexie.running.bogey.BogeyTuning;
+import willow.train.hexie.track.engine.DirectedEdge;
+import willow.train.hexie.track.graph.TrackGeometry;
+import willow.train.hexie.track.graph.TrackNetwork;
+import willow.train.hexie.track.graph.TrackRoute;
+import willow.train.hexie.traincontrol.cab.CabCaptureController;
+import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
+import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
+
+/**
+ * Thin MC 1.21.1 client world driver converting loaded chunk BlockEntities strictly via Z0
+ * {@link BlockEntityPayloadCodec} into {@code :core} {@link WorldVisualEmitter} snapshots
+ * ({@link RenderSubmission#SOURCE_WORLD} + {@link RenderSubmission#SOURCE_WORLD_ANIM}), while
+ * driving independent placement ghost previews under {@link RenderSubmission#SOURCE_PREVIEW}.
+ *
+ * <p>ZERO {@code dev.hexie.renderer.*}, ZERO {@code BlockEntityRenderer}, ZERO {@code VertexConsumer},
+ * ZERO {@code VisualCellNbtDecoder}, ZERO {@code ChunkEvent.Unload} cache eviction (Override #3).
+ */
+public final class NeoForgeWorldRenderBridge {
+    private static final long GROUP_GHOST_PREVIEW = 0x57500000_00000001L;
+    private static final long GROUP_MEDIA_PREVIEW_BASE = 0x57500000_00000100L;
+    private static final String GIZMO_FREEPLACE_GRID = "hexie:freeplace_grid";
+    private static final String GIZMO_MEDIA_DEPLOY = "hexie:media_deploy_preview";
+
+    private record CachedDeployPreviewCar(
+            double halfLengthFront,
+            double halfLengthRear,
+            double minX, double maxX,
+            double minY, double maxY,
+            double floorOffset,
+            boolean reversedInConsist,
+            List<ModelPartRef> ghostParts) {}
+
+    private record CachedDeployPreview(String key, List<CachedDeployPreviewCar> cars) {}
+    private volatile CachedDeployPreview cachedMediaPreview;
+    private int activeMediaPreviewCarCount = 0;
+
+    private static final HandleLookup WORLD_HANDLE_LOOKUP = (trainId, carriageId, cell, stateData) -> {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc != null ? mc.level : null;
+        if (level != null && cell != null) {
+            UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(
+                    level.dimension().location().toString(), cell);
+            HandleState synced = NeoForgeCabClientController.handleStateForCab(
+                    benchTrainId, CabCaptureController.NO_CARRIAGE, cell);
+            if (synced != null && !synced.equals(HandleState.NEUTRAL)) {
+                return synced;
+            }
+        }
+        return CarriageDynamicVisualEmitter.handleStateFromCellData(stateData);
+    };
+
+    private static final AssetAvailability ASSET_AVAILABILITY = new AssetAvailability() {
+        @Override
+        public boolean hasTexture(String hash) {
+            return CustomClientAssetCache.rgbaForHash(hash) != null;
+        }
+
+        @Override
+        public WorkbenchMeshData meshForHash(String hash) {
+            return CustomClientAssetCache.meshForHash(hash);
+        }
+
+        @Override
+        public long assetGeneration() {
+            return CustomClientAssetCache.generation();
+        }
+
+        @Override
+        public DynamicTextureSpec textureSpec(String textureId, String hash) {
+            CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
+            if (rgba == null) return null;
+            if (textureId != null && textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX)) {
+                return CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
+                        hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), true);
+            }
+            if (textureId != null && textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX)) {
+                return CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
+                        hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), false);
+            }
+            return CustomClientAssetCache.toTextureSpec(textureId, rgba);
+        }
+
+        @Override
+        public Map<String, DynamicTextureSpec> builtinDefaultTextures() {
+            Map<String, DynamicTextureSpec> map = new LinkedHashMap<>(12);
+            map.put(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
+                    CustomClientAssetCache.toTextureSpec(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
+                            CustomClientAssetCache.default25GFrontRgba()));
+            map.put(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID,
+                    CustomClientAssetCache.toTextureSpec(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID,
+                            CustomClientAssetCache.default25GBackRgba()));
+            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+                String texId = CustomSceneEmitter.defaultRoofSlotTexId(slot);
+                map.put(texId, CustomClientAssetCache.toTextureSpec(texId, CustomClientAssetCache.defaultRoofSlotRgba(slot)));
+            }
+            for (PaintFace pf : PaintFace.values()) {
+                String texId = CustomSceneEmitter.defaultOmniFaceTexId(pf);
+                map.put(texId, CustomClientAssetCache.toTextureSpec(texId, CustomClientAssetCache.defaultOmniFaceRgba(pf)));
+            }
+            return map;
+        }
+    };
+
+    private final Set<String> activeBenchGizmoChannels = new HashSet<>();
+    private HexieV3NeoForgeRenderConsumer renderConsumer;
+    private WorldVisualEmitter worldEmitter;
+    private BlockPos activeWorkbenchDraftPos;
+    private long lastDraftMeshRev = Long.MIN_VALUE;
+    private long lastAssetGenForCutout = -1L;
+    private long tickCounter = 0L;
+    private long animFrameCounter = 0L;
+    private boolean previewActive = false;
+
+    public void install(HexieV3NeoForgeRenderConsumer consumer) {
+        this.renderConsumer = consumer;
+        this.worldEmitter = new WorldVisualEmitter(
+                NeoForgeWorldRenderBridge::isRainingAt,
+                WORLD_HANDLE_LOOKUP,
+                ASSET_AVAILABILITY,
+                consumer.partTriangleSource(),
+                this::resolveMountedDisplayLayout);
+        consumer.registerProceduralBlockCutout(this::tryBuildFreePaintCutoutMesh);
+        consumer.registerFrameCollector(this::onRenderFrame);
+        NeoForge.EVENT_BUS.addListener(this::onClientTick);
+        NeoForge.EVENT_BUS.addListener(this::onClientAttackInput);
+        NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> clearState());
+    }
+
+    private void onClientAttackInput(InputEvent.InteractionKeyMappingTriggered event) {
+        if (!event.isAttack()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.screen != null) return;
+        ItemStack main = mc.player.getMainHandItem();
+        ItemStack off = mc.player.getOffhandItem();
+        ItemStack held = ItemStack.EMPTY;
+        boolean useOffhand = false;
+        if (main.getItem() instanceof HarmonyMediaItem m && m.isLoadedOrPrefab(main)) {
+            held = main;
+        } else if (off.getItem() instanceof HarmonyMediaItem m && m.isLoadedOrPrefab(off)) {
+            held = off;
+            useOffhand = true;
+        }
+        if (held.isEmpty()) return;
+        event.setCanceled(true);
+        event.setSwingHand(true);
+        boolean reversed = HarmonyMediaItem.toggleDeployReversed(held);
+        mc.player.playSound(net.minecraft.sounds.SoundEvents.UI_BUTTON_CLICK.value(), 0.55f, reversed ? 0.9f : 1.15f);
+        mc.player.displayClientMessage(
+                net.minecraft.network.chat.Component.translatable(reversed
+                        ? "gui.hexie.media.deploy_direction.reversed"
+                        : "gui.hexie.media.deploy_direction.forward"),
+                true);
+        BuilderNetworkHandlers.sendMediaFlipDeploy(useOffhand);
+    }
+
+    public void onResourceReload() {
+        lastDraftMeshRev = Long.MIN_VALUE;
+        if (worldEmitter != null) {
+            worldEmitter.onResourceReload();
+        }
+    }
+
+    public void clearState() {
+        if (worldEmitter != null) {
+            worldEmitter.clear();
+        }
+        CrhPanelStorage.clearSessionUploads();
+        activeBenchGizmoChannels.clear();
+        activeWorkbenchDraftPos = null;
+        lastDraftMeshRev = Long.MIN_VALUE;
+        lastAssetGenForCutout = -1L;
+        previewActive = false;
+        cachedMediaPreview = null;
+        activeMediaPreviewCarCount = 0;
+        HexieCore.renderer().clearAll();
+    }
+
+    private ProceduralMeshSpec tryBuildFreePaintCutoutMesh(BlockAndTintGetter region, BlockPos pos,
+                                                           BlockState state, RenderType layer) {
+        if (layer != RenderType.solid() && layer != RenderType.cutout()) return null;
+        if (state.getBlock() instanceof FreePaintPanelBlock
+                && region.getBlockEntity(pos) instanceof FreePaintPanelBlockEntity be) {
+            Face facing = NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintPanelBlock.FACING));
+            return CustomSceneEmitter.buildFreePaintPanelMesh(
+                    "cutout_fp_" + pos.asLong(), 1L, pos.getX(), pos.getY(), pos.getZ(),
+                    facing, be.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null);
+        }
+        if (state.getBlock() instanceof FreePaintOmniBlock
+                && region.getBlockEntity(pos) instanceof FreePaintOmniBlockEntity be) {
+            Face facing = NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintOmniBlock.FACING));
+            return CustomSceneEmitter.buildFreePaintOmniMesh(
+                    "cutout_fpo_" + pos.asLong(), 1L, pos.getX(), pos.getY(), pos.getZ(),
+                    facing, be.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null);
+        }
+        return null;
+    }
+
+    private void onClientTick(ClientTickEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        if (level == null || mc.player == null || worldEmitter == null) return;
+        tickCounter++;
+
+        long curAssetGen = CustomClientAssetCache.generation();
+        if (lastAssetGenForCutout >= 0L && curAssetGen != lastAssetGenForCutout
+                && StickerClientController.hasAnyWorldWindows()) {
+            StickerClientController.invalidateWorldCutouts();
+        }
+        lastAssetGenForCutout = curAssetGen;
+
+        int radius = Math.max(2, mc.options.renderDistance().get());
+        int cx0 = mc.player.chunkPosition().x;
+        int cz0 = mc.player.chunkPosition().z;
+
+        List<WorldCell> snapshot = new ArrayList<>();
+        Map<UUID, StickerEntry> stickers = new LinkedHashMap<>();
+        List<BogeyAttachmentPayload> attachedBogeys = new ArrayList<>();
+        List<GizmoOverlaySubmission> benchGizmos = new ArrayList<>();
+        Set<String> seenBenchGizmos = new HashSet<>();
+        BlockPos foundWorkbenchDraft = null;
+
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                int cx = cx0 + dx;
+                int cz = cz0 + dz;
+                attachedBogeys.addAll(willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore.clientEntriesInChunk(cx, cz));
+                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) continue;
+                for (BlockEntity be : chunk.getBlockEntities().values()) {
+                    if (be.isRemoved()) continue;
+                    BlockPos pos = be.getBlockPos();
+                    BlockState state = be.getBlockState();
+                    if (state.isAir()) continue;
+
+                    if (be instanceof CarriageAssemblyBenchBlockEntity benchBe) {
+                        String ch = "bench_" + pos.asLong();
+                        seenBenchGizmos.add(ch);
+                        benchGizmos.add(benchBe.bench().buildOverlay(ch));
+                        continue;
+                    }
+
+                    if (be instanceof ModelWorkbenchBlockEntity && ModelWorkbenchScreen.activeEditorDraft(pos) != null) {
+                        foundWorkbenchDraft = pos.immutable();
+                        continue;
+                    }
+
+                    BlockStateData stateData = toBlockStateData(level, state, be);
+                    if (stateData.isAir()) continue;
+
+                    Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
+                    List<WorldBogey> supports = resolveHeadMountedBogey(cell, stateData);
+                    snapshot.add(supports.isEmpty() ? new WorldCell(cell, stateData) : new WorldCell(cell, stateData, supports));
+
+                    if (be instanceof FreePaintPanelBlockEntity || be instanceof FreePaintRoofBlockEntity
+                            || be instanceof FreePaintOmniBlockEntity) {
+                        for (StickerEntry se : StickerClientController.worldWindowStickersTouching(pos)) {
+                            stickers.putIfAbsent(se.id(), se);
+                        }
+                    }
+                }
+            }
+        }
+        activeWorkbenchDraftPos = foundWorkbenchDraft;
+
+        for (String staleCh : activeBenchGizmoChannels) {
+            if (!seenBenchGizmos.contains(staleCh)) {
+                benchGizmos.add(new GizmoOverlaySubmission(
+                        staleCh, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
+            }
+        }
+        activeBenchGizmoChannels.clear();
+        activeBenchGizmoChannels.addAll(seenBenchGizmos);
+
+        // Pass world decals + FreePaint-touching window stickers (plain world windows are owned by StickerClientController.replaceWorldOpenings)
+        for (StickerEntry decal : StickerClientController.allDecals()) {
+            stickers.putIfAbsent(decal.id(), decal);
+        }
+
+        Vec camera = cameraVec(mc);
+        HexieCore.renderer().submit(worldEmitter.emitStaticWorldTick(
+                tickCounter, snapshot, stickers.values(), attachedBogeys, benchGizmos, camera));
+
+        emitWorldPlacementPreview(mc, level);
+        onRenderFrame(animFrameCounter, 1.0f);
+    }
+
+    /** Per-render-frame smooth partialTick emission; forwards empty {@code SOURCE_WORLD_ANIM} flushes (D3-03). */
+    private void onRenderFrame(long frameId, float partialTick) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || worldEmitter == null) return;
+        float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
+        animFrameCounter++;
+        worldEmitter.emitAnimatedWorldFrame(animFrameCounter, pt, cameraVec(mc))
+                .ifPresent(HexieCore.renderer()::submit);
+        if (activeWorkbenchDraftPos != null) {
+            emitLiveWorkbenchDraftPreview(activeWorkbenchDraftPos);
+        }
+    }
+
+    private static BlockStateData toBlockStateData(ClientLevel level, BlockState state, BlockEntity be) {
+        ResourceLocation rl = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        if (rl == null) return BlockStateData.AIR;
+        BlockId id = new BlockId(rl.getNamespace(), rl.getPath());
+        Map<String, String> props;
+        if (state.getProperties().isEmpty()) {
+            props = Map.of();
+        } else {
+            props = new LinkedHashMap<>();
+            for (Property<?> prop : state.getProperties()) {
+                props.put(prop.getName(), propertyValueName(state, prop));
+            }
+        }
+        Optional<CellPayload> payload = BlockEntityPayloadCodec.fromBlockEntity(be, level.registryAccess());
+        return new BlockStateData(id, props, payload);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Comparable<T>> String propertyValueName(BlockState state, Property<T> prop) {
+        return prop.getName(state.getValue(prop));
+    }
+
+    private static List<WorldBogey> resolveHeadMountedBogey(Cell cell, BlockStateData stateData) {
+        if (!(stateData.payload().orElse(null) instanceof HeadCellData.Crh2Head crh2) || !crh2.bogeyEnabled()) {
+            return List.of();
+        }
+        Face face = BlockStateData.parseHorizontalFace(stateData.propertyOrDefault("facing", "north"));
+        Cell off = Crh2aPack.headPartOffset(Crh2aPack.HEAD_BOGEY_PART, face);
+        int bx = cell.x() + off.x();
+        int by = cell.y() + off.y();
+        int bz = cell.z() + off.z();
+        boolean xAxis = (face == Face.EAST || face == Face.WEST);
+        BogeyCellData bd = crh2.bogey();
+        String bogeyId = bd.bogeyTypeId().isBlank() ? "hexie:dt206" : bd.bogeyTypeId();
+        Point3 shift = BogeyTuning.longitudinalDisplacement(xAxis, bd.longitudinal());
+        double floorOffset = bd.floorHeightOffset();
+        RenderPose worldPose = RenderPose.rigid(
+                new Vec(bx + 0.5 + shift.x(),
+                        by + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
+                        bz + 0.5 + shift.z()),
+                xAxis ? Quat.rotationY(Math.PI * 0.5) : Quat.IDENTITY);
+        return List.of(new WorldBogey(bogeyId, bd.reversed(),
+                face == Face.SOUTH || face == Face.EAST, worldPose));
+    }
+
+    private void emitLiveWorkbenchDraftPreview(BlockPos pos) {
+        WorkbenchModels.SceneConfig liveDraft = ModelWorkbenchScreen.activeEditorDraft(pos);
+        if (liveDraft == null) {
+            activeWorkbenchDraftPos = null;
+            clearPreviewIfNeeded();
+            return;
+        }
+        float previewDoor = ModelWorkbenchScreen.activeEditorDoorPreview(pos);
+        float doorProg = Float.isFinite(previewDoor) && previewDoor >= 0.0f ? previewDoor : 0.0f;
+        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, ++animFrameCounter, 0.0f);
+        for (String h : liveDraft.referencedAssetHashes()) {
+            queueWorkbenchSmoothPair(pb, h);
+            WorkbenchMeshData mesh = CustomClientAssetCache.meshForHash(h);
+            if (mesh != null) {
+                for (String th : mesh.referencedTextureHashes()) {
+                    queueWorkbenchSmoothPair(pb, th);
+                }
+            }
+        }
+        String geomId = "hexie:ghost_wb_draft:" + pos.asLong();
+        long rev = Math.max(1L, liveDraft.renderSignature() * 31L
+                + Float.floatToIntBits(doorProg) * 17L + CustomClientAssetCache.generation());
+        if (rev != lastDraftMeshRev) {
+            pb.addProceduralMesh(CustomSceneEmitter.buildWorkbenchMesh(
+                    geomId, rev, liveDraft, doorProg, CustomClientAssetCache::meshForHash,
+                    h -> CustomClientAssetCache.rgbaForHash(h) != null));
+            lastDraftMeshRev = rev;
+        }
+        pb.addGroup(new ActionGroupFrame(
+                GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                rev, RenderPose.translated(pos.getX(), pos.getY(), pos.getZ()), Optional.empty(),
+                List.of(ModelPartRef.of(geomId, "solid")), InstanceParams.DEFAULT));
+        HexieCore.renderer().submit(pb.build());
+        previewActive = true;
+    }
+
+    private static void queueWorkbenchSmoothPair(RenderSubmission.Builder pb, String hash) {
+        CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
+        if (rgba == null) return;
+        pb.addDynamicTexture(CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
+                hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), false));
+        pb.addDynamicTexture(CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
+                hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), true));
+    }
+
+    private void emitWorldPlacementPreview(Minecraft mc, ClientLevel level) {
+        if (activeWorkbenchDraftPos != null) {
+            emitLiveWorkbenchDraftPreview(activeWorkbenchDraftPos);
+            return;
+        }
+        Player player = mc.player;
+        if (player == null || !player.mayBuild() || mc.screen != null) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        ItemStack held = resolvePreviewHeldStack(player);
+        if (held.isEmpty()) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        if (held.getItem() instanceof HarmonyMediaItem) {
+            emitMediaDeployPreview(level, player, held);
+            return;
+        }
+        if (held.getItem() instanceof CustomStickerItem) {
+            emitStickerPlacementPreview(level);
+            return;
+        }
+        if (FreePlaceClientController.isFreePlaceItem(held)) {
+            emitFreePlacePreview();
+            return;
+        }
+        if (!(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK || player.isShiftKeyDown()) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        if (held.getItem() instanceof FreePaintPanelBlockItem
+                || held.getItem() instanceof FreePaintRoofBlockItem
+                || held.getItem() instanceof FreePaintOmniBlockItem) {
+            emitFreePaintPreview(level, player, held, hit);
+        } else {
+            emitNormalPanelExtensionPreview(level, player, held, hit);
+        }
+    }
+
+    private static ItemStack resolvePreviewHeldStack(Player player) {
+        ItemStack main = player.getMainHandItem();
+        if (isPreviewItem(main)) return main;
+        ItemStack off = player.getOffhandItem();
+        return isPreviewItem(off) ? off : ItemStack.EMPTY;
+    }
+
+    private static boolean isPreviewItem(ItemStack stack) {
+        return (stack.getItem() instanceof HarmonyMediaItem media && media.isLoadedOrPrefab(stack))
+                || stack.getItem() instanceof FreePaintPanelBlockItem
+                || stack.getItem() instanceof FreePaintRoofBlockItem
+                || stack.getItem() instanceof FreePaintOmniBlockItem
+                || stack.getItem() instanceof CustomStickerItem
+                || FreePlaceClientController.isFreePlaceItem(stack)
+                || PanelExtensionBridge.isExtensible(stack);
+    }
+
+    private void emitMediaDeployPreview(ClientLevel level, Player player, ItemStack held) {
+        Optional<PickableTarget.Hit> railOpt = NeoForgeRayPickBridge.pickFloatingRail(
+                player, DeployAndPickupService.MAX_FLOATING_RAIL_RAYCAST_METERS);
+        if (railOpt.isEmpty() || !(railOpt.get().payload() instanceof DeployAndPickupService.RailHit railHit)) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        String dimId = level.dimension().location().toString();
+        TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dimId);
+        if (network == null || railHit.edge() == null || !network.hasEdge(railHit.edge().edgeId())) {
+            clearPreviewIfNeeded();
+            return;
+        }
+
+        boolean deployReversed = HarmonyMediaItem.isDeployReversed(held);
+        DirectedEdge origEdge = railHit.edge();
+        DirectedEdge effectiveEdge = origEdge;
+        double effectiveArc = railHit.arcOffsetMeters();
+        if (deployReversed) {
+            var flippedDir = origEdge.direction() == willow.train.hexie.track.engine.Direction.FORWARD
+                    ? willow.train.hexie.track.engine.Direction.BACKWARD
+                    : willow.train.hexie.track.engine.Direction.FORWARD;
+            double edgeLen = network.arcLength(origEdge.edgeId()).length();
+            effectiveArc = Math.max(0.0, Math.min(edgeLen, edgeLen - effectiveArc));
+            effectiveEdge = new DirectedEdge(origEdge.edgeId(), flippedDir);
+        }
+
+        TrackNetwork.ConnectedRoute connected = network.buildConnectedRoute(effectiveEdge, effectiveArc, 160.0, 160.0);
+        TrackRoute route = connected.route();
+        double anchorDist = connected.anchorRouteDistanceM();
+        double minD = route.minimumDistance();
+        double maxD = route.maximumDistance();
+
+        CachedDeployPreview previewData = resolveDeployPreviewData(held);
+        List<CachedDeployPreviewCar> cars = previewData.cars();
+        if (cars.isEmpty()) {
+            clearPreviewIfNeeded();
+            return;
+        }
+
+        // Compute carriage center distances along the route matching TrainSimulationWorld.buildRuntimeOnPath
+        double[] spacings = new double[cars.size()];
+        double totalTrail = cars.get(0).halfLengthRear() + 0.1;
+        double leadFront = cars.get(0).halfLengthFront() + 0.1;
+        for (int i = 1; i < cars.size(); i++) {
+            spacings[i] = cars.get(i - 1).halfLengthRear() + cars.get(i).halfLengthFront();
+            totalTrail += spacings[i];
+        }
+        double cursor = anchorDist;
+        double span = maxD - minD;
+        boolean fitsTrack = span >= leadFront + totalTrail;
+        if (fitsTrack) {
+            cursor = Math.max(minD + totalTrail, Math.min(maxD - leadFront, anchorDist));
+        } else {
+            cursor = Math.max(minD + 0.05, Math.min(maxD - 0.05, anchorDist));
+        }
+
+        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
+        List<GizmoOverlaySubmission.GizmoPrimitive> gizmos = new ArrayList<>(cars.size() * 6 + 10);
+        int ghostTint = fitsTrack ? 0x80B4ECFF : 0x80FF9E8A;
+        int boxColor = fitsTrack ? (deployReversed ? 0xE6FFD166 : 0xE666F2A8) : 0xE6FF5555;
+        int arrowColor = deployReversed ? 0xFFFFB703 : 0xFF34D399;
+
+        // Rail snap ring marker at the aimed point on track
+        Point3 hp = railHit.hitPoint();
+        Vec railPt = new Vec(hp.x(), hp.y() + 0.08, hp.z());
+        gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                railPt.add(new Vec(-0.55, 0, 0)), railPt.add(new Vec(0.55, 0, 0)), 0xFFFFFFFF, 2.5f, false));
+        gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                railPt.add(new Vec(0, 0, -0.55)), railPt.add(new Vec(0, 0, 0.55)), 0xFFFFFFFF, 2.5f, false));
+
+        int prevCount = activeMediaPreviewCarCount;
+        int emittedCars = 0;
+        for (int i = 0; i < cars.size(); i++) {
+            CachedDeployPreviewCar car = cars.get(i);
+            double dist = cursor;
+            if (i > 0) {
+                dist = cursor - spacings[i];
+                cursor = dist;
+            }
+            double safeDist = Math.max(minD, Math.min(maxD, dist));
+            TrackGeometry.Sample sample = route.sample(safeDist);
+            TrackGeometry.Vector sp = sample.position();
+            TrackGeometry.Vector tan = sample.tangent();
+            double horiz = Math.hypot(tan.x(), tan.z());
+            double yawRad = horiz > 1e-6 ? Math.atan2(-tan.x(), -tan.z()) : 0.0;
+            double pitchRad = Math.asin(Math.max(-1.0, Math.min(1.0, tan.y())));
+            if (car.reversedInConsist()) {
+                yawRad += Math.PI;
+                pitchRad = -pitchRad;
+            }
+            double bodyY = sp.y() + (1.5 - BogeyTuning.RAIL_SURFACE_HEIGHT) + car.floorOffset();
+            RenderPose carPose = RenderPose.rigid(
+                    new Vec(sp.x(), bodyY, sp.z()),
+                    Quat.fromEulerYXZ(yawRad, pitchRad, 0.0));
+
+            // 1. Real translucent ghost carriage blocks (when archive is available)
+            if (!car.ghostParts().isEmpty()) {
+                long gid = GROUP_MEDIA_PREVIEW_BASE + i;
+                long rev = Math.max(1L, ((long) previewData.key().hashCode() * 31L) ^ i);
+                pb.addGroup(new ActionGroupFrame(
+                        gid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                        rev, carPose, Optional.empty(), car.ghostParts(),
+                        InstanceParams.DEFAULT.withTint(ghostTint)));
+                emittedCars = i + 1;
+            }
+
+            // 2. Crisp 3D carriage outline wireframe transformed along the track
+            double lx0 = car.minX(), lx1 = car.maxX();
+            double ly0 = car.minY(), ly1 = car.maxY();
+            double lz0 = -car.halfLengthFront(), lz1 = car.halfLengthRear();
+            if (car.reversedInConsist()) {
+                double tmp = -lz1; lz1 = -lz0; lz0 = tmp;
+            }
+            addOrientedWireBox(gizmos, carPose, lx0, ly0, lz0, lx1, ly1, lz1, boxColor);
+
+            // 3. Prominent directional FRONT ARROW at the front end of the lead carriage
+            if (i == 0) {
+                double fwdLen = Math.max(1.8, Math.min(3.5, car.halfLengthFront() * 0.4));
+                double arrowZ0 = -car.halfLengthFront() - 0.35;
+                double arrowZ1 = arrowZ0 - fwdLen;
+                double arrowY = (ly0 + ly1) * 0.5;
+                RenderPose leadPose = RenderPose.rigid(
+                        new Vec(sp.x(), bodyY, sp.z()),
+                        Quat.fromEulerYXZ(horiz > 1e-6 ? Math.atan2(-tan.x(), -tan.z()) : 0.0,
+                                Math.asin(Math.max(-1.0, Math.min(1.0, tan.y()))), 0.0));
+                Vec aStart = leadPose.transformPoint(new Vec(0.0, arrowY, arrowZ0));
+                Vec aTip = leadPose.transformPoint(new Vec(0.0, arrowY, arrowZ1));
+                Vec aWingL = leadPose.transformPoint(new Vec(-0.95, arrowY, arrowZ1 + 0.95));
+                Vec aWingR = leadPose.transformPoint(new Vec(0.95, arrowY, arrowZ1 + 0.95));
+                gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(aStart, aTip, arrowColor, 3.5f, false));
+                gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(aTip, aWingL, arrowColor, 3.5f, false));
+                gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(aTip, aWingR, arrowColor, 3.5f, false));
+            }
+        }
+        for (int i = emittedCars; i < prevCount; i++) {
+            pb.removeGroup(GROUP_MEDIA_PREVIEW_BASE + i);
+        }
+        activeMediaPreviewCarCount = emittedCars;
+        pb.removeGroup(GROUP_GHOST_PREVIEW);
+        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
+        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_MEDIA_DEPLOY, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, gizmos));
+        HexieCore.renderer().submit(pb.build());
+        previewActive = true;
+    }
+
+    private CachedDeployPreview resolveDeployPreviewData(ItemStack held) {
+        HarmonyMediaItem media = (HarmonyMediaItem) held.getItem();
+        StorageMediaRef ref = media.readRef(held);
+        String cacheKey;
+        if (ref.isLoaded()) {
+            cacheKey = "hash:" + ref.archiveHash().hex();
+        } else if (HarmonyMediaItem.hasPrefabSchematic(held)) {
+            cacheKey = "prefab:" + HarmonyMediaItem.readPrefabTitle(held);
+        } else {
+            return new CachedDeployPreview("empty", List.of());
+        }
+        CachedDeployPreview existing = cachedMediaPreview;
+        if (existing != null && cacheKey.equals(existing.key())) {
+            return existing;
+        }
+        List<CachedDeployPreviewCar> cars = new ArrayList<>();
+        try {
+            var storeOpt = NeoForgeHexieServerState.assetStore();
+            if (storeOpt.isPresent()) {
+                StorageMediaRef resolvedRef = ref;
+                if (resolvedRef.isEmpty() && HarmonyMediaItem.hasPrefabSchematic(held)) {
+                    resolvedRef = CarriageFlowPrefabBridge.resolveIfPrefab(
+                            held, storeOpt.get(), HexieCore.bogeys(), HexieCore.couplers()).orElse(resolvedRef);
+                }
+                if (resolvedRef.isLoaded()) {
+                    Optional<byte[]> raw = storeOpt.get().get(resolvedRef.archiveHash());
+                    if (raw.isPresent()) {
+                        CrhArchive archive = CrhArchiveCodec.decode(raw.get());
+                        for (CrhArchive.CarriageEntry car : archive.carriages()) {
+                            double minX = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
+                            double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
+                            List<ModelPartRef> parts = new ArrayList<>(Math.min(car.blocks().size(), 1024));
+                            for (var entry : car.blocks().entrySet()) {
+                                Cell c = entry.getKey();
+                                BlockStateData b = entry.getValue();
+                                if (b == null || b.isAir()) continue;
+                                if (c.x() < minX) minX = c.x();
+                                if (c.x() + 1 > maxX) maxX = c.x() + 1;
+                                if (c.y() < minY) minY = c.y();
+                                if (c.y() + 1 > maxY) maxY = c.y() + 1;
+                                if (!CarriageDynamicVisualEmitter.isDynamicallyReplacedInBody(b)) {
+                                    parts.add(ModelPartRef.of(
+                                            CarriageRenderEmitter.blockStateGeometryId(b), "solid",
+                                            RenderPose.translated(c.x(), c.y(), c.z())));
+                                }
+                            }
+                            if (!Double.isFinite(minX)) { minX = -1.6; maxX = 1.6; minY = 0.0; maxY = 3.8; }
+                            cars.add(new CachedDeployPreviewCar(
+                                    Math.max(1.5, car.halfLengthFront()),
+                                    Math.max(1.5, car.halfLengthRear()),
+                                    minX, maxX, minY, maxY,
+                                    BogeyTuning.heightOffset(car.floorHeight()),
+                                    car.reversedInConsist(),
+                                    List.copyOf(parts)));
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to summary wireframe box below
+        }
+        if (cars.isEmpty()) {
+            int count = Math.max(1, ref.carriageCount());
+            double perLen = ref.totalLengthMeters() > 1.0 ? (ref.totalLengthMeters() / count) : 22.0;
+            double half = Math.max(2.0, perLen * 0.5);
+            double fOff = BogeyTuning.heightOffset(ref.floorHeight());
+            for (int i = 0; i < count; i++) {
+                cars.add(new CachedDeployPreviewCar(half, half, -1.6, 1.6, 0.0, 3.8, fOff, false, List.of()));
+            }
+        }
+        CachedDeployPreview built = new CachedDeployPreview(cacheKey, List.copyOf(cars));
+        cachedMediaPreview = built;
+        return built;
+    }
+
+    private static void addOrientedWireBox(
+            List<GizmoOverlaySubmission.GizmoPrimitive> out,
+            RenderPose pose,
+            double x0, double y0, double z0,
+            double x1, double y1, double z1,
+            int argb) {
+        Vec c000 = pose.transformPoint(new Vec(x0, y0, z0));
+        Vec c100 = pose.transformPoint(new Vec(x1, y0, z0));
+        Vec c101 = pose.transformPoint(new Vec(x1, y0, z1));
+        Vec c001 = pose.transformPoint(new Vec(x0, y0, z1));
+        Vec c010 = pose.transformPoint(new Vec(x0, y1, z0));
+        Vec c110 = pose.transformPoint(new Vec(x1, y1, z0));
+        Vec c111 = pose.transformPoint(new Vec(x1, y1, z1));
+        Vec c011 = pose.transformPoint(new Vec(x0, y1, z1));
+        // Bottom loop
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c000, c100, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c100, c101, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c101, c001, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c001, c000, argb, 2.0f, true));
+        // Top loop
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c010, c110, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c110, c111, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c111, c011, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c011, c010, argb, 2.0f, true));
+        // 4 vertical edges
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c000, c010, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c100, c110, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c101, c111, argb, 2.0f, true));
+        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c001, c011, argb, 2.0f, true));
+    }
+
+    private void emitNormalPanelExtensionPreview(ClientLevel level, Player player, ItemStack held, BlockHitResult hit) {
+        BlockPos clicked = hit.getBlockPos();
+        InteractionHand hand = held == player.getMainHandItem() ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
+        var ext = PanelExtensionBridge.resolvePreviewExtension(
+                held, level.getBlockState(clicked), level, clicked, player, hand, hit);
+        if (ext == null) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        BlockPos targetPos = ext.targetPos();
+        BlockState targetState = ext.placedState();
+        String geomId = HexieNeoForgeClientInit.renderConsumer().registerBlockStateGeometry(targetState);
+        if (geomId == null || geomId.isBlank()) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        long rev = Math.max(1L, ((long) geomId.hashCode() * 31L) ^ targetPos.asLong());
+        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
+        pb.addGroup(new ActionGroupFrame(
+                GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                rev, RenderPose.translated(targetPos.getX(), targetPos.getY(), targetPos.getZ()),
+                Optional.empty(), List.of(ModelPartRef.of(geomId, "cutout")),
+                InstanceParams.DEFAULT.withTint(0x9BC8ECFF)));
+        HexieCore.renderer().submit(pb.build());
+        previewActive = true;
+    }
+
+    private void emitFreePlacePreview() {
+        var preview = FreePlaceClientController.activePreview();
+        if (preview == null) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
+        FreePlaceConfig cfg = preview.config();
+        FreePlaceModel model = FreePlaceModel.fromId(cfg.modelId());
+        BlockPos placePos = preview.placePos();
+        long rev = Math.max(1L, Objects.hash(cfg.modelId(), cfg.yaw(), cfg.offsetX(), cfg.offsetY(), cfg.offsetZ(), placePos.asLong()));
+        ActionGroupFrame base = CustomSceneEmitter.buildFreePlaceFrame(
+                GROUP_GHOST_PREVIEW, rev, NeoForgeLevelBlockSpace.toCell(placePos), cfg, "block:" + model.blockId());
+        pb.addGroup(new ActionGroupFrame(
+                base.groupId(), base.parentGroupId(), base.kind(), base.structureRevision(),
+                base.currentPose(), Optional.empty(), base.parts(), InstanceParams.DEFAULT.withTint(0x94CCF0FF)));
+        pb.addGizmoOverlay(preview.gridSnap()
+                ? FreePlaceClientController.buildGrid16Gizmo(GIZMO_FREEPLACE_GRID, preview)
+                : new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
+        HexieCore.renderer().submit(pb.build());
+        previewActive = true;
+    }
+
+    private void emitFreePaintPreview(ClientLevel level, Player player, ItemStack held, BlockHitResult hit) {
+        BlockPos clicked = hit.getBlockPos();
+        Direction face = hit.getDirection();
+        BlockPos placePos = level.getBlockState(clicked).canBeReplaced() ? clicked : clicked.relative(face);
+        InteractionHand hand = held == player.getMainHandItem() ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
+        var ext = PanelExtensionBridge.resolvePreviewExtension(
+                held, level.getBlockState(clicked), level, clicked, player, hand, hit);
+        BlockPos targetPos;
+        BlockState targetState;
+        if (ext != null) {
+            targetPos = ext.targetPos();
+            targetState = ext.placedState();
+        } else {
+            if (!level.getBlockState(placePos).canBeReplaced()) {
+                clearPreviewIfNeeded();
+                return;
+            }
+            BlockPlaceContext ctx = new BlockPlaceContext(level, player, hand, held, hit);
+            targetPos = placePos;
+            targetState = ((BlockItem) held.getItem()).getBlock().getStateForPlacement(ctx);
+            if (targetState == null) {
+                clearPreviewIfNeeded();
+                return;
+            }
+        }
+
+        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
+        InstanceParams ghostParams = InstanceParams.DEFAULT.withTint(0x9BFFFFFF);
+        pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec(
+                CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, CustomClientAssetCache.default25GFrontRgba()));
+        pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec(
+                CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, CustomClientAssetCache.default25GBackRgba()));
+
+        if (held.getItem() instanceof FreePaintPanelBlockItem) {
+            PanelConfig cfg = PanelConfig.DEFAULT;
+            if (ItemData.getTagElement(held, FreePaintNbtCodec.PANEL_NBT_KEY) != null) {
+                cfg = FreePaintNbtCodec.readPanel(ItemData.getTag(held));
+            } else if (ext != null && level.getBlockEntity(clicked) instanceof FreePaintPanelBlockEntity srcBe
+                    && srcBe.config().hasAnyTexture()) {
+                cfg = srcBe.config();
+            }
+            for (String h : cfg.allReferencedHashes()) {
+                var rgba = CustomClientAssetCache.rgbaForHash(h);
+                if (rgba != null) pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec("paint:" + h, rgba));
+            }
+            Face facing = NeoForgeLevelBlockSpace.toFace(
+                    targetState.hasProperty(FreePaintPanelBlock.FACING) ? targetState.getValue(FreePaintPanelBlock.FACING) : face);
+            String geomId = "hexie:ghost_fp_panel";
+            long rev = Math.max(1L, cfg.renderSignature() ^ (facing.ordinal() * 31L) ^ targetPos.asLong()
+                    ^ CustomClientAssetCache.generation());
+            pb.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
+                    geomId, rev, 0, 0, 0, facing, cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null));
+            pb.addGroup(new ActionGroupFrame(
+                    GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                    rev, RenderPose.translated(targetPos.getX(), targetPos.getY(), targetPos.getZ()),
+                    Optional.empty(), List.of(ModelPartRef.of(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID)),
+                    ghostParams));
+        } else if (held.getItem() instanceof FreePaintOmniBlockItem) {
+            OmniConfig cfg = OmniConfig.DEFAULT;
+            if (ItemData.getTagElement(held, FreePaintNbtCodec.OMNI_NBT_KEY) != null) {
+                cfg = FreePaintNbtCodec.readOmni(ItemData.getTag(held));
+            } else if (ext != null && level.getBlockEntity(clicked) instanceof FreePaintOmniBlockEntity srcBe) {
+                cfg = srcBe.config();
+            }
+            for (PaintFace pf : PaintFace.values()) {
+                String texId = CustomSceneEmitter.defaultOmniFaceTexId(pf);
+                pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec(texId, CustomClientAssetCache.defaultOmniFaceRgba(pf)));
+            }
+            for (String h : cfg.allReferencedHashes()) {
+                var rgba = CustomClientAssetCache.rgbaForHash(h);
+                if (rgba != null) pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec("paint:" + h, rgba));
+            }
+            Face facing = NeoForgeLevelBlockSpace.toFace(
+                    targetState.hasProperty(FreePaintOmniBlock.FACING)
+                            ? targetState.getValue(FreePaintOmniBlock.FACING) : player.getDirection().getOpposite());
+            String geomId = "hexie:ghost_fp_omni";
+            long rev = Math.max(1L, CustomSceneEmitter.omniSignature(cfg) ^ (facing.ordinal() * 31L)
+                    ^ targetPos.asLong() ^ CustomClientAssetCache.generation());
+            pb.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniGhostMesh(
+                    geomId, rev, facing, cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null));
+            pb.addGroup(new ActionGroupFrame(
+                    GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                    rev, RenderPose.translated(targetPos.getX(), targetPos.getY(), targetPos.getZ()),
+                    Optional.empty(), List.of(ModelPartRef.of(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT))),
+                    ghostParams));
+        } else {
+            RoofConfig cfg = RoofConfig.DEFAULT;
+            if (ItemData.getTagElement(held, FreePaintNbtCodec.ROOF_NBT_KEY) != null) {
+                cfg = FreePaintNbtCodec.readRoof(ItemData.getTag(held));
+            } else if (ext != null && level.getBlockEntity(clicked) instanceof FreePaintRoofBlockEntity srcBe) {
+                cfg = srcBe.config();
+            }
+            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+                pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec(
+                        CustomSceneEmitter.defaultRoofSlotTexId(slot), CustomClientAssetCache.defaultRoofSlotRgba(slot)));
+            }
+            for (String h : cfg.allReferencedHashes()) {
+                var rgba = CustomClientAssetCache.rgbaForHash(h);
+                if (rgba != null) pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec("paint:" + h, rgba));
+            }
+            Face facing = NeoForgeLevelBlockSpace.toFace(
+                    targetState.hasProperty(FreePaintRoofBlock.FACING)
+                            ? targetState.getValue(FreePaintRoofBlock.FACING) : player.getDirection().getOpposite());
+            boolean acOpen = targetState.hasProperty(FreePaintRoofBlock.OPEN) && targetState.getValue(FreePaintRoofBlock.OPEN);
+            String geomId = "hexie:ghost_fp_roof";
+            long rev = Math.max(1L, CustomSceneEmitter.roofSignature(cfg) ^ (facing.ordinal() * 31L)
+                    ^ (acOpen ? 104729L : 0L) ^ targetPos.asLong() ^ CustomClientAssetCache.generation());
+            pb.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
+                    geomId, rev, facing, cfg, acOpen, h -> CustomClientAssetCache.rgbaForHash(h) != null));
+            pb.addGroup(new ActionGroupFrame(
+                    GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                    rev, RenderPose.translated(targetPos.getX(), targetPos.getY(), targetPos.getZ()),
+                    Optional.empty(), List.of(ModelPartRef.of(geomId, "solid")), ghostParams));
+        }
+        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
+        HexieCore.renderer().submit(pb.build());
+        previewActive = true;
+    }
+
+    private void emitStickerPlacementPreview(ClientLevel level) {
+        StickerEntry preview = StickerClientController.activePreviewOrEditing();
+        if (preview == null || StickerClientController.isFreeCamActive()) {
+            clearPreviewIfNeeded();
+            return;
+        }
+        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
+        if (preview.mode() == StickerMode.DECAL) {
+            var rgba = CustomClientAssetCache.rgbaForHash(preview.decal().imageHash());
+            if (rgba == null) {
+                clearPreviewIfNeeded();
+                return;
+            }
+            pb.addDynamicTexture(CustomClientAssetCache.toTextureSpec("decal:" + preview.decal().imageHash(), rgba));
+            List<ModelPartRef> hostParts = collectSampledDecalHostParts(level, preview, pb);
+            if (hostParts.isEmpty()) {
+                clearPreviewIfNeeded();
+                return;
+            }
+            OpeningCutoutSubmission baseOp = preview.toChannelFSubmission(GROUP_GHOST_PREVIEW, 1L, true);
+            Map<String, Double> params = new LinkedHashMap<>(baseOp.parameters());
+            params.put("transient", 1.0);
+            pb.addOpening(new OpeningCutoutSubmission(
+                    GROUP_GHOST_PREVIEW, 1L, baseOp.kind(), baseOp.placement(), baseOp.inwardNormal(),
+                    baseOp.maskOrImageId(), params));
+            long rev = Math.max(1L, Objects.hash(preview.anchorCell(), preview.facing(), preview.decal(), hostParts.size()));
+            pb.addGroup(new ActionGroupFrame(GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT,
+                    ActionGroupFrame.GroupKind.STATIC_WORLD, rev, RenderPose.IDENTITY, Optional.empty(),
+                    hostParts, InstanceParams.DEFAULT.withTint(0xCCFFFFFF)));
+            pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
+            HexieCore.renderer().submit(pb.build());
+            previewActive = true;
+            return;
+        }
+
+        double surfOff = StickerClientController.sampleSurfaceOutwardOffset(
+                level, preview.anchorCell(), preview.facing(), preview.affectedCells());
+        String geomId = "hexie:ghost_sticker_window";
+        long rev = Math.max(1L, Objects.hash(preview.anchorCell(), preview.facing(), preview.window(), Math.round(surfOff * 1000.0)));
+        pb.addProceduralMesh(CustomSceneEmitter.buildWindowPreviewMesh(geomId, rev, preview, surfOff + 0.006));
+        pb.addGroup(new ActionGroupFrame(GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT,
+                ActionGroupFrame.GroupKind.STATIC_WORLD, rev, RenderPose.IDENTITY, Optional.empty(),
+                List.of(ModelPartRef.of(geomId, "solid")), InstanceParams.DEFAULT));
+
+        List<GizmoOverlaySubmission.GizmoPrimitive> prims = new ArrayList<>();
+        var w = preview.window();
+        double hw = w.width() * 0.5, hh = w.height() * 0.5;
+        double rOut = Math.min(w.cornerRadius(), Math.min(hw, hh));
+        var loop = StickerPlaneMath.sampleRoundedRect(w.offsetU(), w.offsetV(), hw, hh, rOut, rOut > 1e-4 ? 6 : 1);
+        double lineBias = surfOff + 0.009;
+        for (int i = 0; i < loop.size(); i++) {
+            var a = loop.get(i);
+            var b = loop.get((i + 1) % loop.size());
+            prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                    StickerPlaneMath.unproject(preview.anchorCell(), preview.facing(), a.u(), a.v(), lineBias),
+                    StickerPlaneMath.unproject(preview.anchorCell(), preview.facing(), b.u(), b.v(), lineBias),
+                    0xCC7CE6FF, 2.0f, true));
+        }
+        if (StickerClientController.activePrecisionSnap() != null) {
+            for (int i = 0; i <= 16; i++) {
+                double c = i / 16.0 - 0.5;
+                int col = (i == 0 || i == 8 || i == 16) ? 0xCC66D9FF : 0x55FFFFFF;
+                prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                        StickerPlaneMath.unproject(preview.anchorCell(), preview.facing(), c, -0.5, lineBias),
+                        StickerPlaneMath.unproject(preview.anchorCell(), preview.facing(), c, 0.5, lineBias),
+                        col, 1.5f, true));
+                prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                        StickerPlaneMath.unproject(preview.anchorCell(), preview.facing(), -0.5, c, lineBias),
+                        StickerPlaneMath.unproject(preview.anchorCell(), preview.facing(), 0.5, c, lineBias),
+                        col, 1.5f, true));
+            }
+        }
+        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, prims));
+        HexieCore.renderer().submit(pb.build());
+        previewActive = true;
+    }
+
+    private List<ModelPartRef> collectSampledDecalHostParts(ClientLevel level, StickerEntry entry,
+                                                            RenderSubmission.Builder pb) {
+        if (level == null || entry == null || renderConsumer == null) return List.of();
+        Direction facing = NeoForgeLevelBlockSpace.toDirection(entry.facing());
+        Direction behind = facing.getOpposite();
+        Vec uAxis = StickerData.axisU(entry.facing());
+        BlockPos uStep = new BlockPos((int) Math.round(uAxis.x()), (int) Math.round(uAxis.y()), (int) Math.round(uAxis.z()));
+        Set<BlockPos> sampleBlocks = new LinkedHashSet<>();
+        for (Cell c : entry.affectedCells()) {
+            BlockPos bp = NeoForgeLevelBlockSpace.toBlockPos(c);
+            sampleBlocks.add(bp);
+            sampleBlocks.add(bp.relative(behind));
+            sampleBlocks.add(bp.above());
+            sampleBlocks.add(bp.below());
+            sampleBlocks.add(bp.below(2));
+            if (!uStep.equals(BlockPos.ZERO)) {
+                sampleBlocks.add(bp.offset(uStep));
+                sampleBlocks.add(bp.subtract(uStep));
+            }
+        }
+        List<ModelPartRef> parts = new ArrayList<>(sampleBlocks.size());
+        for (BlockPos bp : sampleBlocks) {
+            if (!level.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) continue;
+            BlockState st = level.getBlockState(bp);
+            if (st.isAir()) continue;
+            BlockEntity be = level.getBlockEntity(bp);
+            if (be instanceof FreePaintPanelBlockEntity fpBe) {
+                String geomId = "hexie:ghost_decal_fpp:" + bp.asLong();
+                Face f = NeoForgeLevelBlockSpace.toFace(
+                        st.hasProperty(FreePaintPanelBlock.FACING) ? st.getValue(FreePaintPanelBlock.FACING) : Direction.NORTH);
+                pb.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
+                        geomId, 1L, 0, 0, 0, f, fpBe.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null));
+                parts.add(new ModelPartRef(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
+                        RenderPose.translated(bp.getX(), bp.getY(), bp.getZ()), InstanceParams.DEFAULT));
+            } else if (be instanceof FreePaintRoofBlockEntity roofBe) {
+                String geomId = "hexie:ghost_decal_fpr:" + bp.asLong();
+                Face f = NeoForgeLevelBlockSpace.toFace(
+                        st.hasProperty(FreePaintRoofBlock.FACING) ? st.getValue(FreePaintRoofBlock.FACING) : Direction.NORTH);
+                boolean acOpen = st.hasProperty(FreePaintRoofBlock.OPEN) && st.getValue(FreePaintRoofBlock.OPEN);
+                pb.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
+                        geomId, 1L, f, roofBe.config(), acOpen, h -> CustomClientAssetCache.rgbaForHash(h) != null));
+                parts.add(new ModelPartRef(geomId, "solid",
+                        RenderPose.translated(bp.getX(), bp.getY(), bp.getZ()), InstanceParams.DEFAULT));
+            } else if (be instanceof FreePaintOmniBlockEntity omniBe) {
+                String geomId = "hexie:ghost_decal_fpo:" + bp.asLong();
+                Face f = NeoForgeLevelBlockSpace.toFace(
+                        st.hasProperty(FreePaintOmniBlock.FACING) ? st.getValue(FreePaintOmniBlock.FACING) : Direction.NORTH);
+                pb.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniMesh(
+                        geomId, 1L, 0, 0, 0, f, omniBe.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null));
+                parts.add(new ModelPartRef(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT),
+                        RenderPose.translated(bp.getX(), bp.getY(), bp.getZ()), InstanceParams.DEFAULT));
+            } else {
+                String key = renderConsumer.registerBlockStateGeometry(st);
+                if (!key.isEmpty()) {
+                    parts.add(new ModelPartRef(key, "atlas:blocks",
+                            RenderPose.translated(bp.getX(), bp.getY(), bp.getZ()), InstanceParams.DEFAULT));
+                }
+            }
+        }
+        return parts;
+    }
+
+    private void clearPreviewIfNeeded() {
+        lastDraftMeshRev = Long.MIN_VALUE;
+        if (!previewActive && activeMediaPreviewCarCount == 0) return;
+        previewActive = false;
+        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
+        pb.removeGroup(GROUP_GHOST_PREVIEW);
+        for (int i = 0; i < activeMediaPreviewCarCount; i++) {
+            pb.removeGroup(GROUP_MEDIA_PREVIEW_BASE + i);
+        }
+        activeMediaPreviewCarCount = 0;
+        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
+        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_MEDIA_DEPLOY, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
+        HexieCore.renderer().submit(pb.build());
+    }
+
+    private Optional<MountedDisplayLayout> resolveMountedDisplayLayout(BlockStateData stateData) {
+        if (stateData == null || stateData.isAir() || renderConsumer == null) return Optional.empty();
+        BlockLightInspector inspector = renderConsumer.blockLightInspector();
+        if (!(inspector instanceof NeoForgeBlockLightInspector neoInspector)) return Optional.empty();
+        BlockState mcState = neoInspector.resolveBlockState(stateData);
+        if (mcState == null || mcState.isAir()) return Optional.empty();
+        PassengerPanelModels.Layout layout = PassengerPanelModels.layout(mcState);
+        if (layout == null) return Optional.empty();
+        return Optional.of(new MountedDisplayLayout(
+                layout.signOrigin() != null ? new Vec(layout.signOrigin().x, layout.signOrigin().y, layout.signOrigin().z) : null,
+                layout.numberOrigin() != null ? new Vec(layout.numberOrigin().x, layout.numberOrigin().y, layout.numberOrigin().z) : null,
+                new Vec(layout.right().x, layout.right().y, layout.right().z),
+                new Vec(layout.up().x, layout.up().y, layout.up().z),
+                new Vec(layout.normal().x, layout.normal().y, layout.normal().z)));
+    }
+
+    private static boolean isRainingAt(Vec worldPos) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc != null ? mc.level : null;
+        if (level == null || worldPos == null) return false;
+        return level.isRainingAt(BlockPos.containing(worldPos.x(), worldPos.y(), worldPos.z()));
+    }
+
+    private static Vec cameraVec(Minecraft mc) {
+        if (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+            Vec3 pos = mc.gameRenderer.getMainCamera().getPosition();
+            return new Vec(pos.x, pos.y, pos.z);
+        }
+        if (mc != null && mc.player != null) {
+            Vec3 pos = mc.player.position();
+            return new Vec(pos.x, pos.y, pos.z);
+        }
+        return Vec.ZERO;
+    }
+}

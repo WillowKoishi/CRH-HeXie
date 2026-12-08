@@ -1,0 +1,6 @@
+{
+  "loader": "neoforge:obj",
+  "flip_v": true,
+  "model": "hexie:models/block/carriage/carriage_marshalled_cr200j/head/wind_shield_1.obj",
+  "render_type": "minecraft:translucent"
+}

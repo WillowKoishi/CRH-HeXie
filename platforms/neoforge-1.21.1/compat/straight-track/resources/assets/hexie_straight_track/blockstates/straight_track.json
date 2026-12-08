@@ -1,0 +1,11 @@
+{
+  "variants": {
+    "axis=z": {
+      "model": "hexie_straight_track:block/straight_track"
+    },
+    "axis=x": {
+      "model": "hexie_straight_track:block/straight_track",
+      "y": 90
+    }
+  }
+}
