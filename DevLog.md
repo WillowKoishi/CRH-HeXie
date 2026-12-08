@@ -1049,37 +1049,308 @@
 
 - 移除 4 个旧版地面信号机方块及其代码、模型、贴图、战利品表与语言条目：进站信号机（`station_entrance_signal`）、旧版调车信号机（`shunting_signal`）、信号机柱（`signal_pole`）与柱上信号机（`signal_pole_light`）（WillowKoishi）
 
----
+
 ### version 0.4.6-A.R.O.N.A. d.1510
 ##### 2026.10.25
 
-版本迁移:
-- 将既有铁路装饰内容迁移至 Minecraft 1.21.1 / NeoForge（WillowKoishi, FlycatFeimao）
-- 使用 Java 21，适配 Create 6.0.10 及相关渲染、注册接口（WillowKoishi, FlycatFeimao）
-- 迁移车厢、转向架、信号机、售票及标牌等既有内容（FlycatFeimao, WillowKoishi）
+添加功能:
 
-添加方块（组）:
-- 各锈蚀阶段的涂蜡耐候钢块（WillowKoishi）
-- 前进型转向架反向模型（WillowKoishi）
+- 新增六种涂蜡耐候钢方块，分别对应原有六个耐候钢氧化阶段（WillowKoishi）
+- 新增 NeoForge oxidizables Data Map，定义耐候钢各氧化阶段之间的演变关系（WillowKoishi）
+- 新增 NeoForge waxables Data Map，为六种耐候钢氧化阶段指定对应的涂蜡方块（WillowKoishi）
+- 新增六种耐候钢涂蜡配方，使用蜂巢与对应氧化阶段的耐候钢方块进行无序合成（WillowKoishi）
+- 新增六种涂蜡耐候钢配方解锁进度及对应掉落表（WillowKoishi）
+- 新增 QJBogeyStationPreview 客户端车站预览机制，根据车站轨道方向自动确定前进型 QJ 转向架的预览朝向（FlycatFeimao, WillowKoishi）
+- 新增标准轨道专用破坏及命中粒子系统，根据轨道实际 VoxelShape 几何生成 TerrainParticle（FlycatFeimao, WillowKoishi）
 
 修改机制:
-- 调整网络包、菜单注册、物品数据及 Mixin，以适应新版本接口（WillowKoishi, FlycatFeimao）
-- 补充信号机灯色选项及相关模型资源（WillowKoishi）
-- 优化车门、端面、标牌与界面组件的渲染及缓存（WillowKoishi）
+
+- 重构 SimpleBogeyRenderer 的 Flywheel 实例渲染流程，新增 ModelInstances 管理对象，按 PartialModel 分类复用 TransformedInstance（flycatfeimao)
+- 将转向架渲染过程中的实例输出及矩阵状态调整为 ThreadLocal 管理，避免共享可变渲染状态（flycatfeimao)
+- 调整 QJ 转向架渲染方向读取机制，实际组装列车使用 AssemblyDirection，车站预览使用 HeXieQJPreviewDirection（flycatfeimao)
+- 新增 HeXieQJPreviewDirection 方向数据，并加入 datafix.Constants（flycatfeimao)
+- 为 Create StationBlockEntity 增加客户端 StationPreviewBehaviour，定期扫描车站连接轨道及附近 QJ 转向架（flycatfeimao)
+- 调整 QJ 转向架车站预览搜索流程，使用 Create 最大组装长度限制搜索范围，并清理失效及未加载的车站记录（flycatfeimao)
+- 调整 TrackBlockInit，为标准轨道注册 StandardTrackRenderProperties（flycatfeimao)
+- 新增 TrackParticleGeometry，根据轨道 VoxelShape 的 AABB 分布计算破坏粒子及命中粒子的位置（flycatfeimao)
+- 调整耐候钢方块注册，新增六种涂蜡方块并纳入原有创造模式分类（flycatfeimao)
+- 调整耐候钢方块的工具挖掘标签，完善普通及涂蜡耐候钢的工具要求（flycatfeimao)
+- 重构 ConnectionLine 与 LineMapScreenWidget 的线路图绘制流程，使用 BufferBuilder 批量提交连接线几何（flycatfeimao)
+- 调整 StationButton 物品图标绘制接口，改用 GuiGraphics 管理 GUI 物品渲染（flycatfeimao)
+- 调整 RenderablePicture，新增接受 GuiGraphics 的图片绘制及延迟绘制接口（flycatfeimao)
+- 调整 RenderableItem 内部物品绘制流程，统一使用 GuiGraphics（flycatfeimao)
+- 调整 AutomaticControlCouplingScreen 的标签列表更新、索引同步、可见性判断及滚动显示流程（flycatfeimao)
+- 调整 ACCTagBox 列表索引更新机制，避免标签增删后显示序号与实际列表位置不一致（flycatfeimao)
+- 为 SeatYZBlock 增加 SN_SHAPE、WE_SHAPE 静态形状缓存，避免重复执行 VoxelShape 合并（flycatfeimao)
+- 调整 LacqueredBoardEntity，新增可指定最大文本条数的 getRenderMessages 重载方法，渲染端限制展示文本数量为六条（flycatfeimao)
 
 修复问题:
-- 修复前进型转向架朝向（WillowKoishi）
-- 修复转向架预览缩放（WillowKoishi）
-- 修复轨道破坏时的粒子效果（WillowKoishi）
-- 修正 OBJ 模型、资源路径及部分界面的兼容性问题（WillowKoishi, FlycatFeimao）
+
+- 修复电动栅栏门自定义模型的遮挡及光照处理问题，为 ElectricFenceDoor 增加 noOcclusion 属性（flycatfeimao)
+- 修复 ElectricFenceDoorRenderer 模型亮度计算，综合当前方块及上方方块的光照数据（flycatfeimao)
+- 修复 CustomRenderedDoorRenderer 未正确向左右门模型传递 packed light 和 overlay 的问题（flycatfeimao)
+- 调整 CustomRenderedDoorEntity 及 OBJRenderableEndFaceEntity 的门状态读取方式，直接使用自身 BlockState 获取 OPEN 状态（WillowKoishi）
+- 完善自动控制联轴器 GUI 标签列表变化后的滚动位置及可见状态更新（WillowKoishi）
+
+修改美术资源:
+
+- 新增六种涂蜡耐候钢方块状态及物品模型，复用对应原始氧化阶段的模型资源（WillowKoishi）
+- 调整耐候钢相关方块的镐挖掘及石质工具挖掘标签（WillowKoishi）
+- 调整漆板 Logo 的垂直缩放比例（WillowKoishi）
+- 移除旧版未继续使用的 hexie GUI 图片资源（WillowKoishi）
+
+修改语言文件:
+
+- 更新 CR200J 车型显示名称，将原 cr200j 修正为 CR200J1（WillowKoishi）
+- 调整涂蜡耐候钢各氧化阶段的中文名称（WillowKoishi）
+- 修正 DF11G 转向架适用机车说明文本（WillowKoishi）
+
+整理代码:
+
+- 移除旧版无实际用途的 InternalTestUtil 测试类及其初始化调用（WillowKoishi）
+- 整理 QJ 转向架预览方向数据及相关客户端渲染实现（WillowKoishi）
+
+其他:
+
+- 更新模组展示名称，由 HeXie 调整为 CRH（WillowKoishi）
+- 更新 Manifest Specification-Title，由 HeXie 调整为 CRH（WillowKoishi）
+- 更新模组 Logo 文件名称，由 hexie.png 调整为 crh.png（WillowKoishi）
+- 更新模组官网地址及作者元数据（WillowKoishi）
+- 更新模组版本号至 0.4.6-A.R.O.N.A.（WillowKoishi）
+
+### version 0.4.5-A.R.O.N.A. d.1509
+##### 2026.10.24
+
+修改机制:
+
+- 重构 TrainBogeyClientSync 客户端列车转向架同步机制，移除每个客户端 Tick 遍历 Create 全部列车及车厢的旧实现（flycatfeimao)
+- 新增 LOADED_CARRIAGES 集合，通过 EntityJoinLevelEvent 和 EntityLeaveLevelEvent 追踪当前客户端世界中已加载的 CarriageContraptionEntity（flycatfeimao)
+- 调整转向架同步流程，直接通过已加载的列车车厢实体获取对应 Carriage，避免反复调用 anyAvailableEntity() 搜索可用实体（flycatfeimao)
+- 增加客户端世界切换检测，在切换世界或退出世界时清理旧车厢实体缓存（flycatfeimao)
+- 保留原有 DF11G 前进型蒸汽机车 QJ 转向架速度数据更新及方向计算逻辑（flycatfeimao)
+
+重构 GUI:
+
+- 移除旧 ImageInit 图片注册系统及 ResourceUtil 图片资源辅助类，新增 GuiImageCache 统一管理 GUI 图片资源（flycatfeimao)
+- 新增 ImageData 图片数据结构，集中管理图片资源位置、BufferedImage、原始字节及图片尺寸（flycatfeimao)
+- 新增 GUI_IMAGES 图片缓存及 PENDING_IMAGES 待加载列表，避免重复创建和加载相同图片资源（flycatfeimao)
+- 新增 BOGEY_PREVIEWS 转向架预览图片缓存，集中加载 HXStandardBogey 与 DF11GBogey 对应的预览图片（flycatfeimao)
+- 重构图片注册及延迟加载流程，在首次 GUI 渲染时统一处理待加载图片（flycatfeimao)
+- 修改 RenderablePicture，增加图片宽高缓存及尺寸变化检测，仅在图片尺寸变化时重新计算 UV 坐标（flycatfeimao)
+- 增加图片尺寸无效时的保护逻辑，避免未完成加载的图片进入正常渲染流程（flycatfeimao)
+- 重构 BogeyCheckOverlay，将转向架名称、速度标签、说明文本及预览图片等内容提前准备，减少渲染阶段重复计算（flycatfeimao)
+- 完善 DF11G 转向架预览图缺失时的回退处理（WillowKoishi）
+
+重构 Overlay:
+
+- 将 HexieOverlayInvoker 重构为 OverlayManager，统一管理 Overlay 的添加、查重、渲染及清理（flycatfeimao)
+- 将 OverlayRenderEvent 移入 OverlayManager，整理客户端 GUI 渲染事件处理流程（flycatfeimao)
+- 调整转向架检查悬浮层的触发与清理机制，继续支持玩家在 10 格范围内检查和谐转向架（WillowKoishi）
+- 修正 HexieOverlay 接口中的 getDiscriptionName 方法拼写，统一为 getDescriptionName（WillowKoishi）
+- 将原 ClientEventsForge 中的信号机 ValueSettingsScreen 替换逻辑独立整理为 SemaphoreScreenEvents（WillowKoishi）
+- 移除旧版无实际功能的 ClientEvents 及相关事件包装类（WillowKoishi）
+
+整理代码:
+
+- 将 DF11G、和谐标准转向架渲染器由 blocks/bogeys 迁移至 client/render/bogey（flycatfeimao)
+- 将 ThroughSignalRenderer 由 blocks/semaphore/through 迁移至 client/render/blockentity（flycatfeimao)
+- 将 PartialModelInit 由 init/partial_model 迁移至 init/client（flycatfeimao)
+- 统一客户端渲染器、部分模型及相关初始化代码的包结构（flycatfeimao)
+- 将 ALLItemInit 重命名为 AllItemsInit（flycatfeimao)
+
+修改注册标识:
+
+- 调整 BogeyEntityInit、TrackBlockInit 中的标准转向架注册标识（WillowKoishi）
+- 调整相关方块状态、掉落表、镐挖标签及模型资源引用（WillowKoishi）
+
+修改美术资源:
+
+- 调整 CW-2 转向架 OBJ 材质文件中的贴图引用路径（WillowKoishi）
+- 调整标准转向架及 SW160 转向架相关 Blockstate 的模型资源路径（flycatfeimao)
+- 更新中英文语言文件中的标准转向架及 25 系蓝图物品翻译键（WillowKoishi）
+- 保留原有 OBJ 几何及 PNG 贴图内容，主要进行资源命名及引用整理（WillowKoishi）
+
+其他:
+
+- 更新模组版本号至 0.4.5-A.R.O.N.A.（WillowKoishi）
+
+### version 0.4.4-A.R.O.N.A. d.1509
+##### 2026.10.24
+
+其他:
+
+- 更新模组版本号至 0.4.4-A.R.O.N.A.（WillowKoishi）
+- 更新 META-INF/MANIFEST.MF 中的 Implementation-Version。（WillowKoishi）
+- 更新 META-INF/neoforge.mods.toml 中的模组版本声明。（WillowKoishi）
+
+### version 0.4.3-A.R.O.N.A. d.1509
+##### 2026.10.24
+
+添加功能:
+
+- 为硬座方块增加基于玩家点击位置的坐席选择机制，将单个硬座划分为四个独立坐席位置（flycatfeimao)
+- 新增坐席占用检测与最近空位分配机制，当目标坐席已被占用时自动寻找可用位置（WillowKoishi）
+- 完善硬座乘客上下座交互，支持根据玩家实际点击位置分配乘坐位置（WillowKoishi）
+- 为 Create 组装列车中的硬座增加独立坐席定位机制，支持四个坐席位置的乘客偏移计算（WillowKoishi）
+- 新增组装列车硬座交互网络包 SeatYZContraptionInteractionPacket，向服务端请求指定坐席位置（flycatfeimao)
+- 新增 ContraptionSeatPositionPacket 及 ContraptionSeatPositionCache，实现组装列车乘客坐席位置的服务端同步与客户端缓存（flycatfeimao)
+- 为色灯信号机新增三种灯色方案：上红下绿、上白下蓝（默认）、上红下黄（WillowKoishi）
+- 为色灯信号机增加空手长按右键并拖动的灯色方案选择交互，使用 Create ValueSettings 系统进行配置（WillowKoishi）
+- 完善和谐自定义 25 系蓝图与 Create 原生蓝图系统的兼容，支持自定义 SchematicItem 在蓝图炮、部署器及网络同步流程中的识别（flycatfeimao)
+- 调整 Create 蓝图编辑及提示界面的图标显示，手持 25G 蓝图时使用对应的自定义蓝图图标（WillowKoishi）
+
+修复问题:
+
+- 修复带壳轨道在方块状态更新过程中可能丢失方块实体的问题，增加轨道外壳状态保护（flycatfeimao)
+- 修复带壳轨道在客户端接收 RemoveBlockEntityPacket 时可能被错误移除方块实体的问题（WillowKoishi）
+- 完善带壳轨道的服务端数据保存及客户端同步机制（flycatfeimao)
+
+修改机制:
+
+- 重构 SeatYZBlock 硬座交互逻辑，根据点击位置计算四个独立坐席的局部坐标（flycatfeimao)
+- 为 Create AbstractContraptionEntity 增加硬座乘客位置处理，接管组装列车中硬座乘客的坐席分配及位置计算（WillowKoishi）
+- 增加 HardSeatPositionRequest，使用实体 Tag 暂存指定坐席位置请求（WillowKoishi）
+- 完善组装列车座位映射更新，兼容 Create 原有 ContraptionSeatMappingPacket，并增加和谐自定义坐席位置同步（WillowKoishi）
+- 调整乘客上下座时的坐席缓存更新及清理流程（flycatfeimao)
+- 调整 ThroughSignalBlockEntity，新增 ScrollValueBehaviour 灯色方案配置，支持三个可选方案（WillowKoishi）
+- 新增 CenteredSemaphoreValueSettingsScreen，调整信号机灯色设置界面的初始鼠标定位与选择提交逻辑（WillowKoishi）
+- 调整客户端 ScreenEvent 处理流程，为和谐信号机使用自定义 ValueSettings 设置界面（flycatfeimao)
+- 将硬座方块注册 ID 由 yz_seat2 调整为 seat_yz，同步调整相关资源路径及语言键（WillowKoishi）
+- 将 seat_yz、seat_rz 加入 Create 的 seats 方块标签（flycatfeimao)
+- 调整 MixinSchematicSyncPacket、MixinSchematicannonInventory 及 MixinDeployerMovementBehavior，完善自定义蓝图的识别与处理（flycatfeimao)
+- 调整 MixinSchematicEditScreen、MixinSchematicPromptScreen，支持自定义 25G 蓝图图标显示（WillowKoishi）
+- 重构 MixinTrackBlockEntity，使用新的状态及网络包拦截机制保护带壳轨道方块实体（flycatfeimao)
+- 增加 CreativeModeInventoryScreenAccessor，完善创造物品栏当前分类读取（WillowKoishi）
+- 调整 Overlay 管理机制，增加重复 Overlay 检查及清理逻辑（flycatfeimao)
+
+整理代码:
+
+- 重整车辆方块、方块实体、客户端渲染、菜单及创造物品栏相关 Java 包结构（WillowKoishi）
+- 将 train_carriage、tile_entity、client/menus 等旧目录调整为 carriage、blockentity、menu 等新目录（WillowKoishi）
+- 统一调整信号机、转向架、轨道及车厢相关实现的包路径（flycatfeimao)
+- 修正多个历史类名拼写，包括 FluorescentLightBlock、MultiType25ZMidBlock、CeilingShelfBlock、LacqueredBoardBlock、MegaphoneBlock 等（flycatfeimao)
+- 整理自定义蓝图工具、车厢面板分类及客户端工具类的组织方式（WillowKoishi）
+
+修改依赖:
+
+- 将 Create 依赖版本范围由 [6.0.11,6.1) 放宽至 [6.0.10,6.1)（WillowKoishi）
+
+修改美术资源:
+
+- 重命名 YZ 硬座方块状态、模型、物品模型及掉落表资源路径，由 yz_seat2 调整为 seat_yz（WillowKoishi）
+- 保留原有硬座模型几何及贴图内容，统一资源命名（WillowKoishi）
+
+其他:
+
+- 更新模组版本号至 0.4.3-A.R.O.N.A.（WillowKoishi）
+- 更新中英文语言文件中的硬座及色灯信号机说明（WillowKoishi）
+- 更新 Create 座位方块标签，兼容和谐两种座椅（WillowKoishi）
+
+
+### version 0.4.2-A.R.O.N.A. d.1509
+##### 2026.10.24
+
+修改内容:
+
+- 更新模组版本号至 0.4.2-A.R.O.N.A.（WillowKoishi）
+
+其他:
+
+- 更新 META-INF/MANIFEST.MF 中的 Implementation-Version。（WillowKoishi）
+- 更新 META-INF/neoforge.mods.toml 中的模组版本声明。（WillowKoishi）
+
+### version 0.4.1-A.R.O.N.A. d.1509
+##### 2026.10.24
+
+修复问题:
+
+- 修复列车转向架客户端同步过程中可能出现的空指针异常，增加车厢对象空值检查（flycatfeimao)
+- 修复转向架同步时转向架对象及其数据为空导致的异常，增加保护性返回（flycatfeimao)
+- 调整转向架样式及尺寸判断逻辑，避免在被比较对象为空时调用 equals 导致异常（flycatfeimao)
+
+修改机制:
+
+- 调整 TrainBogeyClientSync 转向架数据同步流程，完善车厢及转向架对象的空值处理（flycatfeimao)
+- 调整转向架样式与尺寸比较顺序，改用目标样式及尺寸对象进行比较（flycatfeimao)
+
+修改效果:
+
+- 为和谐标准转向架样式 HXSTANDARDBOGEY 启用 POOF 烟雾粒子，替代原先不指定烟雾粒子的配置（flycatfeimao)
+- 保留原有 CRIT 接触粒子及 Create TRAIN2 转向架运行音效（flycatfeimao)
+
+其他:
+
+- 更新模组版本号至 0.4.1-A.R.O.N.A.
+
+### version 0.4.0-A.R.O.N.A. d.1508
+##### 2026.10.23
+
+添加功能:
+
+- 新增转向架检查悬浮层的自动触发机制：玩家准星指向 10 格内的和谐客车或机车转向架，且满足视线检测条件时，自动显示转向架信息面板；展示对应转向架样式、尺寸及预览信息（flycatfeimao)
+- 完善转向架检查悬浮层动画，增加 DF11G 转向架专用预览图及动画步进控制（flycatfeimao)
+
+修改机制:
+
+- 重构转向架注册构建器，客车及机车转向架支持分别指定顶部模型资源路径，避免不同车型共用错误的转向架顶部模型（flycatfeimao）
+- 修正 CW-2、DF11G、SW160 等转向架的轴向模型旋转映射，调整 X、Z 轴对应的模型朝向（flycatfeimao）
+- 修正 PK209P 转向架模型引用，改用专用 `pk209p/pk209_top` 模型，替换原先错误引用的 CW-2 顶部模型（WillowKoishi）
+- 修正 SW220K 转向架模型引用，改用专用 `sw220k/sw220k_top` 模型，替换原先引用的 CW-2 顶部模型（WillowKoishi）
+- 调整前进型蒸汽机车转向架顶部模型，改用机械动力原版转向架顶部模型（flycatfeimao）
+- 调整 DF11G 转向架速度动画数据更新接口，移除旧版方向布尔参数及相关方向判定辅助逻辑（WillowKoishi）
+- 调整色灯信号机注册标识，将原 `through_signal` 注册项重命名为 `hx_semaphore`，同步调整方块实体注册、模型路径、方块状态、掉落表及镐挖标签（WillowKoishi）
+- 调整客户端 Overlay 渲染流程，增加玩家及世界状态检查，完善转向架检查面板的自动显示与清理（(flycatfeimao)）
+- 将旧 Overlay 基类调整为抽象类，精简通用渲染接口（WillowKoishi）
+- 调整标准轨及无砟轨 OBJ 模型，重新整理轨枕、左右轨段的几何顶点坐标及法线数据（WillowKoishi）
+- 调整 DF11G 排障器及 BSP25T 空调方块的形状定义（WillowKoishi）
+- 清理旧客户端命令注册及内置资源包注册入口，简化客户端初始化流程（flycatfeimao）
+- 整理玩家视线检测及相关几何计算工具，移除不再使用的辅助方法（flycatfeimao）
+
+新增 / 修改美术资源:
+
+- 增加 CRH 中国铁路高速标识（WillowKoishi）
+- 重整标准轨枕、左右轨段及无砟轨枕 OBJ 模型资源（WillowKoishi）
+- 更新中英文语言文件，将创造物品栏翻译键统一调整为 `itemGroup.hexie.*` 命名空间 (flycatfeimao)
 
 移除内容:
 
-- 迁移至 1.21.1 / NeoForge 时移除原有接触网系统全部方块、物品与实体逻辑，包括新旧水泥／工字钢接触网柱、A／B／C／D 型接触网支架与转接器、龙门架及挂架、绝缘子与悬架、坠砣与配重、非接触网线缆挂点、创造发电机，以及接触网挂线线轴、电缆线轴、钢缆线轴与剪线钳（FlycatFeimao、WillowKoishi）
-- 将 DF11G「跨越」涂装车棚与下厢板（`df11g_carport_kuayue`、`df11g_panel_kuayue`）替换为「和谐」版本，并移除旧重复硬座注册项 `yz_seat2`（WillowKoishi、FlycatFeimao）
+- 移除旧版导航访问 Mixin `AccessorNavigation`（flycatfeimao)
+- 移除旧版转向架方块实体渲染 Mixin `MixinBogeyBlockEntityRenderer`（flycatfeimao)
+- 移除旧版列车车厢实体渲染 Mixin `MixinCarriageContraptionEntity`（flycatfeimao)
+- 清理旧版动画工具类，包括 `Animation`、`AnimationKeyFrame`、`IAnimation` 及 `IBlockEntityAnimateable`（flycatfeimao)
+- 清理旧版外部资源管理及 XML 处理工具，包括 `ExternalResourceManager`、`ExternalResource`、`ResourceIO` 及相关 XML 类（flycatfeimao)
+- 清理旧版共用转向架渲染辅助类、废弃的轨道形状计算工具及其他未使用的通用工具类（flycatfeimao)
+- 清理旧版重复的车厢端面、车厢板及空调方块实现类（flycatfeimao)
 
 其他:
-- 补全 Gradle Wrapper（WillowKoishi）
+
+- 更新模组图标资源及相关客户端初始化实现（flycatfeimao)
+
+### version 0.3.10n-izayoi_sakuya-rc1 d.1508
+##### 2026.10.23
+
+版本迁移:
+
+- 将 Minecraft 1.19.2 Forge 工程适配至 Minecraft 1.21.1 NeoForge，使用 Java 21 及 Create 6.0.11（flycatfeimao）
+- 将原有方块、物品注册及生命周期处理适配为 NeoForge DeferredRegister 和 EventBus (flycatfeimao)
+- 调整模型资源定位、客户端初始化、方块实体及网络接口的版本适配 (flycatfeimao)
+
+迁移功能:
+
+- 迁移 25 系客车、统型 CR200J、DF11G、HXD3D 及前进型蒸汽机车相关部件 (WillowKoishi)
+- 迁移标准轨、无砟轨、无枕轨及 CW2、209P、SW160、SW220K、DF11G 等转向架 (WillowKoishi)
+- 迁移原有信号机、站台、标识牌及铁路地面设施 (WillowKoishi)
+- 迁移售票机、储值卡、车票、国铁闸机及线路图相关功能 (flycatfeimao)
+- 迁移车厢编号、速度标、标牌编辑及蓝图系统 (flycatfeimao)
+- 迁移耐候钢及相关配方、氧化状态 (WillowKoishi)
+- 迁移车门交互、车厢内饰及相关动态模型 (WillowKoishi)
+
+修改机制:
+
+- 调整 Create 转向架注册、轨道模型及相关渲染实现 (flycatfeimao)
+- 迁移原有 Create 蓝图交互及相关 Mixin (flycatfeimao)
+- 调整车辆、转向架、车厢及信号系统的资源注册与客户端初始化 (flycatfeimao)
+
 
 ---
 ### version 0.3.9-izayoi_sakuya-rc1 d.554
