@@ -1,4 +1,4 @@
-# Hello. Hello.
+# Hello! Hello!
 
 CRH-Hexie (Hexie meaning Harmony,a slogan of China Railway from 2008) is a Chinese-style railway mod,which is a railway decoration mod built with art assets from KuaYue 0.3.9n. Lay your first track. Assemble a complete train. Bring the Chinese railways you know to life in a world of blocks.
 
