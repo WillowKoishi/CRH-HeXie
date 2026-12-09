@@ -79,9 +79,34 @@ public final class LegacySnapshotReader {
         }
     }
 
+    public record LegacyRouteNode(
+            int x,
+            int y,
+            int z,
+            int yOffsetPixels) {}
+
+    public record LegacySavedRoute(
+            String dimensionId,
+            double originDistance,
+            List<LegacyRouteNode> nodes) {}
+
+    public record SavedBodyPose(
+            double x,
+            double y,
+            double z,
+            double yaw,
+            double pitch,
+            double roll) {}
+
     public record RuntimeCarriageEntry(
             UUID carriageId,
-            double distance) {}
+            double distance,
+            double meanBogeyRouteOffset,
+            double solvedBogeyMidDistance,
+            boolean hasSolvedBogeyMidDistance,
+            double minBogeyDistance,
+            double maxBogeyDistance,
+            SavedBodyPose savedBodyPose) {}
 
     public record LegacyCabModule(
             UUID carriageId,
@@ -97,6 +122,8 @@ public final class LegacySnapshotReader {
             List<UUID> carriageIds,
             Map<UUID, CarriageSourceInfo> carriageSources,
             List<RuntimeCarriageEntry> runtimeCarriages,
+            LegacySavedRoute savedRoute,
+            boolean hasDerailedCarriages,
             List<LegacyCabModule> cabModules,
             String waitingStationId,
             String waitingStationName) {}
@@ -272,6 +299,8 @@ public final class LegacySnapshotReader {
             }
             Map<UUID, CarriageSourceInfo> sources = new LinkedHashMap<>();
             List<RuntimeCarriageEntry> runtimeCars = new ArrayList<>();
+            LegacySavedRoute savedRoute = null;
+            boolean hasDerailedCarriages = false;
             List<LegacyCabModule> cabModules = new ArrayList<>();
             String waitingStationId = trainTag.hasUUID("HeXieAwaitingDeparture")
                     ? trainTag.getUUID("HeXieAwaitingDeparture").toString()
@@ -284,6 +313,28 @@ public final class LegacySnapshotReader {
                 Direction fallbackForward = Direction.byName(motionTag.getString("Forward"));
                 if (fallbackForward == null || fallbackForward.getAxis() == Direction.Axis.Y) {
                     fallbackForward = Direction.NORTH;
+                }
+                if (motionTag.contains("Route", Tag.TAG_COMPOUND)) {
+                    CompoundTag routeTag = motionTag.getCompound("Route");
+                    String routeDim = routeTag.contains("Dimension", Tag.TAG_STRING)
+                            ? routeTag.getString("Dimension")
+                            : motionDim;
+                    double originDist = routeTag.getDouble("Origin");
+                    List<LegacyRouteNode> routeNodes = new ArrayList<>();
+                    if (routeTag.contains("Nodes", Tag.TAG_LIST)) {
+                        ListTag nodeList = routeTag.getList("Nodes", Tag.TAG_COMPOUND);
+                        for (int j = 0; j < nodeList.size(); j++) {
+                            CompoundTag nt = nodeList.getCompound(j);
+                            BlockPos np = nt.contains("Pos")
+                                    ? readPosFlexible(nt, "Pos")
+                                    : new BlockPos(nt.getInt("X"), nt.getInt("Y"), nt.getInt("Z"));
+                            int yo = nt.getInt("YO");
+                            routeNodes.add(new LegacyRouteNode(np.getX(), np.getY(), np.getZ(), yo));
+                        }
+                    }
+                    if (routeNodes.size() >= 2) {
+                        savedRoute = new LegacySavedRoute(routeDim, originDist, List.copyOf(routeNodes));
+                    }
                 }
                 if (motionTag.contains("CarriageSources", Tag.TAG_LIST)) {
                     ListTag srcList = motionTag.getList("CarriageSources", Tag.TAG_COMPOUND);
@@ -305,14 +356,93 @@ public final class LegacySnapshotReader {
                         sources.put(cid, new CarriageSourceInfo(cid, srcAsm, fwd, modelFwd));
                     }
                 }
+                if (motionTag.contains("DerailedCarriages", Tag.TAG_LIST)
+                        && !motionTag.getList("DerailedCarriages", Tag.TAG_COMPOUND).isEmpty()) {
+                    hasDerailedCarriages = true;
+                }
                 if (motionTag.contains("Runtime", Tag.TAG_COMPOUND)) {
                     CompoundTag rtTag = motionTag.getCompound("Runtime");
+                    Map<UUID, Double> solvedBogeyDist = new LinkedHashMap<>();
+                    Map<UUID, SavedBodyPose> savedBodies = new LinkedHashMap<>();
+                    if (rtTag.contains("Placement", Tag.TAG_COMPOUND)) {
+                        CompoundTag placementTag = rtTag.getCompound("Placement");
+                        if (placementTag.contains("Bodies", Tag.TAG_LIST)) {
+                            ListTag bodyList = placementTag.getList("Bodies", Tag.TAG_COMPOUND);
+                            for (int j = 0; j < bodyList.size(); j++) {
+                                CompoundTag bd = bodyList.getCompound(j);
+                                if (bd.hasUUID("Id") && bd.contains("Position", Tag.TAG_COMPOUND)) {
+                                    CompoundTag pt = bd.getCompound("Position");
+                                    double px = pt.getDouble("X");
+                                    double py = pt.getDouble("Y");
+                                    double pz = pt.getDouble("Z");
+                                    double yaw = bd.getDouble("Yaw");
+                                    double pitch = bd.getDouble("Pitch");
+                                    double roll = bd.getDouble("Roll");
+                                    if (Double.isFinite(px) && Double.isFinite(py) && Double.isFinite(pz)
+                                            && Double.isFinite(yaw) && Double.isFinite(pitch) && Double.isFinite(roll)) {
+                                        savedBodies.put(bd.getUUID("Id"), new SavedBodyPose(px, py, pz, yaw, pitch, roll));
+                                    }
+                                }
+                            }
+                        }
+                        if (placementTag.contains("Bogeys", Tag.TAG_LIST)) {
+                            ListTag pbList = placementTag.getList("Bogeys", Tag.TAG_COMPOUND);
+                            for (int j = 0; j < pbList.size(); j++) {
+                                CompoundTag pb = pbList.getCompound(j);
+                                if (pb.hasUUID("Id") && pb.contains("Distance")) {
+                                    double d = pb.getDouble("Distance");
+                                    if (Double.isFinite(d)) {
+                                        solvedBogeyDist.put(pb.getUUID("Id"), d);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (rtTag.contains("Carriages", Tag.TAG_LIST)) {
                         ListTag rcList = rtTag.getList("Carriages", Tag.TAG_COMPOUND);
                         for (int j = 0; j < rcList.size(); j++) {
                             CompoundTag rc = rcList.getCompound(j);
                             if (rc.hasUUID("Id")) {
-                                runtimeCars.add(new RuntimeCarriageEntry(rc.getUUID("Id"), rc.getDouble("Distance")));
+                                UUID carUuid = rc.getUUID("Id");
+                                double carDist = rc.getDouble("Distance");
+                                double sumOff = 0.0;
+                                int offCount = 0;
+                                double sumSolved = 0.0;
+                                int solvedCount = 0;
+                                double minB = Double.POSITIVE_INFINITY;
+                                double maxB = Double.NEGATIVE_INFINITY;
+                                if (rc.contains("Bogeys", Tag.TAG_LIST)) {
+                                    ListTag bList = rc.getList("Bogeys", Tag.TAG_COMPOUND);
+                                    for (int k = 0; k < bList.size(); k++) {
+                                        CompoundTag bt = bList.getCompound(k);
+                                        double bOff = bt.getDouble("Offset");
+                                        if (bt.contains("TrackPivot", Tag.TAG_COMPOUND)) {
+                                            bOff += bt.getCompound("TrackPivot").getDouble("Z");
+                                        }
+                                        if (Double.isFinite(bOff)) {
+                                            sumOff += bOff;
+                                            offCount++;
+                                        }
+                                        Double sd = bt.hasUUID("Id") ? solvedBogeyDist.get(bt.getUUID("Id")) : null;
+                                        double effectiveDist = sd != null ? sd : (carDist + bOff);
+                                        if (sd != null) {
+                                            sumSolved += sd;
+                                            solvedCount++;
+                                        }
+                                        if (Double.isFinite(effectiveDist)) {
+                                            minB = Math.min(minB, effectiveDist);
+                                            maxB = Math.max(maxB, effectiveDist);
+                                        }
+                                    }
+                                }
+                                double meanOff = offCount > 0 ? (sumOff / offCount) : 0.0;
+                                boolean hasSolved = solvedCount > 0;
+                                double solvedMid = hasSolved ? (sumSolved / solvedCount) : (carDist + meanOff);
+                                if (!Double.isFinite(minB)) minB = carDist;
+                                if (!Double.isFinite(maxB)) maxB = carDist;
+                                runtimeCars.add(new RuntimeCarriageEntry(
+                                        carUuid, carDist, meanOff, solvedMid, hasSolved, minB, maxB,
+                                        savedBodies.get(carUuid)));
                             }
                         }
                     }
@@ -342,6 +472,7 @@ public final class LegacySnapshotReader {
             links.put(trainId, new CreateTrainLegacyLink(
                     trainId, assemblyId, motionOwnerId, motionDim,
                     List.copyOf(carriageIds), Map.copyOf(sources), List.copyOf(runtimeCars),
+                    savedRoute, hasDerailedCarriages,
                     List.copyOf(cabModules), waitingStationId, waitingStationName));
         }
         return links;

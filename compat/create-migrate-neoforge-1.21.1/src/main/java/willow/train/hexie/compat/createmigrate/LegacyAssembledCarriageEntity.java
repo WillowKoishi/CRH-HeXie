@@ -63,10 +63,14 @@ public final class LegacyAssembledCarriageEntity extends Entity {
         this.capturedTag = compound.copy();
         if (compound.hasUUID("TrainId")) {
             this.legacyTrainId = compound.getUUID("TrainId");
+        } else if (compound.hasUUID("Train")) {
+            this.legacyTrainId = compound.getUUID("Train");
         } else if (compound.contains("Contraption", Tag.TAG_COMPOUND)) {
             CompoundTag c = compound.getCompound("Contraption");
             if (c.hasUUID("TrainId")) {
                 this.legacyTrainId = c.getUUID("TrainId");
+            } else if (c.hasUUID("Train")) {
+                this.legacyTrainId = c.getUUID("Train");
             }
         }
     }

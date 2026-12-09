@@ -709,6 +709,121 @@ public final class TrainSimulationWorld {
     private static final double AUTO_CONTACT_OVERSHOOT_MARGIN_M = 0.5;
 
     /**
+     * Attaches a consist onto an explicit, already-ordered chain of connected {@link DirectedEdge}s
+     * (e.g., exact migrated {@code HeXieMotion.Route} corridor), extending backward and forward by
+     * {@link #INITIAL_ROUTE_LOOKAHEAD_M} while keeping every explicit edge intact so turnouts behind
+     * the lead carriage never divert or shift the consist.
+     *
+     * @param anchorRouteDistanceM lead carriage center distance measured from the start of {@code explicitEdges.get(0)}
+     * @param allowOffTrackFallback if {@code false}, throws on failure instead of spawning an off-track straight consist
+     */
+    public ConsistState attachConsistToExplicitRoute(
+            ConsistTopology topology,
+            String dimensionId,
+            TrackNetwork network,
+            List<DirectedEdge> explicitEdges,
+            double anchorRouteDistanceM,
+            boolean allowOffTrackFallback) {
+        Objects.requireNonNull(topology, "topology");
+        Objects.requireNonNull(dimensionId, "dimensionId");
+        if (network == null || explicitEdges == null || explicitEdges.isEmpty()) {
+            if (!allowOffTrackFallback) {
+                throw new IllegalArgumentException("No valid track network or explicit route edges");
+            }
+            return attachConsistToTrack(topology, dimensionId, null, null, 0.0);
+        }
+
+        List<DirectedEdge> clean = new ArrayList<>(explicitEdges.size());
+        Set<Long> usedIds = new HashSet<>(explicitEdges.size() * 2 + 16);
+        for (DirectedEdge de : explicitEdges) {
+            if (de == null || !network.hasEdge(de.edgeId()) || !usedIds.add(de.edgeId())) {
+                break;
+            }
+            if (!clean.isEmpty()) {
+                DirectedEdge prev = clean.get(clean.size() - 1);
+                EdgeGeometry prevGeo = network.graph().geometry(prev.edgeId());
+                EdgeGeometry nextGeo = network.graph().geometry(de.edgeId());
+                long exitNode = prev.direction() == Direction.FORWARD ? prevGeo.toNode() : prevGeo.fromNode();
+                long enterNode = de.direction() == Direction.FORWARD ? nextGeo.fromNode() : nextGeo.toNode();
+                if (exitNode != enterNode) {
+                    break;
+                }
+            }
+            clean.add(de);
+        }
+        if (clean.isEmpty()) {
+            if (!allowOffTrackFallback) {
+                throw new IllegalArgumentException("Explicit route contained no valid connected edges");
+            }
+            return attachConsistToTrack(topology, dimensionId, null, null, 0.0);
+        }
+
+        List<DirectedEdge> prefix = List.of();
+        double prefixLen = 0.0;
+        List<DirectedEdge> backWalk = network.walkForward(
+                clean.get(0).reverse(), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, 0);
+        if (!backWalk.isEmpty()) {
+            List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
+            for (int i = backWalk.size() - 1; i >= 0; i--) {
+                DirectedEdge de = backWalk.get(i).reverse();
+                reversed.add(de);
+                usedIds.add(de.edgeId());
+                prefixLen += network.arcLength(de.edgeId()).length();
+            }
+            prefix = reversed;
+        }
+        List<DirectedEdge> suffix = network.walkForward(
+                clean.get(clean.size() - 1), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, 0);
+
+        List<DirectedEdge> ordered = new ArrayList<>(prefix.size() + clean.size() + suffix.size());
+        ordered.addAll(prefix);
+        ordered.addAll(clean);
+        ordered.addAll(suffix);
+
+        List<TrackRoute.DirectedSegment> segs = new ArrayList<>(ordered.size());
+        for (DirectedEdge de : ordered) {
+            segs.add(new TrackRoute.DirectedSegment(
+                    network.arcLength(de.edgeId()), de.direction() == Direction.BACKWARD));
+        }
+        TrackRoute route = TrackRoute.directed(segs);
+        RouteBinding binding = new RouteBinding(dimensionId, route, List.copyOf(ordered), network);
+        double anchorDist = prefixLen + anchorRouteDistanceM;
+
+        VehicleRuntime runtime;
+        try {
+            runtime = buildRuntimeOnPath(topology, route, anchorDist);
+        } catch (RuntimeException ex) {
+            if (!allowOffTrackFallback) {
+                throw ex;
+            }
+            LOG.log(Level.WARNING, "Explicit track route invalid for consist " + topology.trainId()
+                    + " (" + ex.getMessage() + "); falling back to anchored straight path at saved world pose.");
+            binding = null;
+            TrackPath fallbackPath = anchoredStraightPathFor(topology);
+            runtime = buildRuntimeOnPath(topology, fallbackPath, 0.0);
+        }
+
+        ConsistState existing = runtimes.get(topology.trainId());
+        ConsistState state = new ConsistState(topology.trainId(), dimensionId, runtime, binding, solvers);
+        if (existing != null) {
+            state.metaRevision = existing.metaRevision + 1L;
+            state.routeRevision = existing.routeRevision + 1;
+        }
+        state.lastOrderedCarriages = List.copyOf(topology.orderedCarriages());
+        state.lastReversed = List.copyOf(topology.reversed());
+        state.lastMetaDefinitions = topology.definitions();
+        runtimes.put(topology.trainId(), state);
+        syncCarriageSpacesAndFrames(topology, state);
+        return state;
+    }
+
+    /** Returns true when {@code trainId} currently has a live bound {@link TrackNetwork} route. */
+    public boolean isBoundToTrack(UUID trainId) {
+        ConsistState state = trainId == null ? null : runtimes.get(trainId);
+        return state != null && state.routeBinding != null;
+    }
+
+    /**
      * Attaches a newly deployed consist onto a full connected Z1 {@link TrackNetwork} route starting at
      * {@code startEdge} + {@code arcOffsetMeters}, walking backward and forward across connected edges so
      * multi-block tracks form one continuous route with exact rigid placement and world poses.
