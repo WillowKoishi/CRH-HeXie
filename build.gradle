@@ -27,12 +27,23 @@ tasks.register('compile1211') {
     dependsOn ':core:compileJava', ':platforms:neoforge-1.21.1:compileJava'
 }
 
+def hasCreateCompat1211 = findProject(':compat:create-neoforge-1.21.1') != null
+def hasCreateMigrate1211 = findProject(':compat:create-migrate-neoforge-1.21.1') != null
+
 def releasePackages1211 = tasks.register('releasePackages1211', Sync) {
     group = 'hexie - 1.21.1 neoforge'
-    description = 'Syncs installable 1.21.1 NeoForge main mod and HeXie Fonts jars into build/release.'
+    description = 'Syncs installable 1.21.1 NeoForge main mod, HeXie Fonts, and enabled compat jars into build/release.'
     dependsOn ':platforms:neoforge-1.21.1:jar', ':platforms:neoforge-1.21.1:fontsJar'
     from project(':platforms:neoforge-1.21.1').tasks.named('jar')
     from project(':platforms:neoforge-1.21.1').tasks.named('fontsJar')
+    if (hasCreateCompat1211) {
+        dependsOn ':compat:create-neoforge-1.21.1:jar'
+        from project(':compat:create-neoforge-1.21.1').tasks.named('jar')
+    }
+    if (hasCreateMigrate1211) {
+        dependsOn ':compat:create-migrate-neoforge-1.21.1:jar'
+        from project(':compat:create-migrate-neoforge-1.21.1').tasks.named('jar')
+    }
     into layout.buildDirectory.dir('release')
 }
 
@@ -88,6 +99,54 @@ tasks.register('runServer1201') {
     group = 'hexie - 1.20.1 forge'
     description = 'Launches the 1.20.1 Forge dedicated server.'
     dependsOn ':platforms:forge-1.20.1:runServer'
+}
+
+// --- Compat: Create (1.21.1 NeoForge) ---
+if (hasCreateCompat1211) {
+    tasks.register('compileCreate1211') {
+        group = 'hexie - compat create 1.21.1'
+        description = 'Compiles shared :core, 1.21.1 NeoForge mod, and Create 1.21.1 compat mod.'
+        dependsOn ':core:compileJava', ':platforms:neoforge-1.21.1:compileJava', ':compat:create-neoforge-1.21.1:compileJava'
+    }
+
+    tasks.register('buildCreate1211', Copy) {
+        group = 'hexie - compat create 1.21.1'
+        description = "Builds Hexie-Create-${mc_1_21_1_version}-NeoForge-${mod_version}.jar into build/release."
+        dependsOn ':compat:create-neoforge-1.21.1:jar'
+        mustRunAfter releasePackages1211
+        from project(':compat:create-neoforge-1.21.1').tasks.named('jar')
+        into layout.buildDirectory.dir('release')
+    }
+
+    tasks.register('runClientCreate1211') {
+        group = 'hexie - compat create 1.21.1'
+        description = 'Launches the 1.21.1 NeoForge client with HeXie + Create compat (and Create migration if enabled).'
+        dependsOn(hasCreateMigrate1211 ? ':compat:create-migrate-neoforge-1.21.1:runClient' : ':compat:create-neoforge-1.21.1:runClient')
+    }
+
+    tasks.register('runServerCreate1211') {
+        group = 'hexie - compat create 1.21.1'
+        description = 'Launches the 1.21.1 NeoForge server with HeXie + Create compat (and Create migration if enabled).'
+        dependsOn(hasCreateMigrate1211 ? ':compat:create-migrate-neoforge-1.21.1:runServer' : ':compat:create-neoforge-1.21.1:runServer')
+    }
+}
+
+// --- Compat: Create Save Migrator (1.21.1 NeoForge, detachable) ---
+if (hasCreateMigrate1211) {
+    tasks.register('compileCreateMigrate1211') {
+        group = 'hexie - compat create 1.21.1'
+        description = 'Compiles Create legacy save migration module (1.21.1 NeoForge).'
+        dependsOn ':core:compileJava', ':platforms:neoforge-1.21.1:compileJava', ':compat:create-neoforge-1.21.1:compileJava', ':compat:create-migrate-neoforge-1.21.1:compileJava'
+    }
+
+    tasks.register('buildCreateMigrate1211', Copy) {
+        group = 'hexie - compat create 1.21.1'
+        description = "Builds Hexie-Create-Migrate-${mc_1_21_1_version}-NeoForge-${mod_version}.jar into build/release."
+        dependsOn ':compat:create-migrate-neoforge-1.21.1:jar'
+        mustRunAfter releasePackages1211
+        from project(':compat:create-migrate-neoforge-1.21.1').tasks.named('jar')
+        into layout.buildDirectory.dir('release')
+    }
 }
 
 // --- Default / All Platforms ---

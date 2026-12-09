@@ -62,10 +62,10 @@ public final class PlayerCarrySolver {
         Vec carried = nextFrame.world(localPos);
         Vec displacement = carried.subtract(currentWorldPos);
         Vec allowed = worldSweepCollider.apply(displacement);
-        Vec resolvedPos = currentWorldPos.add(allowed);
         Vec residual = allowed.subtract(displacement);
         boolean worldHit = residual.x() * residual.x() + residual.y() * residual.y() + residual.z() * residual.z()
                 > thresholdSq;
+        Vec resolvedPos = worldHit ? currentWorldPos.add(allowed) : carried;
         Vec rotatedVelocity = worldHit ? currentVelocity : nextFrame.rotateHorizontalFrom(previousFrame, currentVelocity);
         return new CarryStepResult(resolvedPos, rotatedVelocity, worldHit);
     }
@@ -128,19 +128,22 @@ public final class PlayerCarrySolver {
     public static boolean hasFloor(Vec feetWorld, double entityWidth, SupportFrame frame,
                                    CollisionProvider localCollider) {
         double radius = Math.max(0.0, entityWidth * 0.5 - FLOOR_PROBE_INSET);
+        Vec localFeet = frame.local(feetWorld);
         for (int i = 0; i < 5; i++) {
             double ox = i == 0 ? 0.0 : (i <= 2 ? -radius : radius);
             double oz = i == 0 ? 0.0 : (i % 2 == 0 ? -radius : radius);
-            Vec start = frame.local(feetWorld.add(new Vec(ox, FLOOR_PROBE_START_Y, oz)));
-            Vec end = frame.local(feetWorld.add(new Vec(ox, FLOOR_PROBE_END_Y, oz)));
+            Vec start = new Vec(localFeet.x() + ox, localFeet.y() + FLOOR_PROBE_START_Y, localFeet.z() + oz);
+            Vec end = new Vec(localFeet.x() + ox, localFeet.y() + FLOOR_PROBE_END_Y, localFeet.z() + oz);
             AABB probeBox = new AABB(
                     new Vec(Math.min(start.x(), end.x()), Math.min(start.y(), end.y()), Math.min(start.z(), end.z())),
                     new Vec(Math.max(start.x(), end.x()), Math.max(start.y(), end.y()), Math.max(start.z(), end.z())));
             for (AABB shape : localCollider.collectCollisionBoxes(probeBox)) {
                 Vec hitNormalLocal = rayEntryNormal(start, end, shape);
                 if (hitNormalLocal != null) {
-                    Vec worldNormal = frame.rotateVectorToWorld(hitNormalLocal);
-                    if (worldNormal.y() > FLOOR_NORMAL_MIN_Y) return true;
+                    if (hitNormalLocal.y() > FLOOR_NORMAL_MIN_Y
+                            || frame.rotateVectorToWorld(hitNormalLocal).y() > FLOOR_NORMAL_MIN_Y) {
+                        return true;
+                    }
                 }
             }
         }

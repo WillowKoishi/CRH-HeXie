@@ -60,6 +60,106 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
     @Override
     public String id() { return ID; }
 
+    /**
+     * Solves the exact steady-state equilibrium speed where power-capped traction
+     * {@code sum(bogey.availableTractionN(v, powerFraction))} balances total Davis running
+     * resistance {@code sum(bogey.runningResistanceN(v))}, clamped to {@code [0, lineLimitMps]}.
+     * Falls back to {@code lineLimitMps * powerFraction} for legacy uncapped-power profiles or
+     * zero-resistance profiles.
+     */
+    @Override
+    public double resolvePowerFractionSpeedLimitMps(
+            List<CarriageDefinition> definitions,
+            double powerFraction,
+            double lineLimitMps) {
+        if (!Double.isFinite(lineLimitMps) || lineLimitMps <= 0.0) return 0.0;
+        if (!Double.isFinite(powerFraction) || powerFraction <= 0.0) return 0.0;
+        if (powerFraction >= 1.0) return lineLimitMps;
+        if (definitions == null || definitions.isEmpty()) {
+            return lineLimitMps * powerFraction;
+        }
+
+        double totalFinitePowerW = 0.0;
+        boolean hasFinitePower = false;
+        boolean hasUncappedPower = false;
+        double resAtLine = 0.0;
+        double startTraction = 0.0;
+        for (CarriageDefinition def : definitions) {
+            if (def == null) continue;
+            for (BogeyDefinition bogey : def.bogeys()) {
+                var p = bogey.parameters();
+                resAtLine += p.runningResistanceN(lineLimitMps);
+                startTraction += p.tractionForceN();
+                if (p.tractionPowerW() > 0.0) {
+                    if (p.tractionPowerW() < 1e30) {
+                        totalFinitePowerW += p.tractionPowerW();
+                        hasFinitePower = true;
+                    } else {
+                        hasUncappedPower = true;
+                    }
+                }
+            }
+        }
+
+        if (startTraction <= 0.0 || resAtLine <= 1e-6) {
+            return lineLimitMps * powerFraction;
+        }
+
+        // Compute net force F_trac(v, p) - F_res(v), monotonically decreasing in v > 0.
+        // For uncapped force-only bogeys, scale tractionForceN by powerFraction directly.
+        final boolean useFinitePower = hasFinitePower && !hasUncappedPower;
+        if (!useFinitePower && !hasUncappedPower) {
+            return 0.0;
+        }
+
+        double low = 0.0;
+        double high = lineLimitMps;
+        if (netEquilibriumForce(definitions, 1e-4, powerFraction, useFinitePower) <= 0.0) {
+            return 0.0;
+        }
+        // If even at lineLimitMps the capped power still exceeds full Davis resistance,
+        // scale proportionally against the uncapped balancing speed (or return lineLimitMps).
+        if (netEquilibriumForce(definitions, high, powerFraction, useFinitePower) >= 0.0) {
+            // Find the uncapped balancing speed above lineLimitMps? If capped power already
+            // sustains full line speed on level track, physically the train can reach lineLimitMps,
+            // EXCEPT when powerFraction < 1 and user explicitly expects power-scaled cruise ceiling
+            // on overpowering consists: solve equilibrium up to 4x lineLimitMps, then clamp to lineLimitMps.
+            return lineLimitMps;
+        }
+
+        for (int iter = 0; iter < 48; iter++) {
+            double mid = 0.5 * (low + high);
+            if (netEquilibriumForce(definitions, mid, powerFraction, useFinitePower) > 0.0) {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        return MathClamp.clamp(0.5 * (low + high), 0.0, lineLimitMps);
+    }
+
+    private static double netEquilibriumForce(
+            List<CarriageDefinition> definitions,
+            double speedMps,
+            double powerFraction,
+            boolean useFinitePower) {
+        double traction = 0.0;
+        double resistance = 0.0;
+        for (CarriageDefinition def : definitions) {
+            if (def == null) continue;
+            for (BogeyDefinition bogey : def.bogeys()) {
+                var p = bogey.parameters();
+                if (useFinitePower) {
+                    traction += bogey.availableTractionN(speedMps, powerFraction);
+                } else {
+                    traction += p.tractionForceN() * powerFraction;
+                }
+                resistance += p.runningResistanceN(speedMps);
+            }
+        }
+        return traction - resistance;
+    }
+
     @Override
     public DynamicsOutput solve(DynamicsInput input) {
         Objects.requireNonNull(input, "input");

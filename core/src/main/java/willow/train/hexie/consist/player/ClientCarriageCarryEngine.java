@@ -1228,13 +1228,14 @@ public final class ClientCarriageCarryEngine {
         SupportFrame frame = car.currFrame();
         double probeEndY = -maxStepDown;
         double radius = Math.max(0.0, entityWidth * 0.5 - PlayerCarrySolver.FLOOR_PROBE_INSET);
+        Vec localFeet = frame.local(feetWorld);
         for (int i = 0; i < 5; i++) {
             double ox = i == 0 ? 0.0 : (i <= 2 ? -radius : radius);
             double oz = i == 0 ? 0.0 : (i % 2 == 0 ? -radius : radius);
-            Vec start = frame.local(new Vec(
-                    feetWorld.x() + ox, feetWorld.y() + PlayerCarrySolver.FLOOR_PROBE_START_Y, feetWorld.z() + oz));
-            Vec end = frame.local(new Vec(
-                    feetWorld.x() + ox, feetWorld.y() + probeEndY, feetWorld.z() + oz));
+            Vec start = new Vec(
+                    localFeet.x() + ox, localFeet.y() + PlayerCarrySolver.FLOOR_PROBE_START_Y, localFeet.z() + oz);
+            Vec end = new Vec(
+                    localFeet.x() + ox, localFeet.y() + probeEndY, localFeet.z() + oz);
             AABB probeBox = new AABB(
                     Math.min(start.x(), end.x()), Math.min(start.y(), end.y()), Math.min(start.z(), end.z()),
                     Math.max(start.x(), end.x()), Math.max(start.y(), end.y()), Math.max(start.z(), end.z()));
@@ -1242,8 +1243,8 @@ public final class ClientCarriageCarryEngine {
             for (int j = 0; j < hits.size(); j++) {
                 Vec hitNormalLocal = hits.get(j).rayEntryNormal(start, end);
                 if (hitNormalLocal != null) {
-                    Vec worldNormal = frame.rotateVectorToWorld(hitNormalLocal);
-                    if (worldNormal.y() > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) {
+                    if (hitNormalLocal.y() > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y
+                            || frame.rotateVectorToWorld(hitNormalLocal).y() > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) {
                         return true;
                     }
                 }
@@ -1305,7 +1306,25 @@ public final class ClientCarriageCarryEngine {
         UUID landedCarriageId = null;
         UUID climbCarriageId = null;
 
-        for (int i = 0; i < activeCarriages.size(); i++) {
+        // Evaluate the currently carried carriage FIRST so its floor resolves gravity and walking
+        // plane before adjacent gangway carriages are checked on curved tracks.
+        int carriedIdx = -1;
+        if (input.isLocalPlayer() && carriedCarriageId != null) {
+            for (int i = 0; i < activeCarriages.size(); i++) {
+                if (carriedCarriageId.equals(activeCarriages.get(i).carriageId())) {
+                    carriedIdx = i;
+                    break;
+                }
+            }
+        }
+        int totalCars = activeCarriages.size();
+        for (int pass = 0; pass < totalCars; pass++) {
+            int i;
+            if (carriedIdx >= 0) {
+                i = pass == 0 ? carriedIdx : (pass <= carriedIdx ? pass - 1 : pass);
+            } else {
+                i = pass;
+            }
             ActiveCarriageView car = activeCarriages.get(i);
             boolean carriedByThis = input.isLocalPlayer() && car.carriageId().equals(carriedCarriageId);
             SupportFrame effectivePrevFrame = effectivePrevFrameForEntity(input.isLocalPlayer(), carriedByThis, car);

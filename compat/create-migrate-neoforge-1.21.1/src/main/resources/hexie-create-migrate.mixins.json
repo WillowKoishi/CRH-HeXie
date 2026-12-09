@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "willow.train.hexie.compat.createmigrate.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "MixinLegacyCarriageBogey"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.mixin;
 
+import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.core.BlockPos;
@@ -79,6 +80,26 @@ public abstract class MixinCarriageEntityMove {
             onGround = true;
         }
         original.call(self, y, onGround, state, pos);
+    }
+
+    @Inject(
+            method = "move(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V",
+            at = @At("TAIL"))
+    private void hexie$finishCarriageInEntityMove(MoverType type, Vec3 movement, CallbackInfo ci) {
+        Entity self = (Entity) (Object) this;
+        if (self.level() != null && self.level().isClientSide) {
+            ClientCarriagePhysicsController.finishInEntityMove(self);
+        }
+    }
+
+    @ModifyReturnValue(method = "getBlockSpeedFactor()F", at = @At("RETURN"))
+    private float hexie$carriageFloorSpeedFactor(float original) {
+        Entity self = (Entity) (Object) this;
+        if (original != 1.0f && self.level() != null && self.level().isClientSide
+                && ClientCarriagePhysicsController.isEntityGroundedOnCarriage(self)) {
+            return 1.0f;
+        }
+        return original;
     }
 
     @Inject(

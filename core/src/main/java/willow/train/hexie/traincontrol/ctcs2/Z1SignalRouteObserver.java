@@ -211,24 +211,14 @@ public final class Z1SignalRouteObserver {
                     da.aheadDistanceM(),
                     blocked ? CtcsControl.Occupancy.BLOCKED : CtcsControl.Occupancy.CLEAR,
                     false));
-        }
-
-        // End-of-authority protection at the terminal end of the bound Z1 route
-        double remainingToEnd = travel == Direction.FORWARD
-                ? Math.max(0.0, route.maximumDistance() - headDistanceM)
-                : Math.max(0.0, headDistanceM - route.minimumDistance());
-        List<CtcsProfile.SpeedTarget> targets = new ArrayList<>();
-        if (remainingToEnd < 16000.0) {
-            if (sections.isEmpty() || sections.get(sections.size() - 1).distanceM() <= remainingToEnd) {
-                sections.add(new CtcsControl.Section("eoa", remainingToEnd, CtcsControl.Occupancy.BLOCKED, false));
+            if (blocked) {
+                break;
             }
-            targets.add(new CtcsProfile.SpeedTarget(remainingToEnd, 0.0));
         }
 
-        int km = (int) Math.floor(Math.max(0.0, headDistanceM) / 1000.0);
-        int m = (int) Math.round(Math.max(0.0, headDistanceM) % 1000.0);
-        if (m >= 1000) { km++; m = 0; }
-        String kmMarker = String.format("K%d+%03d", km, m);
+        // Never fabricate synthetic "eoa" BLOCKED sections, speed targets, or fake kilometer markers;
+        // unsupplied fields remain empty verbatim to H:\hexie Ctcs2DmiLayout / TrainDisplayReadings.
+        List<CtcsProfile.SpeedTarget> targets = List.of();
 
         return new ExternalDispatchFeed.RouteObservation(
                 null,
@@ -236,10 +226,10 @@ public final class Z1SignalRouteObserver {
                 sections.isEmpty() ? "" : "CTCS2",
                 trainNumber == null ? "" : trainNumber,
                 clockTime == null ? "" : clockTime,
-                kmMarker,
+                "",
                 sections,
                 targets,
-                !sections.isEmpty(),
+                false,
                 false,
                 true,
                 null,

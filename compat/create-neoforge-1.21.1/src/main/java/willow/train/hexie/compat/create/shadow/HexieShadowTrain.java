@@ -1,0 +1,191 @@
+package willow.train.hexie.compat.create.shadow;
+
+import com.simibubi.create.content.trains.entity.Carriage;
+import com.simibubi.create.content.trains.entity.Train;
+import com.simibubi.create.content.trains.entity.TrainIconType;
+import com.simibubi.create.content.trains.graph.TrackGraph;
+import com.simibubi.create.content.trains.station.GlobalStation;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import net.createmod.catnip.data.Pair;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
+import willow.train.hexie.traincontrol.cab.StationStopControl;
+
+/**
+ * Pure passive shadow {@link Train} registered in {@code Create.RAILWAYS.trains} so Create and all
+ * Create addons (schedules, stations, signals, track observers, display links, maps, Steam 'n' Rails
+ * waypoints, CEE/PAW catenary, portable storage/fluid interfaces, conductors) interact natively with
+ * V3 HeXie consists.
+ *
+ * <p>Hard architectural invariants (Z2 sole lifecycle owner, Z3 sole physics owner):
+ * <ul>
+ *   <li>NEVER persisted to {@code create_tracks.dat} (filtered by {@code MixinShadowRailwaySavedData});</li>
+ *   <li>NEVER disassembled or relocated by Create ({@code canDisassemble() == false});</li>
+ *   <li>NEVER runs Create velocity/physics integration ({@code approachTargetSpeed} is a no-op,
+ *       {@code tick} skips Create physics);</li>
+ *   <li>All movement, topology, and lifecycle mutations come strictly one-way from HeXie Z2/Z3.</li>
+ * </ul>
+ */
+public final class HexieShadowTrain extends Train {
+    public final UUID hexieTrainId;
+    public final List<UUID> carriageIds;
+    public final StationStopControl stationStop = new StationStopControl();
+
+    /** Only set {@code true} by {@link CreateShadowTrainManager} when Z2 removes or rebuilds this consist. */
+    public volatile boolean allowRemovalFromManager = false;
+
+    /** Set {@code true} when an enabled HeXie cab in automatic/approach mode authorizes unmanned schedule runs. */
+    public boolean hasConsoleConductor = false;
+
+    /** Live count of players standing on or seated in this HeXie consist (for {@code PlayerPassengerCondition}). */
+    public int hexiePlayerPassengerCount = 0;
+
+    /** Live cab state mirrors used by Create signal/station/schedule bridges. */
+    public boolean hasEnabledHexieCab = false;
+    public boolean manualCabMode = false;
+    public boolean automaticCabMode = false;
+    public boolean approachingStation = false;
+    public boolean cabConflict = false;
+    public boolean timetableConflict = false;
+
+    /** Steam 'n' Rails waypoint transition grace counter (ticks). */
+    public int waypointTransitionTicks = 0;
+    public boolean waypointTransitionActive = false;
+
+    /** Portable Storage / Fluid Interface stall flag (forwarded as departure hold, never physics override). */
+    public boolean psiStalled = false;
+
+    /** External traction power availability (e.g. CEE catenary/pantograph when present; defaults to true). */
+    public boolean externalTractionPowered = true;
+
+    /** Latest Create schedule throttle multiplier (1.0 = full line speed). */
+    public double effectiveThrottle = 1.0;
+
+    /** Resolved consist cruise speed in blocks/tick for Create & CRN first-lap ETA predictions. */
+    public volatile double resolvedMaxSpeedBpt = 0.0;
+
+    /** Mail transfer ticker matching Create's 20-tick station mail cadence. */
+    public int shadowMailTransferTicks = 0;
+
+    /** Last station whose doors were automatically opened for this stop. */
+    public UUID lastAutoDoorStationId = null;
+
+    /** Cached passenger display projection (populated from active console or backend ScheduleRuntime). */
+    public String displayTrainTitle = "";
+    public String displayOrigin = "";
+    public String displayDestination = "";
+
+    public HexieShadowTrain(
+            UUID trainId,
+            TrackGraph graph,
+            List<Carriage> carriages,
+            List<Integer> carriageSpacing,
+            List<UUID> carriageIds,
+            Component name) {
+        super(
+                trainId,
+                null,
+                graph,
+                new ArrayList<>(carriages),
+                new ArrayList<>(carriageSpacing),
+                true,
+                name != null ? name : Component.literal("HeXie-" + trainId.toString().substring(0, 8)),
+                TrainIconType.getDefault(),
+                0);
+        this.hexieTrainId = trainId;
+        this.carriageIds = List.copyOf(carriageIds);
+        this.updateSignalBlocks = true;
+        this.carriageWaitingForChunks = -1;
+    }
+
+    @Override
+    public void tick(Level level) {
+        // NEVER run Create's own physics/movement integration!
+        // CreateShadowTrainManager ticks ScheduleRuntime, Navigation, TravellingPoint sweeps,
+        // conductors, mail transfer, and shadow entities in strict lockstep with TrainSimulationWorld.
+        if (invalid) {
+            return;
+        }
+        this.carriageWaitingForChunks = -1;
+    }
+
+    @Override
+    public void earlyTick(Level level) {
+        if (invalid) {
+            return;
+        }
+        // Keep occupied/reserved SignalEdgeGroups and TrackObservers populated every tick
+        // (including in unloaded chunks) via Create's native earlyTick bookkeeping.
+        super.earlyTick(level);
+    }
+
+    @Override
+    public float maxSpeed() {
+        double bpt = resolvedMaxSpeedBpt;
+        return Double.isFinite(bpt) && bpt > 0.05 ? (float) bpt : super.maxSpeed();
+    }
+
+    @Override
+    public void approachTargetSpeed(float accelerationMod) {
+        // Z5 AutomaticTrainControl owns all acceleration/braking; Create never commands velocity.
+    }
+
+    @Override
+    public boolean canDisassemble() {
+        return false;
+    }
+
+    @Override
+    public boolean disassemble(Direction assemblyDirection, BlockPos pos) {
+        return false;
+    }
+
+    @Override
+    public boolean hasForwardConductor() {
+        return hasConsoleConductor || super.hasForwardConductor();
+    }
+
+    @Override
+    public boolean hasBackwardConductor() {
+        return hasConsoleConductor || super.hasBackwardConductor();
+    }
+
+    @Override
+    public int countPlayerPassengers() {
+        return Math.max(hexiePlayerPassengerCount, super.countPlayerPassengers());
+    }
+
+    @Override
+    public void crash() {
+        // Z3 owns derailment and collision; Create never kills or crashes a V3 consist.
+    }
+
+    @Override
+    public Pair<Train, Vec3> findCollidingTrain(
+            Level level, Vec3 start, Vec3 end, ResourceKey<Level> dimension) {
+        // Z3 handles coupling contact and consist collision; never trigger destructive Create crashes.
+        return null;
+    }
+
+    @Override
+    public void arriveAt(GlobalStation station) {
+        super.arriveAt(station);
+    }
+
+    @Override
+    public void leaveStation() {
+        super.leaveStation();
+        lastAutoDoorStationId = null;
+    }
+
+    @Override
+    public void setCurrentStation(GlobalStation station) {
+        super.setCurrentStation(station);
+    }
+}

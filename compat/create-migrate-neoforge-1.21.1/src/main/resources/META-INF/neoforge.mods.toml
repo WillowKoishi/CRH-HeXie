@@ -1,0 +1,52 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="${mod_license}"
+
+[[mods]]
+modId="hexie_create_migrate"
+version="${mod_version}"
+displayName="HeXie Create Save Migrator"
+description='''
+Detachable legacy world migration module for CRH HeXie:
+automatically converts pre-1.1.4 Create-based HeXie trains, carriage snapshots,
+and custom paint/sticker/workbench asset stores into native HeXie format.
+Safe to remove once all legacy worlds have been loaded and saved.
+'''
+
+[[mixins]]
+config="hexie-create-migrate.mixins.json"
+
+[[dependencies.hexie_create_migrate]]
+modId="neoforge"
+type="required"
+versionRange="[${neo_version},)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_create_migrate]]
+modId="minecraft"
+type="required"
+versionRange="[${minecraft_version}]"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_create_migrate]]
+modId="hexie"
+type="required"
+versionRange="[1.1.0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.hexie_create_migrate]]
+modId="hexie_create"
+type="required"
+versionRange="[1.1.0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.hexie_create_migrate]]
+modId="create"
+type="required"
+versionRange="[6.0.10,6.1)"
+ordering="AFTER"
+side="BOTH"

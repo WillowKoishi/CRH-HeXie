@@ -48,7 +48,9 @@ import willow.train.hexie.track.graph.TrackRoute;
 public final class ClientTrackMotionSolver {
     public static final int DEFAULT_ARC_CACHE_CAPACITY = 4_096;
     private static final double SNAP_DISCREPANCY_M = 1.0;
-    private static final double CONVERGENCE_ALPHA = 0.35;
+    private static final double CONVERGENCE_ALPHA = 0.20;
+    private static final double BOGEY_OFFSET_SMOOTH_ALPHA = 0.35;
+    private static final double BOGEY_OFFSET_SNAP_M = 0.5;
     private static final double MAX_ACCEL_EXTRAPOLATION_S = 0.25;
 
     private static final class ActiveTrainMotion {
@@ -65,6 +67,7 @@ public final class ClientTrackMotionSolver {
         int routeRevision;
         List<RouteEdgeRef> routeEdges = List.of();
         List<Float> bogeyOffsetsFromAnchorM = List.of();
+        double[] smoothedBogeyOffsetsM;
         List<FallbackCarriagePose> fallbackPoses = List.of();
 
         TrackRoute cachedRoute;
@@ -220,6 +223,13 @@ public final class ClientTrackMotionSolver {
             m.anchorEdgeDistM = entry.anchorEdgeDistM();
             m.routeRevision = entry.routeRevision();
             m.bogeyOffsetsFromAnchorM = entry.bogeyOffsetsFromAnchorM();
+            if (metaRevisionChanged || m.smoothedBogeyOffsetsM == null
+                    || m.smoothedBogeyOffsetsM.length != m.bogeyOffsetsFromAnchorM.size()) {
+                m.smoothedBogeyOffsetsM = new double[m.bogeyOffsetsFromAnchorM.size()];
+                for (int i = 0; i < m.bogeyOffsetsFromAnchorM.size(); i++) {
+                    m.smoothedBogeyOffsetsM[i] = m.bogeyOffsetsFromAnchorM.get(i);
+                }
+            }
             m.fallbackPoses = entry.fallbackPoses();
             m.serverSampleAgeSeconds = 0.0;
 
@@ -389,7 +399,19 @@ public final class ClientTrackMotionSolver {
             double tanSign = car.reversed() ? -1.0 : 1.0;
 
             for (BogeyMeta bm : bogeys) {
-                float offsetM = m.bogeyOffsetsFromAnchorM.get(flatOffsetIdx++);
+                int idx = flatOffsetIdx++;
+                double targetOffsetM = m.bogeyOffsetsFromAnchorM.get(idx);
+                double offsetM = targetOffsetM;
+                if (m.smoothedBogeyOffsetsM != null && idx < m.smoothedBogeyOffsetsM.length) {
+                    double prevOff = m.smoothedBogeyOffsetsM[idx];
+                    double diff = targetOffsetM - prevOff;
+                    if (Math.abs(diff) >= BOGEY_OFFSET_SNAP_M || Math.abs(diff) < 1e-5) {
+                        offsetM = targetOffsetM;
+                    } else {
+                        offsetM = prevOff + BOGEY_OFFSET_SMOOTH_ALPHA * diff;
+                    }
+                    m.smoothedBogeyOffsetsM[idx] = offsetM;
+                }
                 double s = MathClamp.clamp(m.localAnchorRouteDistM + offsetM, 0.0, maxLen);
                 TrackGeometry.Sample sample = route.sample(s);
                 samples.add(sample);

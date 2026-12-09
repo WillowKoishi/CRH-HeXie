@@ -31,10 +31,10 @@ jobs:
       uses: gradle/actions/wrapper-validation@v4
     - name: make gradle wrapper executable
       run: chmod +x ./gradlew
-    - name: Build main mod and font mod
+    - name: Build main mod, font mod, and Create compat modules
       run: ./gradlew build1211
 
-    - name: Upload main mod and font mod
+    - name: Upload release jars
       id: upload-jar
       uses: actions/upload-artifact@v7
       with:
@@ -52,4 +52,4 @@ jobs:
         retention-days: 30
 
     - name: Add download link to workflow summary
-      run: echo "Download the main mod and font mod from [this artifact](${{ steps.upload-jar.outputs.artifact-url }}). Install both JARs in the client mods directory. Corresponding sources are in the nightly-sources artifact." >> "$GITHUB_STEP_SUMMARY"
+      run: echo "Download the release JARs (HeXie, HeXie-Fonts, HeXie-Create, HeXie-Create-Migrate) from [this artifact](${{ steps.upload-jar.outputs.artifact-url }}). Corresponding sources are in the nightly-sources artifact." >> "$GITHUB_STEP_SUMMARY"

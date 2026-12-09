@@ -1257,6 +1257,9 @@ public final class CustomNetworkHandlers {
         String hash = normalizeHash(msg.hash());
         if (hash == null) return;
         Optional<byte[]> bytesOpt = FreePaintServerStore.getAsset(hash);
+        if (bytesOpt.isEmpty()) {
+            bytesOpt = StickerServerStore.loadImage(hash);
+        }
         if (bytesOpt.isPresent()) {
             sendAssetResponse(player, hash, bytesOpt.get());
             return;

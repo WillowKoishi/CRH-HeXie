@@ -80,12 +80,55 @@ public final class CarriageEntityCollision {
         // so high-speed carriages push entities cleanly out of their path without tunneling or sideways ejection.
         boolean relativeSweep = !carriedByThis && prevFrame != null && !prevFrame.equals(currFrame);
         SupportFrame startFrame = relativeSweep ? prevFrame : currFrame;
-        ConvexShape.OrientedBox entityObb = ConvexShape.OrientedBox.fromWorldAabbInFrame(worldEntityBox, startFrame);
-        Vec startLocalCenter = startFrame.local(worldCenter);
-        Vec localMove = relativeSweep
-                ? currFrame.local(worldCenter.add(worldMovement)).subtract(startLocalCenter)
-                : worldVectorToLocal(currFrame, worldMovement);
-        Vec effectiveWorldMove = relativeSweep ? currFrame.rotateVectorToWorld(localMove) : worldMovement;
+        ConvexShape.OrientedBox entityObb;
+        Vec startLocalCenter;
+        Vec localMove;
+        Vec effectiveWorldMove;
+        if (carriedByThis) {
+            // A carried entity stands upright inside this carriage's frame (matching CarriagePlayerRenderPose):
+            // using a carriage-local axis-aligned box prevents 45-deg yaw width swelling (sqrt(2)x) and
+            // curve cant/hunting lateral leaning that would otherwise trigger sideways Phase-1 MTV shoves.
+            double halfW = (worldEntityBox.max().x() - worldEntityBox.min().x()) * 0.5;
+            double halfD = (worldEntityBox.max().z() - worldEntityBox.min().z()) * 0.5;
+            double height = worldEntityBox.max().y() - worldEntityBox.min().y();
+            Vec localFeet = currFrame.local(new Vec(wcx, worldEntityBox.min().y(), wcz));
+            AABB localEntityBox = new AABB(
+                    localFeet.x() - halfW, localFeet.y(), localFeet.z() - halfD,
+                    localFeet.x() + halfW, localFeet.y() + height, localFeet.z() + halfD);
+            entityObb = ConvexShape.OrientedBox.fromAabb(localEntityBox);
+            startLocalCenter = new Vec(localFeet.x(), localFeet.y() + height * 0.5, localFeet.z());
+            // Keep gravity/jumping along carriage-local Y so banked curves (cant/roll) and hunting sway
+            // never project -0.0784 gravity into sideways floor drift; map horizontal walking onto the
+            // carriage floor plane at full speed.
+            double hx = worldMovement.x();
+            double hz = worldMovement.z();
+            double horizLenSq = hx * hx + hz * hz;
+            double lx = 0.0;
+            double lz = 0.0;
+            if (horizLenSq > 1.0e-18) {
+                lx = hx * currFrame.x().x() + hz * currFrame.x().z();
+                lz = hx * currFrame.z().x() + hz * currFrame.z().z();
+                double projLenSq = lx * lx + lz * lz;
+                if (projLenSq > 1.0e-18) {
+                    double scale = Math.sqrt(horizLenSq / projLenSq);
+                    lx *= scale;
+                    lz *= scale;
+                } else {
+                    Vec fallback = worldVectorToLocal(currFrame, new Vec(hx, 0.0, hz));
+                    lx = fallback.x();
+                    lz = fallback.z();
+                }
+            }
+            localMove = new Vec(lx, worldMovement.y(), lz);
+            effectiveWorldMove = currFrame.rotateVectorToWorld(localMove);
+        } else {
+            entityObb = ConvexShape.OrientedBox.fromWorldAabbInFrame(worldEntityBox, startFrame);
+            startLocalCenter = startFrame.local(worldCenter);
+            localMove = relativeSweep
+                    ? currFrame.local(worldCenter.add(worldMovement)).subtract(startLocalCenter)
+                    : worldVectorToLocal(currFrame, worldMovement);
+            effectiveWorldMove = relativeSweep ? currFrame.rotateVectorToWorld(localMove) : worldMovement;
+        }
         AABB broadLocal = AabbCollisionSolver.inflate(
                 AabbCollisionSolver.expandTowards(entityObb.localBounds(), localMove),
                 BROAD_PHASE_MARGIN + Math.max(0.0, maxStepHeight));

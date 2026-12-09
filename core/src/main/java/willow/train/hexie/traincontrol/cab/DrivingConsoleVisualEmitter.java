@@ -104,16 +104,34 @@ public final class DrivingConsoleVisualEmitter {
             double crh1Notch,
             double crh2PowerNotch,
             double crh2BrakeNotch,
-            double crh2ReverserNotch
+            double crh2ReverserNotch,
+            boolean automatic
     ) {
-        public static final HandleState NEUTRAL = new HandleState(0.0, 0.0, 0, false, 0.0, 0.0, 0.0, 0.0);
+        public static final HandleState NEUTRAL = new HandleState(0.0, 0.0, 0, false, 0.0, 0.0, 0.0, 0.0, false);
+
+        public HandleState(
+                double power,
+                double brake,
+                int reverser,
+                boolean emergency,
+                double crh1Notch,
+                double crh2PowerNotch,
+                double crh2BrakeNotch,
+                double crh2ReverserNotch) {
+            this(power, brake, reverser, emergency, crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, false);
+        }
 
         public HandleState(double power, double brake, int reverser, boolean emergency) {
+            this(power, brake, reverser, emergency, false);
+        }
+
+        public HandleState(double power, double brake, int reverser, boolean emergency, boolean automatic) {
             this(power, brake, reverser, emergency,
                     deriveCrh1Notch(power, brake, emergency),
                     MathClamp.clamp(power, 0.0, 1.0) * Crh2CabHandle.POWER.maxNotch(),
                     deriveCrh2BrakeNotch(brake, emergency),
-                    Math.max(-1, Math.min(1, reverser)));
+                    Math.max(-1, Math.min(1, reverser)),
+                    automatic);
         }
 
         private static double deriveCrh1Notch(double power, double brake, boolean emergency) {
@@ -141,7 +159,7 @@ public final class DrivingConsoleVisualEmitter {
             double rNotch = Crh2CabHandle.REVERSER.notch(crh2Surface);
             return new HandleState(
                     cab.input().power(), cab.input().brake(), cab.input().reverser(),
-                    cab.brakes().emergencyHandle(), crh1, pNotch, bNotch, rNotch);
+                    cab.brakes().emergencyHandle(), crh1, pNotch, bNotch, rNotch, cab.automatic());
         }
 
         /** Samples a {@link ControlState} and {@link ControlSurface.Animation} into a {@link HandleState} snapshot. */
@@ -153,28 +171,31 @@ public final class DrivingConsoleVisualEmitter {
             int pNotch = Crh2CabHandle.POWER.notch(state);
             double bNotch = CabConsoleGeometry.crh2aBrakePosition(state, anim);
             int rNotch = Crh2CabHandle.REVERSER.notch(state);
+            boolean auto = state.getOrDefault(willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel.AUTOMATIC_KEY, 0) == 1;
             if (kind == ConsoleKind.CRH1A) {
                 int dir = state.getOrDefault(Crh1CabControls.DIRECTION, 1) == -1 ? -1 : 1;
                 boolean emerg = crh1 <= Crh1CabHandle.EMERGENCY + 0.5;
                 double brk = emerg ? 1.0 : (crh1 < 0.0 ? MathClamp.clamp(-crh1 / 8.0, 0.0, 1.0) * 0.9 : 0.0);
                 double pwr = crh1 > 0.0 ? MathClamp.clamp((crh1 - Crh1CabHandle.DRIVE) / 3.0, 0.0, 1.0) : 0.0;
-                return new HandleState(pwr, brk, dir, emerg, crh1, pNotch, bNotch, rNotch);
+                return new HandleState(pwr, brk, dir, emerg, crh1, pNotch, bNotch, rNotch, auto);
             }
             boolean emerg = bNotch >= Crh2CabHandle.RAPID - 0.01;
             double brk = emerg ? 1.0 : MathClamp.clamp(bNotch / 7.0, 0.0, 1.0) * 0.9;
             double pwr = MathClamp.clamp(pNotch / (double) Crh2CabHandle.POWER.maxNotch(), 0.0, 1.0);
-            return new HandleState(pwr, brk, rNotch, emerg, crh1, pNotch, bNotch, rNotch);
+            return new HandleState(pwr, brk, rNotch, emerg, crh1, pNotch, bNotch, rNotch, auto);
         }
 
         /** Converts this snapshot's discrete detents to a {@link ControlState} for {@link ControlSurface}. */
         public ControlState toControlState(ConsoleKind kind) {
+            int autoVal = automatic ? 1 : 0;
             if (kind == ConsoleKind.CRH1A) {
                 int notch = clampInt((int) Math.round(finiteOrZero(crh1Notch)),
                         Crh1CabHandle.INSTANCE.minNotch(), Crh1CabHandle.INSTANCE.maxNotch());
                 int dir = reverser == -1 ? -1 : 1;
                 return new ControlState(Map.of(
                         Crh1CabHandle.INSTANCE.positionKey(), notch,
-                        Crh1CabControls.DIRECTION, dir));
+                        Crh1CabControls.DIRECTION, dir,
+                        willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel.AUTOMATIC_KEY, autoVal));
             }
             if (kind == ConsoleKind.CRH2A_NONSTANDARD) {
                 int p = clampInt((int) Math.round(finiteOrZero(crh2PowerNotch)),
@@ -186,7 +207,8 @@ public final class DrivingConsoleVisualEmitter {
                 return new ControlState(Map.of(
                         Crh2CabHandle.POWER.positionKey(), p,
                         Crh2CabHandle.BRAKE.positionKey(), b,
-                        Crh2CabHandle.REVERSER.positionKey(), r));
+                        Crh2CabHandle.REVERSER.positionKey(), r,
+                        willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel.AUTOMATIC_KEY, autoVal));
             }
             return ControlState.EMPTY;
         }
@@ -232,7 +254,7 @@ public final class DrivingConsoleVisualEmitter {
             double nBrk = nextBrakeTravel <= 8.0 ? nextBrakeTravel : 8.0 + (nextBrakeTravel - 8.0) / 6.0;
             double nRev = linearTravel(crh2ReverserNotch, target.crh2ReverserNotch, dt);
             return new HandleState(target.power, target.brake, target.reverser, target.emergency,
-                    nCrh1, nPow, nBrk, nRev);
+                    nCrh1, nPow, nBrk, nRev, target.automatic);
         }
 
         public HandleState lerp(HandleState other, double t) {
@@ -243,7 +265,8 @@ public final class DrivingConsoleVisualEmitter {
                     crh1Notch + (other.crh1Notch - crh1Notch) * f,
                     crh2PowerNotch + (other.crh2PowerNotch - crh2PowerNotch) * f,
                     crh2BrakeNotch + (other.crh2BrakeNotch - crh2BrakeNotch) * f,
-                    crh2ReverserNotch + (other.crh2ReverserNotch - crh2ReverserNotch) * f);
+                    crh2ReverserNotch + (other.crh2ReverserNotch - crh2ReverserNotch) * f,
+                    other.automatic);
         }
 
         private static double finiteOrZero(double v) {
@@ -289,6 +312,15 @@ public final class DrivingConsoleVisualEmitter {
      */
     public static CabDisplayState staticBenchDisplayState() {
         return CabDisplayState.speedOnly(0.0);
+    }
+
+    /** Static test-bench DMI state matching {@code H:\hexie} {@code DrivingConsoleEntity.displayState()}. */
+    public static CabDisplayState staticBenchDisplayState(boolean automatic, double traction, double brake) {
+        return new CabDisplayState(0.0, Map.of(), new DmiState(
+                automatic ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL,
+                null, TrainControl.LINE_SPEED_LIMIT_KMH, 0.0,
+                Math.abs(traction), MathClamp.clamp(brake, 0.0, 1.0),
+                "静态测试台", "", "", "", ""));
     }
 
     /**

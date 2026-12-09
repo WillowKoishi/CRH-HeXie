@@ -229,8 +229,16 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         void collectCarriageLamps(Object level, Vec focus, float partialTick, List<ForwardLight.Lamp> outLamps);
     }
 
+    @FunctionalInterface
+    public interface CarriageBodyMeshProvider {
+        CompiledMesh compile(long bodyGroupId, long structureRevision, BlockPos assembledAnchorPos);
+    }
+
     private final List<FrameCollector> frameCollectors = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile CarriageLightCollector carriageLightCollector;
+    private volatile CarriageBodyMeshProvider carriageBodyMeshProvider;
+    private final Map<Long, BlockPos> carriageBodyAnchorPos = new ConcurrentHashMap<>();
+    private final Map<Long, String> uploadedCarriageBodyModelKeys = new ConcurrentHashMap<>();
 
     public void registerFrameCollector(FrameCollector collector) {
         if (collector != null && !frameCollectors.contains(collector)) {
@@ -240,6 +248,10 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
     public void setCarriageLightCollector(CarriageLightCollector collector) {
         this.carriageLightCollector = collector;
+    }
+
+    public void setCarriageBodyMeshProvider(CarriageBodyMeshProvider provider) {
+        this.carriageBodyMeshProvider = provider;
     }
 
     /**
@@ -453,6 +465,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         uploadedContentSigs.remove(groupId);
         uploadedTriCounts.remove(groupId);
         cachedDeforms.remove(groupId);
+        carriageBodyAnchorPos.remove(groupId);
+        String oldBodyModel = uploadedCarriageBodyModelKeys.remove(groupId);
+        if (oldBodyModel != null && ClientRenderState.demo != null) {
+            ClientRenderState.engine().unregisterModel(oldBodyModel);
+        }
         if (ClientRenderState.demo != null) {
             ClientRenderState.engine().removeGroup(groupId);
         }
@@ -547,6 +564,8 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         vectorSurfacesBySource.clear();
         uploadedContentSigs.clear();
         uploadedMonotonicRevs.clear();
+        carriageBodyAnchorPos.clear();
+        uploadedCarriageBodyModelKeys.clear();
         surfaceContentSigs.clear();
         surfaceMonotonicRevs.clear();
         activeGizmosByChannel.clear();
@@ -1079,30 +1098,60 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     private void ensureGroupUploaded(HexieRenderEngine engine, ActionGroupFrame group,
                                      List<OpeningCutoutSubmission> openings) {
         long openingsSig = openings.isEmpty() ? 0L : openings.hashCode();
-        long contentSig = group.structureRevision() * 31L ^ (openingsSig * 1315423911L) ^ (openings.size() * 17L);
+        boolean isCarriageBody = group.kind() == ActionGroupFrame.GroupKind.CARRIAGE_BODY;
+        long contentSig = group.structureRevision() * 31L
+                ^ (openingsSig * 1315423911L)
+                ^ (openings.size() * 17L)
+                ^ (compiler.modelGeneration() * 0x517CC1B727220A95L);
         long monoRev = nextMonotonicGroupRev(group.groupId(), contentSig, engine.hasGroup(group.groupId()));
         if (monoRev < 0L) {
             return;
         }
         List<ModelPartRef> groupParts = group.parts();
-        List<StructureRevision.ModelRef> refs = new ArrayList<>(groupParts.size());
+        List<StructureRevision.ModelRef> refs = new ArrayList<>(isCarriageBody ? 1 : groupParts.size());
         int totalTris = 0;
-        for (int i = 0, n = groupParts.size(); i < n; i++) {
-            ModelPartRef part = groupParts.get(i);
-            CompiledMesh mesh = compiler.resolvePartMesh(part.geometryId(), part.materialId());
-            if (mesh.isEmpty()) continue;
-            boolean ignoreLayer = part.geometryId().startsWith("block:") || part.geometryId().startsWith("blockstate:");
-            String modelKey = (!ignoreLayer && ("translucent".equals(part.materialId())
-                    || "cutout".equals(part.materialId()) || "solid".equals(part.materialId())))
-                    ? (part.geometryId() + "|layer=" + part.materialId())
-                    : part.geometryId();
-            engine.registerCompiledModel(modelKey, mesh);
-            totalTris += mesh.triangles().size();
-            refs.add(new StructureRevision.ModelRef(
-                    modelKey,
-                    part.materialId(),
-                    toPose(part.localPose()),
-                    toStyle(part.params())));
+
+        boolean usedUnifiedCarriageBody = false;
+        if (isCarriageBody && carriageBodyMeshProvider != null) {
+            BlockPos assembledAnchor = carriageBodyAnchorPos.computeIfAbsent(group.groupId(), ignored -> {
+                var tr = group.currentPose().translation();
+                return BlockPos.containing(tr.x(), tr.y(), tr.z());
+            });
+            CompiledMesh bodyMesh = carriageBodyMeshProvider.compile(
+                    group.groupId(), group.structureRevision(), assembledAnchor);
+            if (bodyMesh != null && !bodyMesh.isEmpty()) {
+                String modelKey = "carriage_body:" + Long.toUnsignedString(group.groupId(), 16)
+                        + ":" + monoRev;
+                String prevModelKey = uploadedCarriageBodyModelKeys.put(group.groupId(), modelKey);
+                if (prevModelKey != null && !prevModelKey.equals(modelKey)) {
+                    engine.unregisterModel(prevModelKey);
+                }
+                engine.registerCompiledModel(modelKey, bodyMesh);
+                totalTris += bodyMesh.triangles().size();
+                refs.add(new StructureRevision.ModelRef(
+                        modelKey, "solid", Pose.IDENTITY, InstanceStyle.DEFAULT));
+                usedUnifiedCarriageBody = true;
+            }
+        }
+
+        if (!usedUnifiedCarriageBody) {
+            for (int i = 0, n = groupParts.size(); i < n; i++) {
+                ModelPartRef part = groupParts.get(i);
+                CompiledMesh mesh = compiler.resolvePartMesh(part.geometryId(), part.materialId());
+                if (mesh.isEmpty()) continue;
+                boolean ignoreLayer = part.geometryId().startsWith("block:") || part.geometryId().startsWith("blockstate:");
+                String modelKey = (!ignoreLayer && ("translucent".equals(part.materialId())
+                        || "cutout".equals(part.materialId()) || "solid".equals(part.materialId())))
+                        ? (part.geometryId() + "|layer=" + part.materialId())
+                        : part.geometryId();
+                engine.registerCompiledModel(modelKey, mesh);
+                totalTris += mesh.triangles().size();
+                refs.add(new StructureRevision.ModelRef(
+                        modelKey,
+                        part.materialId(),
+                        toPose(part.localPose()),
+                        toStyle(part.params())));
+            }
         }
 
         StructureRevision.ModelRef primaryTarget = refs.isEmpty()

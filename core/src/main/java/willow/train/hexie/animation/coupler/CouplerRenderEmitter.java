@@ -182,19 +182,37 @@ public final class CouplerRenderEmitter {
         return out;
     }
 
-    /** Emits static base &amp; covers retained on a coupled running coupler (base + covers stay on body!). */
+    /** Emits static base &amp; covers retained on a coupled running coupler. */
     public static List<ModelPartRef> emitAttachedBaseAndCovers(String couplerModelId, Face facing, float coverProgress) {
+        List<ModelPartRef> out = new ArrayList<>(3);
+        out.addAll(emitAttachedBase(couplerModelId, facing));
+        out.addAll(emitAttachedCovers(couplerModelId, facing, coverProgress));
+        return out;
+    }
+
+    /** Emits the independent coupler base shifted by {@code -floorOffset} on running carriages (verbatim {@code SnapshotCouplerRenderer}). */
+    public static List<ModelPartRef> emitAttachedBase(String couplerModelId, Face facing) {
         Mat4 root = blockFacingTransform(facing);
         String key = couplerModelId == null ? "janney" : couplerModelId.toLowerCase(Locale.ROOT);
-        List<ModelPartRef> out = new ArrayList<>(3);
+        List<ModelPartRef> out = new ArrayList<>(1);
         if (key.contains("crh2_auto") || key.contains("crh2a_auto") || key.contains("tightlock")) {
             add(out, CRH2_AUTO_BASE, root);
+        } else if (key.contains("janney") || key.contains("knuckle") || key.contains("universal")) {
+            add(out, JANNEY_BASE, root);
+        }
+        return out;
+    }
+
+    /** Emits body-attached coupler covers at unshifted body floor height (verbatim {@code CoveredCouplerRenderer.attached}). */
+    public static List<ModelPartRef> emitAttachedCovers(String couplerModelId, Face facing, float coverProgress) {
+        Mat4 root = blockFacingTransform(facing);
+        String key = couplerModelId == null ? "janney" : couplerModelId.toLowerCase(Locale.ROOT);
+        List<ModelPartRef> out = new ArrayList<>(2);
+        if (key.contains("crh2_auto") || key.contains("crh2a_auto") || key.contains("tightlock")) {
             add(out, CRH2_AUTO_COVER_LEFT, root.mul(CouplerCoverKinematics.hingedCover(
                     CRH2_COVER_AXIS_X, CRH2_COVER_AXIS_Z, CRH2_COVER_ANGLE_DEG, coverProgress, true)));
             add(out, CRH2_AUTO_COVER_RIGHT, root.mul(CouplerCoverKinematics.hingedCover(
                     CRH2_COVER_AXIS_X, CRH2_COVER_AXIS_Z, CRH2_COVER_ANGLE_DEG, coverProgress, false)));
-        } else if (key.contains("janney") || key.contains("knuckle") || key.contains("universal")) {
-            add(out, JANNEY_BASE, root);
         }
         return out;
     }

@@ -127,7 +127,8 @@ public final class CabInteractionProtocol {
             double crh2PowerNotch,
             double crh2BrakeNotch,
             double crh2ReverserNotch,
-            boolean simple
+            boolean simple,
+            boolean automatic
     ) {
         public static final UUID NO_CARRIAGE = new UUID(0L, 0L);
 
@@ -149,13 +150,22 @@ public final class CabInteractionProtocol {
 
         public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
                               double power, double brake, int reverser, boolean emergency,
+                              double crh1Notch, double crh2PowerNotch,
+                              double crh2BrakeNotch, double crh2ReverserNotch,
+                              boolean simple) {
+            this(trainId, carriageId, cell, power, brake, reverser, emergency,
+                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, simple, false);
+        }
+
+        public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
+                              double power, double brake, int reverser, boolean emergency,
                               boolean simple) {
             this(trainId, carriageId, cell, power, brake, reverser, emergency,
                     new DrivingConsoleVisualEmitter.HandleState(power, brake, reverser, emergency).crh1Notch(),
                     new DrivingConsoleVisualEmitter.HandleState(power, brake, reverser, emergency).crh2PowerNotch(),
                     new DrivingConsoleVisualEmitter.HandleState(power, brake, reverser, emergency).crh2BrakeNotch(),
                     new DrivingConsoleVisualEmitter.HandleState(power, brake, reverser, emergency).crh2ReverserNotch(),
-                    simple);
+                    simple, false);
         }
 
         public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
@@ -163,7 +173,7 @@ public final class CabInteractionProtocol {
                               double crh1Notch, double crh2PowerNotch,
                               double crh2BrakeNotch, double crh2ReverserNotch) {
             this(trainId, carriageId, cell, power, brake, reverser, emergency,
-                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, false);
+                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, false, false);
         }
 
         public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
@@ -174,7 +184,8 @@ public final class CabInteractionProtocol {
         public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
                               DrivingConsoleVisualEmitter.HandleState hs, boolean simple) {
             this(trainId, carriageId, cell, hs.power(), hs.brake(), hs.reverser(), hs.emergency(),
-                    hs.crh1Notch(), hs.crh2PowerNotch(), hs.crh2BrakeNotch(), hs.crh2ReverserNotch(), simple);
+                    hs.crh1Notch(), hs.crh2PowerNotch(), hs.crh2BrakeNotch(), hs.crh2ReverserNotch(),
+                    simple, hs.automatic());
         }
 
         public static HandleStateMsg fromCabState(UUID trainId, UUID carriageId, Cell cell,
@@ -193,7 +204,7 @@ public final class CabInteractionProtocol {
         public DrivingConsoleVisualEmitter.HandleState toHandleState() {
             return new DrivingConsoleVisualEmitter.HandleState(
                     power, brake, reverser, emergency,
-                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch);
+                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, automatic);
         }
     }
 
@@ -449,6 +460,7 @@ public final class CabInteractionProtocol {
                 out.writeDouble(msg.crh2BrakeNotch());
                 out.writeDouble(msg.crh2ReverserNotch());
                 out.writeBoolean(msg.simple());
+                out.writeBoolean(msg.automatic());
             });
         }
 
@@ -466,6 +478,7 @@ public final class CabInteractionProtocol {
                     readFiniteDouble(in, "crh2PowerNotch"),
                     readFiniteDouble(in, "crh2BrakeNotch"),
                     readFiniteDouble(in, "crh2ReverserNotch"),
+                    in.readBoolean(),
                     in.readBoolean()));
         }
     };

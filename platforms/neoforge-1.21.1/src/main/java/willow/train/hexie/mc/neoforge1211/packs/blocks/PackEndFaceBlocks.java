@@ -127,7 +127,7 @@ public final class PackEndFaceBlocks {
 
         @Override
         protected RenderShape getRenderShape(BlockState state) {
-            return RenderShape.INVISIBLE;
+            return RenderShape.MODEL;
         }
 
         public abstract VoxelShape couplerShape(BlockState state);

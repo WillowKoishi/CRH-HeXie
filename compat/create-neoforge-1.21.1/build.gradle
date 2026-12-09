@@ -1,0 +1,92 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev'
+}
+
+evaluationDependsOn(':core')
+evaluationDependsOn(':platforms:neoforge-1.21.1')
+
+def artifactLoaderName = 'NeoForge'
+def artifactArchiveVersion = rootProject.ext.hexieArtifactArchiveVersion
+
+base {
+    archivesName = "Hexie-Create-${mc_1_21_1_version}-${artifactLoaderName}"
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+repositories {
+    maven {
+        name = 'Modrinth'
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+    maven { url = 'https://maven.createmod.net' }
+    maven { url = 'https://maven.ithundxr.dev/snapshots' }
+    mavenCentral()
+}
+
+neoForge {
+    version = neoforge_1_21_1_version
+
+    runs {
+        client {
+            client()
+            gameDirectory = file('run/client')
+        }
+        server {
+            server()
+            gameDirectory = file('run/server')
+            programArgument '--nogui'
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(project(':platforms:neoforge-1.21.1').sourceSets.main)
+            sourceSet(project(':core').sourceSets.main)
+        }
+        hexie_create {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    implementation project(':platforms:neoforge-1.21.1')
+
+    implementation("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") {
+        transitive = false
+    }
+    implementation "com.tterrag.registrate:Registrate:${registrate_1_21_1_version}"
+    implementation "net.createmod.ponder:ponder-neoforge:${ponder_1_21_1_version}+mc${mc_1_21_1_version}"
+    compileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
+    runtimeOnly "dev.engine-room.flywheel:flywheel-neoforge-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    def props = [
+            mod_version       : mod_version,
+            mod_license       : mod_license,
+            minecraft_version : mc_1_21_1_version,
+            neo_version       : neoforge_1_21_1_version
+    ]
+    inputs.properties(props)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(props)
+    }
+}
+
+tasks.named('jar', Jar).configure {
+    archiveVersion = artifactArchiveVersion
+    if (rootProject.file('LICENSE.txt').isFile()) {
+        from(rootProject.file('LICENSE.txt')) { into 'META-INF' }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}

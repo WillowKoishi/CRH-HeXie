@@ -1,0 +1,293 @@
+package willow.train.hexie.compat.create.track;
+
+import com.simibubi.create.content.trains.track.BezierConnection;
+import com.simibubi.create.content.trains.track.TrackMaterial;
+import java.util.Arrays;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.world.phys.Vec3;
+import willow.train.hexie.running.bogey.BogeyTuning;
+import willow.train.hexie.track.graph.TrackGeometry.Sample;
+import willow.train.hexie.track.graph.TrackGeometry.Vector;
+
+/**
+ * World-space railhead surface section sampler for Create {@link BezierConnection} curves.
+ * Side points right along the curve; heightAxis points along the authored railhead normal.
+ */
+public final class TrackRailSurface {
+    private static final Vec3 UP = new Vec3(0.0, 1.0, 0.0);
+    private static final double PIVOT = 2.0 / 16.0;
+    private static final double CANT_EPSILON = 1e-4;
+
+    public static final double HALF_GAUGE = 12.075 / 16.0;
+    /** Railhead height above track block bottom for standard Create tracks (4/16 blocks). */
+    public static final double CREATE_DEFAULT_SURFACE_HEIGHT = 4.0 / 16.0;
+    /** Railhead height above track block bottom for HeXie standard-gauge tracks (0.75 blocks). */
+    public static final double HEXIE_STANDARD_SURFACE_HEIGHT = BogeyTuning.RAIL_SURFACE_HEIGHT;
+
+    private static final Map<TrackMaterial, Double> CUSTOM_SURFACE_HEIGHTS = new ConcurrentHashMap<>();
+
+    public record Section(Vec3 center, Vec3 side, Vec3 heightAxis) {}
+
+    private final BezierConnection curve;
+    private final Section start;
+    private final Section end;
+    private final double[] parameters;
+    private final Section[] sections;
+    private final Vec3 control1;
+    private final Vec3 control2;
+    private final Vec3 startCorrection;
+    private final Vec3 endCorrection;
+    private final double surfaceHeight;
+
+    public TrackRailSurface(BezierConnection curve) {
+        this(curve, surfaceHeight(curve.getMaterial()));
+    }
+
+    public TrackRailSurface(BezierConnection curve, double surfaceHeight) {
+        this.curve = Objects.requireNonNull(curve, "curve");
+        this.surfaceHeight = surfaceHeight;
+        this.start = endpoint(curve, true, surfaceHeight);
+        this.end = endpoint(curve, false, surfaceHeight);
+        this.startCorrection = residual(curve, start, curve.starts.getFirst(), true);
+        this.endCorrection = residual(curve, end, curve.starts.getSecond(), false);
+        double handle = curve.getHandleLength();
+        this.control1 = curve.starts.getFirst().add(curve.axes.getFirst().normalize().scale(handle));
+        this.control2 = curve.starts.getSecond().add(curve.axes.getSecond().normalize().scale(handle));
+        int count = Math.max(1, curve.getSegmentCount());
+        this.parameters = new double[count + 1];
+        this.sections = new Section[count + 1];
+        boolean monotone = true;
+        this.parameters[count] = 1.0;
+        for (int i = 1; i < count; i++) {
+            this.parameters[i] = curve.getSegmentT(i);
+            monotone &= this.parameters[i] > this.parameters[i - 1] && this.parameters[i] < 1.0;
+        }
+        for (int i = 0; i <= count; i++) {
+            if (!monotone) {
+                this.parameters[i] = (double) i / count;
+            }
+            this.sections[i] = sectionAt(this.parameters[i]);
+        }
+    }
+
+    /** Registers an explicit railhead surface height above block base for a Create {@link TrackMaterial}. */
+    public static void registerSurfaceHeight(TrackMaterial material, double surfaceHeight) {
+        if (material == null || !Double.isFinite(surfaceHeight) || surfaceHeight < 0.0) {
+            return;
+        }
+        CUSTOM_SURFACE_HEIGHTS.put(material, surfaceHeight);
+    }
+
+    /** Resolves the railhead surface height above block base for the given Create {@link TrackMaterial}. */
+    public static double surfaceHeight(TrackMaterial material) {
+        if (material != null) {
+            Double custom = CUSTOM_SURFACE_HEIGHTS.get(material);
+            if (custom != null) {
+                return custom;
+            }
+            if (material.id != null && "hexie".equals(material.id.getNamespace())) {
+                return HEXIE_STANDARD_SURFACE_HEIGHT;
+            }
+        }
+        return CREATE_DEFAULT_SURFACE_HEIGHT;
+    }
+
+    public Section section(int i) {
+        return sections[i];
+    }
+
+    public int count() {
+        return sections.length - 1;
+    }
+
+    public double parameter(int i) {
+        return parameters[i];
+    }
+
+    public double surfaceHeight() {
+        return surfaceHeight;
+    }
+
+    /** Piecewise-linear contact sample matching Create's baked curve segments. */
+    public Sample contact(double t) {
+        double clamped = Math.clamp(t, 0.0, 1.0);
+        int i = Arrays.binarySearch(parameters, clamped);
+        i = i < 0 ? -i - 2 : Math.min(i, count() - 1);
+        i = Math.clamp(i, 0, count() - 1);
+        Section a = sections[i];
+        Section b = sections[i + 1];
+        double span = parameters[i + 1] - parameters[i];
+        double f = span > 1e-12 ? (clamped - parameters[i]) / span : 0.0;
+        Vec3 pos = a.center.lerp(b.center, f);
+        Vec3 tangent = b.center.subtract(a.center);
+        if (tangent.lengthSqr() < 1e-12) {
+            tangent = analyticTangent(clamped);
+        }
+        Vec3 side = a.side.lerp(b.side, f);
+        Vec3 normal = tangent.cross(side);
+        if (normal.lengthSqr() < 1e-12) {
+            normal = a.heightAxis.lerp(b.heightAxis, f);
+        }
+        return contact(pos, tangent, normal);
+    }
+
+    /** Smooth C1-continuous contact sample using the exact double-precision cubic Bezier and derivative. */
+    public Sample smoothContact(double t) {
+        double clamped = Math.clamp(t, 0.0, 1.0);
+        Section sec = sectionAt(clamped);
+        Vec3 tangent = analyticTangent(clamped);
+        Vec3 normal = tangent.cross(sec.side);
+        if (normal.lengthSqr() < 1e-12) {
+            normal = sec.heightAxis;
+        }
+        return contact(sec.center, tangent, normal);
+    }
+
+    static Sample contact(Vec3 position, Vec3 tangent, Vec3 normal) {
+        Vec3 safeTangent = tangent.lengthSqr() >= 1e-12 ? tangent.normalize() : new Vec3(0.0, 0.0, 1.0);
+        Vec3 orthoNormal = normal.subtract(safeTangent.scale(normal.dot(safeTangent)));
+        if (orthoNormal.lengthSqr() < 1e-12) {
+            Vec3 fallbackSide = UP.cross(safeTangent);
+            if (fallbackSide.lengthSqr() < 1e-12) {
+                fallbackSide = new Vec3(1.0, 0.0, 0.0).cross(safeTangent);
+            }
+            orthoNormal = safeTangent.cross(fallbackSide);
+        }
+        Vec3 unitNormal = orthoNormal.normalize();
+        double cant = cantRadians(safeTangent, unitNormal);
+        return new Sample(vector(position), vector(safeTangent), vector(unitNormal), cant);
+    }
+
+    /**
+     * Computes signed cant/superelevation angle (radians) around {@code unitTangent} relative to world UP,
+     * matching HeXie {@code ArcLengthTable} intrinsic +Z roll convention.
+     */
+    static double cantRadians(Vec3 unitTangent, Vec3 unitNormal) {
+        Vec3 levelRight = UP.cross(unitTangent);
+        double rightLenSq = levelRight.lengthSqr();
+        if (rightLenSq < 1e-8) {
+            return 0.0;
+        }
+        Vec3 right = levelRight.scale(1.0 / Math.sqrt(rightLenSq));
+        Vec3 levelUp = unitTangent.cross(right).normalize();
+        double sinRoll = -unitNormal.dot(right);
+        double cosRoll = unitNormal.dot(levelUp);
+        double roll = Math.atan2(sinRoll, cosRoll);
+        return Math.abs(roll) < CANT_EPSILON ? 0.0 : roll;
+    }
+
+    private static Vector vector(Vec3 p) {
+        return new Vector(p.x, p.y, p.z);
+    }
+
+    public static Section endpoint(BezierConnection curve, boolean first) {
+        return endpoint(curve, first, surfaceHeight(curve.getMaterial()));
+    }
+
+    public static Section endpoint(BezierConnection curve, boolean first, double surfaceHeight) {
+        Vec3 axis = curve.axes.get(first);
+        Vec3 tangent = axis.lengthSqr() >= 1e-12 ? axis.normalize() : new Vec3(0.0, 0.0, 1.0);
+        Vec3 p = curve.starts.get(first);
+        Vec3 base = Vec3.atBottomCenterOf(curve.bePositions.get(first));
+        Vec3 normal = curve.normals.get(first);
+        Vec3 upRef = normal.lengthSqr() >= 1e-12 ? normal.normalize() : UP;
+        Vec3 sideRaw = upRef.cross(tangent);
+        if (sideRaw.lengthSqr() < 1e-12) {
+            sideRaw = UP.cross(tangent);
+            if (sideRaw.lengthSqr() < 1e-12) {
+                sideRaw = new Vec3(1.0, 0.0, 0.0);
+            }
+        }
+        Vec3 side = sideRaw.normalize().scale(first ? 1.0 : -1.0);
+
+        if (curve.smoothing != null && Math.abs(axis.y) > 1e-9 && Math.abs(normal.y - 1.0) < 1e-6) {
+            // Create's TrackModel tilts a level block around its low end at Y=1/4.
+            Vec3 uphill = axis.y > 0.0 ? tangent : tangent.scale(-1.0);
+            Vec3 horizontalRaw = uphill.multiply(1.0, 0.0, 1.0);
+            if (horizontalRaw.lengthSqr() >= 1e-12) {
+                Vec3 horizontal = horizontalRaw.normalize();
+                double span = Math.abs(horizontal.x * horizontal.z) > 0.25 ? Math.sqrt(2.0) : 1.0;
+                Vec3 low = base.subtract(horizontal.scale(span / 2.0));
+                Vec3 up = uphill.cross(UP.cross(uphill)).normalize();
+                Vec3 rail = low.add(0.0, 0.25, 0.0).add(up.scale(surfaceHeight - 0.25));
+                if (axis.y > 0.0) {
+                    rail = rail.add(uphill.scale(span));
+                }
+                return new Section(rail, side, up);
+            }
+        }
+
+        Vec3 offset = Math.abs(upRef.y - 1.0) < 1e-6
+                ? new Vec3(0.0, surfaceHeight, 0.0)
+                : upRef.scale(surfaceHeight - PIVOT).add(0.0, PIVOT, 0.0);
+        return new Section(p.add(offset), side, upRef);
+    }
+
+    public static Section rotatedSection(
+            Vec3 base, Vec3 tangent, Vec3 side, Vec3 normal, double along, double surfaceHeight) {
+        return new Section(
+                base.add(0.0, PIVOT, 0.0)
+                        .add(tangent.scale(along))
+                        .add(normal.scale(surfaceHeight - PIVOT)),
+                side,
+                normal);
+    }
+
+    private Vec3 analyticTangent(double t) {
+        Vec3 a = curve.starts.getFirst();
+        Vec3 b = curve.starts.getSecond();
+        double rem = 1.0 - t;
+        Vec3 deriv = control1.subtract(a).scale(3.0 * rem * rem)
+                .add(control2.subtract(control1).scale(6.0 * rem * t))
+                .add(b.subtract(control2).scale(3.0 * t * t));
+        return deriv.lengthSqr() >= 1e-12 ? deriv.normalize() : b.subtract(a).normalize();
+    }
+
+    private Section sectionAt(double t) {
+        if (t <= 0.0) {
+            return start;
+        }
+        if (t >= 1.0) {
+            return end;
+        }
+        Vec3 a = curve.starts.getFirst();
+        Vec3 b = curve.starts.getSecond();
+        Vec3 u = a.lerp(control1, t);
+        Vec3 v = control1.lerp(control2, t);
+        Vec3 w = control2.lerp(b, t);
+        Vec3 first = u.lerp(v, t);
+        Vec3 second = v.lerp(w, t);
+        Vec3 tangentRaw = second.subtract(first);
+        Vec3 tangent = tangentRaw.lengthSqr() >= 1e-12 ? tangentRaw.normalize() : b.subtract(a).normalize();
+        Vec3 normalRaw = curve.getNormal(t);
+        Vec3 normal = normalRaw.lengthSqr() >= 1e-12 ? normalRaw.normalize() : UP;
+        Vec3 sideRaw = normal.cross(tangent);
+        if (sideRaw.lengthSqr() < 1e-12) {
+            sideRaw = UP.cross(tangent);
+            if (sideRaw.lengthSqr() < 1e-12) {
+                sideRaw = new Vec3(1.0, 0.0, 0.0);
+            }
+        }
+        Vec3 side = sideRaw.normalize();
+        // Transport the railhead offset along the curve, smoothly blending endpoint corrections.
+        Vec3 offset = normal.scale(surfaceHeight - PIVOT).add(0.0, PIVOT, 0.0);
+        double blend = t * t * (3.0 - 2.0 * t);
+        Vec3 correction = startCorrection.lerp(endCorrection, blend);
+        return new Section(first.lerp(second, t).add(offset).add(correction), side, normal);
+    }
+
+    private Vec3 residual(BezierConnection curve, Section section, Vec3 base, boolean first) {
+        Vec3 normal = curve.getNormal(first ? 0.0 : 1.0);
+        if (normal.lengthSqr() < 1e-12) {
+            normal = UP;
+        } else {
+            normal = normal.normalize();
+        }
+        return section.center
+                .subtract(base)
+                .subtract(normal.scale(surfaceHeight - PIVOT))
+                .add(0.0, -PIVOT, 0.0);
+    }
+}

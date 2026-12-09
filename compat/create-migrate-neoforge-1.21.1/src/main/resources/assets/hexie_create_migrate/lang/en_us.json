@@ -1,0 +1,7 @@
+{
+  "entity.hexie.create_assembled_carriage": "Legacy HeXie Carriage (Migrating)",
+  "hexie_create_migrate.notice.done": "[HeXie Migration] Converted legacy Create world data: %s train(s), %s asset(s).",
+  "hexie_create_migrate.cmd.status": "[HeXie Migration] Status: assetsMigrated=%s, migratedTrains=%s, migratedAssemblies=%s, migratedEntities=%s, liveCreateTrains=%s",
+  "hexie_create_migrate.cmd.run": "[HeXie Migration] Migration pass completed: +%s train(s), +%s asset(s).",
+  "hexie_create_migrate.cmd.world_bogeys": "[HeXie Migration] Converted %s standalone bogey block(s) within radius %s into bogey attachments."
+}

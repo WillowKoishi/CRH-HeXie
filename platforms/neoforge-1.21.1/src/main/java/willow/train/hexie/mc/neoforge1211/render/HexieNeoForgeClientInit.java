@@ -35,6 +35,7 @@ import willow.train.hexie.mc.neoforge1211.signage.client.CarriageNumberScreen;
 import willow.train.hexie.mc.neoforge1211.signage.client.CarriageTypeSignEditScreen;
 import willow.train.hexie.mc.neoforge1211.signage.client.LacqueredBoardEditScreen;
 import willow.train.hexie.mc.neoforge1211.signage.client.PanelTextScreen;
+import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelGlassOverlay;
 import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
 import willow.train.hexie.mc.neoforge1211.signage.client.TrainSpeedSignEditScreen;
 import willow.train.hexie.mc.neoforge1211.station.NeoForgeStationRegistries;
@@ -82,6 +83,7 @@ public final class HexieNeoForgeClientInit {
         willow.train.hexie.mc.neoforge1211.base.client.StartupWarningScreen.register();
 
         PassengerPanelModels.register(modBus);
+        PassengerPanelGlassOverlay.register();
         modBus.addListener(willow.train.hexie.mc.neoforge1211.running.BogeyTopModel::register);
         modBus.addListener(SmoothShellNormals::register);
         CustomClientInit.install(modBus);
@@ -116,6 +118,7 @@ public final class HexieNeoForgeClientInit {
 
     private static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
         willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore.clearClientCache();
+        PassengerPanelGlassOverlay.clear();
         HexieV3NeoForgeRenderConsumer rc = consumer;
         if (rc == null) return;
         if (RenderSystem.isOnRenderThread()) {

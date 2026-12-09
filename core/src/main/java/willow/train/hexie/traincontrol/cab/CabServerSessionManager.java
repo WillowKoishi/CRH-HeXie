@@ -551,6 +551,22 @@ public final class CabServerSessionManager {
         return DrivingConsoleVisualEmitter.staticBenchDisplayState();
     }
 
+    /** Returns the live speed=0 DMI display state for a static world bench console (preserving MANUAL/AUTOMATIC). */
+    public CabDisplayState benchDisplayState(ConsoleKey benchKey) {
+        if (benchKey == null) {
+            return staticBenchDisplayState();
+        }
+        synchronized (lock) {
+            ConsoleRecord rec = benchRecords.get(benchKey);
+            if (rec == null) {
+                return staticBenchDisplayState();
+            }
+            CabState st = rec.state;
+            return DrivingConsoleVisualEmitter.staticBenchDisplayState(
+                    st.automatic(), st.input().power(), st.input().brake());
+        }
+    }
+
     // =========================================================================
     // 2. C2S Packet Handlers (ControlInputPacket, CabControlPacket, CabKeyboardPacket)
     // =========================================================================
@@ -1227,6 +1243,69 @@ public final class CabServerSessionManager {
         }
     }
 
+    /**
+     * Returns the cab's effective forward direction in the route coordinate frame when stationary,
+     * matching {@code H:\hexie}'s {@code AssembledVehicleCabControl.cabDirection}
+     * ({@code (reverser == 0 ? 1 : reverser) * directionRelativeToTrain}).
+     */
+    public int activeTravelDirectionForTrain(UUID trainId) {
+        if (trainId == null) {
+            return 1;
+        }
+        synchronized (lock) {
+            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
+            if (desks == null || desks.isEmpty()) {
+                return 1;
+            }
+            ConsoleRecord selected = null;
+            long bestSeq = Long.MIN_VALUE;
+            for (ConsoleRecord r : desks.values()) {
+                if (r.state.enabled() && r.inputSequence >= bestSeq) {
+                    bestSeq = r.inputSequence;
+                    selected = r;
+                }
+            }
+            if (selected == null) {
+                return 1;
+            }
+            int reverser = SimpleCabControls.effectiveInput(selected.state, selected.keyboardMask, 0.0).reverser();
+            return (reverser == 0 ? 1 : reverser) * selected.directionRelativeToTrain;
+        }
+    }
+
+    /**
+     * Returns the manual turnout steering input ({@code -1} = left, {@code 0} = straight, {@code +1} = right)
+     * expressed in the train's positive route direction from the most recently operated enabled desk.
+     * Returns {@code 0} when in automatic mode or when no manual steer key ({@code A}/{@code D}) is held.
+     */
+    public int activeManualSteerForTrain(UUID trainId) {
+        if (trainId == null) {
+            return 0;
+        }
+        synchronized (lock) {
+            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
+            if (desks == null || desks.isEmpty()) {
+                return 0;
+            }
+            ConsoleRecord selected = null;
+            long bestSeq = Long.MIN_VALUE;
+            for (ConsoleRecord r : desks.values()) {
+                if (r.state.enabled() && r.inputSequence >= bestSeq) {
+                    bestSeq = r.inputSequence;
+                    selected = r;
+                }
+            }
+            if (selected == null || selected.state.automatic()) {
+                return 0;
+            }
+            int rawSteer = SimpleCabControls.steering(selected.keyboardMask);
+            if (rawSteer == 0) {
+                return 0;
+            }
+            return rawSteer * selected.directionRelativeToTrain;
+        }
+    }
+
     /** Builds authoritative S2C {@link HandleStateMsg} snapshots (with {@code boolean simple}) for every desk on {@code trainId}. */
     public List<HandleStateMsg> handleStatesForTrain(UUID trainId) {
         if (trainId == null) {
@@ -1258,6 +1337,85 @@ public final class CabServerSessionManager {
         synchronized (lock) {
             ConsoleRecord rec = findRecord(key);
             return rec == null ? Optional.empty() : Optional.of(toConsoleCellData(rec.state, rec.pendingTimetableOpaque));
+        }
+    }
+
+    /** Read-only snapshot of one carriage console desk for external timetable/dispatch layers. */
+    public record DeskTimetableView(
+            ConsoleKey key,
+            UUID carriageId,
+            Cell cell,
+            int directionRelativeToTrain,
+            CabState state,
+            boolean approachingStation,
+            boolean activeSelected,
+            byte[] pendingTimetableOpaque
+    ) {
+        public DeskTimetableView {
+            pendingTimetableOpaque = pendingTimetableOpaque == null ? new byte[0] : pendingTimetableOpaque.clone();
+        }
+    }
+
+    /** Returns every seeded carriage console desk on {@code trainId} in input-sequence order. */
+    public List<DeskTimetableView> carriageConsoleViews(UUID trainId) {
+        if (trainId == null) return List.of();
+        synchronized (lock) {
+            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
+            if (desks == null || desks.isEmpty()) return List.of();
+            List<ConsoleRecord> ordered = desks.values().stream()
+                    .sorted(Comparator.comparingLong(r -> r.inputSequence))
+                    .toList();
+            List<CabState> states = ordered.stream().map(r -> r.state).toList();
+            CabControlArbitration.Selection selection = CabControlArbitration.select(states);
+            ConsoleKey selectedKey = null;
+            if (selection.hasEnabledCab() && !selection.conflicting()) {
+                for (int i = ordered.size() - 1; i >= 0; i--) {
+                    if (ordered.get(i).state.enabled()) {
+                        selectedKey = ordered.get(i).key;
+                        break;
+                    }
+                }
+            }
+            List<DeskTimetableView> out = new ArrayList<>(ordered.size());
+            for (ConsoleRecord r : ordered) {
+                boolean approach = r.state.approachHeld()
+                        || (r.keyboardMask & SimpleCabControls.APPROACH) != 0;
+                out.add(new DeskTimetableView(
+                        r.key,
+                        r.key.targetId(),
+                        r.key.cell(),
+                        r.directionRelativeToTrain,
+                        r.state,
+                        approach,
+                        r.key.equals(selectedKey),
+                        r.pendingTimetableOpaque));
+            }
+            return List.copyOf(out);
+        }
+    }
+
+    /** Returns {@code true} if {@code trainId} has conflicting enabled cab modes. */
+    public boolean hasConflictingCabs(UUID trainId) {
+        if (trainId == null) return false;
+        synchronized (lock) {
+            LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
+            if (desks == null || desks.isEmpty()) return false;
+            List<CabState> states = desks.values().stream()
+                    .sorted(Comparator.comparingLong(r -> r.inputSequence))
+                    .map(r -> r.state)
+                    .toList();
+            return CabControlArbitration.select(states).conflicting();
+        }
+    }
+
+    /** Updates the opaque pending timetable payload stored on {@code key} and returns the updated cell data. */
+    public Optional<ConsoleCellData> updatePendingTimetable(ConsoleKey key, byte[] nextOpaque) {
+        if (key == null) return Optional.empty();
+        synchronized (lock) {
+            ConsoleRecord rec = findRecord(key);
+            if (rec == null) return Optional.empty();
+            rec.pendingTimetableOpaque = nextOpaque == null ? new byte[0] : nextOpaque.clone();
+            return Optional.of(toConsoleCellData(rec.state, rec.pendingTimetableOpaque));
         }
     }
 
@@ -1410,6 +1568,9 @@ public final class CabServerSessionManager {
             nextMask[0] = 0;
             if (automaticFlipped) {
                 working[0] = working[0].withApproach(false);
+                if (working[0].automatic() && working[0].simple()) {
+                    working[0] = working[0].withSimple(false);
+                }
             }
             keyboardUpdated[0] = true;
         } else if (simpleFlipped) {

@@ -61,6 +61,8 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
             if (input.desks().get(i).state().enabled()) lastEnabledIdx = i;
         }
         int activeDir = lastEnabledIdx >= 0 ? input.desks().get(lastEnabledIdx).directionRelativeToTrain() : 1;
+        int navDir = input.route().navigationDirection();
+        int autoDir = Math.abs(navDir) == 1 ? navDir : activeDir;
 
         // 3. Build shared route observation & capability limits (shared by DMI and automatic driving).
         TrainDisplayReadings.Route displayRoute = input.route().toDisplayRoute(nextStop);
@@ -68,7 +70,7 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
         double serviceDecel = TrainControl.serviceDeceleration(
                 input.readings().capabilities(), TrainControl.Source.CAB_AUTOMATIC);
         AutomaticTrainControl.Target autoTarget = AutomaticTrainControl.fromRoute(
-                displayRoute, activeDir, input.route().navigating(),
+                displayRoute, autoDir, input.route().navigating(),
                 input.route().waypointTransition(), speed, limits);
 
         // 4. Evaluate each desk's converted command, then arbitrate brake (max) & traction (last enabled desk).
@@ -115,9 +117,17 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
             finalCommand = new TrainCommand(0.0, finalCommand.brake());
         }
 
-        // 5. Project DMI readings, braking envelope guidance, and speedometer thresholds.
-        DmiState.Mode dmiMode = !selection.hasEnabledCab() ? DmiState.Mode.UNKNOWN
-                : selection.mode() == CabState.Mode.AUTOMATIC ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL;
+        // 5. Project DMI readings, braking envelope guidance, and speedometer thresholds
+        // (verbatim H:\hexie CreateCabDisplaySource: reflect the active/latest operated desk's
+        // automatic/manual mode directly on the DMI even before reverser/traction is engaged).
+        int dmiDeskIdx = lastEnabledIdx >= 0 ? lastEnabledIdx : (input.desks().size() - 1);
+        DmiState.Mode dmiMode;
+        if (selection.conflicting() || dmiDeskIdx < 0) {
+            dmiMode = DmiState.Mode.UNKNOWN;
+        } else {
+            CabState dmiCab = input.desks().get(dmiDeskIdx).state();
+            dmiMode = dmiCab.automatic() ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL;
+        }
         CabDisplayState display = TrainDisplayReadings.read(input.readings(), dmiMode, displayRoute,
                 input.route().trainNumber(), input.route().clockTime(), input.route().kilometerMarker());
         DmiGuidance.Resolved resolved = DmiGuidance.resolve(display);

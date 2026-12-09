@@ -18,7 +18,8 @@ public enum Ctcs2Panel implements CabTerminalModule {
 
     /** LCD soft keys, top to bottom. */
     public static final List<String> SOFT_KEY_LABELS = List.of("数据", "模式", "载频", "等级", "其它", "启动", "缓解", "警惕");
-    private static final String AUTOMATIC = "hexie:ctcs2_automatic";
+    public static final String AUTOMATIC_KEY = "hexie:ctcs2_automatic";
+    private static final String AUTOMATIC = AUTOMATIC_KEY;
     private static final List<ControlSurface.Part> PARTS = List.of(
             ControlSurface.button(Button.DISPLAY_SWITCH, -.141, -.125, .099, .115, .006));
 

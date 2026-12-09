@@ -6,6 +6,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.*;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
@@ -36,6 +37,20 @@ public final class ClientCarriagePhysicsController {
     private record StaticShellStep(Vec targetPos, boolean collided, boolean landedOnFloor, boolean hitCeiling,
                                    boolean horizontalCollision, Vec contactWorldNormal) {}
 
+    private record ActiveMoveContext(
+            boolean anyCollided,
+            boolean landed,
+            boolean ceiling,
+            boolean staticWorldBlockedX,
+            boolean staticWorldBlockedZ,
+            boolean carriageHitWall,
+            boolean onClimbable,
+            Vec preMoveVelocity,
+            Vec projectedVelocity,
+            UUID landedCarriageId,
+            UUID climbCarriageId
+    ) {}
+
     private static final ClientCarriageCarryEngine ENGINE = new ClientCarriageCarryEngine();
     private static final CarriageCollisionVolume.QueryScratch STATIC_SCRATCH = new CarriageCollisionVolume.QueryScratch();
     private static final CarriageCollisionVolume.QueryScratch REMOTE_PROBE_SCRATCH = new CarriageCollisionVolume.QueryScratch();
@@ -46,6 +61,7 @@ public final class ClientCarriagePhysicsController {
     private static final Set<Integer> GROUNDED_ON_CARRIAGE = new HashSet<>(64);
     private static final Map<Integer, UUID> MOVE_LANDED_CARRIAGE = new HashMap<>(16);
     private static final Map<Integer, UUID> MOVE_CLIMB_CARRIAGE = new HashMap<>(16);
+    private static final Map<Integer, ActiveMoveContext> ACTIVE_MOVE_CTX = new HashMap<>(16);
     private static volatile boolean installed;
     private static Runnable deferredVanillaMovePacket;
     private ClientCarriagePhysicsController() {}
@@ -74,6 +90,7 @@ public final class ClientCarriagePhysicsController {
         PRE_POS.clear(); PRE_GROUND.clear();
         RESOLVED_IN_MOVE.clear(); GROUNDED_ON_CARRIAGE.clear();
         MOVE_LANDED_CARRIAGE.clear(); MOVE_CLIMB_CARRIAGE.clear();
+        ACTIVE_MOVE_CTX.clear();
         deferredVanillaMovePacket = null; ENGINE.clear(); CarriageCamera.clear();
     }
     public static void registerStaticShellProvider(StaticShellProvider p) { if (p != null && !STATIC_SHELL_PROVIDERS.contains(p)) STATIC_SHELL_PROVIDERS.add(p); }
@@ -162,10 +179,14 @@ public final class ClientCarriagePhysicsController {
         }
         Vec start = toVec(e.position());
         Vec target = start.add(toVec(worldAllowed));
+        Vec preMoveVel = toVec(e.getDeltaMovement());
+        boolean staticWorldBlockedX = !Mth.equal(rawMove.x, worldAllowed.x);
+        boolean staticWorldBlockedZ = !Mth.equal(rawMove.z, worldAllowed.z);
         boolean staticCollided = false;
         boolean landedStatic = false;
         boolean ceilingStatic = false;
         boolean horizStatic = false;
+        Vec staticHorizNormal = Vec.ZERO;
         if (hasStatic && !e.isSpectator()) {
             StaticShellStep sh = resolveStaticHeadShellDelta(level, e, start, target);
             if (sh.collided()) {
@@ -174,6 +195,7 @@ public final class ClientCarriagePhysicsController {
                 landedStatic = sh.landedOnFloor();
                 ceilingStatic = sh.hitCeiling();
                 horizStatic = sh.horizontalCollision();
+                staticHorizNormal = sh.contactWorldNormal();
             }
         }
         boolean isLocal = e instanceof LocalPlayer && e == Minecraft.getInstance().player;
@@ -186,7 +208,7 @@ public final class ClientCarriagePhysicsController {
                     e instanceof LivingEntity,
                     start,
                     target,
-                    toVec(e.getDeltaMovement()),
+                    preMoveVel,
                     e.getBbWidth(),
                     e.getBbHeight(),
                     preGround,
@@ -197,13 +219,16 @@ public final class ClientCarriagePhysicsController {
                     isLocal && local.input != null && local.input.forwardImpulse > 0.1f));
         } else {
             res = new EntityStepResult(
-                    false, target, toVec(e.getDeltaMovement()),
+                    false, target, preMoveVel,
                     false, false, false, false, false, null, null);
         }
         RESOLVED_IN_MOVE.add(e.getId());
         boolean anyCollided = staticCollided || res.collided();
         Vec finalPos = anyCollided ? res.finalWorldPos() : target;
-        boolean grounded = res.landedOnFloor() || landedStatic
+        boolean landed = res.landedOnFloor() || landedStatic;
+        boolean ceiling = res.hitCeiling() || ceilingStatic;
+        boolean carriageHitWall = res.horizontalCollision() || horizStatic;
+        boolean grounded = landed
                 || (isLocal && ENGINE.isLocalCarried()
                         && rawMove.y <= 0.0 && rawMove.y > -0.10
                         && !anyCollided
@@ -223,15 +248,37 @@ public final class ClientCarriagePhysicsController {
         } else {
             MOVE_CLIMB_CARRIAGE.remove(e.getId());
         }
-        if (isLocal) {
-            ENGINE.updateLocalSupportAfterCollision(
-                    snapshotLocalAt(local, finalPos, grounded),
-                    res.landedCarriageId(),
-                    res.climbCarriageId(),
-                    touchesStaticWorldAt(local, finalPos));
-            if (res.onClimbable()) {
-                local.setDeltaMovement(toVec3(res.newVelocity()));
+        Vec projectedVel = res.newVelocity();
+        if (staticCollided) {
+            double pvx = projectedVel.x();
+            double pvy = projectedVel.y();
+            double pvz = projectedVel.z();
+            if ((landedStatic && pvy < 0.0) || (ceilingStatic && pvy > 0.0)) pvy = 0.0;
+            if (horizStatic && staticHorizNormal.lengthSquared() > 1.0e-6) {
+                double into = pvx * staticHorizNormal.x() + pvy * staticHorizNormal.y() + pvz * staticHorizNormal.z();
+                if (into < 0.0) {
+                    pvx -= staticHorizNormal.x() * into;
+                    pvy -= staticHorizNormal.y() * into;
+                    pvz -= staticHorizNormal.z() * into;
+                }
             }
+            projectedVel = new Vec(pvx, pvy, pvz);
+        }
+        if (anyCollided || res.onClimbable() || (isLocal && (ENGINE.isLocalCarried() || grounded))) {
+            ACTIVE_MOVE_CTX.put(e.getId(), new ActiveMoveContext(
+                    anyCollided,
+                    landed,
+                    ceiling,
+                    staticWorldBlockedX,
+                    staticWorldBlockedZ,
+                    carriageHitWall,
+                    res.onClimbable(),
+                    preMoveVel,
+                    projectedVel,
+                    res.landedCarriageId(),
+                    res.climbCarriageId()));
+        } else {
+            ACTIVE_MOVE_CTX.remove(e.getId());
         }
         if (res.resetFallDistance() || landedStatic) {
             e.resetFallDistance();
@@ -249,6 +296,56 @@ public final class ClientCarriagePhysicsController {
         double outY = Math.abs(ry - worldAllowed.y) > 1.0e-9 ? ry : worldAllowed.y;
         double outZ = Math.abs(rz - worldAllowed.z) > 1.0e-9 ? rz : worldAllowed.z;
         return new Vec3(outX, outY, outZ);
+    }
+
+    /**
+     * Post-move fixup at {@code Entity.move} TAIL (after {@code setPos} and vanilla's axis-aligned
+     * {@code horizontalCollision} velocity-zeroing block):
+     * <ul>
+     *   <li>Clears false {@code horizontalCollision} caused by tilted/canted/swaying carriage floors
+     *       and restores horizontal walking momentum so sprinting and walking run at 100% vanilla speed;</li>
+     *   <li>Preserves tangential wall-slide velocity when brushing rotated/curved carriage walls;</li>
+     *   <li>Refreshes local carriage support ONCE after {@code setPos} (preventing {@code setPosRaw}
+     *       double-integration of {@code carriedLocalPos}).</li>
+     * </ul>
+     */
+    public static void finishInEntityMove(Entity e) {
+        if (e == null || e.level() == null || !e.level().isClientSide) return;
+        ActiveMoveContext ctx = ACTIVE_MOVE_CTX.remove(e.getId());
+        if (ctx == null) return;
+        if (ctx.anyCollided()) {
+            boolean trueHoriz = ctx.staticWorldBlockedX() || ctx.staticWorldBlockedZ() || ctx.carriageHitWall();
+            Vec3 currVel = e.getDeltaMovement();
+            double vy = currVel.y;
+            if ((ctx.landed() && vy < 0.0) || (ctx.ceiling() && vy > 0.0)) {
+                vy = 0.0;
+            }
+            if (!trueHoriz) {
+                if (e.horizontalCollision) {
+                    e.horizontalCollision = false;
+                    e.minorHorizontalCollision = false;
+                    e.setDeltaMovement(ctx.preMoveVelocity().x(), vy, ctx.preMoveVelocity().z());
+                } else if (vy != currVel.y) {
+                    e.setDeltaMovement(currVel.x, vy, currVel.z);
+                }
+            } else if (ctx.carriageHitWall()) {
+                double vx = ctx.staticWorldBlockedX() ? 0.0 : ctx.projectedVelocity().x();
+                double vz = ctx.staticWorldBlockedZ() ? 0.0 : ctx.projectedVelocity().z();
+                e.setDeltaMovement(vx, vy, vz);
+            } else if (vy != currVel.y) {
+                e.setDeltaMovement(currVel.x, vy, currVel.z);
+            }
+        }
+        if (e instanceof LocalPlayer local && local == Minecraft.getInstance().player) {
+            if (ctx.onClimbable()) {
+                local.setDeltaMovement(toVec3(ctx.projectedVelocity()));
+            }
+            ENGINE.updateLocalSupportAfterCollision(
+                    snapshotLocal(local),
+                    ctx.landedCarriageId(),
+                    ctx.climbCarriageId(),
+                    touchesStaticWorld(local));
+        }
     }
     public static UUID mountedOrStandingCarriageId(Player p) {
         return p == null ? null : (p.getVehicle() instanceof HexieSeatEntity s ? s.attachedCarriageId().orElse(null) : ENGINE.standingCarriageId(p.getUUID(), p.isLocalPlayer()).orElse(null));
@@ -360,6 +457,7 @@ public final class ClientCarriagePhysicsController {
         deferredVanillaMovePacket = null; PRE_POS.clear(); PRE_GROUND.clear();
         RESOLVED_IN_MOVE.clear(); GROUNDED_ON_CARRIAGE.clear();
         MOVE_LANDED_CARRIAGE.clear(); MOVE_CLIMB_CARRIAGE.clear();
+        ACTIVE_MOVE_CTX.clear();
         NeoForgeConsistClientBridge.advanceClientTickPoses();
         LocalPlayer p = mc.player;
         TickPreResult preResult = ENGINE.tickPre(snapshotLocal(p), collectActiveCarriages(), touchesStaticWorld(p), d -> checkStaticWorldFree(p, d));
@@ -547,12 +645,24 @@ public final class ClientCarriagePhysicsController {
 
     private static void setAnchor(Entity e, Vec a, boolean oldToo) { e.xo = a.x(); e.yo = a.y(); e.zo = a.z(); if (oldToo) { e.xOld = a.x(); e.yOld = a.y(); e.zOld = a.z(); } }
     private static boolean isCandidate(Entity e) { return !e.isRemoved() && !e.isPassenger() && !e.noPhysics && !(e instanceof RemotePlayer); }
-    private static boolean touchesStaticWorld(Player p) { return p.level().getBlockCollisions(p, p.getBoundingBox().inflate(PlayerCarrySolver.WORLD_TOUCH_INFLATE)).iterator().hasNext(); }
-    private static boolean touchesStaticWorldAt(Player p, Vec feetWorld) {
-        net.minecraft.world.phys.AABB box = toMcAabb(LocalPlayerInput.boundsFromFeet(feetWorld, p.getBbWidth(), p.getBbHeight()));
+    private static boolean touchesStaticWorld(Player p) {
+        net.minecraft.world.phys.AABB box = ENGINE.isLocalCarried()
+                ? carriagePlayerWorldBox(p, toVec(p.position()))
+                : p.getBoundingBox();
         return p.level().getBlockCollisions(p, box.inflate(PlayerCarrySolver.WORLD_TOUCH_INFLATE)).iterator().hasNext();
     }
-    private static Vec checkStaticWorldFree(Player p, Vec d) { return d.lengthSquared() < PlayerCarrySolver.WORLD_HIT_EPSILON_SQ ? d : toVec(Entity.collideBoundingBox(p, toVec3(d), p.getBoundingBox(), p.level(), List.of())); }
+    private static Vec checkStaticWorldFree(Player p, Vec d) {
+        if (d.lengthSquared() < PlayerCarrySolver.WORLD_HIT_EPSILON_SQ) return d;
+        net.minecraft.world.phys.AABB box = ENGINE.isLocalCarried()
+                ? carriagePlayerWorldBox(p, toVec(p.position()))
+                : p.getBoundingBox();
+        return toVec(Entity.collideBoundingBox(p, toVec3(d), box, p.level(), List.of()));
+    }
+    private static net.minecraft.world.phys.AABB carriagePlayerWorldBox(Player p, Vec feetWorld) {
+        double effW = ClientCarriageCarryEngine.effectivePlayerCarriageWidth(p.getBbWidth());
+        double effH = ClientCarriageCarryEngine.effectivePlayerCarriageHeight(p.getBbHeight());
+        return toMcAabb(LocalPlayerInput.boundsFromFeet(feetWorld, effW, effH));
+    }
     private static Vec toVec(Vec3 v) { return new Vec(v.x, v.y, v.z); }
     private static Vec3 toVec3(Vec v) { return new Vec3(v.x(), v.y(), v.z()); }
     private static AABB toHexieAabb(net.minecraft.world.phys.AABB b) { return new AABB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ); }

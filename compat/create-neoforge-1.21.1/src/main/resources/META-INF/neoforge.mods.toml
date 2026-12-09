@@ -1,0 +1,44 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="${mod_license}"
+
+[[mods]]
+modId="hexie_create"
+version="${mod_version}"
+displayName="HeXie Create Compat"
+description='''
+Optional Create 6 compatibility module for CRH HeXie:
+Create TrackGraph curves & junctions, signals/stations/occupancy interop,
+and HeXie Create-style tracks, ballast paving, and adjustable semaphores.
+'''
+
+[[mixins]]
+config="hexie-create.mixins.json"
+
+[[dependencies.hexie_create]]
+modId="neoforge"
+type="required"
+versionRange="[${neo_version},)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_create]]
+modId="minecraft"
+type="required"
+versionRange="[${minecraft_version}]"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_create]]
+modId="hexie"
+type="required"
+versionRange="[1.1.0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.hexie_create]]
+modId="create"
+type="required"
+versionRange="[6.0.10,6.1)"
+ordering="AFTER"
+side="BOTH"

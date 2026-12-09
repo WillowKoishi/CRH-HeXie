@@ -32,6 +32,12 @@ public final class TrainDisplayReadings {
 
         public static Route observed(DmiState.Target station, String stationLabel, String status,
                                      List<CtcsControl.Section> sections, List<CtcsProfile.SpeedTarget> restrictions) {
+            return observed(station, stationLabel, status, sections, restrictions, TrainControl.LINE_SPEED_LIMIT_KMH);
+        }
+
+        public static Route observed(DmiState.Target station, String stationLabel, String status,
+                                     List<CtcsControl.Section> sections, List<CtcsProfile.SpeedTarget> restrictions,
+                                     double lineLimitKmh) {
             var profile = CtcsControl.decode(sections, restrictions);
             var target = station;
             for (var point : profile.targets()) {
@@ -41,8 +47,11 @@ public final class TrainDisplayReadings {
                             "", point.distanceM(), point.speedKmh());
                 }
             }
+            double effectiveLimit = Double.isFinite(lineLimitKmh) && lineLimitKmh >= 0
+                    ? Math.min(TrainControl.LINE_SPEED_LIMIT_KMH, lineLimitKmh)
+                    : TrainControl.LINE_SPEED_LIMIT_KMH;
             return new Route(target, station == null ? stationLabel : station.name(),
-                    TrainControl.LINE_SPEED_LIMIT_KMH, status, profile);
+                    effectiveLimit, status, profile);
         }
 
         public static Route unavailable() { return new Route(null, "", -1, ""); }
@@ -79,7 +88,10 @@ public final class TrainDisplayReadings {
         var target = waiting ? new DmiState.Target(DmiState.TargetKind.STATION, station, 0, 0) : route.target();
         var profile = waiting ? new CtcsProfile.Profile(route.ctcs().code(),
                 List.of(new CtcsProfile.SpeedTarget(0, 0))) : route.ctcs();
-        return new DmiState(mode, target, waiting ? 0 : TrainControl.LINE_SPEED_LIMIT_KMH, deceleration, traction, brake,
+        double effectiveLimit = route.lineLimitKmh() >= 0
+                ? route.lineLimitKmh()
+                : TrainControl.LINE_SPEED_LIMIT_KMH;
+        return new DmiState(mode, target, waiting ? 0 : effectiveLimit, deceleration, traction, brake,
                 route.status(), station, trainNumber, time, kilometerMarker, profile, null, limits);
     }
 }

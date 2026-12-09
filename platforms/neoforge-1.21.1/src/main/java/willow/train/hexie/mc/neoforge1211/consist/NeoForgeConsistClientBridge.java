@@ -102,6 +102,9 @@ import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeBlockLightInspector;
 import willow.train.hexie.mc.neoforge1211.running.HarmonyWrenchItem;
 import willow.train.hexie.mc.neoforge1211.signage.ColoredBrushItem;
+import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
+import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
+import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelGlassOverlay;
 import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
 import willow.train.hexie.render.DynamicTextureSpec;
@@ -190,6 +193,20 @@ public final class NeoForgeConsistClientBridge {
     private static final Map<UUID, Double> WHEEL_ANGLES_DEG = new ConcurrentHashMap<>();
     private static final Map<UUID, Double> QJ_UNWRAPPED_DEG = new ConcurrentHashMap<>();
     private static final Map<UUID, CachedPickVolumes> PICK_VOLUME_CACHE = new ConcurrentHashMap<>();
+    private static final Map<Long, UUID> BODY_GROUP_TO_CARRIAGE = new ConcurrentHashMap<>();
+
+    private static UUID findCarriageIdForBodyGroup(long bodyGroupId) {
+        UUID cached = BODY_GROUP_TO_CARRIAGE.get(bodyGroupId);
+        if (cached != null) return cached;
+        for (var comp : COMPOSITIONS_BY_TRAIN.values()) {
+            for (UUID carId : comp.orderedCarriages()) {
+                long gid = willow.train.hexie.animation.graph.ActionGroupId.forMovingPart(carId, "body");
+                BODY_GROUP_TO_CARRIAGE.put(gid, carId);
+                if (gid == bodyGroupId) return carId;
+            }
+        }
+        return null;
+    }
 
     private static final HandleLookup HANDLE_LOOKUP = new HandleLookup() {
         @Override
@@ -495,7 +512,60 @@ public final class NeoForgeConsistClientBridge {
         var rc = HexieNeoForgeClientInit.renderConsumer();
         if (rc != null) {
             rc.registerFrameCollector(NeoForgeConsistClientBridge::onRenderFrame);
+            rc.setCarriageBodyMeshProvider((bodyGroupId, structureRev, anchorWorldPos) -> {
+                UUID carId = findCarriageIdForBodyGroup(bodyGroupId);
+                if (carId == null) return null;
+                var bodyOpt = BODY_CACHE.body(carId);
+                if (bodyOpt.isEmpty()) return null;
+                Minecraft mc = Minecraft.getInstance();
+                ClientLevel level = mc != null ? mc.level : null;
+                return rc.compiler().compileCarriageBody(level, anchorWorldPos, bodyOpt.get().cells());
+            });
         }
+        PassengerPanelGlassOverlay.setMovingSupplier(NeoForgeConsistClientBridge::collectMovingDisplayGlass);
+    }
+
+    private record CachedDisplayGlass(long contentRevision, List<PassengerPanelGlassOverlay.MovingCell> cells) {}
+
+    private static final Map<UUID, CachedDisplayGlass> DISPLAY_GLASS_CACHE = new ConcurrentHashMap<>();
+
+    private static List<PassengerPanelGlassOverlay.MovingCarriage> collectMovingDisplayGlass(float partialTick) {
+        if (CURR_POSES.isEmpty()) return List.of();
+        BlockLightInspector inspector = HexieNeoForgeClientInit.blockLightInspector();
+        if (!(inspector instanceof NeoForgeBlockLightInspector neoInspector)) return List.of();
+        List<PassengerPanelGlassOverlay.MovingCarriage> result = null;
+        for (UUID carId : CURR_POSES.keySet()) {
+            var bodyOpt = BODY_CACHE.body(carId);
+            if (bodyOpt.isEmpty()) continue;
+            var body = bodyOpt.get();
+            long rev = body.contentRevision();
+            CachedDisplayGlass cached = DISPLAY_GLASS_CACHE.get(carId);
+            if (cached == null || cached.contentRevision() != rev) {
+                List<PassengerPanelGlassOverlay.MovingCell> cells = new ArrayList<>();
+                for (var entry : body.cells().entrySet()) {
+                    BlockStateData b = entry.getValue();
+                    String displays = b.properties().get("displays");
+                    if (displays == null || displays.isEmpty() || "none".equals(displays)) continue;
+                    String part = b.properties().get("part");
+                    if (part != null && !"0".equals(part)) continue;
+                    BlockState mcState = neoInspector.resolveBlockState(b);
+                    if (mcState == null || mcState.isAir()) continue;
+                    if (!PassengerDisplayPanel.supports(mcState.getBlock())
+                            || !PassengerDisplayPanel.isRoot(mcState)
+                            || PanelDisplayMount.get(mcState) == PanelDisplayMount.NONE) continue;
+                    if (PassengerPanelModels.glass(mcState).isEmpty()) continue;
+                    cells.add(new PassengerPanelGlassOverlay.MovingCell(entry.getKey(), mcState));
+                }
+                cached = new CachedDisplayGlass(rev, cells.isEmpty() ? List.of() : List.copyOf(cells));
+                DISPLAY_GLASS_CACHE.put(carId, cached);
+            }
+            if (cached.cells().isEmpty()) continue;
+            var poseOpt = interpolatedRenderPose(carId, partialTick);
+            if (poseOpt.isEmpty()) continue;
+            if (result == null) result = new ArrayList<>();
+            result.add(new PassengerPanelGlassOverlay.MovingCarriage(carId, poseOpt.get(), cached.cells()));
+        }
+        return result == null ? List.of() : result;
     }
 
     private static ConsistVisualOrchestrator createOrchestrator() {
@@ -554,6 +624,8 @@ public final class NeoForgeConsistClientBridge {
         WHEEL_ANGLES_DEG.clear();
         QJ_UNWRAPPED_DEG.clear();
         PICK_VOLUME_CACHE.clear();
+        BODY_GROUP_TO_CARRIAGE.clear();
+        DISPLAY_GLASS_CACHE.clear();
         synchronized (ORCHESTRATOR_LOCK) {
             HUNTING.clear();
             ConsistVisualOrchestrator o = orchestrator;
@@ -1208,11 +1280,13 @@ public final class NeoForgeConsistClientBridge {
     /** Unified Z0 client raycast forwarding player right-clicks on running carriages to server. */
     private static void onUseItemInput(InputEvent.InteractionKeyMappingTriggered event) {
         if (!event.isUseItem() || CURR_POSES.isEmpty()) return;
-        if (willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks.captureSession().isCapturing()) {
-            return;
-        }
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null) return;
+        if (willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickClientHooks.captureSession().isCapturing()
+                && !willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController
+                        .shouldBypassDirectClick(mc, event.getHand(), false)) {
+            return;
+        }
 
         InteractionHand hand = event.getHand();
         ItemStack held = mc.player.getItemInHand(hand);
@@ -1365,6 +1439,13 @@ public final class NeoForgeConsistClientBridge {
         event.setCanceled(true);
     }
 
+    private static volatile java.util.function.Predicate<BlockStateData> externalInteractiveBlockPredicate;
+
+    /** Registers an optional predicate marking non-HeXie carriage blocks interactive on empty-hand right-click. */
+    public static void setExternalInteractiveBlockPredicate(java.util.function.Predicate<BlockStateData> predicate) {
+        externalInteractiveBlockPredicate = predicate;
+    }
+
     private static boolean isEmptyHandInteractiveTarget(
             ConsistPickTarget.HitPayload hit,
             BlockStateData cellData,
@@ -1380,8 +1461,12 @@ public final class NeoForgeConsistClientBridge {
                 || part == PickSubPart.SEAT) {
             return true;
         }
-        if (cellData == null || !cellData.blockId().isHexie()) {
+        if (cellData == null) {
             return false;
+        }
+        if (!cellData.blockId().isHexie()) {
+            var ext = externalInteractiveBlockPredicate;
+            return ext != null && ext.test(cellData);
         }
         String path = cellData.blockId().path();
         if (path.contains("door")

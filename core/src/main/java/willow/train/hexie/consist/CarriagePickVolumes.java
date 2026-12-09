@@ -405,7 +405,7 @@ public final class CarriagePickVolumes {
             if ("driving_console".equals(path) || path.endsWith("_driving_console")) {
                 AABB consoleBox = switch (path) {
                     case "crh1a_driving_console" -> CONSOLE_CRH1A_NORTH;
-                    case "crh2a_driving_console" -> CONSOLE_CRH2A_NORTH;
+                    case "crh2a_driving_console", "crh2a_nonstandard_driving_console" -> CONSOLE_CRH2A_NORTH;
                     default -> CONSOLE_DEFAULT_NORTH;
                 };
                 addRotated(out, cell, PickSubPart.CONSOLE, consoleBox, facing, true);

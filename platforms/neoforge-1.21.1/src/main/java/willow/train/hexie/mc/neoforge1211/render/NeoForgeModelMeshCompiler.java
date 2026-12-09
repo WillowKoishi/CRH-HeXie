@@ -34,18 +34,29 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
+import net.minecraft.world.level.ColorResolver;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.nbt.CompoundTag;
 import net.neoforged.neoforge.client.model.data.ModelData;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
+import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.coupler.CouplerRenderEmitter;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
 import willow.train.hexie.animation.part.DoorRenderEmitter;
+import willow.train.hexie.animation.coupler.EndFaceDeformEmitter;
+import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.mc.neoforge1211.running.BogeyTopModel;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.render.PartTriangleSource;
@@ -579,6 +590,301 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         return tris.isEmpty() ? CompiledMesh.EMPTY : CompiledMesh.of(tris).canonicalize();
     }
 
+    /**
+     * Compiles all static body blocks of a moving carriage inside a full virtual {@link BlockAndTintGetter}
+     * with reconstructed client-side {@link BlockEntity} instances (for Create Copycat, FramedBlocks, etc.),
+     * real neighbor-aware {@link ModelData} (for CTM / connected textures / Copycat appearance),
+     * {@link Block#shouldRenderFace} internal-face culling against static neighbors, and biome tinting
+     * locked to the carriage's assembled anchor coordinate {@code assembledAnchorPos}.
+     */
+    private static volatile java.util.function.Predicate<BlockState> externalDynamicBlockFilter;
+    private static volatile java.util.function.UnaryOperator<BlockState> externalBlockStateTransform;
+
+    /** Registers an optional predicate excluding externally-rendered dynamic blocks from static carriage meshes. */
+    public static void setExternalDynamicBlockFilter(java.util.function.Predicate<BlockState> filter) {
+        externalDynamicBlockFilter = filter;
+    }
+
+    /** Registers an optional state transform (e.g. hiding Create sliding door leaves rendered by actors). */
+    public static void setExternalBlockStateTransform(java.util.function.UnaryOperator<BlockState> transform) {
+        externalBlockStateTransform = transform;
+    }
+
+    public CompiledMesh compileCarriageBody(
+            ClientLevel level,
+            BlockPos assembledAnchorPos,
+            Map<Cell, BlockStateData> cells) {
+        if (cells == null || cells.isEmpty()) return CompiledMesh.EMPTY;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getBlockRenderer() == null) return CompiledMesh.EMPTY;
+        BlockColors colors = mc.getBlockColors();
+        var extFilter = externalDynamicBlockFilter;
+        var extTransform = externalBlockStateTransform;
+
+        Map<BlockPos, BlockState> allStates = new java.util.HashMap<>(cells.size() * 2);
+        Map<BlockPos, BlockState> staticEmitted = new java.util.LinkedHashMap<>(cells.size());
+        Map<BlockPos, BlockEntity> virtualBEs = new java.util.HashMap<>();
+        int minY = 0;
+        int maxY = 16;
+
+        for (Map.Entry<Cell, BlockStateData> entry : cells.entrySet()) {
+            BlockStateData raw = entry.getValue();
+            if (raw == null || raw.isAir()) continue;
+            Cell c = entry.getKey();
+            BlockPos pos = new BlockPos(c.x(), c.y(), c.z());
+            if (c.y() < minY) minY = c.y();
+            if (c.y() > maxY) maxY = c.y();
+
+            boolean dynamicReplaced = CarriageDynamicVisualEmitter.isDynamicallyReplacedInBody(raw);
+            BlockStateData effective = normalizeCarriageBodyState(raw);
+            BlockState state = blockStateFromData(effective);
+            if (state == null || state.isAir()) continue;
+            if (!raw.blockId().isHexie() && extTransform != null) {
+                BlockState transformed = extTransform.apply(state);
+                if (transformed != null) state = transformed;
+            }
+            if (!dynamicReplaced && !raw.blockId().isHexie() && extFilter != null && extFilter.test(state)) {
+                dynamicReplaced = true;
+            }
+
+            allStates.put(pos, state);
+            if (!dynamicReplaced) {
+                staticEmitted.put(pos, state);
+            }
+
+            if (level != null && raw.payload().isPresent() && state.getBlock() instanceof EntityBlock eb) {
+                try {
+                    BlockEntity be = eb.newBlockEntity(pos, state);
+                    if (be != null) {
+                        CompoundTag tag = BlockEntityPayloadCodec.toCompoundTag(
+                                raw.blockId(), raw.payload().get(), state, pos);
+                        be.loadWithComponents(tag, level.registryAccess());
+                        be.setLevel(level);
+                        virtualBEs.put(pos, be);
+                    }
+                } catch (Throwable ignored) {
+                    // Isolate quirky third-party BE deserialization so carriage meshing stays resilient.
+                }
+            }
+        }
+
+        if (staticEmitted.isEmpty()) return CompiledMesh.EMPTY;
+
+        CarriageBlockAndTintGetter virtualWorld = new CarriageBlockAndTintGetter(
+                level, assembledAnchorPos, allStates, virtualBEs, minY, maxY);
+
+        List<CompiledMesh.Tri> tris = new ArrayList<>(staticEmitted.size() * 16);
+        int faceId = 0;
+        BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
+
+        for (Map.Entry<BlockPos, BlockState> entry : staticEmitted.entrySet()) {
+            BlockPos pos = entry.getKey();
+            BlockState state = entry.getValue();
+            double ox = pos.getX();
+            double oy = pos.getY();
+            double oz = pos.getZ();
+
+            boolean emittedCustom = false;
+            for (CustomBlockCompiler custom : customBlockCompilers) {
+                CompiledMesh cm = custom.tryCompile(virtualWorld, pos, state, RenderType.solid());
+                if (cm == null || cm.isEmpty()) {
+                    cm = custom.tryCompile(virtualWorld, pos, state, RenderType.cutout());
+                }
+                if (cm != null && !cm.isEmpty()) {
+                    tris.addAll(cm.triangles());
+                    emittedCustom = true;
+                    break;
+                }
+            }
+            if (emittedCustom || state.getRenderShape() == RenderShape.INVISIBLE) continue;
+
+            BakedModel model = mc.getBlockRenderer().getBlockModel(state);
+            if (model == null) continue;
+            long seed = state.getSeed(pos);
+            RandomSource rand = RandomSource.create(seed);
+
+            ModelData beData = virtualWorld.getModelData(pos);
+            ModelData modelData = beData;
+            try {
+                ModelData resolved = model.getModelData(virtualWorld, pos, state, beData);
+                if (resolved != null) modelData = resolved;
+            } catch (Throwable ignored) {
+                modelData = beData != null ? beData : ModelData.EMPTY;
+            }
+            if (modelData == null) modelData = ModelData.EMPTY;
+
+            List<RenderType> layers = new ArrayList<>(4);
+            for (RenderType rt : model.getRenderTypes(state, rand, modelData)) {
+                layers.add(rt);
+            }
+            if (layers.isEmpty()) {
+                layers.add(ItemBlockRenderTypes.getChunkRenderType(state));
+            }
+
+            // Detect faces that have both untinted base quads and tinted overlay quads (e.g. grass_block sides)
+            // so coplanar tinted overlays receive a 0.5mm outward bias and never z-fight after canonicalize().
+            int untintedFaceMask = 0;
+            for (int li = 0, ln = layers.size(); li < ln; li++) {
+                RenderType layer = layers.get(li);
+                for (Direction dir : Direction.values()) {
+                    rand.setSeed(seed);
+                    for (BakedQuad q : model.getQuads(state, dir, rand, modelData, layer)) {
+                        if (!q.isTinted()) {
+                            untintedFaceMask |= (1 << dir.ordinal());
+                            break;
+                        }
+                    }
+                }
+            }
+
+            for (int li = 0, ln = layers.size(); li < ln; li++) {
+                RenderType layer = layers.get(li);
+                String mat = materialForRenderType(layer);
+                boolean translucent = mat.endsWith(":translucent");
+
+                for (Direction dir : Direction.values()) {
+                    neighborPos.setWithOffset(pos, dir);
+                    // Only cull faces against OTHER static body blocks — never against air or dynamic doors/couplers.
+                    if (staticEmitted.containsKey(neighborPos)
+                            && !Block.shouldRenderFace(state, virtualWorld, pos, dir, neighborPos)) {
+                        continue;
+                    }
+                    boolean hasUntintedBase = (untintedFaceMask & (1 << dir.ordinal())) != 0;
+                    rand.setSeed(seed);
+                    for (BakedQuad q : model.getQuads(state, dir, rand, modelData, layer)) {
+                        boolean tinted = q.isTinted();
+                        int argb = quadArgb(colors, state, virtualWorld, pos, q);
+                        double bias = (tinted && hasUntintedBase) ? 5e-4 : 0.0;
+                        faceId = unpackQuad(
+                                q,
+                                ox + dir.getStepX() * bias,
+                                oy + dir.getStepY() * bias,
+                                oz + dir.getStepZ() * bias,
+                                mat, translucent, 0, false, argb, faceId, tris);
+                    }
+                }
+                rand.setSeed(seed);
+                for (BakedQuad q : model.getQuads(state, null, rand, modelData, layer)) {
+                    boolean tinted = q.isTinted();
+                    int argb = quadArgb(colors, state, virtualWorld, pos, q);
+                    Direction qDir = q.getDirection();
+                    double bias = (tinted && qDir != null && (untintedFaceMask & (1 << qDir.ordinal())) != 0)
+                            ? 5e-4 : 0.0;
+                    faceId = unpackQuad(
+                            q,
+                            ox + (qDir != null ? qDir.getStepX() * bias : 0.0),
+                            oy + (qDir != null ? qDir.getStepY() * bias : 0.0),
+                            oz + (qDir != null ? qDir.getStepZ() * bias : 0.0),
+                            mat, translucent, 0, false, argb, faceId, tris);
+                }
+            }
+        }
+
+        return tris.isEmpty() ? CompiledMesh.EMPTY : CompiledMesh.of(tris).canonicalize();
+    }
+
+    private static BlockStateData normalizeCarriageBodyState(BlockStateData b) {
+        if (b.properties().containsKey("assembled")
+                || (b.blockId().isHexie() && EndFaceDeformEmitter.isSupportedEndFace(b.blockId().path()))) {
+            return "true".equals(b.properties().get("assembled")) ? b : b.withProperty("assembled", "true");
+        }
+        return b;
+    }
+
+    private static BlockState blockStateFromData(BlockStateData b) {
+        if (b == null || b.isAir()) return Blocks.AIR.defaultBlockState();
+        ResourceLocation rl = ResourceLocation.tryBuild(b.blockId().namespace(), b.blockId().path());
+        if (rl == null || !BuiltInRegistries.BLOCK.containsKey(rl)) return null;
+        Block block = BuiltInRegistries.BLOCK.get(rl);
+        BlockState state = block.defaultBlockState();
+        for (Map.Entry<String, String> propEntry : b.properties().entrySet()) {
+            Property<?> prop = block.getStateDefinition().getProperty(propEntry.getKey());
+            if (prop != null) {
+                state = applyProp(state, prop, propEntry.getValue());
+            }
+        }
+        return state;
+    }
+
+    /**
+     * Lightweight carriage-local {@link BlockAndTintGetter} preserving full neighbor states,
+     * reconstructed virtual {@link BlockEntity} instances, NeoForge {@link ModelData}, and real
+     * world biome tinting at the carriage's live anchor coordinate.
+     */
+    private static final class CarriageBlockAndTintGetter implements BlockAndTintGetter {
+        private final ClientLevel level;
+        private final BlockPos anchorWorldPos;
+        private final Map<BlockPos, BlockState> states;
+        private final Map<BlockPos, BlockEntity> blockEntities;
+        private final int minBuildHeight;
+        private final int height;
+
+        CarriageBlockAndTintGetter(
+                ClientLevel level,
+                BlockPos anchorWorldPos,
+                Map<BlockPos, BlockState> states,
+                Map<BlockPos, BlockEntity> blockEntities,
+                int minY,
+                int maxY) {
+            this.level = level;
+            this.anchorWorldPos = anchorWorldPos != null ? anchorWorldPos : BlockPos.ZERO;
+            this.states = states;
+            this.blockEntities = blockEntities;
+            int minH = level != null ? Math.min(level.getMinBuildHeight(), minY - 16) : (minY - 16);
+            int maxH = level != null ? Math.max(level.getMaxBuildHeight(), maxY + 16) : (maxY + 16);
+            this.minBuildHeight = minH;
+            this.height = Math.max(32, maxH - minH);
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return states.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }
+
+        @Override
+        public FluidState getFluidState(BlockPos pos) {
+            return getBlockState(pos).getFluidState();
+        }
+
+        @Override
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            return blockEntities.get(pos);
+        }
+
+        @Override
+        public ModelData getModelData(BlockPos pos) {
+            BlockEntity be = blockEntities.get(pos);
+            return be != null ? be.getModelData() : ModelData.EMPTY;
+        }
+
+        @Override
+        public float getShade(Direction direction, boolean shade) {
+            return level != null ? level.getShade(direction, shade) : 1.0f;
+        }
+
+        @Override
+        public LevelLightEngine getLightEngine() {
+            return level != null ? level.getLightEngine() : null;
+        }
+
+        @Override
+        public int getBlockTint(BlockPos pos, ColorResolver colorResolver) {
+            if (level == null || colorResolver == null) return -1;
+            BlockPos worldSample = anchorWorldPos.offset(pos);
+            return level.getBlockTint(worldSample, colorResolver);
+        }
+
+        @Override
+        public int getMinBuildHeight() {
+            return minBuildHeight;
+        }
+
+        @Override
+        public int getHeight() {
+            return height;
+        }
+    }
+
     public CompiledMesh compileBlockStateModel(BakedModel model, BlockState state, ModelData modelData) {
         if (model == null || state == null) return CompiledMesh.EMPTY;
         ModelData data = modelData != null ? modelData : ModelData.EMPTY;
@@ -588,6 +894,18 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         List<CompiledMesh.Tri> tris = new ArrayList<>(64);
         int faceId = 0;
         var renderTypes = model.getRenderTypes(state, rand, data);
+        int untintedFaceMask = 0;
+        for (RenderType layer : renderTypes) {
+            for (Direction dir : Direction.values()) {
+                rand.setSeed(42L);
+                for (BakedQuad q : model.getQuads(state, dir, rand, data, layer)) {
+                    if (!q.isTinted()) {
+                        untintedFaceMask |= (1 << dir.ordinal());
+                        break;
+                    }
+                }
+            }
+        }
         for (RenderType layer : renderTypes) {
             String mat = materialForRenderType(layer);
             boolean translucent = mat.endsWith(":translucent");
@@ -596,7 +914,15 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 Direction dir = side < 0 ? null : Direction.values()[side];
                 for (BakedQuad q : model.getQuads(state, dir, rand, data, layer)) {
                     int argb = quadArgb(colors, state, null, null, q);
-                    faceId = unpackQuad(q, 0.0, 0.0, 0.0, mat, translucent, 0, false, argb, faceId, tris);
+                    Direction qDir = dir != null ? dir : q.getDirection();
+                    double bias = (q.isTinted() && qDir != null && (untintedFaceMask & (1 << qDir.ordinal())) != 0)
+                            ? 5e-4 : 0.0;
+                    faceId = unpackQuad(
+                            q,
+                            qDir != null ? qDir.getStepX() * bias : 0.0,
+                            qDir != null ? qDir.getStepY() * bias : 0.0,
+                            qDir != null ? qDir.getStepZ() * bias : 0.0,
+                            mat, translucent, 0, false, argb, faceId, tris);
                 }
             }
         }

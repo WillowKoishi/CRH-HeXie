@@ -142,22 +142,26 @@ public final class PassengerPanelModels {
                 result.add(face);
             }
         }
-        List<BakedQuad> glassQuads = new ArrayList<>();
+        List<BakedQuad> deferredGlass = new ArrayList<>();
         for (Opening opening : openings) {
             for (String layer : List.of("body", "glass")) {
                 BakedModel partial = screenModels.get(opening.model + "_" + layer);
                 if (partial == null) continue;
                 for (Face face : faces(partial, state)) {
                     BakedQuad quad = transform(face.quad, opening.center, plane);
-                    result.add(new Face(quad, face.layer));
                     if ("glass".equals(layer)) {
-                        glassQuads.add(quad);
+                        // Defer cover glass out of chunk & carriage-body meshes so its depth at z = -0.01125
+                        // never occludes the recessed LED VectorTextSurface at z = -0.0210; rendered after
+                        // HexieClient's AFTER_TRANSLUCENT_BLOCKS pass by PassengerPanelGlassOverlay.
+                        deferredGlass.add(quad);
+                    } else {
+                        result.add(new Face(quad, face.layer));
                     }
                 }
             }
         }
-        if (!glassQuads.isEmpty()) displayGlass.put(state, List.copyOf(glassQuads));
-        return new MountedModel(original, result, List.of());
+        if (!deferredGlass.isEmpty()) displayGlass.put(state, List.copyOf(deferredGlass));
+        return new MountedModel(original, result, deferredGlass);
     }
 
     public static List<Face> faces(BakedModel model, BlockState state) {

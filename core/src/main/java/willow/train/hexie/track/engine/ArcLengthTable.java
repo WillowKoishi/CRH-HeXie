@@ -11,6 +11,9 @@ public final class ArcLengthTable {
     private final double[] distances;
     private final List<Point3> points;
     private final double[] rolls; // null when edge has no cant (zero overhead)
+    private final double[] tanX;
+    private final double[] tanY;
+    private final double[] tanZ;
 
     private ArcLengthTable(EdgeGeometry edge) {
         var offsets = new ArrayList<Double>();
@@ -61,6 +64,52 @@ public final class ArcLengthTable {
         if (total == 0) throw new IllegalArgumentException("Zero-length track");
         distances = offsets.stream().mapToDouble(Double::doubleValue).toArray();
         rolls = hasCant ? rollList.stream().mapToDouble(Double::doubleValue).toArray() : null;
+
+        // Precompute C1-smooth per-vertex unit tangents across the original polyline knots so curves
+        // have continuous yaw/pitch transitions instead of discrete chord-angle jumps at every vertex.
+        int n = points.size();
+        tanX = new double[n];
+        tanY = new double[n];
+        tanZ = new double[n];
+        for (int i = 0; i < n; i++) {
+            double ux = 0.0, uy = 0.0, uz = 0.0;
+            if (i > 0) {
+                Point3 prev = points.get(i - 1);
+                Point3 curr = points.get(i);
+                double dx = curr.x() - prev.x();
+                double dy = curr.y() - prev.y();
+                double dz = curr.z() - prev.z();
+                double len = Math.hypot(Math.hypot(dx, dy), dz);
+                if (len > 1e-12) {
+                    ux += dx / len;
+                    uy += dy / len;
+                    uz += dz / len;
+                }
+            }
+            if (i + 1 < n) {
+                Point3 curr = points.get(i);
+                Point3 nextPt = points.get(i + 1);
+                double dx = nextPt.x() - curr.x();
+                double dy = nextPt.y() - curr.y();
+                double dz = nextPt.z() - curr.z();
+                double len = Math.hypot(Math.hypot(dx, dy), dz);
+                if (len > 1e-12) {
+                    ux += dx / len;
+                    uy += dy / len;
+                    uz += dz / len;
+                }
+            }
+            double tLen = Math.hypot(Math.hypot(ux, uy), uz);
+            if (tLen > 1e-12) {
+                tanX[i] = ux / tLen;
+                tanY[i] = uy / tLen;
+                tanZ[i] = uz / tLen;
+            } else {
+                tanX[i] = 0.0;
+                tanY[i] = 0.0;
+                tanZ[i] = 1.0;
+            }
+        }
     }
 
     public double lengthM() { return distances[distances.length - 1]; }
@@ -100,7 +149,19 @@ public final class ArcLengthTable {
         double fraction = (sM - distances[segment]) / (distances[segment + 1] - distances[segment]);
         Point3 position = at >= 0 ? points.get(at) : interpolate(a, b, fraction);
         double sign = direction == Direction.FORWARD ? 1 : -1;
-        double dx = (b.x() - a.x()) * sign, dy = (b.y() - a.y()) * sign, dz = (b.z() - a.z()) * sign;
+        double tx;
+        double ty;
+        double tz;
+        if (at >= 0) {
+            tx = tanX[at];
+            ty = tanY[at];
+            tz = tanZ[at];
+        } else {
+            tx = tanX[segment] + (tanX[segment + 1] - tanX[segment]) * fraction;
+            ty = tanY[segment] + (tanY[segment + 1] - tanY[segment]) * fraction;
+            tz = tanZ[segment] + (tanZ[segment + 1] - tanZ[segment]) * fraction;
+        }
+        double dx = tx * sign, dy = ty * sign, dz = tz * sign;
         double yaw = Math.atan2(dx, dz) / 2;
         double pitch = -Math.atan2(dy, Math.hypot(dx, dz)) / 2;
         double cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);

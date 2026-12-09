@@ -102,6 +102,13 @@ public final class TrainSimulationWorld {
         private double lastSpeedMps;
         private double lastAccelMps2;
         private boolean hitTrackEnd;
+        private int manualSteer;
+        private int appliedManualSteer;
+        private int appliedSteerFirstIdx = -1;
+        private int appliedSteerLastIdx = -1;
+        private List<DirectedEdge> plannedRoute = List.of();
+        private int plannedRouteRevision = 0;
+        private int appliedPlannedRouteRevision = 0;
 
         ConsistState(UUID trainId, String dimensionId, VehicleRuntime runtime, RouteBinding routeBinding,
                      DynamicsSolverRegistry solvers) {
@@ -133,6 +140,8 @@ public final class TrainSimulationWorld {
         public double lastSpeedMps() { return lastSpeedMps; }
         public double lastAccelMps2() { return lastAccelMps2; }
         public boolean hitTrackEnd() { return hitTrackEnd; }
+        public int manualSteer() { return manualSteer; }
+        public List<DirectedEdge> plannedRoute() { return plannedRoute; }
 
         void setRouteBinding(RouteBinding next) {
             boolean changed = (this.routeBinding == null) != (next == null)
@@ -364,6 +373,71 @@ public final class TrainSimulationWorld {
 
     public Optional<ConsistState> runtimeState(UUID trainId) {
         return Optional.ofNullable(runtimes.get(trainId));
+    }
+
+    /**
+     * Updates the active manual turnout steering input ({@code -1} = left, {@code 0} = straight,
+     * {@code +1} = right, expressed in the train's positive route direction) for {@code trainId}.
+     */
+    public void setManualSteer(UUID trainId, int steerInRouteDirection) {
+        if (trainId == null) return;
+        ConsistState state = runtimes.get(trainId);
+        if (state != null) {
+            state.manualSteer = Integer.compare(steerInRouteDirection, 0);
+        }
+    }
+
+    /**
+     * Supplies an optional advisory route plan (directed edges from an external automation/dispatch
+     * backend such as Create {@code Navigation}) used for turnout selection when {@code manualSteer == 0}.
+     * Passing {@code null} or an empty list clears any active plan.
+     */
+    public void setPlannedRoute(UUID trainId, List<DirectedEdge> edges) {
+        if (trainId == null) return;
+        ConsistState state = runtimes.get(trainId);
+        if (state == null) return;
+        List<DirectedEdge> next = (edges == null || edges.isEmpty()) ? List.of() : List.copyOf(edges);
+        if (!state.plannedRoute.equals(next)) {
+            state.plannedRoute = next;
+            state.plannedRouteRevision++;
+        }
+    }
+
+    /** Returns the active advisory route plan for {@code trainId}, or an empty list when none is set. */
+    public List<DirectedEdge> plannedRoute(UUID trainId) {
+        if (trainId == null) return List.of();
+        ConsistState state = runtimes.get(trainId);
+        return state == null ? List.of() : state.plannedRoute;
+    }
+
+    /**
+     * Delegates to {@code trainId}'s active API-5 {@link DynamicsSolver} to translate a power
+     * percentage cap ({@code powerFraction} in {@code (0, 1]}) into the corresponding CTCS speed
+     * limit (km/h). Swapping the active {@link DynamicsSolver} automatically swaps this calculation.
+     */
+    public double resolvePowerFractionSpeedLimitKmh(UUID trainId, double powerFraction, double lineLimitKmh) {
+        if (!Double.isFinite(lineLimitKmh) || lineLimitKmh <= 0.0) return 0.0;
+        if (!Double.isFinite(powerFraction) || powerFraction >= 1.0) return lineLimitKmh;
+        if (powerFraction <= 0.0) return 0.0;
+        ConsistState state = trainId != null ? runtimes.get(trainId) : null;
+        DynamicsSolver solver = resolveSolver(state);
+        List<CarriageDefinition> defs = (state != null && state.runtime != null)
+                ? state.runtime.definitions()
+                : List.of();
+        double limitMps = solver.resolvePowerFractionSpeedLimitMps(defs, powerFraction, lineLimitKmh / 3.6);
+        return MathClamp.clamp(limitMps * 3.6, 0.0, lineLimitKmh);
+    }
+
+    private DynamicsSolver resolveSolver(ConsistState state) {
+        if (solvers != null) {
+            if (state != null && state.solverId != null && !state.solverId.isBlank()) {
+                var explicit = solvers.find(state.solverId);
+                if (explicit.isPresent()) return explicit.get();
+            }
+            DynamicsSolver active = solvers.active();
+            if (active != null) return active;
+        }
+        return DefaultRailDynamicsSolver.INSTANCE;
     }
 
     /**
@@ -1836,7 +1910,8 @@ public final class TrainSimulationWorld {
             double candidatePrependedLen = 0.0;
             if (needPrepend) {
                 DirectedEdge headEdge = currentEdges.get(0);
-                List<DirectedEdge> backWalk = net.walkForward(headEdge.reverse(), ROUTE_EXTEND_CHUNK_M, usedIds);
+                List<DirectedEdge> backWalk = walkWithPlan(
+                        net, headEdge.reverse(), ROUTE_EXTEND_CHUNK_M, usedIds, -state.manualSteer, state.plannedRoute);
                 if (!backWalk.isEmpty()) {
                     List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
                     for (int i = backWalk.size() - 1; i >= 0; i--) {
@@ -1852,7 +1927,8 @@ public final class TrainSimulationWorld {
             List<DirectedEdge> appendEdges = List.of();
             if (needAppend) {
                 DirectedEdge tailEdge = currentEdges.get(currentEdges.size() - 1);
-                appendEdges = net.walkForward(tailEdge, ROUTE_EXTEND_CHUNK_M, usedIds);
+                appendEdges = walkWithPlan(
+                        net, tailEdge, ROUTE_EXTEND_CHUNK_M, usedIds, state.manualSteer, state.plannedRoute);
             }
 
             if (!prependEdges.isEmpty() || !appendEdges.isEmpty()) {
@@ -1932,6 +2008,169 @@ public final class TrainSimulationWorld {
         }
     }
 
+    /**
+     * Dynamically re-selects un-occupied upcoming turnout branches whenever the driver changes
+     * manual steering ({@code A}/{@code D}) or advances onto a new edge while holding a steer key,
+     * preserving every edge currently occupied by any bogey in the consist without position jump.
+     */
+    private void resteerUpcomingRouteIfNeeded(ConsistState state) {
+        RouteBinding binding = state.routeBinding;
+        if (binding == null || binding.network() == null || binding.edges().isEmpty()) return;
+        int steer = state.manualSteer;
+        boolean planChanged = state.plannedRouteRevision != state.appliedPlannedRouteRevision;
+        if (steer == state.appliedManualSteer && steer == 0 && !planChanged) return;
+
+        TrackNetwork net = binding.network();
+        TrackRoute route = binding.route();
+        List<DirectedEdge> currentEdges = binding.edges();
+        int edgeCount = currentEdges.size();
+
+        double minBogey = Double.POSITIVE_INFINITY;
+        double maxBogey = Double.NEGATIVE_INFINITY;
+        for (BogeyPosition bp : state.runtime.placement().bogeyPositions().values()) {
+            if (bp.distance() < minBogey) minBogey = bp.distance();
+            if (bp.distance() > maxBogey) maxBogey = bp.distance();
+        }
+        if (!Double.isFinite(minBogey) || !Double.isFinite(maxBogey)) return;
+
+        int firstOcc = 0;
+        for (int i = 0; i < edgeCount; i++) {
+            double segEnd = route.segmentStart(i) + route.segmentLength(i);
+            if (segEnd > minBogey - 0.5) {
+                firstOcc = i;
+                break;
+            }
+        }
+        int lastOcc = edgeCount - 1;
+        for (int i = edgeCount - 1; i >= firstOcc; i--) {
+            double segStart = route.segmentStart(i);
+            if (segStart < maxBogey + 0.5) {
+                lastOcc = i;
+                break;
+            }
+        }
+
+        if (steer == state.appliedManualSteer
+                && !planChanged
+                && firstOcc == state.appliedSteerFirstIdx
+                && lastOcc == state.appliedSteerLastIdx) {
+            return;
+        }
+
+        List<DirectedEdge> occupied = currentEdges.subList(firstOcc, lastOcc + 1);
+        Set<Long> usedIds = new HashSet<>(occupied.size() * 2 + 16);
+        for (DirectedEdge de : occupied) {
+            usedIds.add(de.edgeId());
+        }
+
+        List<DirectedEdge> newPrefix = List.of();
+        double newPrefixLen = 0.0;
+        List<DirectedEdge> backWalk = walkWithPlan(
+                net, occupied.get(0).reverse(), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, -steer, state.plannedRoute);
+        if (!backWalk.isEmpty()) {
+            List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
+            for (int i = backWalk.size() - 1; i >= 0; i--) {
+                DirectedEdge de = backWalk.get(i).reverse();
+                reversed.add(de);
+                usedIds.add(de.edgeId());
+                newPrefixLen += net.arcLength(de.edgeId()).length();
+            }
+            newPrefix = reversed;
+        }
+
+        List<DirectedEdge> newSuffix = walkWithPlan(
+                net, occupied.get(occupied.size() - 1), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, steer, state.plannedRoute);
+
+        List<DirectedEdge> newEdges = new ArrayList<>(newPrefix.size() + occupied.size() + newSuffix.size());
+        newEdges.addAll(newPrefix);
+        newEdges.addAll(occupied);
+        newEdges.addAll(newSuffix);
+
+        state.appliedManualSteer = steer;
+        state.appliedPlannedRouteRevision = state.plannedRouteRevision;
+        state.appliedSteerFirstIdx = firstOcc;
+        state.appliedSteerLastIdx = lastOcc;
+
+        if (newEdges.equals(currentEdges)) {
+            return;
+        }
+
+        try {
+            List<TrackRoute.DirectedSegment> segs = new ArrayList<>(newEdges.size());
+            for (DirectedEdge de : newEdges) {
+                segs.add(new TrackRoute.DirectedSegment(
+                        net.arcLength(de.edgeId()), de.direction() == Direction.BACKWARD));
+            }
+            TrackRoute newRoute = TrackRoute.directed(segs);
+            double oldPrefixLen = route.segmentStart(firstOcc);
+            double deltaOffset = newPrefixLen - oldPrefixLen;
+            state.runtime = state.runtime.rebind(newRoute, deltaOffset);
+            state.setRouteBinding(new RouteBinding(binding.dimensionId(), newRoute, List.copyOf(newEdges), net));
+            state.currentPlacement = state.runtime.placement();
+            state.appliedSteerFirstIdx = newPrefix.size();
+            state.appliedSteerLastIdx = newPrefix.size() + occupied.size() - 1;
+        } catch (RuntimeException ex) {
+            LOG.log(Level.FINE, "Manual turnout resteer rebind skipped", ex);
+        }
+    }
+
+    /**
+     * Walks forward from {@code startEdge} up to {@code targetLenM}, honoring an advisory
+     * {@code plannedRoute} whenever {@code steer == 0} and {@code startEdge} appears on the plan,
+     * then falling back to {@link TrackNetwork#walkForward} for any remaining distance.
+     */
+    private static List<DirectedEdge> walkWithPlan(
+            TrackNetwork net,
+            DirectedEdge startEdge,
+            double targetLenM,
+            Set<Long> usedIds,
+            int steer,
+            List<DirectedEdge> plan) {
+        if (steer != 0 || plan == null || plan.isEmpty()) {
+            return net.walkForward(startEdge, targetLenM, usedIds, steer);
+        }
+        int matchIdx = -1;
+        for (int i = 0; i < plan.size(); i++) {
+            if (plan.get(i).equals(startEdge)) {
+                matchIdx = i;
+                break;
+            }
+        }
+        if (matchIdx < 0 || matchIdx + 1 >= plan.size()) {
+            return net.walkForward(startEdge, targetLenM, usedIds, steer);
+        }
+
+        List<DirectedEdge> out = new ArrayList<>();
+        Set<Long> localUsed = new HashSet<>(usedIds);
+        double walked = 0.0;
+        DirectedEdge cursor = startEdge;
+        for (int i = matchIdx + 1; i < plan.size() && walked < targetLenM; i++) {
+            DirectedEdge next = plan.get(i);
+            if (!net.hasEdge(next.edgeId()) || localUsed.contains(next.edgeId())) {
+                break;
+            }
+            // Verify exact topological continuity at the exit node of cursor.
+            EdgeGeometry curGeo = net.graph().geometry(cursor.edgeId());
+            EdgeGeometry nextGeo = net.graph().geometry(next.edgeId());
+            long exitNode = cursor.direction() == Direction.FORWARD ? curGeo.toNode() : curGeo.fromNode();
+            long enterNode = next.direction() == Direction.FORWARD ? nextGeo.fromNode() : nextGeo.toNode();
+            if (exitNode != enterNode) {
+                break;
+            }
+            out.add(next);
+            localUsed.add(next.edgeId());
+            walked += net.arcLength(next.edgeId()).length();
+            cursor = next;
+        }
+        if (walked < targetLenM) {
+            List<DirectedEdge> tail = net.walkForward(cursor, targetLenM - walked, localUsed, 0);
+            if (!tail.isEmpty()) {
+                out.addAll(tail);
+            }
+        }
+        return out;
+    }
+
     private Point3 savedLeadWorldPosition(ConsistTopology topology) {
         if (topology.orderedCarriages().isEmpty()) return null;
         UUID lead = topology.orderedCarriages().get(0);
@@ -1998,6 +2237,7 @@ public final class TrainSimulationWorld {
 
             if (!topology.derailState().isDerailed()) {
                 rebindRouteOnReplacedEdge(topology, state, patches);
+                resteerUpcomingRouteIfNeeded(state);
                 extendRouteIfNeeded(state);
             }
             state.runtime.dynamicsMultipliers(accelerationMultiplier, brakingMultiplier);

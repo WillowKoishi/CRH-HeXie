@@ -441,11 +441,12 @@ public final class CarriageCollisionVolume {
     public boolean hasFloor(Vec feetWorld, double entityWidth, SupportFrame frame, QueryScratch scratch) {
         if (shapes.length == 0 || localEnvelope == null) return false;
         double radius = Math.max(0.0, entityWidth * 0.5 - PlayerCarrySolver.FLOOR_PROBE_INSET);
+        Vec localFeet = frame.local(feetWorld);
         for (int i = 0; i < 5; i++) {
             double ox = i == 0 ? 0.0 : (i <= 2 ? -radius : radius);
             double oz = i == 0 ? 0.0 : (i % 2 == 0 ? -radius : radius);
-            Vec start = frame.local(feetWorld.add(new Vec(ox, PlayerCarrySolver.FLOOR_PROBE_START_Y, oz)));
-            Vec end = frame.local(feetWorld.add(new Vec(ox, PlayerCarrySolver.FLOOR_PROBE_END_Y, oz)));
+            Vec start = new Vec(localFeet.x() + ox, localFeet.y() + PlayerCarrySolver.FLOOR_PROBE_START_Y, localFeet.z() + oz);
+            Vec end = new Vec(localFeet.x() + ox, localFeet.y() + PlayerCarrySolver.FLOOR_PROBE_END_Y, localFeet.z() + oz);
             AABB probeBox = new AABB(
                     new Vec(Math.min(start.x(), end.x()), Math.min(start.y(), end.y()), Math.min(start.z(), end.z())),
                     new Vec(Math.max(start.x(), end.x()), Math.max(start.y(), end.y()), Math.max(start.z(), end.z())));
@@ -453,8 +454,10 @@ public final class CarriageCollisionVolume {
             for (int j = 0; j < hits.size(); j++) {
                 Vec hitNormalLocal = hits.get(j).rayEntryNormal(start, end);
                 if (hitNormalLocal != null) {
-                    Vec worldNormal = frame.rotateVectorToWorld(hitNormalLocal);
-                    if (worldNormal.y() > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) return true;
+                    if (hitNormalLocal.y() > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y
+                            || frame.rotateVectorToWorld(hitNormalLocal).y() > PlayerCarrySolver.FLOOR_NORMAL_MIN_Y) {
+                        return true;
+                    }
                 }
             }
         }

@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -54,8 +55,12 @@ import willow.train.hexie.track.engine.RegionPatch;
 import willow.train.hexie.track.engine.SignalAnchor;
 import willow.train.hexie.track.graph.TrackGeometry;
 import willow.train.hexie.track.graph.TrackNetwork;
+import willow.train.hexie.track.spi.EdgeAttributes;
 import willow.train.hexie.track.spi.ExternalTrackSink;
+import willow.train.hexie.track.spi.PortalLink;
+import willow.train.hexie.track.spi.RailwayBackendHost;
 import willow.train.hexie.track.spi.SignalAnchorFeed;
+import willow.train.hexie.track.spi.StationDirectoryFeed;
 
 /**
  * Per-server lifecycle holder on MC 1.21.1 NeoForge binding API-1 {@link NeoForgeWorldHost},
@@ -78,6 +83,8 @@ public final class NeoForgeHexieServerState {
     private static final Map<String, TrackNetwork> TRACK_NETWORKS_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Set<Long>> KNOWN_TRACK_EDGES_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Map<Long, SignalAnchor>> SIGNAL_ANCHORS_BY_DIM = new ConcurrentHashMap<>();
+    private static final Map<String, RailwayBackendHost> RAILWAY_BACKENDS_BY_DIM = new ConcurrentHashMap<>();
+    private static volatile Function<String, RailwayBackendHost> railwayBackendProvider;
     private static final Map<UUID, DerailState.Status> LAST_FEEDBACK_STATUS = new ConcurrentHashMap<>();
     private static volatile ConsistPickTarget consistPickTarget;
     private static volatile FloatingRailPickTarget railPickTarget;
@@ -295,8 +302,63 @@ public final class NeoForgeHexieServerState {
         MinecraftServer srv = activeServer;
         if (srv == null) return null;
         String dim = (dimensionId == null || dimensionId.isBlank()) ? "minecraft:overworld" : dimensionId;
-        return TRACK_NETWORKS_BY_DIM.computeIfAbsent(dim,
-                d -> HexieCore.trackNetworks().network(srv, d, 0L));
+        return TRACK_NETWORKS_BY_DIM.computeIfAbsent(dim, d -> {
+            TrackNetwork net = HexieCore.trackNetworks().network(srv, d, 0L);
+            RailwayBackendHost host = resolveRailwayBackend(d);
+            if (host != null) {
+                net.setBackendHost(host);
+            }
+            return net;
+        });
+    }
+
+    private static RailwayBackendHost resolveRailwayBackend(String dim) {
+        RailwayBackendHost explicit = RAILWAY_BACKENDS_BY_DIM.get(dim);
+        if (explicit != null) return explicit;
+        Function<String, RailwayBackendHost> provider = railwayBackendProvider;
+        return provider != null ? provider.apply(dim) : null;
+    }
+
+    /** Registers a dimension-scoped {@link RailwayBackendHost} factory for external railway compat mods. */
+    public static void setRailwayBackendProvider(Function<String, RailwayBackendHost> provider) {
+        railwayBackendProvider = provider;
+        if (provider != null) {
+            for (var entry : TRACK_NETWORKS_BY_DIM.entrySet()) {
+                RailwayBackendHost host = provider.apply(entry.getKey());
+                if (host != null) {
+                    entry.getValue().setBackendHost(host);
+                }
+            }
+        }
+    }
+
+    /** Registers a {@link RailwayBackendHost} directly for one dimension. */
+    public static void registerRailwayBackend(String dimensionId, RailwayBackendHost host) {
+        String dim = (dimensionId == null || dimensionId.isBlank()) ? "minecraft:overworld" : dimensionId;
+        if (host == null) {
+            RAILWAY_BACKENDS_BY_DIM.remove(dim);
+        } else {
+            RAILWAY_BACKENDS_BY_DIM.put(dim, host);
+        }
+        TrackNetwork net = TRACK_NETWORKS_BY_DIM.get(dim);
+        if (net != null) {
+            net.setBackendHost(host != null ? host : RailwayBackendHost.MINIMAL);
+        }
+    }
+
+    /** API-2 inbound {@link StationDirectoryFeed} backed directly by the dimension's {@link TrackNetwork}. */
+    public static StationDirectoryFeed stationDirectoryFeed(String dimensionId) {
+        return trackNetwork(dimensionId);
+    }
+
+    /** Registers an external {@link TrainMotionFeedbackSink} listener on {@link HexieCore#motionFeedback()}. */
+    public static void addMotionFeedbackSink(TrainMotionFeedbackSink sink) {
+        if (sink != null) HexieCore.motionFeedback().register(sink);
+    }
+
+    /** Unregisters an external {@link TrainMotionFeedbackSink} listener. */
+    public static void removeMotionFeedbackSink(TrainMotionFeedbackSink sink) {
+        if (sink != null) HexieCore.motionFeedback().unregister(sink);
     }
 
     public static TrackNetwork overworldTracks() {
@@ -365,6 +427,31 @@ public final class NeoForgeHexieServerState {
             @Override
             public EdgeGeometry measureEdge(long edgeId, long fromNode, long toNode, long revision, TrackGeometry geometry) {
                 return net.measureEdge(edgeId, fromNode, toNode, revision, geometry);
+            }
+
+            @Override
+            public void setEdgeAttributes(long edgeId, EdgeAttributes attributes) {
+                if (net != null) net.setEdgeAttributes(edgeId, attributes);
+            }
+
+            @Override
+            public EdgeAttributes edgeAttributes(long edgeId) {
+                return net != null ? net.edgeAttributes(edgeId) : EdgeAttributes.DEFAULT;
+            }
+
+            @Override
+            public void addPortalLink(PortalLink link) {
+                if (net != null) net.addPortalLink(link);
+            }
+
+            @Override
+            public void removePortalLink(long portalId) {
+                if (net != null) net.removePortalLink(portalId);
+            }
+
+            @Override
+            public Collection<PortalLink> portalLinks() {
+                return net != null ? net.portalLinks() : List.of();
             }
         };
     }

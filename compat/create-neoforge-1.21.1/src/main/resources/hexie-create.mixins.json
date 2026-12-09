@@ -1,0 +1,31 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "willow.train.hexie.compat.create.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "MixinTrackBallastData",
+    "MixinCurvedTrackSelectionPacket",
+    "MixinCtcsSignalDisplay",
+    "MixinShadowTrainCore",
+    "MixinShadowRailwaySavedData",
+    "MixinShadowGlobalRailwayManager",
+    "MixinShadowTrainCommand",
+    "MixinShadowStationGuard",
+    "MixinShadowTrainRelocatorGuard",
+    "MixinShadowNavigationPreview",
+    "MixinShadowContraptionCollider"
+  ],
+  "client": [
+    "MixinBallastCurveMaterial",
+    "MixinBallastCurveSmoothing",
+    "MixinBallastModelData",
+    "MixinCurveRailRenderer",
+    "MixinCurveRailVisual",
+    "MixinShadowContraptionVisual",
+    "MixinShadowContraptionRenderer"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

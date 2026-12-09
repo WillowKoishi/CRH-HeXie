@@ -385,19 +385,6 @@ public final class WorldVisualEmitter {
                         c, facing, "right".equals(b.propertyOrDefault("hinge", "left")),
                         a.previousOffset + (a.offset - a.previousOffset) * partialTick));
             } else {
-                if (b.blockId().isHexie() && EndFaceDeformEmitter.isSupportedEndFace(b.blockId().path())) {
-                    BlockStateData wallState = "true".equals(b.properties().get("assembled"))
-                            ? b
-                            : b.withProperty("assembled", "true");
-                    long wallGid = ActionGroupId.forMovingPart(a.id, "ef_wall");
-                    out.addGroup(new ActionGroupFrame(
-                            wallGid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                            Integer.toUnsignedLong(wallState.properties().hashCode()) + 1L,
-                            RenderPose.translated(c.x(), c.y(), c.z()),
-                            Optional.empty(),
-                            List.of(ModelPartRef.of(CarriageRenderEmitter.blockStateGeometryId(wallState), "solid")),
-                            InstanceParams.DEFAULT));
-                }
                 emitWorldDynamics(a.emitter, context(a.id, a.cells, List.of(), partialTick, camera),
                         RenderSubmission.SOURCE_WORLD_ANIM, frameId, partialTick, out, textures);
             }

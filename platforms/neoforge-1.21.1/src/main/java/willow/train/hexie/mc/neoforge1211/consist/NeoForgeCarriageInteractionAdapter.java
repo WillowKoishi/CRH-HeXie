@@ -37,15 +37,38 @@ import willow.train.hexie.signage.*;
 
 /** Thin MC 1.21.1 adapter delegating all moving-carriage interactions to {@link CarriageInteractionEngine}. */
 public final class NeoForgeCarriageInteractionAdapter {
+    /** Optional external hook (e.g. Create compat) intercepting carriage block right-clicks cleanly. */
+    @FunctionalInterface
+    public interface ExternalInteractionHandler {
+        boolean handle(ServerPlayer player, TrainSimulationWorld sim, CarriageBlockSpace space,
+                       InteractMsg msg, BlockStateData blockState);
+    }
+
+    private static final List<ExternalInteractionHandler> EXTERNAL_HANDLERS =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     private static volatile TrainSimulationWorld boundWorld;
     private static volatile CarriageInteractionEngine engine;
     private NeoForgeCarriageInteractionAdapter() {}
+
+    public static void addExternalHandler(ExternalInteractionHandler handler) {
+        if (handler != null && !EXTERNAL_HANDLERS.contains(handler)) {
+            EXTERNAL_HANDLERS.add(handler);
+        }
+    }
+
     public static void handle(ServerPlayer player, InteractMsg msg) {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
         if (sim == null || player == null || msg == null) return;
         CarriageBlockSpace space = sim.consists().blockSpace(msg.carriageId()).orElse(null);
         long baseRev = space != null ? space.revision() : 0L;
         BlockStateData st = space != null ? space.getBlock(msg.localCell()) : BlockStateData.AIR;
+        if (space != null && !EXTERNAL_HANDLERS.isEmpty()) {
+            for (ExternalInteractionHandler handler : EXTERNAL_HANDLERS) {
+                if (handler.handle(player, sim, space, msg, st)) {
+                    return;
+                }
+            }
+        }
         CouplerCellData.AdapterRecord preAdapter = st.payloadAs(CouplerCellData.class)
                 .flatMap(CouplerCellData::adapter)
                 .map(CouplerCellData.AdapterRecord::outer)

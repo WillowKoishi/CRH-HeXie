@@ -435,7 +435,20 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             DirectedEdge incoming,
             VehicleTrackProfile profile,
             TurnoutBackend turnoutBackend) {
-        return nextContinuationInternal(incoming, profile, turnoutBackend, false);
+        return nextContinuationInternal(incoming, profile, turnoutBackend, false, 0);
+    }
+
+    /**
+     * Picks the next forward continuation edge exiting the end node of {@code incoming},
+     * optionally honoring manual cab turnout steering ({@code manualSteer < 0} = leftmost branch,
+     * {@code manualSteer > 0} = rightmost branch, {@code 0} = straightest branch).
+     */
+    public Optional<DirectedEdge> nextContinuation(
+            DirectedEdge incoming,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend,
+            int manualSteer) {
+        return nextContinuationInternal(incoming, profile, turnoutBackend, false, manualSteer);
     }
 
     private Optional<DirectedEdge> nextContinuationInternal(
@@ -443,6 +456,15 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             VehicleTrackProfile profile,
             TurnoutBackend turnoutBackend,
             boolean checkReverseTravelRule) {
+        return nextContinuationInternal(incoming, profile, turnoutBackend, checkReverseTravelRule, 0);
+    }
+
+    private Optional<DirectedEdge> nextContinuationInternal(
+            DirectedEdge incoming,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend,
+            boolean checkReverseTravelRule,
+            int manualSteer) {
         if (incoming == null || !graph.hasEdge(incoming.edgeId())) return Optional.empty();
         EdgeGeometry inGeom = graph.geometry(incoming.edgeId());
         long exitNode = incoming.direction() == Direction.FORWARD ? inGeom.toNode() : inGeom.fromNode();
@@ -472,8 +494,14 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
                 ? inTrack.sample(1.0).tangent()
                 : inTrack.sample(0.0).tangent().scale(-1.0);
 
+        double inH = Math.hypot(inTan.x(), inTan.z());
+        double ix = inH > 1e-6 ? inTan.x() / inH : 0.0;
+        double iz = inH > 1e-6 ? inTan.z() / inH : -1.0;
+
         DirectedEdge best = null;
         double bestDot = 0.15;
+        double bestSteerScore = Double.NEGATIVE_INFINITY;
+        double bestAbsLat = Double.POSITIVE_INFINITY;
         for (DirectedEdge cand : candidates) {
             if (cand.equals(reverseSelf) || !graph.hasEdge(cand.edgeId())) continue;
             if (turnoutBackend != null && !turnoutBackend.isTurnAllowed(exitNode, incoming, cand)) continue;
@@ -483,12 +511,75 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
                     ? cTrack.sample(0.0).tangent()
                     : cTrack.sample(1.0).tangent().scale(-1.0);
             double dot = inTan.x() * cTan.x() + inTan.y() * cTan.y() + inTan.z() * cTan.z();
-            if (dot > bestDot || (best != null && dot == bestDot && isEarlierEdge(cand, best))) {
-                bestDot = dot;
-                best = cand;
+            if (dot <= 0.15) continue;
+
+            // Measure chord direction ~16m into the candidate branch (falling back to full-edge chord
+            // if nearly collinear) so tangent-continuous Bezier/spline turnouts (where initial tangent
+            // at u=0 equals the straight track's tangent!) separate cleanly for straight, left, and right.
+            double len = Math.max(cTrack.length(), 1e-3);
+            double lat = lateralDeflection(cTrack, cand.direction(), Math.min(1.0, 16.0 / len), ix, iz, cTan);
+            if (Math.abs(lat) < 1e-4 && len > 16.0) {
+                lat = lateralDeflection(cTrack, cand.direction(), 1.0, ix, iz, cTan);
+            }
+
+            if (manualSteer != 0) {
+                double score = manualSteer > 0 ? lat : -lat;
+                if (best == null
+                        || score > bestSteerScore + 1e-6
+                        || (Math.abs(score - bestSteerScore) <= 1e-6
+                                && (dot > bestDot || (dot == bestDot && isEarlierEdge(cand, best))))) {
+                    bestSteerScore = score;
+                    bestDot = dot;
+                    best = cand;
+                }
+            } else {
+                // Straight (manualSteer == 0): prefer the branch with smallest lateral deflection |lat|
+                // so straight track ALWAYS beats a tangent-continuous diverging curve at Create turnouts!
+                double absLat = Math.abs(lat);
+                if (best == null
+                        || absLat < bestAbsLat - 1e-5
+                        || (Math.abs(absLat - bestAbsLat) <= 1e-5
+                                && (dot > bestDot + 1e-6
+                                        || (Math.abs(dot - bestDot) <= 1e-6 && isEarlierEdge(cand, best))))) {
+                    bestAbsLat = absLat;
+                    bestDot = dot;
+                    best = cand;
+                }
             }
         }
         return Optional.ofNullable(best);
+    }
+
+    private static double lateralDeflection(
+            GraphTrackGeometry cTrack,
+            Direction dir,
+            double probeDelta,
+            double ix,
+            double iz,
+            TrackGeometry.Vector cTan) {
+        TrackGeometry.Vector pStart;
+        TrackGeometry.Vector pProbe;
+        if (dir == Direction.FORWARD) {
+            pStart = cTrack.sample(0.0).position();
+            pProbe = cTrack.sample(probeDelta).position();
+        } else {
+            pStart = cTrack.sample(1.0).position();
+            pProbe = cTrack.sample(Math.max(0.0, 1.0 - probeDelta)).position();
+        }
+        double dx = pProbe.x() - pStart.x();
+        double dz = pProbe.z() - pStart.z();
+        double dH = Math.hypot(dx, dz);
+        if (dH > 1e-5) {
+            dx /= dH;
+            dz /= dH;
+        } else {
+            double cH = Math.hypot(cTan.x(), cTan.z());
+            dx = cH > 1e-6 ? cTan.x() / cH : 0.0;
+            dz = cH > 1e-6 ? cTan.z() / cH : 0.0;
+        }
+        // Right-handed XZ plane (+X east, +Z south, +Y up): right vector is (-iz, ix).
+        // lat > 0 is right (+1), lat < 0 is left (-1), lat == 0 is straight.
+        return -iz * dx + ix * dz;
     }
 
     private boolean isEdgeCompatible(
@@ -510,7 +601,13 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
 
     /** Walks up to {@code maxMeters} forward from {@code fromEdge} along smooth connected continuations. */
     public List<DirectedEdge> walkForward(DirectedEdge fromEdge, double maxMeters, Set<Long> blockedEdgeIds) {
-        return walkForward(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null));
+        return walkForward(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null), 0);
+    }
+
+    /** Walks up to {@code maxMeters} forward from {@code fromEdge}, honoring manual turnout steering ({@code -1/0/+1}). */
+    public List<DirectedEdge> walkForward(
+            DirectedEdge fromEdge, double maxMeters, Set<Long> blockedEdgeIds, int manualSteer) {
+        return walkForward(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null), manualSteer);
     }
 
     /**
@@ -523,6 +620,20 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             Set<Long> blockedEdgeIds,
             VehicleTrackProfile profile,
             TurnoutBackend turnoutBackend) {
+        return walkForward(fromEdge, maxMeters, blockedEdgeIds, profile, turnoutBackend, 0);
+    }
+
+    /**
+     * Walks up to {@code maxMeters} forward from {@code fromEdge} along connected continuations,
+     * with directed-edge cycle protection, optional vehicle profile / turnout backend, and manual steering.
+     */
+    public List<DirectedEdge> walkForward(
+            DirectedEdge fromEdge,
+            double maxMeters,
+            Set<Long> blockedEdgeIds,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend,
+            int manualSteer) {
         List<DirectedEdge> out = new ArrayList<>();
         if (fromEdge == null || !graph.hasEdge(fromEdge.edgeId()) || !Double.isFinite(maxMeters) || maxMeters <= 0.0) {
             return out;
@@ -532,7 +643,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         DirectedEdge cur = fromEdge;
         double acc = 0.0;
         while (acc < maxMeters) {
-            Optional<DirectedEdge> nextOpt = nextContinuation(cur, profile, turnoutBackend);
+            Optional<DirectedEdge> nextOpt = nextContinuation(cur, profile, turnoutBackend, manualSteer);
             if (nextOpt.isEmpty()) break;
             DirectedEdge next = nextOpt.get();
             if (blockedEdgeIds != null && blockedEdgeIds.contains(next.edgeId())) break;

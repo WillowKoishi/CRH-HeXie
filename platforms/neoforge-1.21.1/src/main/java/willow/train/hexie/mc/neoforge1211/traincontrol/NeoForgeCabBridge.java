@@ -111,8 +111,23 @@ public final class NeoForgeCabBridge {
     private static final CabServerSessionManager SESSIONS = new CabServerSessionManager();
     private static final Map<ConsoleKey, HandleStateMsg> LAST_BROADCAST_HANDLES = new ConcurrentHashMap<>();
     private static volatile ExternalDispatchFeed externalDispatchOverride;
+    private static volatile ExternalPassengerDisplaySource passengerDisplayOverride;
     private static volatile boolean lifecycleListenersRegistered = false;
     private static int telemetryTickCounter = 0;
+
+    /** Read-only schedule endpoint projection supplied by an optional external dispatch layer. */
+    public record PassengerDisplayEndpoints(String trainNumber, String origin, String destination) {
+        public PassengerDisplayEndpoints {
+            trainNumber = trainNumber == null ? "" : trainNumber;
+            origin = origin == null ? "" : origin;
+            destination = destination == null ? "" : destination;
+        }
+    }
+
+    @FunctionalInterface
+    public interface ExternalPassengerDisplaySource {
+        Optional<PassengerDisplayEndpoints> read(UUID trainId);
+    }
 
     private record ResolvedContext(ConsistTopology topology, ConsoleTarget target, PlayerAuthContext auth) {}
 
@@ -124,6 +139,100 @@ public final class NeoForgeCabBridge {
 
     public static void setExternalDispatchFeed(ExternalDispatchFeed feed) {
         externalDispatchOverride = feed;
+    }
+
+    public static void setExternalPassengerDisplaySource(ExternalPassengerDisplaySource source) {
+        passengerDisplayOverride = source;
+    }
+
+    /** Updates and persists opaque pending-timetable bytes on a running carriage console. */
+    public static boolean persistCarriagePendingTimetable(
+            TrainSimulationWorld sim, String dimensionId, UUID carriageId, Cell cell, byte[] opaqueBytes) {
+        if (sim == null || carriageId == null || cell == null) return false;
+        CarriageBlockSpace space = sim.consists().blockSpace(carriageId).orElse(null);
+        if (space == null) return false;
+        BlockStateData existing = space.getBlock(cell);
+        if (!CabServerSessionManager.isDrivingConsoleBlock(existing)) return false;
+        ConsoleKey key = ConsoleKey.carriage(dimensionId, carriageId, cell);
+        ConsoleCellData updated = SESSIONS.updatePendingTimetable(key, opaqueBytes)
+                .orElseGet(() -> existing.payloadAs(ConsoleCellData.class)
+                        .orElse(ConsoleCellData.NEUTRAL)
+                        .withPendingTimetableOpaque(opaqueBytes));
+        if (space.setBlock(cell, existing.withPayload(updated))) {
+            NeoForgeHexieServerState.markSavedDirty();
+        }
+        return true;
+    }
+
+    /** Opens or closes all passenger doors across {@code topo} and broadcasts cell patches. */
+    public static boolean setConsistPassengerDoorsOpen(
+            TrainSimulationWorld sim, ConsistTopology topo, boolean open) {
+        return setConsistPassengerDoorsOpen(sim, topo, open, null);
+    }
+
+    /**
+     * Opens or closes passenger doors across {@code topo} filtered by an optional world-space
+     * horizontal direction predicate (e.g. Create station {@code DoorControl::matches}).
+     * When {@code open == false}, {@code worldFacingFilter} is ignored so all doors close cleanly.
+     */
+    public static boolean setConsistPassengerDoorsOpen(
+            TrainSimulationWorld sim,
+            ConsistTopology topo,
+            boolean open,
+            java.util.function.Predicate<Direction> worldFacingFilter) {
+        if (sim == null || topo == null) return false;
+        String openStr = Boolean.toString(open);
+        boolean anyChanged = false;
+        for (UUID carriageId : topo.orderedCarriages()) {
+            CarriageBlockSpace space = sim.consists().blockSpace(carriageId).orElse(null);
+            if (space == null) continue;
+            Quat carRot = space.worldPose().rotation();
+            long baseRev = space.revision();
+            for (var entry : List.copyOf(space.cells().entrySet())) {
+                BlockStateData st = entry.getValue();
+                if (st == null || !st.blockId().isHexie()) continue;
+                String p = st.blockId().path();
+                if (!p.contains("_psg_door") && !p.contains("folding_door") && !"ss7d_door".equals(p)) continue;
+                if (!st.properties().containsKey("open")) continue;
+                if (open && worldFacingFilter != null) {
+                    Face localFacing = BlockStateData.parseHorizontalFace(st.properties().get("facing"));
+                    if (localFacing != null) {
+                        Direction worldDir = rotateHorizontalFaceToWorld(carRot, localFacing);
+                        if (worldDir != null && !worldFacingFilter.test(worldDir)) {
+                            continue;
+                        }
+                    }
+                }
+                if (!openStr.equals(st.properties().get("open"))) {
+                    space.setBlock(entry.getKey(), st.withProperty("open", openStr));
+                    anyChanged = true;
+                }
+            }
+            if (space.revision() > baseRev) {
+                List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
+                NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
+                        space.spaceId(), baseRev, space.revision(), changes);
+            }
+        }
+        if (anyChanged) {
+            NeoForgeHexieServerState.markSavedDirty();
+        }
+        return anyChanged;
+    }
+
+    private static Direction rotateHorizontalFaceToWorld(Quat rot, Face localFace) {
+        if (rot == null || localFace == null) return null;
+        Vec localVec = switch (localFace) {
+            case NORTH -> new Vec(0, 0, -1);
+            case SOUTH -> new Vec(0, 0, 1);
+            case EAST -> new Vec(1, 0, 0);
+            case WEST -> new Vec(-1, 0, 0);
+            default -> null;
+        };
+        if (localVec == null) return null;
+        Vec worldVec = rot.rotate(localVec);
+        if (!Double.isFinite(worldVec.x()) || !Double.isFinite(worldVec.z())) return null;
+        return Direction.getNearest(worldVec.x(), 0.0, worldVec.z());
     }
 
     public static void clearState() {
@@ -227,17 +336,16 @@ public final class NeoForgeCabBridge {
                 view -> validateActiveSession(server, sim, view));
         applyReleaseEffects(sim, server, tickEffects);
 
-        // 2. Evaluate all active trains and prune disassembled consists.
+        // 2. Prune disassembled consists from session registry, then evaluate/broadcast all live consists.
         if (sim != null) {
             for (UUID trainId : SESSIONS.activeTrainIds()) {
-                Optional<ConsistTopology> topoOpt = sim.consists().consist(trainId);
-                if (topoOpt.isEmpty()) {
+                if (sim.consists().consist(trainId).isEmpty()) {
                     List<ReleaseEffect> removedEffects = SESSIONS.onConsistRemoved(trainId);
                     pruneTrainHandleCache(trainId);
                     applyReleaseEffects(sim, server, removedEffects);
-                    continue;
                 }
-                ConsistTopology topo = topoOpt.get();
+            }
+            for (ConsistTopology topo : sim.consists().allConsists()) {
                 refreshConsistDeskMetadata(sim, topo);
                 evaluateAndBroadcast(server, sim, topo, broadcast10Hz);
             }
@@ -570,7 +678,7 @@ public final class NeoForgeCabBridge {
                 evaluateAndBroadcast(server, sim, topology, true);
             }
         } else if (target != null && !target.key().inCarriage() && result.accepted()) {
-            sendStaticBenchDmi(player.getUUID(), target.trainId());
+            sendStaticBenchDmi(player.getUUID(), target.trainId(), target.key());
         }
 
         if (sim != null && !trainsToReevaluate.isEmpty()) {
@@ -685,15 +793,51 @@ public final class NeoForgeCabBridge {
     private static void evaluateAndBroadcast(
             MinecraftServer server, TrainSimulationWorld sim, ConsistTopology topo, boolean broadcastDmi) {
         List<TrainControlInput.DeskInput> deskInputs = SESSIONS.deskInputsForTrain(topo.trainId());
-        if (deskInputs.isEmpty()) return;
+        StationStopControl.State stop = SESSIONS.stationStopState(topo.trainId());
+        double liveSpeed = topo.speedMps();
+        int activeDir = Math.abs(liveSpeed) > 1e-5
+                ? (liveSpeed > 0.0 ? 1 : -1)
+                : SESSIONS.activeTravelDirectionForTrain(topo.trainId());
+        sim.setManualSteer(topo.trainId(), SESSIONS.activeManualSteerForTrain(topo.trainId()));
+
+        ExternalDispatchFeed.RouteObservation routeObs = observeRoute(sim, topo, activeDir);
+        if (deskInputs.isEmpty()) {
+            // Support unmanned / external-conductor automated consists (e.g. Create Blaze Burner schedule
+            // on a consist with no HeXie driving console) via shared AutomaticTrainControl.
+            if (routeObs != null && (routeObs.navigating() || routeObs.waypointTransition() || stop.waitingForDeparture())) {
+                StationStopControl stopControl = new StationStopControl();
+                stopControl.restore(stop);
+                if (routeObs.stationObservation() != null) {
+                    stopControl.observeStop(liveSpeed, routeObs.stationObservation());
+                    stopControl.observeDistance(routeObs.stationObservation().distanceM());
+                }
+                stopControl.observeDeparture(routeObs.departurePermitted());
+                StationStopControl.State nextStop = stopControl.state();
+                SESSIONS.setStationStopState(topo.trainId(), nextStop);
+
+                var displayRoute = routeObs.toDisplayRoute(nextStop);
+                var limits = willow.train.hexie.traincontrol.cab.TrainControlLimits.fromCapabilities(
+                        topo.readings().capabilities());
+                double serviceDecel = willow.train.hexie.traincontrol.cab.TrainControl.serviceDeceleration(
+                        topo.readings().capabilities(),
+                        willow.train.hexie.traincontrol.cab.TrainControl.Source.CREATE_AUTOMATIC);
+                int autoDir = Math.abs(routeObs.navigationDirection()) == 1 ? routeObs.navigationDirection() : activeDir;
+                var target = willow.train.hexie.traincontrol.cab.AutomaticTrainControl.fromRoute(
+                        displayRoute, autoDir, routeObs.navigating(), routeObs.waypointTransition(), liveSpeed, limits);
+                var cmd = willow.train.hexie.traincontrol.cab.AutomaticTrainControl.update(
+                        willow.train.hexie.traincontrol.cab.TrainControl.Source.CREATE_AUTOMATIC,
+                        liveSpeed, target, serviceDecel, nextStop);
+                if (topo.derailState().isDerailed() || (!routeObs.tractionPowerAvailable() && cmd.throttle() != 0.0)) {
+                    cmd = new willow.train.hexie.consist.model.TrainCommand(0.0, cmd.brake());
+                }
+                sim.consists().setCommand(topo.trainId(), cmd);
+            }
+            return;
+        }
 
         TrainControlSystem tcs = HexieCore.trainControls()
                 .find(Ctcs2TrainControlSystem.ID)
                 .orElse(Ctcs2TrainControlSystem.INSTANCE);
-        StationStopControl.State stop = SESSIONS.stationStopState(topo.trainId());
-        int activeDir = SESSIONS.activeDeskDirectionForTrain(topo.trainId());
-
-        ExternalDispatchFeed.RouteObservation routeObs = observeRoute(sim, topo, activeDir);
         TrainControlInput input = new TrainControlInput(
                 topo.trainId(), topo, topo.readings(), deskInputs, routeObs, stop, 0.05);
         TrainControlOutput out = tcs.tick(input);
@@ -703,7 +847,18 @@ public final class NeoForgeCabBridge {
         if (broadcastDmi) {
             List<ServerPlayer> recipients = recipientsForTrain(server, sim, topo);
             if (!recipients.isEmpty()) {
-                DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(topo.trainId(), out.displayState());
+                String originName = "";
+                String destName = "";
+                ExternalPassengerDisplaySource pisSrc = passengerDisplayOverride;
+                if (pisSrc != null) {
+                    var ep = pisSrc.read(topo.trainId());
+                    if (ep.isPresent()) {
+                        originName = ep.get().origin();
+                        destName = ep.get().destination();
+                    }
+                }
+                DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(
+                        topo.trainId(), out.displayState(), originName, destName);
                 byte[] dmiBytes = CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap);
                 for (ServerPlayer sp : recipients) {
                     HexieCore.network().sendToPlayer(sp.getUUID(), CabInteractionProtocol.DMI_STATE_S2C, dmiBytes);
@@ -845,16 +1000,16 @@ public final class NeoForgeCabBridge {
         if (recipients.isEmpty()) return;
         UUID benchTrainId = ConsoleKey.benchTrainId(benchKey.dimensionId(), benchKey.cell());
         DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(
-                benchTrainId, CabServerSessionManager.staticBenchDisplayState());
+                benchTrainId, SESSIONS.benchDisplayState(benchKey));
         byte[] encoded = CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap);
         for (ServerPlayer sp : recipients) {
             HexieCore.network().sendToPlayer(sp.getUUID(), CabInteractionProtocol.DMI_STATE_S2C, encoded);
         }
     }
 
-    private static void sendStaticBenchDmi(UUID playerId, UUID benchTrainId) {
+    private static void sendStaticBenchDmi(UUID playerId, UUID benchTrainId, ConsoleKey benchKey) {
         DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(
-                benchTrainId, CabServerSessionManager.staticBenchDisplayState());
+                benchTrainId, SESSIONS.benchDisplayState(benchKey));
         HexieCore.network().sendToPlayer(playerId, CabInteractionProtocol.DMI_STATE_S2C,
                 CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap));
     }
@@ -894,11 +1049,10 @@ public final class NeoForgeCabBridge {
             }
         }
 
-        String clock = formatWorldClock();
-        String trainNo = "G" + (Math.abs(topo.trainId().hashCode()) % 9000 + 1000);
+        // Verbatim H:\hexie TrainDisplayReadings / Ctcs2DmiLayout: unsupplied trainNo & clock remain empty.
         return Z1SignalRouteObserver.observePrecise(
                 binding.network(), binding.route(), binding.edges(),
-                headM, st.lastSpeedMps(), cabDir, occupied, trainNo, clock);
+                headM, st.lastSpeedMps(), cabDir, occupied, "", "");
     }
 
     private static void dismountIfInCabSeat(MinecraftServer server, UUID playerId) {

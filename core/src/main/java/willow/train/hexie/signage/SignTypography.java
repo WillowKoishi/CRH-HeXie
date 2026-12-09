@@ -373,11 +373,17 @@ public final class SignTypography {
         if (numberDisplayOnly) {
             String num = info == null || info.carriageNumber() == null ? "" : info.carriageNumber().trim();
             if (!num.isEmpty() && num.length() <= 2 && num.chars().allMatch(c -> c >= '0' && c <= '9')) {
-                // Exact PassengerPanelRenderer.drawNumber: 84% width x 86% height, centered, uniform fit, transparent backing
+                // Exact PassengerPanelRenderer.drawNumber: 84% width x 86% height, centered both horizontally
+                // and vertically after uniform shrink-to-fit, transparent backing.
+                float boxH = 96f * 0.86f;
+                float maxW = 96f * 0.84f;
+                float estW = metricsProvider.measureWidthPx("minecraft:default", num, boxH);
+                float effectiveH = (estW > maxW && estW > 1e-3f) ? boxH * (maxW / estW) : boxH;
+                float topY = (96f - effectiveH) * 0.5f;
                 runs.add(VectorTextSurface.TextRun.signUniform(
-                        num, "minecraft:default", 48f, 96f * 0.07f, 96f * 0.86f,
+                        num, "minecraft:default", 48f, topY, boxH,
                         0xFF000000 | (PIS_ROUTE_COLOR & 0xFFFFFF),
-                        VectorTextSurface.TextAlign.CENTER, 96f * 0.84f));
+                        VectorTextSurface.TextAlign.CENTER, maxW));
             }
             return new VectorTextSurface(surfaceId, ownerGroupId, revision, pose,
                     widthM, heightM, 96, 96, 0x00000000, true, List.of(), List.of(), runs);

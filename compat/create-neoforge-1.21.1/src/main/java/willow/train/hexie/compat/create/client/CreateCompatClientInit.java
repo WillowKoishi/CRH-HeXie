@@ -1,0 +1,67 @@
+package willow.train.hexie.compat.create.client;
+
+import com.simibubi.create.content.trains.schedule.ScheduleItem;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
+import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
+import willow.train.hexie.compat.create.blocks.SemaphoreEntityInit;
+import willow.train.hexie.compat.create.shadow.ShadowCarriageContraption;
+import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
+import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
+import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
+
+/** Client-only registration entry point for HeXie Create compatibility. */
+public final class CreateCompatClientInit {
+    private CreateCompatClientInit() {}
+
+    public static void register(IEventBus modBus) {
+        CreateCompatPartialModels.init();
+
+        modBus.addListener(CreateCompatClientInit::onRegisterMenuScreens);
+        modBus.addListener(CreateCompatClientInit::onRegisterRenderers);
+        modBus.addListener(CreateCompatClientInit::onRegisterClientExtensions);
+
+        BallastCurveBuffers.register(modBus);
+        NeoForge.EVENT_BUS.register(CurvedBallastInteraction.class);
+        NeoForge.EVENT_BUS.register(SemaphoreScreenEvents.class);
+
+        // Mutually-exclusive rendering & interaction hooks for Create functional blocks inside V3 carriages:
+        // static Create blocks remain in V3's carbody mesh; dynamic actors/BERs render once on ShadowCarriageEntity.
+        NeoForgeModelMeshCompiler.setExternalDynamicBlockFilter(ShadowCarriageContraption::isCreateDynamicRenderedBlock);
+        NeoForgeModelMeshCompiler.setExternalBlockStateTransform(ShadowCarriageContraption::transformStaticCarbodyState);
+        NeoForgeConsistClientBridge.setExternalInteractiveBlockPredicate(ShadowCarriageContraption::isCreateInteractiveBlockData);
+        // Yield console direct-click when holding a Create ScheduleItem or sneaking empty-hand so timetable
+        // insertion/extraction always reaches the server even when aiming directly at a handle or button.
+        NeoForgeCabClientController.setExternalDirectClickBypassPredicate((mc, hand, sneaking) -> {
+            if (mc == null || mc.player == null) return false;
+            ItemStack held = mc.player.getItemInHand(hand);
+            if (held.getItem() instanceof ScheduleItem) {
+                return true;
+            }
+            InteractionHand other = hand == InteractionHand.MAIN_HAND
+                    ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+            if (mc.player.getItemInHand(other).getItem() instanceof ScheduleItem) {
+                return true;
+            }
+            return sneaking && held.isEmpty();
+        });
+    }
+
+    private static void onRegisterMenuScreens(RegisterMenuScreensEvent event) {
+        event.register(CreateTrackRegistries.STANDARD_TRACK_PAVING_MENU.get(), StandardTrackPavingScreen::new);
+    }
+
+    private static void onRegisterRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(SemaphoreEntityInit.HX_SEMAPHORE.get(), ThroughSignalRenderer::new);
+        event.registerBlockEntityRenderer(SemaphoreEntityInit.ADJUSTABLE_SEMAPHORE.get(), AdjustableSignalRenderer::new);
+    }
+
+    private static void onRegisterClientExtensions(RegisterClientExtensionsEvent event) {
+        event.registerBlock(new StandardTrackRenderProperties(), CreateTrackRegistries.allTrackBlocks());
+    }
+}

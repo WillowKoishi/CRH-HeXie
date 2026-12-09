@@ -629,7 +629,7 @@ public final class CarriageDynamicVisualEmitter {
         if (!data.controlValues().isEmpty()) {
             return HandleState.fromControlState(kind, new ControlState(data.controlValues()), ControlSurface.Animation.AT_TARGET);
         }
-        return new HandleState(data.power(), data.brake(), data.reverser(), data.emergencyHandle());
+        return new HandleState(data.power(), data.brake(), data.reverser(), data.emergencyHandle(), data.automatic());
     }
 
     /** Recursively checks whether a {@link ModelWorkbenchCellData} tree contains any {@code DOOR} node. */
@@ -1055,18 +1055,29 @@ public final class CarriageDynamicVisualEmitter {
                             RenderPose.translated(cell.x(), cell.y(), cell.z()),
                             Optional.empty(), parts, InstanceParams.DEFAULT));
                 } else {
-                    // Running carriage coupler: base & covers stay mounted at (cell.y - floorOffset);
-                    // rigid moving arm sits in pivot-local space and rotates smoothly via ActionGroupFrame.currentPose!
+                    // Running carriage coupler (verbatim SnapshotCouplerRenderer / CoveredCouplerRenderer):
+                    // - Independent coupler base & rigid moving arm follow rail/coupler height (cell.y - floorOffset);
+                    // - Body-attached covers (e.g. CRH2A hinged covers) remain mounted on the car body at cell.y (yShift = 0).
                     double yShift = -carriageFloorOffset;
                     long baseGid = gid ^ 0x42415345L;
-                    List<ModelPartRef> baseParts = CouplerRenderEmitter.emitAttachedBaseAndCovers(modelId, facing, prog);
+                    List<ModelPartRef> baseParts = CouplerRenderEmitter.emitAttachedBase(modelId, facing);
                     if (!baseParts.isEmpty()) {
                         liveChildren.add(baseGid);
-                        long bRev = nextRev(baseGid, Objects.hash(modelId, facing.ordinal(), Math.round(prog * 1000f)));
+                        long bRev = nextRev(baseGid, Objects.hash("base", modelId, facing.ordinal()));
                         builder.addGroup(new ActionGroupFrame(
                                 baseGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER, bRev,
                                 RenderPose.translated(cell.x(), cell.y() + yShift, cell.z()),
                                 Optional.empty(), baseParts, InstanceParams.DEFAULT));
+                    }
+                    long coverGid = gid ^ 0x434F5652L;
+                    List<ModelPartRef> coverParts = CouplerRenderEmitter.emitAttachedCovers(modelId, facing, prog);
+                    if (!coverParts.isEmpty()) {
+                        liveChildren.add(coverGid);
+                        long cRev = nextRev(coverGid, Objects.hash("cover", modelId, facing.ordinal(), Math.round(prog * 1000f)));
+                        builder.addGroup(new ActionGroupFrame(
+                                coverGid, bodyGid, ActionGroupFrame.GroupKind.COUPLER, cRev,
+                                RenderPose.translated(cell.x(), cell.y(), cell.z()),
+                                Optional.empty(), coverParts, InstanceParams.DEFAULT));
                     }
                     Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(path))
                             .add(new Vec(0.0, yShift, 0.0));
@@ -1121,7 +1132,8 @@ public final class CarriageDynamicVisualEmitter {
                             : couplerData.flatMap(CouplerCellData::rescueKnuckle)
                                     .map(rk -> rk.progress(gameTimeTicks, partialTick))
                                     .orElse(1.0f);
-                    Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(path));
+                    Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(path))
+                            .add(new Vec(0.0, -carriageFloorOffset, 0.0));
                     double desiredYaw = facingYawRadians(facing);
                     if (cp != null) {
                         Vec dir = cp.partnerContactInMyBody().subtract(pivot);
@@ -1172,7 +1184,8 @@ public final class CarriageDynamicVisualEmitter {
 
                 long armGid = ActionGroupId.forCoupler(carId, "crh1arm:" + cKey);
                 liveChildren.add(armGid);
-                Vec pivot = rotatedBlockPoint(cell, facing, InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN);
+                Vec pivot = rotatedBlockPoint(cell, facing, InterCarriageVisualEmitter.CRH1A_ARM_ORIGIN)
+                        .add(new Vec(0.0, bodyGid != ActionGroupFrame.ROOT_PARENT ? -carriageFloorOffset : 0.0, 0.0));
                 double desiredYaw = facingYawRadians(facing);
                 if (cp != null) {
                     Vec dir = cp.partnerContactInMyBody().subtract(pivot);
@@ -1416,7 +1429,8 @@ public final class CarriageDynamicVisualEmitter {
                 couplerCoupledState.put(hookGid, cp != null);
                 boolean openKnuckle = !"false".equalsIgnoreCase(props.get("open")) && cp == null;
                 float knuckleProg = sampleChaser(hookGid, openKnuckle ? 1.0f : 0.0f, partialTick);
-                Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.SS7D_HEAD_ARM_ORIGIN);
+                Vec pivot = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.SS7D_HEAD_ARM_ORIGIN)
+                        .add(new Vec(0.0, bodyGid != ActionGroupFrame.ROOT_PARENT ? -carriageFloorOffset : 0.0, 0.0));
                 double desiredYaw = facingYawRadians(facing);
                 if (cp != null) {
                     Vec dir = cp.partnerContactInMyBody().subtract(pivot);
@@ -1454,7 +1468,7 @@ public final class CarriageDynamicVisualEmitter {
                 long rev = nextRev(gid, Objects.hash(kind, facing.ordinal(),
                         Math.round(hs.crh1Notch() * 100.0), Math.round(hs.crh2PowerNotch() * 100.0),
                         Math.round(hs.crh2BrakeNotch() * 100.0), Math.round(hs.crh2ReverserNotch() * 100.0),
-                        hs.emergency()));
+                        hs.emergency(), hs.automatic()));
                 builder.addGroup(new ActionGroupFrame(
                         gid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART, rev,
                         RenderPose.translated(cell.x(), cell.y(), cell.z()),
@@ -1464,8 +1478,19 @@ public final class CarriageDynamicVisualEmitter {
                 Vec camPos = ctx.cameraPosition();
                 if (camPos == null || worldConsole.subtract(camPos).lengthSquared() <= DMI_CULL_RANGE_SQ) {
                     Optional<CabDmiClientState.Entry> dmiOpt = ctx.dmiLookup().apply(trainId);
-                    CabDisplayState display = dmiOpt.map(CabDmiClientState.Entry::displayState)
-                            .orElseGet(() -> CabDisplayState.speedOnly(Math.abs(speedMps) * 3.6));
+                    double liveSpeedKmh = Math.abs(speedMps) * 3.6;
+                    CabDisplayState display;
+                    if (bodyGid == ActionGroupFrame.ROOT_PARENT) {
+                        display = DrivingConsoleVisualEmitter.staticBenchDisplayState(
+                                hs.automatic(), hs.power(), hs.brake());
+                    } else {
+                        display = dmiOpt
+                                .map(e -> new CabDisplayState(
+                                        liveSpeedKmh,
+                                        e.displayState().lamps(),
+                                        e.displayState().dmi()))
+                                .orElseGet(() -> CabDisplayState.speedOnly(liveSpeedKmh));
+                    }
                     int planRange = dmiOpt.map(CabDmiClientState.Entry::planningRangeM)
                             .orElse(Ctcs2DmiSurface.RANGE_16KM);
                     String surfaceId = "cdmi_" + carKey + "_" + cellUnderscoreKey(cell);
@@ -1497,13 +1522,16 @@ public final class CarriageDynamicVisualEmitter {
         }
 
         // 11. Carriage-attached Stickers: WINDOW cutouts first, then surface-projected DECALs onto bodyGid
+        //     (gate each decal opening on texture readiness so bodyGid re-uploads immediately once PNG arrives).
         if (!carWindows.isEmpty() || !carDecals.isEmpty()) {
             long seq = 1L;
             for (StickerEntry se : carWindows) {
                 builder.addOpening(se.toChannelFSubmission(bodyGid, seq++, false));
             }
             for (StickerEntry se : carDecals) {
-                builder.addOpening(se.toChannelFSubmission(bodyGid, seq++, false));
+                if (assets.hasTexture(se.decal().imageHash())) {
+                    builder.addOpening(se.toChannelFSubmission(bodyGid, seq++, false));
+                }
             }
         }
 
@@ -1588,7 +1616,7 @@ public final class CarriageDynamicVisualEmitter {
 
                 if (hasDest) {
                     String sid = "cpis_d_" + cellId;
-                    long rev = nextSurfaceRev(sid, Objects.hash(info, displaysProp, colOff, facing.ordinal(), scrollBucket), liveSurfaces);
+                    long rev = nextSurfaceRev(sid, Objects.hash(info, displaysProp, colOff, facing.ordinal(), props.get("hinge"), scrollBucket), liveSurfaces);
                     RenderPose destPose = layoutOpt.filter(l -> l.signOrigin() != null)
                             .map(l -> l.poseAt(cell, l.signOrigin()))
                             .orElseGet(() -> blockBase.compose(RenderPose.translated(0.5 + colOff, yOff, 0.02)));
@@ -1597,7 +1625,7 @@ public final class CarriageDynamicVisualEmitter {
                 }
                 if (hasNum) {
                     String sid = "cpis_n_" + cellId;
-                    long rev = nextSurfaceRev(sid, Objects.hash(info.carriageNumber(), displaysProp, colOff, facing.ordinal()), liveSurfaces);
+                    long rev = nextSurfaceRev(sid, Objects.hash(info.carriageNumber(), displaysProp, colOff, facing.ordinal(), props.get("hinge")), liveSurfaces);
                     RenderPose numPose = layoutOpt.filter(l -> l.numberOrigin() != null)
                             .map(l -> l.poseAt(cell, l.numberOrigin()))
                             .orElseGet(() -> blockBase.compose(

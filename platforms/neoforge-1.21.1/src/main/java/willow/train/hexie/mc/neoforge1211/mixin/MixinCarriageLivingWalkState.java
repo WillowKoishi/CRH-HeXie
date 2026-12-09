@@ -3,8 +3,13 @@ package willow.train.hexie.mc.neoforge1211.mixin;
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.level.LevelReader;
+import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import willow.train.hexie.mc.neoforge1211.consist.ClientCarriagePhysicsController;
@@ -37,6 +42,21 @@ public abstract class MixinCarriageLivingWalkState {
             return false;
         }
         return true;
+    }
+
+    @WrapOperation(
+            method = "travel(Lnet/minecraft/world/phys/Vec3;)V",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/level/block/state/BlockState;getFriction(Lnet/minecraft/world/level/LevelReader;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/entity/Entity;)F"))
+    private float hexie$carriageFloorFriction(
+            BlockState state, LevelReader level, BlockPos pos, Entity entity, Operation<Float> original) {
+        LivingEntity self = (LivingEntity) (Object) this;
+        if (self.level() != null && self.level().isClientSide
+                && ClientCarriagePhysicsController.isEntityGroundedOnCarriage(self)) {
+            return 0.6f;
+        }
+        return original.call(state, level, pos, entity);
     }
 
     @WrapMethod(method = "calculateEntityAnimation(Z)V")

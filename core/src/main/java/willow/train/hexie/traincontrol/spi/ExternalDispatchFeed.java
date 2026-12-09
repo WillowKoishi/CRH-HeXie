@@ -25,9 +25,48 @@ public interface ExternalDispatchFeed {
                             boolean waypointTransition,
                             boolean departurePermitted,
                             StationStopControl.StationObservation stationObservation,
-                            boolean tractionPowerAvailable) {
+                            boolean tractionPowerAvailable,
+                            double lineLimitKmh,
+                            int navigationDirection) {
         public static final RouteObservation UNAVAILABLE = new RouteObservation(
-                null, "", "", "", "", "", List.of(), List.of(), false, false, false, null, true);
+                null, "", "", "", "", "", List.of(), List.of(), false, false, false, null, true, -1.0, 0);
+
+        public RouteObservation(DmiState.Target stationTarget,
+                                String stationLabel,
+                                String status,
+                                String trainNumber,
+                                String clockTime,
+                                String kilometerMarker,
+                                List<CtcsControl.Section> sections,
+                                List<CtcsProfile.SpeedTarget> speedRestrictions,
+                                boolean navigating,
+                                boolean waypointTransition,
+                                boolean departurePermitted,
+                                StationStopControl.StationObservation stationObservation,
+                                boolean tractionPowerAvailable) {
+            this(stationTarget, stationLabel, status, trainNumber, clockTime, kilometerMarker,
+                    sections, speedRestrictions, navigating, waypointTransition, departurePermitted,
+                    stationObservation, tractionPowerAvailable, -1.0, 0);
+        }
+
+        public RouteObservation(DmiState.Target stationTarget,
+                                String stationLabel,
+                                String status,
+                                String trainNumber,
+                                String clockTime,
+                                String kilometerMarker,
+                                List<CtcsControl.Section> sections,
+                                List<CtcsProfile.SpeedTarget> speedRestrictions,
+                                boolean navigating,
+                                boolean waypointTransition,
+                                boolean departurePermitted,
+                                StationStopControl.StationObservation stationObservation,
+                                boolean tractionPowerAvailable,
+                                double lineLimitKmh) {
+            this(stationTarget, stationLabel, status, trainNumber, clockTime, kilometerMarker,
+                    sections, speedRestrictions, navigating, waypointTransition, departurePermitted,
+                    stationObservation, tractionPowerAvailable, lineLimitKmh, 0);
+        }
 
         public RouteObservation {
             Objects.requireNonNull(stationLabel, "stationLabel");
@@ -43,7 +82,8 @@ public interface ExternalDispatchFeed {
             if (stationTarget == null && sections.isEmpty() && speedRestrictions.isEmpty() && !navigating) {
                 return TrainDisplayReadings.Route.unavailable().withStationStop(stationStop);
             }
-            return TrainDisplayReadings.Route.observed(stationTarget, stationLabel, status, sections, speedRestrictions)
+            return TrainDisplayReadings.Route.observed(
+                            stationTarget, stationLabel, status, sections, speedRestrictions, lineLimitKmh)
                     .withStationStop(stationStop);
         }
     }

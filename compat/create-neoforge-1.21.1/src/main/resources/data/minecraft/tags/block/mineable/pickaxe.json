@@ -1,0 +1,9 @@
+{
+  "values": [
+    "hexie:create_standard_track",
+    "hexie:create_ballastless_track",
+    "hexie:create_tieless_track",
+    "hexie:create_hx_semaphore",
+    "hexie:create_adjustable_semaphore"
+  ]
+}

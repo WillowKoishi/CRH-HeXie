@@ -1,0 +1,8 @@
+{
+  "gui.hexie.standard_track_paving.title": "定距鐵辙道砟",
+  "gui.hexie.standard_track_paving.material": "今用材料",
+  "gui.hexie.standard_track_paving.select_hint": "Shift 擊完整磚以取之",
+  "gui.hexie.standard_track_paving.reset_hint": "空手擊材料槽還原圓礫",
+  "gui.hexie.standard_track_paving.invalid_block": "惟全形碰撞之磚可選",
+  "create.train.status.hexie.multiple_timetables": "時刻表異議並存，自動行車暫止。請去其餘表或置新表代之。"
+}

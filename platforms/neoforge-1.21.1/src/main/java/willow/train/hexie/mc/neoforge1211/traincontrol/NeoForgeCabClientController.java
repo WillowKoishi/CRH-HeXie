@@ -325,7 +325,9 @@ public final class NeoForgeCabClientController {
         }
         double finalFallbackKmh = fallbackKmh;
         CabDisplayState effective = CabDmiClientState.forTrain(trainId)
-                .map(CabDmiClientState.Entry::displayState)
+                .map(e -> inCarriage
+                        ? new CabDisplayState(finalFallbackKmh, e.displayState().lamps(), e.displayState().dmi())
+                        : e.displayState())
                 .orElseGet(() -> CabDisplayState.speedOnly(finalFallbackKmh));
         return new ActiveCab(trainId, carriageId, consolePos, inCarriage, simple, effective, fallbackKmh);
     }
@@ -473,6 +475,23 @@ public final class NeoForgeCabClientController {
         return CONTROLLER.onScroll(scrollDeltaY, NeoForgeRayPickClientHooks.physicallyDown(mc));
     }
 
+    /** Optional external predicate allowing compat layers to bypass console direct-click (e.g. Create ScheduleItem). */
+    @FunctionalInterface
+    public interface ExternalDirectClickBypassPredicate {
+        boolean shouldBypass(Minecraft mc, InteractionHand hand, boolean sneaking);
+    }
+
+    private static volatile ExternalDirectClickBypassPredicate externalDirectClickBypass;
+
+    public static void setExternalDirectClickBypassPredicate(ExternalDirectClickBypassPredicate predicate) {
+        externalDirectClickBypass = predicate;
+    }
+
+    public static boolean shouldBypassDirectClick(Minecraft mc, InteractionHand hand, boolean sneaking) {
+        ExternalDirectClickBypassPredicate pred = externalDirectClickBypass;
+        return pred != null && pred.shouldBypass(mc, hand, sneaking);
+    }
+
     /**
      * HIGHEST-priority interaction hook:
      * <ul>
@@ -493,6 +512,11 @@ public final class NeoForgeCabClientController {
         boolean gameplay = NeoForgeRayPickClientHooks.isGameplayActive(mc);
         boolean blocked = NeoForgeRayPickClientHooks.isInputBlocked(mc);
         if (!gameplay || blocked) return;
+
+        boolean sneaking = mc.player != null && mc.player.isShiftKeyDown();
+        if (shouldBypassDirectClick(mc, event.getHand(), sneaking)) {
+            return;
+        }
 
         invalidatePointerCache();
         PointedControlHit hit = pickPointedConsoleControl(mc);

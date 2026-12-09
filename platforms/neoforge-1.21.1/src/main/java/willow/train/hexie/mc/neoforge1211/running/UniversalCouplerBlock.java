@@ -173,7 +173,7 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
 
     @Override
     protected RenderShape getRenderShape(BlockState state) {
-        return RenderShape.INVISIBLE;
+        return RenderShape.MODEL;
     }
 
     @Override
