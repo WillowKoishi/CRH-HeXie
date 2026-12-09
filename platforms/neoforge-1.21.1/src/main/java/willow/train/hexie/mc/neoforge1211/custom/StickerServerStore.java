@@ -193,9 +193,12 @@ public final class StickerServerStore {
         List<StickerEntry> entries = (data == null || data.isEmpty()) ? List.of() : data.allEntries();
         long revision = data == null ? 0L : data.revision();
 
-        // Always send an authoritative dimension+revision snapshot (including empty chunks).
+        // Match H:\hexie StickerSyncEvents: skip empty-chunk packet flood on ChunkWatchEvent.Sent!
+        if (entries.isEmpty()) {
+            return;
+        }
         CustomNetworkHandlers.sendStickerChunkSync(event.getPlayer(), dim, cpos, revision, entries);
-        if (!entries.isEmpty()) {
+        {
             Set<String> sentHashes = new LinkedHashSet<>();
             for (StickerEntry e : entries) {
                 if (e.mode() == StickerMode.DECAL

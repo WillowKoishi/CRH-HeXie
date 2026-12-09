@@ -410,13 +410,6 @@ public final class NeoForgeConsistRuntimeBridge {
                     willow.train.hexie.mc.neoforge1211.base.VehicleConfig.BRAKING_MULTIPLIER.get(),
                     willow.train.hexie.mc.neoforge1211.base.VehicleConfig.LINE_POWER_MULTIPLIER.get());
         }
-        Map<UUID, Long> preTickRevisions = new HashMap<>();
-        for (ConsistTopology topo : mgr.allConsists()) {
-            for (UUID cid : topo.orderedCarriages()) {
-                mgr.blockSpace(cid).ifPresent(space ->
-                        preTickRevisions.put(cid, LAST_BROADCAST_SPACE_REV.getOrDefault(cid, space.revision())));
-            }
-        }
         sim.tick(FIXED_DT_SECONDS);
         for (ConsistTopology topo : mgr.allConsists()) {
             for (UUID cid : topo.orderedCarriages()) {
@@ -424,7 +417,7 @@ public final class NeoForgeConsistRuntimeBridge {
                     if (!space.hasPendingCellChanges()) return;
                     List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
                     long newRev = space.revision();
-                    long baseRev = preTickRevisions.getOrDefault(cid, Math.max(0L, newRev - 1L));
+                    long baseRev = LAST_BROADCAST_SPACE_REV.getOrDefault(cid, Math.max(0L, newRev - 1L));
                     if (baseRev >= newRev) {
                         baseRev = Math.max(0L, newRev - 1L);
                     }
@@ -441,8 +434,9 @@ public final class NeoForgeConsistRuntimeBridge {
         syncRuntimeEntities(server, sim);
 
         if (hasPlayers) {
-            SyncMessage.Composition comp = mgr.syncTracker().snapshot();
-            if (comp.compositionRevision() != lastBroadcastCompositionRev) {
+            long curCompRev = mgr.syncTracker().compositionRevision();
+            if (curCompRev != lastBroadcastCompositionRev) {
+                SyncMessage.Composition comp = mgr.syncTracker().snapshot();
                 lastBroadcastCompositionRev = comp.compositionRevision();
                 HexieCore.network().sendToAll(ConsistSyncProtocol.COMPOSITION,
                         ConsistSyncProtocol.COMPOSITION_CODEC.encode(comp));

@@ -182,14 +182,30 @@ public final class CarriageLightingEmitter {
 
     private record PointLampEntry(Cell cell, LocalLamp lamp) {}
 
-    private record CachedCarriageLamps(
-            long contentRevision,
-            int cellCount,
-            BlockLightInspector inspectorRef,
-            List<LocalLamp> localLamps,
-            Vec localBoundsCenter,
-            double localBoundsRadius
-    ) {
+    private static final class CachedCarriageLamps {
+        final long contentRevision;
+        final int cellCount;
+        final BlockLightInspector inspectorRef;
+        final List<LocalLamp> localLamps;
+        final Vec localBoundsCenter;
+        final double localBoundsRadius;
+        // Per-pose world cache (matching H:\hexie CreateContraptionCasters)
+        RenderPose lastPose;
+        Vec cachedWorldCenter;
+        Vec[] cachedWorldPositions;
+        long cachedAttachedBodyGid = Long.MIN_VALUE;
+        LightSubmission[] cachedAttachedSubs;
+
+        CachedCarriageLamps(long contentRevision, int cellCount, BlockLightInspector inspectorRef,
+                            List<LocalLamp> localLamps, Vec localBoundsCenter, double localBoundsRadius) {
+            this.contentRevision = contentRevision;
+            this.cellCount = cellCount;
+            this.inspectorRef = inspectorRef;
+            this.localLamps = localLamps;
+            this.localBoundsCenter = localBoundsCenter;
+            this.localBoundsRadius = localBoundsRadius;
+        }
+
         static CachedCarriageLamps empty(long contentRevision, int cellCount, BlockLightInspector inspectorRef) {
             return new CachedCarriageLamps(contentRevision, cellCount, inspectorRef, List.of(), Vec.ZERO, 0.0);
         }
@@ -235,19 +251,56 @@ public final class CarriageLightingEmitter {
             }
 
             RenderPose pose = input.interpolatedBodyPose();
+            boolean poseMatched = cached.lastPose != null
+                    && (cached.lastPose == pose || cached.lastPose.equals(pose));
+            Vec worldCenter;
+            if (poseMatched && cached.cachedWorldCenter != null) {
+                worldCenter = cached.cachedWorldCenter;
+            } else {
+                worldCenter = pose.transformPoint(cached.localBoundsCenter);
+                cached.cachedWorldCenter = worldCenter;
+                cached.cachedWorldPositions = null;
+                cached.lastPose = pose;
+            }
             if (cameraFocus != null && !pose.hasNonUniformScale()) {
-                Vec worldCenter = pose.transformPoint(cached.localBoundsCenter);
                 double reach = MAX_RANGE_METERS + cached.localBoundsRadius;
                 if (distSq(worldCenter, cameraFocus) > reach * reach) {
                     continue;
                 }
             }
 
+            int ln = localLamps.size();
+            Vec[] worldPositions = cached.cachedWorldPositions;
+            if (worldPositions == null || worldPositions.length != ln) {
+                worldPositions = new Vec[ln];
+                for (int li = 0; li < ln; li++) {
+                    worldPositions[li] = pose.transformPoint(localLamps.get(li).localPosition);
+                }
+                cached.cachedWorldPositions = worldPositions;
+            }
+
             long bodyGroupId = input.bodyGroupId();
             boolean worldAttached = bodyGroupId == ActionGroupFrame.ROOT_PARENT;
-            for (int li = 0, ln = localLamps.size(); li < ln; li++) {
-                LocalLamp ll = localLamps.get(li);
-                Vec worldPos = pose.transformPoint(ll.localPosition);
+            LightSubmission[] attachedSubs = null;
+            if (!worldAttached) {
+                if (cached.cachedAttachedBodyGid != bodyGroupId || cached.cachedAttachedSubs == null
+                        || cached.cachedAttachedSubs.length != ln) {
+                    attachedSubs = new LightSubmission[ln];
+                    for (int li = 0; li < ln; li++) {
+                        LocalLamp ll = localLamps.get(li);
+                        attachedSubs[li] = LightSubmission.point(
+                                ll.lightId, bodyGroupId, bodyGroupId,
+                                ll.localPosition, ll.linearRgb, ll.intensity, ll.radius, true, ll.ceilingDown);
+                    }
+                    cached.cachedAttachedBodyGid = bodyGroupId;
+                    cached.cachedAttachedSubs = attachedSubs;
+                } else {
+                    attachedSubs = cached.cachedAttachedSubs;
+                }
+            }
+
+            for (int li = 0; li < ln; li++) {
+                Vec worldPos = worldPositions[li];
                 double d2 = 0.0;
                 if (cameraFocus != null) {
                     d2 = distSq(worldPos, cameraFocus);
@@ -255,17 +308,15 @@ public final class CarriageLightingEmitter {
                         continue;
                     }
                 }
-                Vec submissionPos = worldAttached ? worldPos : ll.localPosition;
-                LightSubmission sub = LightSubmission.point(
-                        ll.lightId,
-                        bodyGroupId,
-                        bodyGroupId,
-                        submissionPos,
-                        ll.linearRgb,
-                        ll.intensity,
-                        ll.radius,
-                        true,
-                        ll.ceilingDown);
+                LightSubmission sub;
+                if (!worldAttached) {
+                    sub = attachedSubs[li];
+                } else {
+                    LocalLamp ll = localLamps.get(li);
+                    sub = LightSubmission.point(
+                            ll.lightId, bodyGroupId, bodyGroupId,
+                            worldPos, ll.linearRgb, ll.intensity, ll.radius, true, ll.ceilingDown);
+                }
                 candidates.add(new LampCandidate(sub, d2));
             }
         }

@@ -159,14 +159,19 @@ public final class NeoForgeRayPickBridge {
         return true;
     }
 
+    private static final java.util.Map<net.minecraft.world.level.block.Block, Optional<ConsoleKind>> CONSOLE_KIND_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     /** Resolves {@link ConsoleKind} from a static world driving console {@link BlockState}, or {@code null} if not a console. */
     public static ConsoleKind resolveConsoleKind(BlockState state) {
         if (state == null || state.isAir()) return null;
-        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        if (id == null || !HexieCore.MOD_ID.equals(id.getNamespace())) return null;
-        String path = id.getPath();
-        if (!path.endsWith("_driving_console")) return null;
-        return ConsoleKind.fromBlockPath(path);
+        return CONSOLE_KIND_CACHE.computeIfAbsent(state.getBlock(), block -> {
+            ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+            if (id == null || !HexieCore.MOD_ID.equals(id.getNamespace())) return Optional.empty();
+            String path = id.getPath();
+            if (!path.endsWith("_driving_console")) return Optional.empty();
+            return Optional.ofNullable(ConsoleKind.fromBlockPath(path));
+        }).orElse(null);
     }
 
     /** Common-safe fine 3D driving console ray pick delegating strictly to {@code :core} {@link CabConsoleGeometry}. */

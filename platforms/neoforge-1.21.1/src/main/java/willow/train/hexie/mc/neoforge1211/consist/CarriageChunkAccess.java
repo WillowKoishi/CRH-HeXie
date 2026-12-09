@@ -14,6 +14,8 @@ import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 /** Terrain reads made while following a carriage may inspect loaded chunks, but never wait for one. */
 public final class CarriageChunkAccess {
     private static final ThreadLocal<Level> READING = new ThreadLocal<>();
+    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_READERS =
+            new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile Consumer<Vec> clientDisplacementHook;
 
     private CarriageChunkAccess() {}
@@ -38,20 +40,33 @@ public final class CarriageChunkAccess {
     }
 
     public static Level enter(Entity entity) {
-        Level previous = READING.get();
-        if (entity != null && entity.level() != null && !entity.level().isClientSide && independent(entity)) {
-            READING.set(entity.level());
+        if (entity == null || entity.level() == null || entity.level().isClientSide || !independent(entity)) {
+            return ACTIVE_READERS.get() == 0 ? null : READING.get();
         }
+        Level previous = READING.get();
+        if (previous == null) {
+            ACTIVE_READERS.incrementAndGet();
+        }
+        READING.set(entity.level());
         return previous;
     }
 
     public static void exit(Level previous) {
-        if (previous == null) READING.remove();
-        else READING.set(previous);
+        if (previous == null) {
+            if (ACTIVE_READERS.get() == 0) {
+                return;
+            }
+            if (READING.get() != null) {
+                READING.remove();
+                ACTIVE_READERS.decrementAndGet();
+            }
+        } else {
+            READING.set(previous);
+        }
     }
 
     public static boolean reading(Level level) {
-        return level != null && READING.get() == level;
+        return level != null && ACTIVE_READERS.get() > 0 && READING.get() == level;
     }
 
     /**

@@ -42,12 +42,13 @@ public final class PartLayoutMigration {
                 for (int y = 0; y < 16; y++) {
                     for (int z = 0; z < 16; z++) {
                         BlockState state = section.getBlockState(x, y, z);
-                        BlockPos pos = new BlockPos(origin.getX() + x, baseY + y, origin.getZ() + z);
-                        if (state.getBlock() instanceof PartMemberBlock) {
-                            pending.add(pos);
+                        var blk = state.getBlock();
+                        if (blk instanceof PartMemberBlock) {
+                            pending.add(new BlockPos(origin.getX() + x, baseY + y, origin.getZ() + z));
                             continue;
                         }
-                        if (!(state.getBlock() instanceof PartStructure part) || part.isPartMember()) continue;
+                        if (!(blk instanceof PartStructure part) || part.isPartMember()) continue;
+                        BlockPos pos = new BlockPos(origin.getX() + x, baseY + y, origin.getZ() + z);
                         if (!part.partRoot(level, pos, state).equals(pos)) continue;
                         if (LegacyPartLayout.supports(state) || part.requiresLayoutMigration()) {
                             pending.add(pos);

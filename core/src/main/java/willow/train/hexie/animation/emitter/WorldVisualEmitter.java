@@ -108,7 +108,7 @@ public final class WorldVisualEmitter {
         return fence(p) || CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(p)
                 || CarriageDynamicVisualEmitter.isObjEndFacePath(p)
                 || CarriageDynamicVisualEmitter.isStandaloneCouplerPath(p)
-                || EndFaceDeformEmitter.isSupportedEndFace(p)
+                || EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(p)
                 || "crh1a_head".equals(p) || "ss7d_head".equals(p) || "cr200j_front".equals(p)
                 || p.endsWith("_driving_console")
                 || state.payloadAs(ModelWorkbenchCellData.class)
@@ -139,6 +139,12 @@ public final class WorldVisualEmitter {
                                           String sourceId, long frameId, float partialTick,
                                           RenderSubmission.Builder out,
                                           Map<String, DynamicTextureSpec> textures) {
+        // Fast path: when no headlight block and no carriage attachments exist (99.9% of world animated blocks),
+        // emit directly into `out` without allocating a throwaway RenderSubmission (10x List.copyOf + HashSet)!
+        if (ctx.attachments().isEmpty() && !hasHeadLightBlock(ctx.cells().values())) {
+            emitter.emitCarriageDynamics(ctx, out, textures);
+            return;
+        }
         var tmp = RenderSubmission.builder(sourceId, frameId, partialTick);
         emitter.emitCarriageDynamics(ctx, tmp, textures);
         RenderSubmission sub = tmp.build();
@@ -260,10 +266,8 @@ public final class WorldVisualEmitter {
         var textures = new HashMap<String, DynamicTextureSpec>();
         emitWorldDynamics(stationary, context(STATIC_ID, still, freePaintAttachments, 1f, camera),
                 RenderSubmission.SOURCE_WORLD, tick, 1f, out, textures);
-        for (StickerEntry sticker : worldWindows) {
-            out.addOpening(sticker.toChannelFSubmission(WORLD_OPENING_OWNER,
-                    ActionGroupId.forMovingPart(STATIC_ID, "sticker:" + sticker.id()), false));
-        }
+        // World window openings are authoritatively submitted via StickerClientController -> replaceWorldOpenings().
+        // Do NOT re-emit a partial subset here (which caused OpeningCutoutController externallyRenderedCuts ping-pong).
         if (!worldDecals.isEmpty()) {
             long sig = assets.assetGeneration();
             for (StickerEntry sticker : worldDecals) {

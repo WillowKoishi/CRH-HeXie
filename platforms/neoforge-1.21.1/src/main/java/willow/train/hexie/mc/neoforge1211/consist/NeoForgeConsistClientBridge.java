@@ -181,6 +181,8 @@ public final class NeoForgeConsistClientBridge {
     private static final Set<UUID> QUEUED_PREFETCH = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, Long> PREFETCH_IN_FLIGHT = new ConcurrentHashMap<>();
     private static final Set<UUID> SEED_IN_FLIGHT = ConcurrentHashMap.newKeySet();
+    private static final Set<UUID> DISK_SEED_CHECKED = ConcurrentHashMap.newKeySet();
+    private static final Set<String> BAKE_IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private static final Set<UUID> PRIORITY_SEED_IN_FLIGHT = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, ClientCarriagePose> PREV_POSES = new ConcurrentHashMap<>();
     private static final Map<UUID, ClientCarriagePose> CURR_POSES = new ConcurrentHashMap<>();
@@ -243,34 +245,17 @@ public final class NeoForgeConsistClientBridge {
             CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
             if (rgba == null) return null;
             if (textureId != null && textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX)) {
-                return CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
-                        hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), true);
+                return CustomClientAssetCache.toWorkbenchSmoothTextureSpec(textureId, hash, rgba, true);
             }
             if (textureId != null && textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX)) {
-                return CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
-                        hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), false);
+                return CustomClientAssetCache.toWorkbenchSmoothTextureSpec(textureId, hash, rgba, false);
             }
             return CustomClientAssetCache.toTextureSpec(textureId, rgba);
         }
 
         @Override
         public Map<String, DynamicTextureSpec> builtinDefaultTextures() {
-            Map<String, DynamicTextureSpec> map = new LinkedHashMap<>(20);
-            map.put(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
-                    CustomClientAssetCache.toTextureSpec(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
-                            CustomClientAssetCache.default25GFrontRgba()));
-            map.put(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID,
-                    CustomClientAssetCache.toTextureSpec(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID,
-                            CustomClientAssetCache.default25GBackRgba()));
-            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-                String texId = CustomSceneEmitter.defaultRoofSlotTexId(slot);
-                map.put(texId, CustomClientAssetCache.toTextureSpec(texId, CustomClientAssetCache.defaultRoofSlotRgba(slot)));
-            }
-            for (PaintFace pf : PaintFace.values()) {
-                String texId = CustomSceneEmitter.defaultOmniFaceTexId(pf);
-                map.put(texId, CustomClientAssetCache.toTextureSpec(texId, CustomClientAssetCache.defaultOmniFaceRgba(pf)));
-            }
-            return map;
+            return CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs();
         }
     };
 
@@ -493,17 +478,8 @@ public final class NeoForgeConsistClientBridge {
             synchronized (ORCHESTRATOR_LOCK) {
                 orchestrator().setAttachments(carId, msg.attachments());
             }
-            BODY_CACHE.body(carId).ifPresent(body -> {
-                long rev = body.contentRevision();
-                long gen = SESSION_GENERATION.get();
-                submitWorkerTask(isPriorityCarriage(carId), () -> {
-                    if (gen != SESSION_GENERATION.get()) return;
-                    BODY_CACHE.body(carId).ifPresent(cur -> {
-                        if (cur.contentRevision() != rev) return;
-                        BODY_CACHE.installBaked(carId, rev, CarriageCollisionBaker.bake(cur, Optional.of(msg)));
-                    });
-                });
-            });
+            // Attachments (stickers/signage/bogey metadata) contribute zero solid collision boxes,
+            // so never trigger redundant CarriageCollisionBaker.bake() work on ATTACHMENTS_S2C.
         });
 
         NeoForge.EVENT_BUS.addListener(NeoForgeConsistClientBridge::onClientTick);
@@ -512,14 +488,15 @@ public final class NeoForgeConsistClientBridge {
         var rc = HexieNeoForgeClientInit.renderConsumer();
         if (rc != null) {
             rc.registerFrameCollector(NeoForgeConsistClientBridge::onRenderFrame);
-            rc.setCarriageBodyMeshProvider((bodyGroupId, structureRev, anchorWorldPos) -> {
+            rc.setCarriageBodyPartsProvider((bodyGroupId, structureRev, anchorWorldPos) -> {
                 UUID carId = findCarriageIdForBodyGroup(bodyGroupId);
                 if (carId == null) return null;
                 var bodyOpt = BODY_CACHE.body(carId);
                 if (bodyOpt.isEmpty()) return null;
                 Minecraft mc = Minecraft.getInstance();
                 ClientLevel level = mc != null ? mc.level : null;
-                return rc.compiler().compileCarriageBody(level, anchorWorldPos, bodyOpt.get().cells());
+                return rc.compiler().compileCarriageBodyParts(
+                        bodyGroupId, structureRev, level, anchorWorldPos, bodyOpt.get().cells());
             });
         }
         PassengerPanelGlassOverlay.setMovingSupplier(NeoForgeConsistClientBridge::collectMovingDisplayGlass);
@@ -614,6 +591,8 @@ public final class NeoForgeConsistClientBridge {
         QUEUED_PREFETCH.clear();
         PREFETCH_IN_FLIGHT.clear();
         SEED_IN_FLIGHT.clear();
+        DISK_SEED_CHECKED.clear();
+        BAKE_IN_FLIGHT.clear();
         PRIORITY_SEED_IN_FLIGHT.clear();
         PREV_POSES.clear();
         CURR_POSES.clear();
@@ -718,6 +697,12 @@ public final class NeoForgeConsistClientBridge {
 
     private static void scheduleAsyncSeedAndBake(UUID carriageId, boolean highPriority) {
         if (carriageId == null) return;
+        if (DISK_SEED_CHECKED.contains(carriageId) && !BODY_CACHE.hasPersistentBody(carriageId)) {
+            if (BODY_CACHE.needsBodyDownload(carriageId)) {
+                enqueuePrefetch(carriageId, highPriority);
+            }
+            return;
+        }
         if (highPriority) {
             SEED_IN_FLIGHT.add(carriageId);
             if (!PRIORITY_SEED_IN_FLIGHT.add(carriageId)) return;
@@ -728,6 +713,7 @@ public final class NeoForgeConsistClientBridge {
         submitWorkerTask(highPriority, () -> {
             try {
                 seedFromDiskIfAbsent(carriageId);
+                DISK_SEED_CHECKED.add(carriageId);
                 bakeBodyOffThread(carriageId, -1L);
                 if (gen != SESSION_GENERATION.get()) return;
                 propagateAttachmentsToOrchestrator(carriageId, gen);
@@ -745,18 +731,24 @@ public final class NeoForgeConsistClientBridge {
 
     private static void scheduleAsyncBake(UUID carriageId, long seq, long contentRevision, boolean highPriority) {
         if (carriageId == null) return;
+        String bakeKey = carriageId + ":" + contentRevision;
+        if (!BAKE_IN_FLIGHT.add(bakeKey)) return;
         long gen = SESSION_GENERATION.get();
         submitWorkerTask(highPriority, () -> {
-            if (gen != SESSION_GENERATION.get()) return;
-            BODY_CACHE.body(carriageId).ifPresent(body -> {
-                if (body.contentRevision() != contentRevision || body.baked().isPresent()) return;
-                CarriageCollisionVolume baked = CarriageCollisionBaker.bake(body, attachmentsFor(carriageId));
-                if (seq >= 0L) {
-                    BODY_CACHE.installBaked(carriageId, seq, contentRevision, baked);
-                } else {
-                    BODY_CACHE.installBaked(carriageId, contentRevision, baked);
-                }
-            });
+            try {
+                if (gen != SESSION_GENERATION.get()) return;
+                BODY_CACHE.body(carriageId).ifPresent(body -> {
+                    if (body.contentRevision() != contentRevision || body.baked().isPresent()) return;
+                    CarriageCollisionVolume baked = CarriageCollisionBaker.bake(body, attachmentsFor(carriageId));
+                    if (seq >= 0L) {
+                        BODY_CACHE.installBaked(carriageId, seq, contentRevision, baked);
+                    } else {
+                        BODY_CACHE.installBaked(carriageId, contentRevision, baked);
+                    }
+                });
+            } finally {
+                BAKE_IN_FLIGHT.remove(bakeKey);
+            }
         });
     }
 
@@ -1517,8 +1509,9 @@ public final class NeoForgeConsistClientBridge {
     }
 
     private static void onClientTick(ClientTickEvent.Post event) {
-        audioTickCounter++;
         Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.isPaused()) return;
+        audioTickCounter++;
         ClientLevel level = mc != null ? mc.level : null;
         if (level != null) {
             pumpPrefetchQueue();
@@ -1526,7 +1519,6 @@ public final class NeoForgeConsistClientBridge {
         if (CURR_POSES.isEmpty() && !hadActiveConsist) return;
 
         for (ClientCarriagePose curr : CURR_POSES.values()) {
-            ensureBakedIfNeeded(curr.carriageId());
             if (level == null) continue;
             double speedAbs = Math.abs(curr.speedMps());
             for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
@@ -1574,7 +1566,6 @@ public final class NeoForgeConsistClientBridge {
                 }
             }
         }
-        emitConsistFrame(1.0f);
     }
 
     private static void onRenderFrame(long renderFrameId, float partialTick) {

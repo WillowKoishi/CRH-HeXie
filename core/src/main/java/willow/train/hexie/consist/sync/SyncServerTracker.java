@@ -65,6 +65,11 @@ public final class SyncServerTracker {
         return changed.isEmpty() && removed.isEmpty() ? Optional.empty() : Optional.of(compose(changed, removed));
     }
 
+    /** O(1) current composition revision avoiding stream/list allocations on unchanged ticks. */
+    public long compositionRevision() {
+        return compositionRevision;
+    }
+
     /** Initial membership for a joining client, including content edits since the last formation. */
     public Composition snapshot() {
         var views = trains.entrySet().stream().map(e -> view(e.getKey(), e.getValue())).toList();

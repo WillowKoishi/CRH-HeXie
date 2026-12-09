@@ -122,6 +122,7 @@ public final class LegacySnapshotReader {
             List<UUID> carriageIds,
             Map<UUID, CarriageSourceInfo> carriageSources,
             List<RuntimeCarriageEntry> runtimeCarriages,
+            List<Map.Entry<UUID, UUID>> runtimeCoupledCarriagePairs,
             LegacySavedRoute savedRoute,
             boolean hasDerailedCarriages,
             List<LegacyCabModule> cabModules,
@@ -299,6 +300,7 @@ public final class LegacySnapshotReader {
             }
             Map<UUID, CarriageSourceInfo> sources = new LinkedHashMap<>();
             List<RuntimeCarriageEntry> runtimeCars = new ArrayList<>();
+            List<Map.Entry<UUID, UUID>> runtimeCoupledPairs = new ArrayList<>();
             LegacySavedRoute savedRoute = null;
             boolean hasDerailedCarriages = false;
             List<LegacyCabModule> cabModules = new ArrayList<>();
@@ -319,7 +321,7 @@ public final class LegacySnapshotReader {
                     String routeDim = routeTag.contains("Dimension", Tag.TAG_STRING)
                             ? routeTag.getString("Dimension")
                             : motionDim;
-                    double originDist = routeTag.getDouble("Origin");
+                    double originDist = readRuntimeDouble(routeTag, "Origin");
                     List<LegacyRouteNode> routeNodes = new ArrayList<>();
                     if (routeTag.contains("Nodes", Tag.TAG_LIST)) {
                         ListTag nodeList = routeTag.getList("Nodes", Tag.TAG_COMPOUND);
@@ -350,8 +352,8 @@ public final class LegacySnapshotReader {
                             fwd = fallbackForward;
                         }
                         Direction modelFwd = Direction.byName(s.getString("ModelForward"));
-                        if (modelFwd == null || modelFwd.getAxis() == Direction.Axis.Y) {
-                            modelFwd = fwd;
+                        if (modelFwd != null && modelFwd.getAxis() == Direction.Axis.Y) {
+                            modelFwd = null;
                         }
                         sources.put(cid, new CarriageSourceInfo(cid, srcAsm, fwd, modelFwd));
                     }
@@ -372,12 +374,12 @@ public final class LegacySnapshotReader {
                                 CompoundTag bd = bodyList.getCompound(j);
                                 if (bd.hasUUID("Id") && bd.contains("Position", Tag.TAG_COMPOUND)) {
                                     CompoundTag pt = bd.getCompound("Position");
-                                    double px = pt.getDouble("X");
-                                    double py = pt.getDouble("Y");
-                                    double pz = pt.getDouble("Z");
-                                    double yaw = bd.getDouble("Yaw");
-                                    double pitch = bd.getDouble("Pitch");
-                                    double roll = bd.getDouble("Roll");
+                                    double px = readRuntimeDouble(pt, "X");
+                                    double py = readRuntimeDouble(pt, "Y");
+                                    double pz = readRuntimeDouble(pt, "Z");
+                                    double yaw = readRuntimeDouble(bd, "Yaw");
+                                    double pitch = readRuntimeDouble(bd, "Pitch");
+                                    double roll = readRuntimeDouble(bd, "Roll");
                                     if (Double.isFinite(px) && Double.isFinite(py) && Double.isFinite(pz)
                                             && Double.isFinite(yaw) && Double.isFinite(pitch) && Double.isFinite(roll)) {
                                         savedBodies.put(bd.getUUID("Id"), new SavedBodyPose(px, py, pz, yaw, pitch, roll));
@@ -390,7 +392,7 @@ public final class LegacySnapshotReader {
                             for (int j = 0; j < pbList.size(); j++) {
                                 CompoundTag pb = pbList.getCompound(j);
                                 if (pb.hasUUID("Id") && pb.contains("Distance")) {
-                                    double d = pb.getDouble("Distance");
+                                    double d = readRuntimeDouble(pb, "Distance");
                                     if (Double.isFinite(d)) {
                                         solvedBogeyDist.put(pb.getUUID("Id"), d);
                                     }
@@ -398,13 +400,14 @@ public final class LegacySnapshotReader {
                             }
                         }
                     }
+                    Map<UUID, UUID> endpointOwnerCar = new LinkedHashMap<>();
                     if (rtTag.contains("Carriages", Tag.TAG_LIST)) {
                         ListTag rcList = rtTag.getList("Carriages", Tag.TAG_COMPOUND);
                         for (int j = 0; j < rcList.size(); j++) {
                             CompoundTag rc = rcList.getCompound(j);
                             if (rc.hasUUID("Id")) {
                                 UUID carUuid = rc.getUUID("Id");
-                                double carDist = rc.getDouble("Distance");
+                                double carDist = readRuntimeDouble(rc, "Distance");
                                 double sumOff = 0.0;
                                 int offCount = 0;
                                 double sumSolved = 0.0;
@@ -415,9 +418,9 @@ public final class LegacySnapshotReader {
                                     ListTag bList = rc.getList("Bogeys", Tag.TAG_COMPOUND);
                                     for (int k = 0; k < bList.size(); k++) {
                                         CompoundTag bt = bList.getCompound(k);
-                                        double bOff = bt.getDouble("Offset");
+                                        double bOff = readRuntimeDouble(bt, "Offset");
                                         if (bt.contains("TrackPivot", Tag.TAG_COMPOUND)) {
-                                            bOff += bt.getCompound("TrackPivot").getDouble("Z");
+                                            bOff += readRuntimeDouble(bt.getCompound("TrackPivot"), "Z");
                                         }
                                         if (Double.isFinite(bOff)) {
                                             sumOff += bOff;
@@ -435,6 +438,15 @@ public final class LegacySnapshotReader {
                                         }
                                     }
                                 }
+                                if (rc.contains("Endpoints", Tag.TAG_LIST)) {
+                                    ListTag epList = rc.getList("Endpoints", Tag.TAG_COMPOUND);
+                                    for (int k = 0; k < epList.size(); k++) {
+                                        CompoundTag ep = epList.getCompound(k);
+                                        if (ep.hasUUID("Id")) {
+                                            endpointOwnerCar.put(ep.getUUID("Id"), carUuid);
+                                        }
+                                    }
+                                }
                                 double meanOff = offCount > 0 ? (sumOff / offCount) : 0.0;
                                 boolean hasSolved = solvedCount > 0;
                                 double solvedMid = hasSolved ? (sumSolved / solvedCount) : (carDist + meanOff);
@@ -443,6 +455,19 @@ public final class LegacySnapshotReader {
                                 runtimeCars.add(new RuntimeCarriageEntry(
                                         carUuid, carDist, meanOff, solvedMid, hasSolved, minB, maxB,
                                         savedBodies.get(carUuid)));
+                            }
+                        }
+                    }
+                    if (rtTag.contains("Connections", Tag.TAG_LIST) && !endpointOwnerCar.isEmpty()) {
+                        ListTag connList = rtTag.getList("Connections", Tag.TAG_COMPOUND);
+                        for (int j = 0; j < connList.size(); j++) {
+                            CompoundTag cn = connList.getCompound(j);
+                            if (cn.hasUUID("First") && cn.hasUUID("Second")) {
+                                UUID c1 = endpointOwnerCar.get(cn.getUUID("First"));
+                                UUID c2 = endpointOwnerCar.get(cn.getUUID("Second"));
+                                if (c1 != null && c2 != null && !c1.equals(c2)) {
+                                    runtimeCoupledPairs.add(Map.entry(c1, c2));
+                                }
                             }
                         }
                     }
@@ -472,10 +497,29 @@ public final class LegacySnapshotReader {
             links.put(trainId, new CreateTrainLegacyLink(
                     trainId, assemblyId, motionOwnerId, motionDim,
                     List.copyOf(carriageIds), Map.copyOf(sources), List.copyOf(runtimeCars),
+                    List.copyOf(runtimeCoupledPairs),
                     savedRoute, hasDerailedCarriages,
                     List.copyOf(cabModules), waitingStationId, waitingStationName));
         }
         return links;
+    }
+
+    /**
+     * Reads legacy {@code HeXieMotion.Runtime} doubles: Version 2+ stores exact IEEE-754 bits as
+     * {@code TAG_LONG} ({@code Double.doubleToRawLongBits}), whereas V1 / {@code Route.Origin} may use
+     * standard {@code TAG_DOUBLE}. Calling {@code CompoundTag.getDouble()} on a {@code TAG_LONG} casts
+     * the raw 64-bit pattern to {@code ±4.6e18}!
+     */
+    private static double readRuntimeDouble(CompoundTag tag, String key) {
+        if (tag == null || !tag.contains(key)) {
+            return 0.0;
+        }
+        if (tag.contains(key, Tag.TAG_LONG)) {
+            double val = Double.longBitsToDouble(tag.getLong(key));
+            return Double.isFinite(val) ? val : 0.0;
+        }
+        double val = tag.getDouble(key);
+        return Double.isFinite(val) ? val : 0.0;
     }
 
     /** Parses legacy {@code HexieStickers} list tags into native {@link StickerAttachmentPayload}s. */

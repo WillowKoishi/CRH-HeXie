@@ -117,6 +117,23 @@ public final class BogeyAttachmentStore {
         return CLIENT_CHUNKS.getOrDefault(ChunkPos.asLong(cx, cz), List.of());
     }
 
+    public static void collectClientEntriesInRange(int cx0, int cz0, int radius, List<BogeyAttachmentPayload> out) {
+        if (CLIENT_CHUNKS.isEmpty() || out == null) {
+            return;
+        }
+        for (Map.Entry<Long, List<BogeyAttachmentPayload>> entry : CLIENT_CHUNKS.entrySet()) {
+            long ck = entry.getKey();
+            int cx = ChunkPos.getX(ck);
+            int cz = ChunkPos.getZ(ck);
+            if (Math.abs(cx - cx0) <= radius && Math.abs(cz - cz0) <= radius) {
+                List<BogeyAttachmentPayload> list = entry.getValue();
+                if (list != null && !list.isEmpty()) {
+                    out.addAll(list);
+                }
+            }
+        }
+    }
+
     public static void clearClientCache() {
         CLIENT_CHUNKS.clear();
     }

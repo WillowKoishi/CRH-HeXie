@@ -18,8 +18,10 @@ public record RenderPose(
         boolean mirrorZ,
         Mat4 affineMatrix
 ) {
+    private static final Vec UNIT_SCALE = new Vec(1.0, 1.0, 1.0);
+
     public static final RenderPose IDENTITY = new RenderPose(
-            new Vec(0.0, 0.0, 0.0), Quat.IDENTITY, new Vec(1.0, 1.0, 1.0), false, false, false, null);
+            new Vec(0.0, 0.0, 0.0), Quat.IDENTITY, UNIT_SCALE, false, false, false, null);
 
     public RenderPose(Vec translation, Quat rotation, Vec scale, boolean mirrorX, boolean mirrorY, boolean mirrorZ) {
         this(translation, rotation, scale, mirrorX, mirrorY, mirrorZ, null);
@@ -35,11 +37,11 @@ public record RenderPose(
     }
 
     public static RenderPose rigid(Vec translation, Quat rotation) {
-        return new RenderPose(translation, rotation.normalize(), new Vec(1.0, 1.0, 1.0), false, false, false, null);
+        return new RenderPose(translation, rotation.normalize(), UNIT_SCALE, false, false, false, null);
     }
 
     public static RenderPose translated(double x, double y, double z) {
-        return new RenderPose(new Vec(x, y, z), Quat.IDENTITY, new Vec(1.0, 1.0, 1.0), false, false, false, null);
+        return new RenderPose(new Vec(x, y, z), Quat.IDENTITY, UNIT_SCALE, false, false, false, null);
     }
 
     public static RenderPose scaled(Vec translation, Quat rotation, Vec scale) {
@@ -112,14 +114,42 @@ public record RenderPose(
         return affineMatrix != null ? affineMatrix : Mat4.fromTRS(translation, rotation, effectiveScale());
     }
 
+    public boolean isRigidUnitScale() {
+        return affineMatrix == null
+                && !mirrorX && !mirrorY && !mirrorZ
+                && scale.x() == 1.0 && scale.y() == 1.0 && scale.z() == 1.0;
+    }
+
     public RenderPose compose(RenderPose child) {
         Objects.requireNonNull(child, "child");
+        if (this == IDENTITY) return child;
+        if (child == IDENTITY) return this;
+        if (this.isRigidUnitScale() && child.isRigidUnitScale()) {
+            Vec t = this.rotation == Quat.IDENTITY
+                    ? this.translation.add(child.translation)
+                    : this.translation.add(this.rotation.rotate(child.translation));
+            Quat r = this.rotation == Quat.IDENTITY
+                    ? child.rotation
+                    : (child.rotation == Quat.IDENTITY ? this.rotation : this.rotation.mul(child.rotation).normalize());
+            return new RenderPose(t, r, UNIT_SCALE, false, false, false, null);
+        }
         Mat4 product = this.toMat4().mul(child.toMat4());
         return (this.affineMatrix != null || child.affineMatrix != null) ? ofAffine(product) : fromMat4(product);
     }
 
     public Vec transformPoint(Vec p) {
-        return toMat4().transformPosition(p);
+        if (affineMatrix != null) {
+            return affineMatrix.transformPosition(p);
+        }
+        Vec v = p;
+        if (mirrorX || mirrorY || mirrorZ || scale.x() != 1.0 || scale.y() != 1.0 || scale.z() != 1.0) {
+            v = new Vec(
+                    (mirrorX ? -scale.x() : scale.x()) * p.x(),
+                    (mirrorY ? -scale.y() : scale.y()) * p.y(),
+                    (mirrorZ ? -scale.z() : scale.z()) * p.z());
+        }
+        Vec rotated = (rotation == Quat.IDENTITY) ? v : rotation.rotate(v);
+        return translation.add(rotated);
     }
 
     private static boolean isFinite(Vec v) {

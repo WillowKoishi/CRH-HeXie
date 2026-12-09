@@ -178,9 +178,20 @@ public final class HexieShadowTrain extends Train {
         if (invalid) {
             return;
         }
-        // Keep occupied/reserved SignalEdgeGroups and TrackObservers populated every tick
-        // (including in unloaded chunks) via Create's native earlyTick bookkeeping.
+        // Keep occupied/reserved SignalEdgeGroups and TrackObservers populated inside Create's OWN
+        // single GlobalRailwayManager.tick() pass (eliminating extra graph.tickPoints(false) passes!).
         super.earlyTick(level);
+        var railways = com.simibubi.create.Create.RAILWAYS;
+        if (railways != null && railways.signalEdgeGroups != null) {
+            for (UUID groupId : this.occupiedSignalBlocks.keySet()) {
+                var group = railways.signalEdgeGroups.get(groupId);
+                if (group != null) group.trains.add(this);
+            }
+            for (UUID groupId : this.reservedSignalBlocks) {
+                var group = railways.signalEdgeGroups.get(groupId);
+                if (group != null) group.trains.add(this);
+            }
+        }
     }
 
     @Override

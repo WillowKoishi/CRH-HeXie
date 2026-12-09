@@ -507,14 +507,19 @@ public final class LegacyCreateTrainMigrator {
                 SnapshotAssembly owningAsm = (src != null && src.assemblyId() != null)
                         ? allAssemblies.get(src.assemblyId())
                         : assemblyByCarriageId.get(cid);
-                // Rotate snapshot blocks by the snapshot's native modelForward, and let reversedInConsist
-                // apply the single 180-deg flip when modelForward == forward.getOpposite() (never double-flip!).
+                // Rotate snapshot blocks by the snapshot's native modelForward (falling back to owningAsm.forward()
+                // for V1 CarriageSources that omitted ModelForward), and let reversedInConsist apply the single
+                // 180-deg flip when blockForward == routeForward.getOpposite() (never double-flip!).
+                Direction routeForward = (src != null && src.forward() != null)
+                        ? src.forward()
+                        : (owningAsm != null ? owningAsm.forward() : Direction.NORTH);
                 Direction blockForward = (src != null && src.modelForward() != null)
                         ? src.modelForward()
-                        : ((src != null && src.forward() != null)
-                                ? src.forward()
-                                : (owningAsm != null ? owningAsm.forward() : Direction.NORTH));
-                boolean reversed = src != null && src.reversedOnRoute();
+                        : (owningAsm != null && owningAsm.forward() != null
+                                ? owningAsm.forward()
+                                : routeForward);
+                boolean reversed = blockForward != null && routeForward != null
+                        && blockForward == routeForward.getOpposite();
 
                 ExtractedCarriage extracted = null;
                 if (snap != null) {
@@ -806,9 +811,12 @@ public final class LegacyCreateTrainMigrator {
         List<Boolean> reversedList = new ArrayList<>(carriages.size());
         Map<UUID, CarriageDefinition> definitions = new LinkedHashMap<>();
         Map<UUID, CarriageBlockSpace> spaces = new LinkedHashMap<>();
+        List<List<BogeyDefinition>> bogeysPerCar = new ArrayList<>(carriages.size());
         List<List<CouplingEndpoint>> endpointsPerCar = new ArrayList<>(carriages.size());
+        int[] floorHeights = new int[carriages.size()];
 
-        for (ExtractedCarriage car : carriages) {
+        for (int i = 0; i < carriages.size(); i++) {
+            ExtractedCarriage car = carriages.get(i);
             UUID cid = UUID.randomUUID();
             orderedIds.add(cid);
             reversedList.add(car.reversedInConsist());
@@ -825,21 +833,13 @@ public final class LegacyCreateTrainMigrator {
 
             int floorHeight = Math.max(CarriageDefinition.MIN_FLOOR_HEIGHT,
                     Math.min(CarriageDefinition.MAX_FLOOR_HEIGHT, car.floorHeight()));
+            floorHeights[i] = floorHeight;
             space.runBulkStructureEdit(() ->
                     BogeySupportResolver.writeCarriageFloorHeight(space, floorHeight, bogeyRegistry));
 
-            List<BogeyDefinition> bogeys = buildBogeys(space, car, bogeyRegistry);
-            List<CouplingEndpoint> endpoints = buildCouplers(space, couplerRegistry);
-            endpointsPerCar.add(endpoints);
+            bogeysPerCar.add(buildBogeys(space, car, bogeyRegistry));
+            endpointsPerCar.add(new ArrayList<>(buildCouplers(space, couplerRegistry)));
 
-            CarriageDefinition def = new CarriageDefinition(
-                    cid,
-                    bogeys,
-                    endpoints,
-                    Math.max(1.0, car.halfLengthRear()),
-                    Math.max(1.0, car.halfLengthFront()),
-                    floorHeight);
-            definitions.put(cid, def);
             if (orderedIds.size() == 1 && placement.fallbackWorldPos() != null) {
                 Point3 p = placement.fallbackWorldPos();
                 space.updateWorldPose(new Pose(new Vec(p.x(), p.y(), p.z()), Quat.IDENTITY));
@@ -849,6 +849,9 @@ public final class LegacyCreateTrainMigrator {
         }
 
         // Connect adjacent carriages honoring each carriage's reversedInConsist flag and coupler compatibility.
+        // If a legacy coupled pair lacks matching HeXie coupler blocks (e.g. Create-assembled cars or
+        // mismatched legacy coupler models), synthesize a hidden rigid fallback endpoint pair so multi-car
+        // legacy consists NEVER spawn disconnected with 0 couplings.
         List<CouplingConnection> connections = new ArrayList<>();
         Set<UUID> usedEndpoints = new HashSet<>();
         for (int i = 0; i < carriages.size() - 1; i++) {
@@ -859,7 +862,6 @@ public final class LegacyCreateTrainMigrator {
             CouplingEndpoint rearOfFront = pickExtremeEndpoint(endpointsPerCar.get(i), frontPref, usedEndpoints);
             CouplingEndpoint frontOfRear = pickExtremeEndpoint(endpointsPerCar.get(i + 1), rearPref, usedEndpoints);
             if (rearOfFront == null || frontOfRear == null || !rearOfFront.matches(frontOfRear)) {
-                // Fallback: search any compatible unused pair facing toward the inter-car gap.
                 CouplingEndpoint bestA = null;
                 CouplingEndpoint bestB = null;
                 for (CouplingEndpoint a : endpointsPerCar.get(i)) {
@@ -879,11 +881,43 @@ public final class LegacyCreateTrainMigrator {
                     frontOfRear = bestB;
                 }
             }
-            if (rearOfFront != null && frontOfRear != null && rearOfFront.matches(frontOfRear)) {
-                usedEndpoints.add(rearOfFront.id());
-                usedEndpoints.add(frontOfRear.id());
-                connections.add(new CouplingConnection(rearOfFront.id(), frontOfRear.id()));
+            if (rearOfFront == null || frontOfRear == null || !rearOfFront.matches(frontOfRear)) {
+                String fallbackModel = "janney";
+                if (rearOfFront != null && frontOfRear == null) {
+                    fallbackModel = rearOfFront.effectiveModel();
+                    frontOfRear = synthesizeGapEndpoint(carriages.get(i + 1), rearPref, fallbackModel, rearOfFront.blockCenter().y());
+                    endpointsPerCar.get(i + 1).add(frontOfRear);
+                } else if (frontOfRear != null && rearOfFront == null) {
+                    fallbackModel = frontOfRear.effectiveModel();
+                    rearOfFront = synthesizeGapEndpoint(carriages.get(i), frontPref, fallbackModel, frontOfRear.blockCenter().y());
+                    endpointsPerCar.get(i).add(rearOfFront);
+                } else {
+                    double matchY = rearOfFront != null ? rearOfFront.blockCenter().y() : 0.5;
+                    if (rearOfFront != null) {
+                        fallbackModel = rearOfFront.effectiveModel();
+                    }
+                    rearOfFront = synthesizeGapEndpoint(carriages.get(i), frontPref, fallbackModel, matchY);
+                    frontOfRear = synthesizeGapEndpoint(carriages.get(i + 1), rearPref, fallbackModel, matchY);
+                    endpointsPerCar.get(i).add(rearOfFront);
+                    endpointsPerCar.get(i + 1).add(frontOfRear);
+                }
             }
+            usedEndpoints.add(rearOfFront.id());
+            usedEndpoints.add(frontOfRear.id());
+            connections.add(new CouplingConnection(rearOfFront.id(), frontOfRear.id()));
+        }
+
+        for (int i = 0; i < carriages.size(); i++) {
+            UUID cid = orderedIds.get(i);
+            ExtractedCarriage car = carriages.get(i);
+            CarriageDefinition def = new CarriageDefinition(
+                    cid,
+                    bogeysPerCar.get(i),
+                    endpointsPerCar.get(i),
+                    Math.max(1.0, car.halfLengthRear()),
+                    Math.max(1.0, car.halfLengthFront()),
+                    floorHeights[i]);
+            definitions.put(cid, def);
         }
 
         TrackNetwork net = NeoForgeHexieServerState.trackNetwork(placement.dimensionId());
@@ -1116,6 +1150,9 @@ public final class LegacyCreateTrainMigrator {
         int nSegs = nNodes - 1;
         DirectedEdge[] segEdges = new DirectedEdge[nSegs];
         double[] segStarts = new double[nSegs + 1];
+        // Honor HeXieMotion.Route.Origin (route coordinate of Nodes[0]) so moved/rebased legacy routes
+        // align to the exact segment and millimeter of solvedBogeyMidDistance!
+        segStarts[0] = Double.isFinite(savedRoute.originDistance()) ? savedRoute.originDistance() : 0.0;
         for (int k = 0; k < nSegs; k++) {
             long eid = CreateTrackGraphBridge.edgeId(dimId, locs[k], locs[k + 1]);
             DirectedEdge matched = null;
@@ -1600,12 +1637,25 @@ public final class LegacyCreateTrainMigrator {
             }
         }
 
+        List<BogeyDefinition> shiftedFallbackBogeys = fallbackCreateBogeys;
+        if (shiftZ != 0 && fallbackCreateBogeys != null && !fallbackCreateBogeys.isEmpty()) {
+            shiftedFallbackBogeys = new ArrayList<>(fallbackCreateBogeys.size());
+            for (BogeyDefinition bd : fallbackCreateBogeys) {
+                Point3 bp = bd.mount().bodyPoint();
+                Point3 shiftedBp = new Point3(bp.x() + shiftX, bp.y(), bp.z() + shiftZ);
+                shiftedFallbackBogeys.add(new BogeyDefinition(
+                        bd.id(), bd.modelId(), -shiftedBp.z(),
+                        bd.geometry(), bd.parameters(),
+                        new BogeyMount(shiftedBp, bd.mount().trackPivot(), bd.mount().type(), bd.mount().lateralLimit()),
+                        bd.reversed()));
+            }
+        }
         int cMinZ = minZ + shiftZ;
         int cMaxZ = maxZ + shiftZ;
         double frontExtent = Math.max(1.0, -cMinZ + 0.5);
         double rearExtent = Math.max(1.0, cMaxZ + 0.5);
         return new ExtractedCarriage(
-                centeredBlocks, centeredStickers, fallbackCreateBogeys, floorHeight,
+                centeredBlocks, centeredStickers, shiftedFallbackBogeys, floorHeight,
                 rearExtent, frontExtent, reversedInConsist, shiftX, shiftZ, null);
     }
 
@@ -1812,22 +1862,6 @@ public final class LegacyCreateTrainMigrator {
             } else {
                 outwardFacing = cell.z() <= 0 ? CouplingFacing.NORTH : CouplingFacing.SOUTH;
             }
-            CouplerType regType = couplerRegistry != null ? couplerRegistry.findType(state.blockId()).orElse(null) : null;
-            if (regType != null) {
-                String modelName = CouplerAdapter.canonicalizeModel(regType.model());
-                endpoints.add(new CouplingEndpoint(
-                        UUID.randomUUID(),
-                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
-                        outwardFacing,
-                        regType.axis(),
-                        regType.start(),
-                        regType.complete(),
-                        regType.kind(),
-                        regType.maxExtension(),
-                        modelName,
-                        null));
-                continue;
-            }
             Optional<CouplerCatalog.ResolvedDefinition> dp = Optional.empty();
             try {
                 dp = CouplerCatalog.instance().resolve(state);
@@ -1841,6 +1875,8 @@ public final class LegacyCreateTrainMigrator {
                     case WEST -> CouplingFacing.WEST;
                     default -> outwardFacing;
                 };
+                String modelName = CouplerAdapter.canonicalizeModel(def.model());
+                CouplerAdapter adapter = resolveMountedAdapter(state, modelName, couplerRegistry);
                 endpoints.add(new CouplingEndpoint(
                         UUID.randomUUID(),
                         new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
@@ -1850,12 +1886,31 @@ public final class LegacyCreateTrainMigrator {
                         def.complete(),
                         CouplingKind.RIGID,
                         def.maxExtension(),
-                        CouplerAdapter.canonicalizeModel(def.model()),
-                        null));
+                        modelName,
+                        adapter));
+                continue;
+            }
+            CouplerType regType = couplerRegistry != null ? couplerRegistry.findType(state.blockId()).orElse(null) : null;
+            if (regType != null) {
+                String modelName = CouplerAdapter.canonicalizeModel(regType.model());
+                CouplerAdapter adapter = resolveMountedAdapter(state, modelName, couplerRegistry);
+                endpoints.add(new CouplingEndpoint(
+                        UUID.randomUUID(),
+                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
+                        outwardFacing,
+                        regType.axis(),
+                        regType.start(),
+                        regType.complete(),
+                        regType.kind(),
+                        regType.maxExtension(),
+                        modelName,
+                        adapter));
                 continue;
             }
             String defaultModel = state.blockId().isHexie() ? COUPLER_BLOCK_DEFAULTS.get(state.blockId().path()) : null;
             if (defaultModel != null) {
+                String modelName = CouplerAdapter.canonicalizeModel(defaultModel);
+                CouplerAdapter adapter = resolveMountedAdapter(state, modelName, couplerRegistry);
                 double reach = CouplingEndpoint.DEFAULT_MAX_EXTENSION;
                 endpoints.add(new CouplingEndpoint(
                         UUID.randomUUID(),
@@ -1866,11 +1921,67 @@ public final class LegacyCreateTrainMigrator {
                         new Point3(0.0, 0.5, -reach),
                         CouplingKind.RIGID,
                         reach,
-                        CouplerAdapter.canonicalizeModel(defaultModel),
-                        null));
+                        modelName,
+                        adapter));
             }
         }
         return endpoints;
+    }
+
+    private static CouplerAdapter resolveMountedAdapter(
+            BlockStateData state, String baseModel, CouplerRegistry couplerRegistry) {
+        if (state == null || baseModel == null) return null;
+        Optional<CouplerCellData> couplerDataOpt = state.payloadAs(CouplerCellData.class);
+        if (couplerDataOpt.isEmpty() || couplerDataOpt.get().adapter().isEmpty()) {
+            return null;
+        }
+        CouplerCellData.AdapterRecord rec = couplerDataOpt.get().adapter().get();
+        List<CouplerCellData.AdapterRecord> items = rec.items();
+        List<CouplerAdapter> layers = new ArrayList<>(items.size());
+        String exposed = CouplerAdapter.canonicalizeModel(baseModel);
+        for (CouplerCellData.AdapterRecord item : items) {
+            CouplerAdapter layer = null;
+            if (couplerRegistry != null) {
+                CouplerAdapter registered = couplerRegistry.findAdapter(item.itemId()).orElse(null);
+                if (registered != null && registered.otherModel(exposed) != null) {
+                    layer = registered;
+                }
+            }
+            if (layer == null) {
+                CouplerAdapter fromPayload = new CouplerAdapter(
+                        item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset());
+                if (fromPayload.otherModel(exposed) != null) {
+                    layer = fromPayload;
+                }
+            }
+            if (layer == null) {
+                return null;
+            }
+            exposed = layer.otherModel(exposed);
+            layers.add(layer);
+        }
+        return CouplerAdapter.stack(baseModel, layers);
+    }
+
+    private static CouplingEndpoint synthesizeGapEndpoint(
+            ExtractedCarriage car, CouplingFacing facing, String model, double yHeight) {
+        double extent = facing == CouplingFacing.NORTH
+                ? Math.max(1.0, car.halfLengthFront())
+                : Math.max(1.0, car.halfLengthRear());
+        double z = facing == CouplingFacing.NORTH ? -(extent - 0.5) : (extent - 0.5);
+        double reach = CouplingEndpoint.DEFAULT_MAX_EXTENSION;
+        double safeY = Double.isFinite(yHeight) ? yHeight : 0.5;
+        return new CouplingEndpoint(
+                UUID.randomUUID(),
+                new Point3(0.5, safeY, z),
+                facing,
+                new CouplingEndpoint.Axis(0.0, 0.0),
+                new Point3(0.0, 0.0, -reach * 0.4),
+                new Point3(0.0, 0.0, -reach),
+                CouplingKind.RIGID,
+                reach,
+                CouplerAdapter.canonicalizeModel(model != null && !model.isBlank() ? model : "janney"),
+                null);
     }
 
     /** Matches {@code DeployAndPickupService.findOrSyntheticEndpoint}: extreme routeOffset for NORTH/SOUTH. */

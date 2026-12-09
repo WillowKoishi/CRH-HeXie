@@ -150,6 +150,7 @@ public final class ConsistManager {
         double speedMps;
         double brakingMultiplier;
         long revision;
+        ConsistTopology cachedSnapshot;
 
         Entry(UUID trainId, String dimensionId, List<UUID> orderedCarriages, List<Boolean> reversed,
               List<CouplingConnection> connections, VehicleKind kind) {
@@ -163,6 +164,7 @@ public final class ConsistManager {
             this.speedMps = 0.0;
             this.brakingMultiplier = 1.0;
             this.revision = 1L;
+            this.cachedSnapshot = null;
         }
     }
 
@@ -415,8 +417,15 @@ public final class ConsistManager {
     public void setCommand(UUID trainId, TrainCommand command) {
         Objects.requireNonNull(command, "command");
         Entry entry = requireEntry(trainId);
+        boolean changed = false;
         for (UUID carId : entry.orderedCarriages) {
-            commandedByCarriage.put(carId, command);
+            TrainCommand prev = commandedByCarriage.put(carId, command);
+            if (!command.equals(prev)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            entry.cachedSnapshot = null;
         }
     }
 
@@ -438,12 +447,18 @@ public final class ConsistManager {
                     "Derailed consist " + trainId + " cannot auto-recover; pick up with Harmony Floppy or Hard Drive");
         }
         boolean stateChanged = !entry.derailState.equals(derailState);
+        boolean scalarChanged = Double.compare(entry.speedMps, speedMps) != 0
+                || Double.compare(entry.brakingMultiplier, brakingMultiplier) != 0;
+        if (!stateChanged && !scalarChanged && entry.cachedSnapshot != null) {
+            return entry.cachedSnapshot;
+        }
         entry.speedMps = speedMps;
         entry.brakingMultiplier = brakingMultiplier;
         entry.derailState = derailState;
         if (stateChanged) {
             entry.revision++;
         }
+        entry.cachedSnapshot = null;
         ConsistTopology topology = snapshot(entry);
         if (stateChanged) {
             for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -505,6 +520,7 @@ public final class ConsistManager {
 
         if (defChanged || anyCellChanged) {
             entry.revision++;
+            entry.cachedSnapshot = null;
             ConsistTopology topology = snapshot(entry);
             for (LifecycleListener listener : List.copyOf(listeners)) {
                 listener.onConsistChanged(topology);
@@ -545,6 +561,7 @@ public final class ConsistManager {
         }
         definitions.put(carriageId, updatedDefinition);
         entry.revision++;
+        entry.cachedSnapshot = null;
         ConsistTopology topology = snapshot(entry);
         for (LifecycleListener listener : List.copyOf(listeners)) {
             listener.onConsistChanged(topology);
@@ -599,6 +616,7 @@ public final class ConsistManager {
 
         if (defChanged || cellChanged) {
             entry.revision++;
+            entry.cachedSnapshot = null;
             ConsistTopology topology = snapshot(entry);
             for (LifecycleListener listener : List.copyOf(listeners)) {
                 listener.onConsistChanged(topology);
@@ -686,6 +704,7 @@ public final class ConsistManager {
         entry.speedMps = 0.0;
         resetThrottlePreservingMaxBrake(entry.orderedCarriages);
         entry.revision++;
+        entry.cachedSnapshot = null;
         publishComposition(List.of(toTrainRecord(entry)), List.of());
         ConsistTopology topology = snapshot(entry);
         for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -753,6 +772,7 @@ public final class ConsistManager {
         entry.connections.clear();
         entry.connections.addAll(cleanConns);
         entry.revision++;
+        entry.cachedSnapshot = null;
         publishComposition(List.of(toTrainRecord(entry)), List.of());
         ConsistTopology topology = snapshot(entry);
         for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -907,6 +927,7 @@ public final class ConsistManager {
         }
         resetThrottlePreservingMaxBrake(a.orderedCarriages);
         a.revision++;
+        a.cachedSnapshot = null;
         publishComposition(List.of(toTrainRecord(a)), List.of(b.trainId));
         ConsistTopology merged = snapshot(a);
         for (LifecycleListener listener : List.copyOf(listeners)) {
@@ -963,6 +984,7 @@ public final class ConsistManager {
         a.connections.addAll(headConns);
         a.derailState = headDerail;
         a.revision++;
+        a.cachedSnapshot = null;
 
         Entry b = new Entry(newTrainId, a.dimensionId, tailCars, tailRev, tailConns, a.kind);
         b.derailState = tailDerail;
@@ -1061,6 +1083,7 @@ public final class ConsistManager {
             entry.connections.removeIf(c -> removedEndpoints.contains(c.first()) || removedEndpoints.contains(c.second()));
             entry.derailState = entry.derailState.withoutCarriage(carriageId);
             entry.revision++;
+            entry.cachedSnapshot = null;
             ConsistTopology updated = snapshot(entry);
             for (LifecycleListener listener : List.copyOf(listeners)) {
                 listener.onConsistChanged(updated);
@@ -1098,6 +1121,7 @@ public final class ConsistManager {
         entry.connections.addAll(headConns);
         entry.derailState = headDerail;
         entry.revision++;
+        entry.cachedSnapshot = null;
 
         Entry tailEntry = new Entry(newTrainId, entry.dimensionId, tailCars, tailRev, tailConns, entry.kind);
         tailEntry.derailState = tailDerail;
@@ -1476,6 +1500,10 @@ public final class ConsistManager {
     }
 
     private ConsistTopology snapshot(Entry entry) {
+        ConsistTopology cached = entry.cachedSnapshot;
+        if (cached != null) {
+            return cached;
+        }
         Map<UUID, CarriageDefinition> defs = new LinkedHashMap<>();
         double traction = 0.0, brake = 0.0;
         for (UUID id : entry.orderedCarriages) {
@@ -1492,7 +1520,9 @@ public final class ConsistManager {
         ConsistCapabilities caps = ConsistCapabilities.fromCarriages(defs.values(), entry.brakingMultiplier);
         ConsistReadings readings = new ConsistReadings(entry.speedMps, caps.massKg(), caps.maximumBrakeForceN(),
                 traction, brake, entry.brakingMultiplier, caps);
-        return new ConsistTopology(entry.trainId, entry.dimensionId, entry.orderedCarriages, entry.reversed, defs,
+        ConsistTopology snap = new ConsistTopology(entry.trainId, entry.dimensionId, entry.orderedCarriages, entry.reversed, defs,
                 entry.connections, entry.derailState, entry.speedMps, caps, readings, entry.revision, entry.kind);
+        entry.cachedSnapshot = snap;
+        return snap;
     }
 }

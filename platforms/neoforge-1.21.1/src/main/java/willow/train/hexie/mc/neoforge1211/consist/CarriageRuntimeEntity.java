@@ -30,17 +30,40 @@ public final class CarriageRuntimeEntity extends Entity {
         this.noCulling = true;
     }
 
+    private String cachedTrainIdStr;
+    private Optional<UUID> cachedTrainId = Optional.empty();
+    private String cachedCarriageIdStr;
+    private Optional<UUID> cachedCarriageId = Optional.empty();
+
     public void bindIds(UUID trainId, UUID carriageId) {
-        this.entityData.set(DATA_TRAIN_ID, trainId == null ? "" : trainId.toString());
-        this.entityData.set(DATA_CARRIAGE_ID, carriageId == null ? "" : carriageId.toString());
+        String tStr = trainId == null ? "" : trainId.toString();
+        String cStr = carriageId == null ? "" : carriageId.toString();
+        this.entityData.set(DATA_TRAIN_ID, tStr);
+        this.entityData.set(DATA_CARRIAGE_ID, cStr);
+        this.cachedTrainIdStr = tStr;
+        this.cachedTrainId = Optional.ofNullable(trainId);
+        this.cachedCarriageIdStr = cStr;
+        this.cachedCarriageId = Optional.ofNullable(carriageId);
     }
 
     public Optional<UUID> trainId() {
-        return parseUuid(this.entityData.get(DATA_TRAIN_ID));
+        String raw = this.entityData.get(DATA_TRAIN_ID);
+        if (raw.equals(this.cachedTrainIdStr)) {
+            return this.cachedTrainId;
+        }
+        this.cachedTrainIdStr = raw;
+        this.cachedTrainId = parseUuid(raw);
+        return this.cachedTrainId;
     }
 
     public Optional<UUID> carriageId() {
-        return parseUuid(this.entityData.get(DATA_CARRIAGE_ID));
+        String raw = this.entityData.get(DATA_CARRIAGE_ID);
+        if (raw.equals(this.cachedCarriageIdStr)) {
+            return this.cachedCarriageId;
+        }
+        this.cachedCarriageIdStr = raw;
+        this.cachedCarriageId = parseUuid(raw);
+        return this.cachedCarriageId;
     }
 
     @Override

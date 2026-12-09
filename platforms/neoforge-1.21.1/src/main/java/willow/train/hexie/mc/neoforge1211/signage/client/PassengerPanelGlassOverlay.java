@@ -104,7 +104,7 @@ public final class PassengerPanelGlassOverlay {
         if (statics.isEmpty() && (movings == null || movings.isEmpty())) return;
 
         Vec3 cam = event.getCamera().getPosition();
-        PoseStack pose = new PoseStack();
+        PoseStack pose = null;
         MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
         VertexConsumer out = null;
 
@@ -121,6 +121,7 @@ public final class PassengerPanelGlassOverlay {
 
             if (out == null) {
                 out = buffers.getBuffer(GlassRenderType.INSTANCE);
+                pose = new PoseStack();
             }
             int light = sampleExteriorLight(level, pos, e.state());
             pose.pushPose();
@@ -132,12 +133,16 @@ public final class PassengerPanelGlassOverlay {
         }
 
         if (movings != null && !movings.isEmpty()) {
+            // Coarse carriage-level distance cull (MAX_DIST=48m + 24m max carriage half-length = 72m)
+            final double coarseCarDistSq = 72.0 * 72.0;
             for (int c = 0, cn = movings.size(); c < cn; c++) {
                 MovingCarriage car = movings.get(c);
                 List<MovingCell> cells = car.cells();
                 if (cells.isEmpty()) continue;
                 RenderPose bp = car.bodyPose();
                 Vec t = bp.translation();
+                double cdx = t.x() - cam.x, cdy = t.y() - cam.y, cdz = t.z() - cam.z;
+                if (cdx * cdx + cdy * cdy + cdz * cdz > coarseCarDistSq) continue;
                 Quat r = bp.rotation();
                 Quaternionf jomlQ = new Quaternionf((float) r.x(), (float) r.y(), (float) r.z(), (float) r.w());
 
@@ -155,6 +160,7 @@ public final class PassengerPanelGlassOverlay {
 
                     if (out == null) {
                         out = buffers.getBuffer(GlassRenderType.INSTANCE);
+                        pose = new PoseStack();
                     }
                     BlockPos samplePos = BlockPos.containing(worldCenter.x(), worldCenter.y(), worldCenter.z());
                     int light = LevelRenderer.getLightColor(level, samplePos);

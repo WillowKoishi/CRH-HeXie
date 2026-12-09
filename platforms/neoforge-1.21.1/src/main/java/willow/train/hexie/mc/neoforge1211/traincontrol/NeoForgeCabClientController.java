@@ -2,8 +2,11 @@ package willow.train.hexie.mc.neoforge1211.traincontrol;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -141,6 +144,110 @@ public final class NeoForgeCabClientController {
     private static Vec3 cachedControlEye;
     private static Vec3 cachedControlLook;
     private static PointedControlHit cachedControlHit;
+    private static long cachedEntryFrame = -1L;
+    private static Vec3 cachedEntryEye;
+    private static Vec3 cachedEntryLook;
+    private static PointedEntryCandidate cachedEntryHit;
+
+    private record CachedConsoleCell(Cell cell, Face face, ConsoleKind kind) {}
+    private record CachedCarriageConsoles(long contentRevision, List<CachedConsoleCell> consoles) {}
+    private static final Map<UUID, CachedCarriageConsoles> CONSOLE_CELLS_CACHE = new ConcurrentHashMap<>();
+
+    private static List<CachedConsoleCell> consolesForCarriage(UUID carId, willow.train.hexie.consist.sync.CarriageBody<?> body) {
+        if (carId == null || body == null || body.cells().isEmpty()) return List.of();
+        long rev = body.contentRevision();
+        CachedCarriageConsoles cached = CONSOLE_CELLS_CACHE.get(carId);
+        if (cached != null && cached.contentRevision() == rev) {
+            return cached.consoles();
+        }
+        List<CachedConsoleCell> list = null;
+        for (var entry : body.cells().entrySet()) {
+            BlockStateData cellState = entry.getValue();
+            if (cellState == null || !cellState.blockId().path().endsWith("_driving_console")) continue;
+            ConsoleKind kind = ConsoleKind.fromBlockPath(cellState.blockId().path());
+            if (kind == ConsoleKind.CRH2A_STANDARD) continue;
+            if (list == null) list = new ArrayList<>(2);
+            list.add(new CachedConsoleCell(entry.getKey(), parseFace(cellState.properties().get("facing")), kind));
+        }
+        List<CachedConsoleCell> immutable = list == null ? List.of() : List.copyOf(list);
+        CONSOLE_CELLS_CACHE.put(carId, new CachedCarriageConsoles(rev, immutable));
+        return immutable;
+    }
+
+    private static boolean isPickableConsoleState(BlockState state) {
+        if (state == null || state.isAir()) return false;
+        ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+        return kind != null && kind != ConsoleKind.CRH2A_STANDARD;
+    }
+
+    private static long cachedWorldConsoleFrame = -1L;
+    private static AABB cachedWorldConsoleSweep;
+    private static List<BlockPos> cachedWorldConsoleList = List.of();
+
+    /**
+     * Collects candidate static world console positions inside {@code sweep} using 16x16x16
+     * {@code LevelChunkSection.hasOnlyAir() / maybeHas(...)} palette rejection (matching original
+     * {@code H:\hexie} {@code WorldInteractionTargets}) — O(1) skip for 99.9% of world chunks!
+     * Shared across {@code pickPointedConsoleControl} and {@code findPointedEntry} within the same frame.
+     */
+    private static List<BlockPos> collectWorldConsolePositions(ClientLevel level, AABB sweep) {
+        if (cachedWorldConsoleFrame == pointerFrameId && cachedWorldConsoleSweep != null
+                && cachedWorldConsoleSweep.minX <= sweep.minX && cachedWorldConsoleSweep.maxX >= sweep.maxX
+                && cachedWorldConsoleSweep.minY <= sweep.minY && cachedWorldConsoleSweep.maxY >= sweep.maxY
+                && cachedWorldConsoleSweep.minZ <= sweep.minZ && cachedWorldConsoleSweep.maxZ >= sweep.maxZ) {
+            return cachedWorldConsoleList;
+        }
+        int minX = (int) Math.floor(sweep.minX);
+        int maxX = (int) Math.floor(sweep.maxX);
+        int minY = Math.max(level.getMinBuildHeight(), (int) Math.floor(sweep.minY));
+        int maxY = Math.min(level.getMaxBuildHeight() - 1, (int) Math.floor(sweep.maxY));
+        int minZ = (int) Math.floor(sweep.minZ);
+        int maxZ = (int) Math.floor(sweep.maxZ);
+        if (minY > maxY) return List.of();
+
+        int minCx = minX >> 4, maxCx = maxX >> 4;
+        int minCz = minZ >> 4, maxCz = maxZ >> 4;
+        int minSy = level.getSectionIndex(minY);
+        int maxSy = level.getSectionIndex(maxY);
+        List<BlockPos> out = null;
+
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) continue;
+                var sections = chunk.getSections();
+                int x0 = Math.max(minX, cx << 4), x1 = Math.min(maxX, (cx << 4) + 15);
+                int z0 = Math.max(minZ, cz << 4), z1 = Math.min(maxZ, (cz << 4) + 15);
+                for (int sy = minSy; sy <= maxSy; sy++) {
+                    if (sy < 0 || sy >= sections.length) continue;
+                    var sec = sections[sy];
+                    if (sec == null || sec.hasOnlyAir() || !sec.maybeHas(NeoForgeCabClientController::isPickableConsoleState)) {
+                        continue;
+                    }
+                    int secMinY = level.getSectionYFromSectionIndex(sy) << 4;
+                    int y0 = Math.max(minY, secMinY), y1 = Math.min(maxY, secMinY + 15);
+                    for (int y = y0; y <= y1; y++) {
+                        int ly = y & 15;
+                        for (int z = z0; z <= z1; z++) {
+                            int lz = z & 15;
+                            for (int x = x0; x <= x1; x++) {
+                                BlockState st = sec.getBlockState(x & 15, ly, lz);
+                                if (isPickableConsoleState(st)) {
+                                    if (out == null) out = new ArrayList<>(4);
+                                    out.add(new BlockPos(x, y, z));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        List<BlockPos> result = out == null ? List.of() : out;
+        cachedWorldConsoleFrame = pointerFrameId;
+        cachedWorldConsoleSweep = sweep;
+        cachedWorldConsoleList = result;
+        return result;
+    }
 
     private static volatile boolean installed;
 
@@ -650,6 +757,9 @@ public final class NeoForgeCabClientController {
         directClickOffhand = false;
         mouseReleasedByCab = false;
         SUPPRESSED_KEYS.clear();
+        CONSOLE_CELLS_CACHE.clear();
+        cachedEntryFrame = -1L;
+        cachedEntryHit = null;
         invalidatePointerCache();
     }
 
@@ -723,7 +833,7 @@ public final class NeoForgeCabClientController {
         Vec eyeVec = NeoForgeRayPickBridge.toVec(eye);
         Vec dirVec = worldRay.direction();
 
-        // 1. Moving carriage driving consoles
+        // 1. Moving carriage driving consoles (cached console cell index per carriage revision!)
         for (ClientCarriagePose pose : NeoForgeConsistClientBridge.allCurrentPoses()) {
             Vec posVec = pose.bodyPose().worldPosition();
             double dx = posVec.x() - eye.x;
@@ -732,23 +842,23 @@ public final class NeoForgeCabClientController {
             if (dx * dx + dy * dy + dz * dz > CARRIAGE_BROADPHASE_RADIUS_SQ) continue;
 
             var bodyOpt = NeoForgeConsistClientBridge.clientBody(pose.carriageId());
-            if (bodyOpt.isEmpty() || bodyOpt.get().cells().isEmpty()) continue;
-            var renderPoseOpt = NeoForgeConsistClientBridge.interpolatedRenderPose(pose.carriageId(), partial);
-            var spatialPoseOpt = NeoForgeConsistClientBridge.interpolatedSpatialPose(pose.carriageId(), partial);
-            if (renderPoseOpt.isEmpty() || spatialPoseOpt.isEmpty()) continue;
+            if (bodyOpt.isEmpty()) continue;
+            List<CachedConsoleCell> consoles = consolesForCarriage(pose.carriageId(), bodyOpt.get());
+            if (consoles.isEmpty()) continue;
 
-            Pose spatialPose = spatialPoseOpt.get();
+            var renderPoseOpt = NeoForgeConsistClientBridge.interpolatedRenderPose(pose.carriageId(), partial);
+            if (renderPoseOpt.isEmpty()) continue;
             RenderPose renderPose = renderPoseOpt.get();
+            Pose spatialPose = NeoForgeConsistClientBridge.interpolatedSpatialPose(pose.carriageId(), partial)
+                    .orElse(null);
+            if (spatialPose == null) continue;
             Optional<ConsistPickTarget.HitPayload> carriageBlockHit = null;
 
-            for (var entry : bodyOpt.get().cells().entrySet()) {
-                BlockStateData cellState = entry.getValue();
-                if (cellState == null || !cellState.blockId().path().endsWith("_driving_console")) continue;
-                ConsoleKind kind = ConsoleKind.fromBlockPath(cellState.blockId().path());
-                if (kind == ConsoleKind.CRH2A_STANDARD) continue;
-
-                Cell cell = entry.getKey();
-                Face face = parseFace(cellState.properties().get("facing"));
+            for (int ci = 0, cn = consoles.size(); ci < cn; ci++) {
+                CachedConsoleCell cc = consoles.get(ci);
+                Cell cell = cc.cell();
+                Face face = cc.face();
+                ConsoleKind kind = cc.kind();
                 ConsoleDescriptor desc = new ConsoleDescriptor(
                         true, pose.trainId(), pose.carriageId(), cell, face, kind, false);
                 ControlState state = CONTROLLER.controlStateFor(desc);
@@ -784,53 +894,38 @@ public final class NeoForgeCabClientController {
             }
         }
 
-        // 2. Static world driving consoles (chunk-loaded checks strictly before getBlockState)
+        // 2. Static world driving consoles (LevelChunkSection palette-culled: O(1) skip for 99.9% of chunks!)
         ClientLevel level = mc.level;
         Vec3 end = eye.add(look.normalize().scale(bestDist));
-        AABB sweep = new AABB(eye, end).inflate(2.0);
-        int minX = (int) Math.floor(sweep.minX);
-        int maxX = (int) Math.floor(sweep.maxX);
-        int minY = Math.max(level.getMinBuildHeight(), (int) Math.floor(sweep.minY));
-        int maxY = Math.min(level.getMaxBuildHeight() - 1, (int) Math.floor(sweep.maxY));
-        int minZ = (int) Math.floor(sweep.minZ);
-        int maxZ = (int) Math.floor(sweep.maxZ);
-        if (minY <= maxY) {
+        List<BlockPos> worldConsoles = collectWorldConsolePositions(level, new AABB(eye, end).inflate(2.0));
+        if (!worldConsoles.isEmpty()) {
             String dimId = level.dimension().location().toString();
-            BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-            for (int x = minX; x <= maxX; x++) {
-                for (int z = minZ; z <= maxZ; z++) {
-                    cursor.set(x, minY, z);
-                    if (!NeoForgeRayPickBridge.isChunkLoaded(level, cursor)) continue;
-                    for (int y = minY; y <= maxY; y++) {
-                        cursor.set(x, y, z);
-                        BlockState state = level.getBlockState(cursor);
-                        if (state.isAir()) continue;
-                        ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-                        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
+            for (int wi = 0, wn = worldConsoles.size(); wi < wn; wi++) {
+                BlockPos pos = worldConsoles.get(wi);
+                BlockState state = level.getBlockState(pos);
+                ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+                if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
 
-                        BlockPos pos = cursor.immutable();
-                        Cell cell = new Cell(x, y, z);
-                        Face face = horizontalFacing(state);
-                        UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell);
-                        ConsoleDescriptor desc = new ConsoleDescriptor(
-                                false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
-                        ControlState cs = resolveStaticWorldControlState(level, pos, cell, kind, desc);
-                        ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), animTime);
+                Cell cell = new Cell(pos.getX(), pos.getY(), pos.getZ());
+                Face face = horizontalFacing(state);
+                UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell);
+                ConsoleDescriptor desc = new ConsoleDescriptor(
+                        false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
+                ControlState cs = resolveStaticWorldControlState(level, pos, cell, kind, desc);
+                ControlSurface.Animation anim = CONTROLLER.animationFor(desc.key(), animTime);
 
-                        Optional<CabConsoleGeometry.ControlHit> hitOpt = CabConsoleGeometry.pickWorld(
-                                kind, face, cell, worldRay, bestDist, cs, anim);
-                        if (hitOpt.isEmpty()) continue;
+                Optional<CabConsoleGeometry.ControlHit> hitOpt = CabConsoleGeometry.pickWorld(
+                        kind, face, cell, worldRay, bestDist, cs, anim);
+                if (hitOpt.isEmpty()) continue;
 
-                        CabConsoleGeometry.ControlHit hit = hitOpt.get();
-                        if (vanillaBlockPos != null && !vanillaBlockPos.equals(pos)
-                                && vanillaDist + OBSTRUCTION_EPS < hit.distance()) {
-                            continue;
-                        }
-                        if (hit.distance() < bestDist) {
-                            bestDist = hit.distance();
-                            best = new PointedControlHit(desc, toControlPick(mc, hit, false), cs, hit.distance());
-                        }
-                    }
+                CabConsoleGeometry.ControlHit hit = hitOpt.get();
+                if (vanillaBlockPos != null && !vanillaBlockPos.equals(pos)
+                        && vanillaDist + OBSTRUCTION_EPS < hit.distance()) {
+                    continue;
+                }
+                if (hit.distance() < bestDist) {
+                    bestDist = hit.distance();
+                    best = new PointedControlHit(desc, toControlPick(mc, hit, false), cs, hit.distance());
                 }
             }
         }
@@ -848,6 +943,10 @@ public final class NeoForgeCabClientController {
         float partial = partialTick(mc);
         Vec3 eye = playerRenderEye(mc, partial);
         Vec3 look = mc.player.getViewVector(partial);
+        if (entryKey == null && cachedEntryFrame == pointerFrameId
+                && eye.equals(cachedEntryEye) && look.equals(cachedEntryLook)) {
+            return cachedEntryHit;
+        }
         SurfaceRay worldRay = NeoForgeRayPickBridge.toSurfaceRay(eye, look);
         if (worldRay == null) return null;
         double reach = mc.player.blockInteractionRange();
@@ -866,7 +965,7 @@ public final class NeoForgeCabClientController {
         Vec eyeVec = NeoForgeRayPickBridge.toVec(eye);
         Vec dirVec = worldRay.direction();
 
-        // 1. Moving carriage driving consoles
+        // 1. Moving carriage driving consoles (cached console cell index per carriage revision!)
         for (ClientCarriagePose pose : NeoForgeConsistClientBridge.allCurrentPoses()) {
             Vec posVec = pose.bodyPose().worldPosition();
             double dx = posVec.x() - eye.x;
@@ -875,21 +974,20 @@ public final class NeoForgeCabClientController {
             if (dx * dx + dy * dy + dz * dz > CARRIAGE_BROADPHASE_RADIUS_SQ) continue;
 
             var bodyOpt = NeoForgeConsistClientBridge.clientBody(pose.carriageId());
-            if (bodyOpt.isEmpty() || bodyOpt.get().cells().isEmpty()) continue;
-            var spatialPoseOpt = NeoForgeConsistClientBridge.interpolatedSpatialPose(pose.carriageId(), partial);
-            if (spatialPoseOpt.isEmpty()) continue;
+            if (bodyOpt.isEmpty()) continue;
+            List<CachedConsoleCell> consoles = consolesForCarriage(pose.carriageId(), bodyOpt.get());
+            if (consoles.isEmpty()) continue;
 
-            Pose spatialPose = spatialPoseOpt.get();
+            Pose spatialPose = NeoForgeConsistClientBridge.interpolatedSpatialPose(pose.carriageId(), partial)
+                    .orElse(null);
+            if (spatialPose == null) continue;
             Optional<ConsistPickTarget.HitPayload> carriageBlockHit = null;
 
-            for (var entry : bodyOpt.get().cells().entrySet()) {
-                BlockStateData cellState = entry.getValue();
-                if (cellState == null || !cellState.blockId().path().endsWith("_driving_console")) continue;
-                ConsoleKind kind = ConsoleKind.fromBlockPath(cellState.blockId().path());
-                if (kind == ConsoleKind.CRH2A_STANDARD) continue;
-
-                Cell cell = entry.getKey();
-                Face face = parseFace(cellState.properties().get("facing"));
+            for (int ci = 0, cn = consoles.size(); ci < cn; ci++) {
+                CachedConsoleCell cc = consoles.get(ci);
+                Cell cell = cc.cell();
+                Face face = cc.face();
+                ConsoleKind kind = cc.kind();
                 ConsoleDescriptor desc = new ConsoleDescriptor(
                         true, pose.trainId(), pose.carriageId(), cell, face, kind, false);
                 boolean simple = CONTROLLER.isSimpleMode(desc.key(), false);
@@ -936,66 +1034,57 @@ public final class NeoForgeCabClientController {
             }
         }
 
-        // 2. Static world driving consoles
+        // 2. Static world driving consoles (LevelChunkSection palette-culled!)
         Vec3 end = eye.add(look.normalize().scale(reach));
-        AABB sweep = new AABB(eye, end).inflate(2.0);
-        int minX = (int) Math.floor(sweep.minX);
-        int maxX = (int) Math.floor(sweep.maxX);
-        int minY = Math.max(capturedLevel.getMinBuildHeight(), (int) Math.floor(sweep.minY));
-        int maxY = Math.min(capturedLevel.getMaxBuildHeight() - 1, (int) Math.floor(sweep.maxY));
-        int minZ = (int) Math.floor(sweep.minZ);
-        int maxZ = (int) Math.floor(sweep.maxZ);
-        if (minY <= maxY) {
+        List<BlockPos> worldConsoles = collectWorldConsolePositions(capturedLevel, new AABB(eye, end).inflate(2.0));
+        if (!worldConsoles.isEmpty()) {
             String dimId = capturedLevel.dimension().location().toString();
-            BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-            for (int x = minX; x <= maxX; x++) {
-                for (int z = minZ; z <= maxZ; z++) {
-                    cursor.set(x, minY, z);
-                    if (!NeoForgeRayPickBridge.isChunkLoaded(capturedLevel, cursor)) continue;
-                    for (int y = minY; y <= maxY; y++) {
-                        cursor.set(x, y, z);
-                        BlockState state = capturedLevel.getBlockState(cursor);
-                        if (state.isAir()) continue;
-                        ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-                        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
+            for (int wi = 0, wn = worldConsoles.size(); wi < wn; wi++) {
+                BlockPos pos = worldConsoles.get(wi);
+                BlockState state = capturedLevel.getBlockState(pos);
+                ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+                if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) continue;
 
-                        BlockPos pos = cursor.immutable();
-                        Cell cell = new Cell(x, y, z);
-                        Face face = horizontalFacing(state);
-                        UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell);
-                        ConsoleDescriptor desc = new ConsoleDescriptor(
-                                false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
-                        boolean simple = CONTROLLER.isSimpleMode(desc.key(), false);
+                Cell cell = new Cell(pos.getX(), pos.getY(), pos.getZ());
+                Face face = horizontalFacing(state);
+                UUID benchTrainId = CabServerSessionManager.ConsoleKey.benchTrainId(dimId, cell);
+                ConsoleDescriptor desc = new ConsoleDescriptor(
+                        false, benchTrainId, CabCaptureController.NO_CARRIAGE, cell, face, kind, false);
+                boolean simple = CONTROLLER.isSimpleMode(desc.key(), false);
 
-                        Optional<PointedEntryCandidate> pickedOpt = CabCaptureController.pickPointedEntry(
-                                desc, simple, worldRay, reach, (Pose) null, entryKey, null, null);
-                        if (pickedOpt.isEmpty()) continue;
+                Optional<PointedEntryCandidate> pickedOpt = CabCaptureController.pickPointedEntry(
+                        desc, simple, worldRay, reach, (Pose) null, entryKey, null, null);
+                if (pickedOpt.isEmpty()) continue;
 
-                        PointedEntryCandidate raw = pickedOpt.get();
-                        if (vanillaBlockPos != null && !vanillaBlockPos.equals(pos)
-                                && vanillaDist + OBSTRUCTION_EPS < raw.distance()) {
-                            continue;
-                        }
-                        if (controlSelection != null && !controlSelection.descriptor().key().equals(desc.key())
-                                && controlSelection.distance() < raw.distance()) {
-                            continue;
-                        }
-                        if (nearest == null || raw.distance() < nearest.distance()) {
-                            nearest = new PointedEntryCandidate(
-                                    raw.descriptor(),
-                                    raw.layout(),
-                                    raw.simple(),
-                                    raw.entry(),
-                                    raw.distance(),
-                                    raw.hitPoint(),
-                                    raw.blockLocalPoint(),
-                                    unseatedValidity(capturedLevel, false, CabCaptureController.NO_CARRIAGE,
-                                            cell, pos, kind, raw.hitPoint()),
-                                    () -> isUnseatedCaptureAllowed(Minecraft.getInstance()));
-                        }
-                    }
+                PointedEntryCandidate raw = pickedOpt.get();
+                if (vanillaBlockPos != null && !vanillaBlockPos.equals(pos)
+                        && vanillaDist + OBSTRUCTION_EPS < raw.distance()) {
+                    continue;
+                }
+                if (controlSelection != null && !controlSelection.descriptor().key().equals(desc.key())
+                        && controlSelection.distance() < raw.distance()) {
+                    continue;
+                }
+                if (nearest == null || raw.distance() < nearest.distance()) {
+                    nearest = new PointedEntryCandidate(
+                            raw.descriptor(),
+                            raw.layout(),
+                            raw.simple(),
+                            raw.entry(),
+                            raw.distance(),
+                            raw.hitPoint(),
+                            raw.blockLocalPoint(),
+                            unseatedValidity(capturedLevel, false, CabCaptureController.NO_CARRIAGE,
+                                    cell, pos, kind, raw.hitPoint()),
+                            () -> isUnseatedCaptureAllowed(Minecraft.getInstance()));
                 }
             }
+        }
+        if (entryKey == null) {
+            cachedEntryFrame = pointerFrameId;
+            cachedEntryEye = eye;
+            cachedEntryLook = look;
+            cachedEntryHit = nearest;
         }
         return nearest;
     }

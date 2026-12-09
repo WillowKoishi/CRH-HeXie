@@ -189,6 +189,71 @@ public final class VehicleRuntime {
         }
     }
 
+    /**
+     * Installs an entire multi-carriage consist and its coupling connections atomically, then runs a single
+     * constraint solve anchored on carriage 0's reference bogey so coupled carriages are pulled into exact
+     * 3D coupler closure along curves and slopes (matching {@link VehicleRuntimeConsistOps#rearrangeConsist}).
+     */
+    public boolean installConsistAtomic(
+            List<CarriageDefinition> defs,
+            double[] carDistances,
+            double speed,
+            List<CouplingConnection> conns) {
+        if (defs == null || defs.isEmpty() || carDistances == null || carDistances.length != defs.size()) {
+            return false;
+        }
+        var proposed = new LinkedHashMap<UUID, Double>();
+        var validConns = new ArrayList<CouplingConnection>();
+        try {
+            for (int i = 0; i < defs.size(); i++) {
+                CarriageDefinition def = defs.get(i);
+                double dist = carDistances[i];
+                installCarriage(def, dist, speed);
+                for (BogeyDefinition bogey : def.bogeys()) {
+                    double bDist = dist + bogey.offset() + bogey.mount().trackPivot().z();
+                    proposed.put(bogey.id(), bDist);
+                    bogeySpeeds.put(bogey.id(), speed);
+                }
+            }
+            if (conns != null) {
+                for (CouplingConnection conn : conns) {
+                    if (conn == null) continue;
+                    if (!endpointOwners.containsKey(conn.first()) || !endpointOwners.containsKey(conn.second())) {
+                        continue;
+                    }
+                    UUID o1 = endpointOwners.get(conn.first());
+                    UUID o2 = endpointOwners.get(conn.second());
+                    if (o1 == null || o2 == null || o1.equals(o2)) continue;
+                    validConns.add(conn);
+                }
+            }
+            connections.addAll(validConns);
+            UUID anchorBogey = defs.get(0).referenceBogey().id();
+            Solution solved = solver.solve(
+                    definitions(),
+                    connections,
+                    proposed,
+                    Map.of(anchorBogey, proposed.get(anchorBogey)),
+                    null);
+            if (!solved.brokenConnections().isEmpty()) {
+                throw new IllegalStateException("Atomic consist solve reported broken connections");
+            }
+            commit(solved);
+            solved.bogeyPositions().forEach((bId, pos) -> motionDistances.put(bId, pos.distance()));
+            consistRevision++;
+            return true;
+        } catch (RuntimeException failure) {
+            connections.clear();
+            cars.clear();
+            bogeyOwners.clear();
+            endpointOwners.clear();
+            bogeySpeeds.clear();
+            motionDistances.clear();
+            placement = new Solution(Map.of(), Map.of(), Map.of());
+            return false;
+        }
+    }
+
     void installCarriage(CarriageDefinition definition, double distance, double speed) {
         Objects.requireNonNull(definition);
         finite(distance, "distance");

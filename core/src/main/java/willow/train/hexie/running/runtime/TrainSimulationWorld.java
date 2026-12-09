@@ -109,6 +109,13 @@ public final class TrainSimulationWorld {
         private List<DirectedEdge> plannedRoute = List.of();
         private int plannedRouteRevision = 0;
         private int appliedPlannedRouteRevision = 0;
+        private long lastCheckedTrackTopoRev = Long.MIN_VALUE;
+        private int lastCheckedManualSteer = 0;
+        private int lastCheckedPlannedRouteRev = -1;
+        private long lastCheckedCommandHash = Long.MIN_VALUE;
+        private int consecutiveZeroSpeedTicks = 0;
+        private int cachedRequiredRegionsRouteRev = Integer.MIN_VALUE;
+        private Set<RegionKey> cachedRequiredRegions = Set.of();
 
         ConsistState(UUID trainId, String dimensionId, VehicleRuntime runtime, RouteBinding routeBinding,
                      DynamicsSolverRegistry solvers) {
@@ -758,10 +765,11 @@ public final class TrainSimulationWorld {
             return attachConsistToTrack(topology, dimensionId, null, null, 0.0);
         }
 
+        double lookaheadM = requiredRouteLookahead(topology);
         List<DirectedEdge> prefix = List.of();
         double prefixLen = 0.0;
         List<DirectedEdge> backWalk = network.walkForward(
-                clean.get(0).reverse(), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, 0);
+                clean.get(0).reverse(), lookaheadM, usedIds, 0);
         if (!backWalk.isEmpty()) {
             List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
             for (int i = backWalk.size() - 1; i >= 0; i--) {
@@ -773,7 +781,7 @@ public final class TrainSimulationWorld {
             prefix = reversed;
         }
         List<DirectedEdge> suffix = network.walkForward(
-                clean.get(clean.size() - 1), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, 0);
+                clean.get(clean.size() - 1), lookaheadM, usedIds, 0);
 
         List<DirectedEdge> ordered = new ArrayList<>(prefix.size() + clean.size() + suffix.size());
         ordered.addAll(prefix);
@@ -817,6 +825,18 @@ public final class TrainSimulationWorld {
         return state;
     }
 
+    private static double requiredRouteLookahead(ConsistTopology topology) {
+        if (topology == null) return INITIAL_ROUTE_LOOKAHEAD_M;
+        double totalLen = 0.0;
+        for (UUID cid : topology.orderedCarriages()) {
+            CarriageDefinition def = topology.definitions().get(cid);
+            if (def != null) {
+                totalLen += def.frontExtent() + def.rearExtent() + 2.0;
+            }
+        }
+        return Math.max(INITIAL_ROUTE_LOOKAHEAD_M, totalLen + 128.0);
+    }
+
     /** Returns true when {@code trainId} currently has a live bound {@link TrackNetwork} route. */
     public boolean isBoundToTrack(UUID trainId) {
         ConsistState state = trainId == null ? null : runtimes.get(trainId);
@@ -837,8 +857,9 @@ public final class TrainSimulationWorld {
         RouteBinding binding = null;
         double anchorDist = arcOffsetMeters;
         if (network != null && startEdge != null && network.hasEdge(startEdge.edgeId())) {
+            double lookaheadM = requiredRouteLookahead(topology);
             TrackNetwork.ConnectedRoute connected = network.buildConnectedRoute(
-                    startEdge, arcOffsetMeters, INITIAL_ROUTE_LOOKAHEAD_M, INITIAL_ROUTE_LOOKAHEAD_M);
+                    startEdge, arcOffsetMeters, lookaheadM, lookaheadM);
             path = connected.route();
             binding = new RouteBinding(dimensionId, connected.route(), connected.edges(), network);
             anchorDist = connected.anchorRouteDistanceM();
@@ -1870,17 +1891,23 @@ public final class TrainSimulationWorld {
             cursor = Math.max(minD + 0.05, Math.min(maxD - 0.05, anchorDist));
         }
 
+        double[] carDists = new double[carCount];
         for (int i = 0; i < carCount; i++) {
-            CarriageDefinition def = orientedDefs.get(i);
             double carDist = cursor;
             if (i > 0) {
                 carDist = cursor - spacings[i];
                 cursor = carDist;
             }
-            double safeDist = (Double.isFinite(minD) && Double.isFinite(maxD))
+            carDists[i] = (Double.isFinite(minD) && Double.isFinite(maxD))
                     ? Math.max(minD, Math.min(maxD, carDist))
                     : carDist;
-            runtime.addCarriage(def, safeDist, topology.speedMps());
+        }
+        if (carCount > 1 && !topology.connections().isEmpty()
+                && runtime.installConsistAtomic(orientedDefs, carDists, topology.speedMps(), topology.connections())) {
+            return runtime;
+        }
+        for (int i = 0; i < carCount; i++) {
+            runtime.addCarriage(orientedDefs.get(i), carDists[i], topology.speedMps());
         }
         for (CouplingConnection conn : topology.connections()) {
             try {
@@ -2330,11 +2357,33 @@ public final class TrainSimulationWorld {
         // Broad-phase approaching-coupler detection + automatic shared-domain preparation (zero attraction).
         double contactDt = (Double.isFinite(dtSeconds) && dtSeconds > 0.0)
                 ? dtSeconds : VehicleContactPreparation.TICK_SECONDS;
-        this.lastContactCandidates = VehicleContactPreparation.detect(this, contactDt);
-        prepareAutomaticContactApproaches(this.lastContactCandidates);
+        boolean needInterTrainChecks = !activeApproaches.isEmpty();
+        if (!needInterTrainChecks && runtimes.size() >= 2) {
+            for (ConsistTopology topo : consists.allConsists()) {
+                ConsistState st = runtimes.get(topo.trainId());
+                if (st == null) continue;
+                if (Math.abs(st.lastSpeedMps) > 1e-5) {
+                    needInterTrainChecks = true;
+                    break;
+                }
+                for (UUID cid : topo.orderedCarriages()) {
+                    if (Math.abs(consists.commandForCarriage(cid).throttle()) > 1e-6) {
+                        needInterTrainChecks = true;
+                        break;
+                    }
+                }
+                if (needInterTrainChecks) break;
+            }
+        }
+        if (needInterTrainChecks) {
+            this.lastContactCandidates = VehicleContactPreparation.detect(this, contactDt);
+            prepareAutomaticContactApproaches(this.lastContactCandidates);
+        } else {
+            this.lastContactCandidates = List.of();
+        }
 
         // Snapshot collision hulls across all consists prior to stepping
-        List<TrainCollisionHull> allHulls = buildCollisionHulls();
+        List<TrainCollisionHull> allHulls = needInterTrainChecks ? buildCollisionHulls() : List.of();
         Map<UUID, DynamicsOutput> outputs = new LinkedHashMap<>();
 
         // Step active multi-tick coupling approaches once per shared runtime and commit upon engagement.
@@ -2350,18 +2399,62 @@ public final class TrainSimulationWorld {
             ConsistState state = runtimes.get(topology.trainId());
             if (state == null) continue;
 
+            // Stationary-consist sleep fast-path: once a non-derailed consist has stayed at zero speed
+            // for >= 2 consecutive ticks under identical commands (so slope/brake equilibrium is verified),
+            // unchanged track topology, unchanged steer/planned route, and no patches, skip full solver!
+            boolean allThrottleZero = true;
+            long cmdHash = 17L;
+            for (UUID cid : topology.orderedCarriages()) {
+                TrainCommand cmd = consists.commandForCarriage(cid);
+                if (Math.abs(cmd.throttle()) > 1e-6) {
+                    allThrottleZero = false;
+                }
+                cmdHash = cmdHash * 31L + Double.doubleToLongBits(cmd.throttle());
+                cmdHash = cmdHash * 31L + Double.doubleToLongBits(cmd.brake());
+            }
+            RouteBinding rb = state.routeBinding;
+            long curTrackRev = (rb != null && rb.network() != null) ? rb.network().topologyRevision() : Long.MIN_VALUE;
+            boolean canSleep = !topology.derailState().isDerailed()
+                    && patches.isEmpty()
+                    && allThrottleZero
+                    && state.consecutiveZeroSpeedTicks >= 2
+                    && cmdHash == state.lastCheckedCommandHash
+                    && Math.abs(state.lastSpeedMps) <= 1e-9
+                    && state.lastAccelMps2 == 0.0
+                    && state.currentPlacement != null
+                    && rb != null
+                    && curTrackRev != Long.MIN_VALUE
+                    && curTrackRev == state.lastCheckedTrackTopoRev
+                    && state.manualSteer == state.lastCheckedManualSteer
+                    && state.plannedRouteRevision == state.lastCheckedPlannedRouteRev;
+            if (canSleep) {
+                state.previousPlacement = state.currentPlacement;
+                continue;
+            }
+
             if (!topology.derailState().isDerailed()) {
                 rebindRouteOnReplacedEdge(topology, state, patches);
                 resteerUpcomingRouteIfNeeded(state);
                 extendRouteIfNeeded(state);
             }
+            RouteBinding postRb = state.routeBinding;
+            state.lastCheckedTrackTopoRev = (postRb != null && postRb.network() != null)
+                    ? postRb.network().topologyRevision() : Long.MIN_VALUE;
+            state.lastCheckedManualSteer = state.manualSteer;
+            state.lastCheckedPlannedRouteRev = state.plannedRouteRevision;
+            state.lastCheckedCommandHash = cmdHash;
             state.runtime.dynamicsMultipliers(accelerationMultiplier, brakingMultiplier);
-            Set<UUID> powered = new HashSet<>();
-            for (UUID cid : topology.orderedCarriages()) {
-                CarriageBlockSpace space = consists.blockSpace(cid).orElse(null);
-                if (space != null && willow.train.hexie.running.dynamics.TractionPowerSources.isPowered(space)) {
-                    powered.add(cid);
+            Set<UUID> powered;
+            if (willow.train.hexie.running.dynamics.TractionPowerSources.hasSources()) {
+                powered = new HashSet<>();
+                for (UUID cid : topology.orderedCarriages()) {
+                    CarriageBlockSpace space = consists.blockSpace(cid).orElse(null);
+                    if (space != null && willow.train.hexie.running.dynamics.TractionPowerSources.isPowered(space)) {
+                        powered.add(cid);
+                    }
                 }
+            } else {
+                powered = Set.of();
             }
             state.runtime.poweredCarriages(powered, linePowerMultiplier);
             state.previousPlacement = state.currentPlacement;
@@ -2400,6 +2493,11 @@ public final class TrainSimulationWorld {
                     ? 0.0
                     : normalizeZero(rawAccel);
             state.hitTrackEnd = out.hitTrackEnd();
+            if (Math.abs(state.lastSpeedMps) <= 1e-9 && state.lastAccelMps2 == 0.0 && !out.derailState().isDerailed()) {
+                state.consecutiveZeroSpeedTicks = Math.min(state.consecutiveZeroSpeedTicks + 1, 100);
+            } else {
+                state.consecutiveZeroSpeedTicks = 0;
+            }
 
             ConsistTopology updatedTopology = consists.updateMotionState(
                     topology.trainId(),
@@ -2904,6 +3002,32 @@ public final class TrainSimulationWorld {
         }
     }
 
+    /** Lightweight O(1) sync status probe avoiding full metadata/region extraction for unchanged stationary trains. */
+    public record TrainMotionStatus(
+            long metaRevision,
+            DerailState.Status derailStatus,
+            int routeRevision,
+            boolean stopped,
+            float speedMps,
+            float accelMps2) {}
+
+    public Optional<TrainMotionStatus> probeTrainMotionStatus(UUID trainId) {
+        if (trainId == null) return Optional.empty();
+        ConsistTopology topo = consists.consist(trainId).orElse(null);
+        ConsistState state = runtimes.get(trainId);
+        if (topo == null || state == null) return Optional.empty();
+        double rawSpeed = state.lastSpeedMps;
+        double rawAccel = state.lastAccelMps2;
+        boolean stopped = Math.abs(rawSpeed) <= DefaultRailDynamicsSolver.STANDSTILL_EPSILON_MPS;
+        return Optional.of(new TrainMotionStatus(
+                state.metaRevision,
+                topo.derailState().status(),
+                state.routeRevision,
+                stopped,
+                stopped ? 0.0f : (float) rawSpeed,
+                stopped ? 0.0f : (float) rawAccel));
+    }
+
     /**
      * Read-only extraction of rare static train metadata ({@link TrainMotionProtocol.TrainMetaMsg})
      * for Channel 2 on-track scalar motion synchronization.
@@ -3026,14 +3150,23 @@ public final class TrainSimulationWorld {
                 }
                 bogeyOffsets = offsets;
 
-                TrackNetwork net = binding.network();
-                Id dim = net.dimension();
-                long netId = net.networkId();
-                for (DirectedEdge edge : binding.edges()) {
-                    EdgeGeometry geom = net.graph().findGeometry(edge.edgeId()).orElse(null);
-                    if (geom != null) {
-                        collectEdgeRegions(dim, netId, geom, requiredRegions);
+                if (state.cachedRequiredRegionsRouteRev == state.routeRevision && !state.cachedRequiredRegions.isEmpty()) {
+                    requiredRegions = state.cachedRequiredRegions;
+                } else {
+                    Set<RegionKey> computedRegions = new LinkedHashSet<>();
+                    TrackNetwork net = binding.network();
+                    Id dim = net.dimension();
+                    long netId = net.networkId();
+                    for (DirectedEdge edge : binding.edges()) {
+                        EdgeGeometry geom = net.graph().findGeometry(edge.edgeId()).orElse(null);
+                        if (geom != null) {
+                            collectEdgeRegions(dim, netId, geom, computedRegions);
+                        }
                     }
+                    Set<RegionKey> immutableRegions = Set.copyOf(computedRegions);
+                    state.cachedRequiredRegions = immutableRegions;
+                    state.cachedRequiredRegionsRouteRev = state.routeRevision;
+                    requiredRegions = immutableRegions;
                 }
                 if (includeRouteEdges) {
                     List<TrainMotionProtocol.RouteEdgeRef> refs = new ArrayList<>(binding.edges().size());

@@ -73,16 +73,21 @@ public final class SyncClientCache<B> {
         return persistentBody(id);
     }
 
+    private final Map<UUID, CarriageBody<B>> persistentBakedBodies = new HashMap<>();
+
     /** Returns strictly the immutable persistent base carriage body (never overwritten by session overlays). */
     public synchronized Optional<CarriageBody<B>> persistentBody(UUID id) {
         if (id == null) return Optional.empty();
+        CarriageBody<B> withBaked = persistentBakedBodies.get(id);
+        if (withBaked != null) return Optional.of(withBaked);
         CarriageBody<B> base = persistentBodies.get(id);
         if (base == null) return Optional.empty();
         if (base.baked().isPresent()) return Optional.of(base);
         B baked = persistentBaked.get(id);
-        return Optional.of(baked == null
-                ? base
-                : new CarriageBody<>(base.contentRevision(), base.cells(), Optional.of(baked)));
+        if (baked == null) return Optional.of(base);
+        CarriageBody<B> merged = new CarriageBody<>(base.contentRevision(), base.cells(), Optional.of(baked));
+        persistentBakedBodies.put(id, merged);
+        return Optional.of(merged);
     }
 
     /**
@@ -266,6 +271,8 @@ public final class SyncClientCache<B> {
         CarriageBody<B> persistent = persistentBodies.get(id);
         if (persistent == null || persistent.contentRevision() != contentRevision) return false;
         if (persistent.baked().isEmpty() && persistentBaked.putIfAbsent(id, baked) == null) {
+            persistentBakedBodies.putIfAbsent(
+                    id, new CarriageBody<>(contentRevision, persistent.cells(), Optional.of(baked)));
             return true;
         }
         // Persistent tier is already sealed -> keep live session re-bake strictly in temporary sessionOverlays!

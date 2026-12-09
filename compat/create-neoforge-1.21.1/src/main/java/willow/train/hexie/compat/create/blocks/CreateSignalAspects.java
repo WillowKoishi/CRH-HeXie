@@ -14,17 +14,23 @@ import willow.train.hexie.traincontrol.cab.CtcsProfile.Code;
 
 /** Per-direction, per-boundary CTCS display aspect observations for Create signals. */
 public final class CreateSignalAspects {
+    public static final long DEFAULT_TTL_TICKS = 14L;
+
     public record Lamp(UUID boundary, boolean primary, double distanceM, Code code) {}
 
-    private record Frame(long tick, List<Lamp> lamps) {}
+    private record Frame(long tick, long expiresAtTick, List<Lamp> lamps) {}
 
     private static final Map<MinecraftServer, Observations> FRAMES = new WeakHashMap<>();
 
     private CreateSignalAspects() {}
 
     public static void publish(ServerLevel level, UUID train, List<Lamp> lamps) {
+        publish(level, train, lamps, DEFAULT_TTL_TICKS);
+    }
+
+    public static void publish(ServerLevel level, UUID train, List<Lamp> lamps, long ttlTicks) {
         var observations = FRAMES.computeIfAbsent(level.getServer(), ignored -> new Observations());
-        observations.publish(level.getServer().getTickCount(), train, lamps);
+        observations.publish(level.getServer().getTickCount(), train, lamps, Math.max(2L, ttlTicks));
     }
 
     public static Code read(SignalBlockEntity be) {
@@ -95,7 +101,7 @@ public final class CreateSignalAspects {
         final List<BoundaryObservations> emptied = new ArrayList<>();
         long cleanupTick = Long.MIN_VALUE;
 
-        void publish(long now, UUID train, List<Lamp> lamps) {
+        void publish(long now, UUID train, List<Lamp> lamps, long ttlTicks) {
             expire(now);
             var previous = frames.remove(train);
             if (previous != null) {
@@ -104,7 +110,7 @@ public final class CreateSignalAspects {
             if (lamps.isEmpty()) {
                 return;
             }
-            var frame = new Frame(now, List.copyOf(lamps));
+            var frame = new Frame(now, now + ttlTicks, List.copyOf(lamps));
             frames.put(train, frame);
             for (var lamp : frame.lamps()) {
                 var boundary = boundaries.computeIfAbsent(lamp.boundary(), BoundaryObservations::new);
@@ -123,7 +129,7 @@ public final class CreateSignalAspects {
             Lamp nearest = null;
             for (var contribution : observations.direction(primary).entrySet()) {
                 var frame = frames.get(contribution.getKey());
-                if (frame == null || now - frame.tick() > 2) {
+                if (frame == null || now > frame.expiresAtTick()) {
                     continue;
                 }
                 var lamp = contribution.getValue();
@@ -141,7 +147,7 @@ public final class CreateSignalAspects {
             cleanupTick = now;
             for (var iterator = frames.entrySet().iterator(); iterator.hasNext();) {
                 var entry = iterator.next();
-                if (now - entry.getValue().tick() <= 2) {
+                if (now <= entry.getValue().expiresAtTick()) {
                     continue;
                 }
                 withdraw(entry.getKey(), entry.getValue());

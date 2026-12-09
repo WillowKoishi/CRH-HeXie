@@ -38,7 +38,7 @@ public final class Crh2RemoteShapeMigration {
         LevelChunkSection[] sections = chunk.getSections();
         for (int i = 0; i < sections.length; i++) {
             LevelChunkSection section = sections[i];
-            if (!section.maybeHas(Crh2RemoteShapeMigration::isObsoleteRemoteCell)) {
+            if (section == null || section.hasOnlyAir() || !section.maybeHas(Crh2RemoteShapeMigration::isObsoleteRemoteCell)) {
                 continue;
             }
             int baseY = chunk.getMinBuildHeight() + i * 16;
@@ -69,20 +69,24 @@ public final class Crh2RemoteShapeMigration {
         }
     }
 
+    private static final java.util.Map<net.minecraft.world.level.block.Block, IntegerProperty> OBSOLETE_PART_PROP_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final IntegerProperty NOT_OBSOLETE_SENTINEL = IntegerProperty.create("hexie_none", 0, 1);
+
     public static boolean isObsoleteRemoteCell(BlockState state) {
         if (state == null || state.isAir()) {
             return false;
         }
-        if (!(state.getBlock().getStateDefinition().getProperty(PART_PROPERTY_NAME) instanceof IntegerProperty partProp)) {
-            return false;
-        }
-        if (state.getValue(partProp) == 0) {
-            return false;
-        }
-        ResourceLocation key = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        if (key == null || !HexieCore.MOD_ID.equals(key.getNamespace())) {
-            return false;
-        }
-        return PartCellLayoutCatalog.load(key.getPath()).remote();
+        IntegerProperty partProp = OBSOLETE_PART_PROP_CACHE.computeIfAbsent(state.getBlock(), block -> {
+            if (!(block.getStateDefinition().getProperty(PART_PROPERTY_NAME) instanceof IntegerProperty prop)) {
+                return NOT_OBSOLETE_SENTINEL;
+            }
+            ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
+            if (key == null || !HexieCore.MOD_ID.equals(key.getNamespace())) {
+                return NOT_OBSOLETE_SENTINEL;
+            }
+            return PartCellLayoutCatalog.load(key.getPath()).remote() ? prop : NOT_OBSOLETE_SENTINEL;
+        });
+        return partProp != NOT_OBSOLETE_SENTINEL && state.getValue(partProp) != 0;
     }
 }

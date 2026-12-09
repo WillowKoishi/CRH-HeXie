@@ -112,13 +112,20 @@ public final class ClientCarriagePhysicsController {
         if (GROUNDED_ON_CARRIAGE.contains(e.getId())) return true;
         if (RESOLVED_IN_MOVE.contains(e.getId())) return false;
         if (e instanceof LocalPlayer && ENGINE.isLocalGroundedOnCarriage()) return true;
-        return !ENGINE.activeCarriages().isEmpty() && ENGINE.hasFloorAt(toVec(e.position()), e.getBbWidth());
+        if (!ENGINE.hasActiveCarriages()
+                || !ENGINE.isNearAnyActiveCarriage(e.getX(), e.getY(), e.getZ(), e.getBbWidth() + 2.0)) {
+            return false;
+        }
+        return ENGINE.hasFloorAt(toVec(e.position()), e.getBbWidth());
     }
 
     public static boolean isEntityOnCarriageClimbable(Entity e) {
-        if (e == null || ENGINE.activeCarriages().isEmpty()) return false;
+        if (e == null || !ENGINE.hasActiveCarriages()) return false;
         if (e instanceof LocalPlayer && e == Minecraft.getInstance().player) {
-            return ENGINE.isLocalOnClimbable() || ENGINE.isClimbableAt(toHexieAabb(e.getBoundingBox()));
+            if (ENGINE.isLocalOnClimbable()) return true;
+        }
+        if (!ENGINE.isNearAnyActiveCarriage(e.getX(), e.getY(), e.getZ(), e.getBbWidth() + e.getBbHeight() + 2.0)) {
+            return false;
         }
         return ENGINE.isClimbableAt(toHexieAabb(e.getBoundingBox()));
     }
@@ -172,8 +179,13 @@ public final class ClientCarriagePhysicsController {
         if (e == null || !(e.level() instanceof ClientLevel level) || !isCandidate(e)) {
             return worldAllowed;
         }
-        boolean hasActive = !ENGINE.activeCarriages().isEmpty();
-        boolean hasStatic = !STATIC_SHELL_PROVIDERS.isEmpty();
+        // Static head shell collision is strictly for Players (matching H:\hexie MixinHeadPlayerCollision:20),
+        // eliminating 729-block chunk scans on every mob/item/projectile/XP orb every tick!
+        boolean hasStatic = (e instanceof Player) && !STATIC_SHELL_PROVIDERS.isEmpty() && !e.isSpectator();
+        boolean hasActive = ENGINE.hasActiveCarriages()
+                && ENGINE.isNearAnyActiveCarriage(
+                        e.getX(), e.getY(), e.getZ(),
+                        Math.max(e.getBbWidth(), e.getBbHeight()) + worldAllowed.length() + 4.0);
         if (!hasActive && !hasStatic) {
             return worldAllowed;
         }
@@ -500,6 +512,14 @@ public final class ClientCarriagePhysicsController {
         flushLocalSync(mc.player); tickRemotePlayers(mc.level);
     }
 
+    private static final java.util.Map<Long, CarriageCollisionVolume> STATIC_SHELL_VOL_CACHE =
+            new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<Long, CarriageCollisionVolume> eldest) {
+                    return size() > 128;
+                }
+            };
+
     private static StaticShellStep resolveStaticHeadShellDelta(ClientLevel level, Entity e, Vec start, Vec target) {
         if (STATIC_SHELL_PROVIDERS.isEmpty() || e.isSpectator()) {
             return new StaticShellStep(target, false, false, false, false, Vec.ZERO);
@@ -513,19 +533,38 @@ public final class ClientCarriagePhysicsController {
         double hw = effW * 0.5, h = effH, pad = CarriageEntityCollision.BROAD_PHASE_MARGIN + e.maxUpStep();
         AABB query = new AABB(Math.min(start.x(), target.x()) - hw - pad, Math.min(start.y(), target.y()) - pad, Math.min(start.z(), target.z()) - hw - pad,
                 Math.max(start.x(), target.x()) + hw + pad, Math.max(start.y(), target.y()) + h + pad, Math.max(start.z(), target.z()) + hw + pad);
-        List<ConvexShape> shapes = null;
+        List<AABB> collectedBoxes = null;
+        long sig = 17L;
         for (StaticShellProvider provider : STATIC_SHELL_PROVIDERS) {
             List<AABB> boxes = provider.collectWorldBoxes(level, query);
             if (boxes != null && !boxes.isEmpty()) {
-                if (shapes == null) shapes = new ArrayList<>(boxes.size());
-                for (AABB b : boxes) if (b != null) shapes.add(ConvexShape.OrientedBox.fromAabb(b));
+                if (collectedBoxes == null) collectedBoxes = new ArrayList<>(boxes.size());
+                for (AABB b : boxes) {
+                    if (b == null) continue;
+                    collectedBoxes.add(b);
+                    sig = sig * 31L + Double.doubleToLongBits(b.min().x());
+                    sig = sig * 31L + Double.doubleToLongBits(b.min().y());
+                    sig = sig * 31L + Double.doubleToLongBits(b.min().z());
+                    sig = sig * 31L + Double.doubleToLongBits(b.max().x());
+                    sig = sig * 31L + Double.doubleToLongBits(b.max().y());
+                    sig = sig * 31L + Double.doubleToLongBits(b.max().z());
+                }
             }
         }
-        if (shapes == null || shapes.isEmpty()) {
+        if (collectedBoxes == null || collectedBoxes.isEmpty()) {
             return new StaticShellStep(target, false, false, false, false, Vec.ZERO);
         }
+        CarriageCollisionVolume vol = STATIC_SHELL_VOL_CACHE.get(sig);
+        if (vol == null) {
+            List<ConvexShape> shapes = new ArrayList<>(collectedBoxes.size());
+            for (int i = 0, n = collectedBoxes.size(); i < n; i++) {
+                shapes.add(ConvexShape.OrientedBox.fromAabb(collectedBoxes.get(i)));
+            }
+            vol = CarriageCollisionVolume.build(0L, shapes, Set.of());
+            STATIC_SHELL_VOL_CACHE.put(sig, vol);
+        }
         var res = CarriageEntityCollision.resolveAgainstVolume(LocalPlayerInput.boundsFromFeet(start, effW, h),
-                target.subtract(start), SupportFrame.IDENTITY, SupportFrame.IDENTITY, CarriageCollisionVolume.build(0L, shapes, Set.of()),
+                target.subtract(start), SupportFrame.IDENTITY, SupportFrame.IDENTITY, vol,
                 false, PRE_GROUND.getOrDefault(e.getId(), e.onGround()), e.maxUpStep(), STATIC_SCRATCH);
         if (!res.collided()) {
             return new StaticShellStep(target, false, false, false, false, Vec.ZERO);
@@ -552,7 +591,7 @@ public final class ClientCarriagePhysicsController {
     }
 
     private static void resolveCarriageEntities(ClientLevel level, LocalPlayer local) {
-        if (ENGINE.activeCarriages().isEmpty()) {
+        if (!ENGINE.hasActiveCarriages()) {
             if (ENGINE.isLocalCarried()) ENGINE.updateLocalSupportAfterCollision(snapshotLocal(local), null, null, touchesStaticWorld(local));
             return;
         }

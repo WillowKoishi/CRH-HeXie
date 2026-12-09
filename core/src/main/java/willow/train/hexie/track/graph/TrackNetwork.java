@@ -438,6 +438,11 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return nextContinuationInternal(incoming, profile, turnoutBackend, false, 0);
     }
 
+    /** Convenience overload picking the next forward continuation edge using the host's active turnout backend. */
+    public Optional<DirectedEdge> nextContinuation(DirectedEdge incoming, int manualSteer) {
+        return nextContinuationInternal(incoming, null, backendHost.turnoutBackend().orElse(null), false, manualSteer);
+    }
+
     /**
      * Picks the next forward continuation edge exiting the end node of {@code incoming},
      * optionally honoring manual cab turnout steering ({@code manualSteer < 0} = leftmost branch,

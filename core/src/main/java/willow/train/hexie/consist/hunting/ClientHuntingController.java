@@ -82,6 +82,9 @@ public final class ClientHuntingController {
     private final VehicleHuntingMotion motion = new VehicleHuntingMotion(runtimeAccess);
 
     private final Map<UUID, Point3> prevBogeyPos = new HashMap<>();
+    private record CachedHuntingDef(long signature, CarriageDefinition definition, CouplingEndpoint northEp, CouplingEndpoint southEp) {}
+    private final Map<UUID, CachedHuntingDef> cachedDefinitions = new HashMap<>();
+
     private final Map<UUID, Double> bogeyDistance = new HashMap<>();
     private final Map<UUID, UUID> prevTrainByCarriage = new HashMap<>();
     private final Map<UUID, Boolean> prevReversedByCarriage = new HashMap<>();
@@ -161,10 +164,7 @@ public final class ClientHuntingController {
             double tanSign = in.reversed() ? -1.0 : 1.0;
             double maxJump = Math.max(8.0, Math.abs(in.speedMps()) * safeDt * 3.0);
 
-            List<BogeyDefinition> bogeyDefs = new ArrayList<>(in.bogeys().size());
-            double minMountZ = Double.POSITIVE_INFINITY;
-            double maxMountZ = Double.NEGATIVE_INFINITY;
-
+            long defSig = in.reversed() ? 1L : 0L;
             for (BogeyInput b : in.bogeys()) {
                 liveBogeyIds.add(b.bogeyId());
                 Point3 alignedMount = in.reversed()
@@ -191,45 +191,60 @@ public final class ClientHuntingController {
                 prevBogeyPos.put(b.bogeyId(), b.position());
                 runtimeAccess.bogeyDistances.put(b.bogeyId(), dist);
 
-                BogeySpec spec = lookupSpec(b.modelId());
-                BogeyMount mount = new BogeyMount(
-                        alignedMount,
-                        new Point3(0.0, 0.0, 0.0),
-                        spec.mountType(),
-                        spec.lateralLimit());
-                String safeModelId = (b.modelId() != null && !b.modelId().isBlank()) ? b.modelId() : "hexie:cw2";
-                bogeyDefs.add(new BogeyDefinition(
-                        b.bogeyId(),
-                        safeModelId,
-                        -alignedMount.z(),
-                        spec.geometry(),
-                        spec.parameters(),
-                        mount,
-                        b.reversed() ^ in.reversed()));
-                minMountZ = Math.min(minMountZ, alignedMount.z());
-                maxMountZ = Math.max(maxMountZ, alignedMount.z());
+                defSig = defSig * 31L + b.bogeyId().hashCode();
+                defSig = defSig * 31L + (b.modelId() != null ? b.modelId().hashCode() : 0);
+                defSig = defSig * 31L + (b.reversed() ? 1231 : 1237);
+                defSig = defSig * 31L + Double.hashCode(alignedMount.z());
             }
 
-            double frontExtent = Math.max(1.5, -minMountZ + DEFAULT_END_MARGIN);
-            double rearExtent = Math.max(1.5, maxMountZ + DEFAULT_END_MARGIN);
+            CachedHuntingDef cachedDef = cachedDefinitions.get(carId);
+            if (cachedDef == null || cachedDef.signature() != defSig) {
+                List<BogeyDefinition> bogeyDefs = new ArrayList<>(in.bogeys().size());
+                double minMountZ = Double.POSITIVE_INFINITY;
+                double maxMountZ = Double.NEGATIVE_INFINITY;
+                for (BogeyInput b : in.bogeys()) {
+                    Point3 alignedMount = in.reversed()
+                            ? new Point3(-b.bodyMount().x(), b.bodyMount().y(), -b.bodyMount().z())
+                            : b.bodyMount();
+                    BogeySpec spec = lookupSpec(b.modelId());
+                    BogeyMount mount = new BogeyMount(
+                            alignedMount,
+                            new Point3(0.0, 0.0, 0.0),
+                            spec.mountType(),
+                            spec.lateralLimit());
+                    String safeModelId = (b.modelId() != null && !b.modelId().isBlank()) ? b.modelId() : "hexie:cw2";
+                    bogeyDefs.add(new BogeyDefinition(
+                            b.bogeyId(),
+                            safeModelId,
+                            -alignedMount.z(),
+                            spec.geometry(),
+                            spec.parameters(),
+                            mount,
+                            b.reversed() ^ in.reversed()));
+                    minMountZ = Math.min(minMountZ, alignedMount.z());
+                    maxMountZ = Math.max(maxMountZ, alignedMount.z());
+                }
+                double frontExtent = Math.max(1.5, -minMountZ + DEFAULT_END_MARGIN);
+                double rearExtent = Math.max(1.5, maxMountZ + DEFAULT_END_MARGIN);
+                CouplingEndpoint northEp = syntheticEndpoint(
+                        new UUID(carId.getMostSignificantBits() ^ NORTH_EP_SALT, carId.getLeastSignificantBits()),
+                        new Point3(0.0, 0.0, -frontExtent),
+                        CouplingFacing.NORTH);
+                CouplingEndpoint southEp = syntheticEndpoint(
+                        new UUID(carId.getMostSignificantBits() ^ SOUTH_EP_SALT, carId.getLeastSignificantBits()),
+                        new Point3(0.0, 0.0, rearExtent),
+                        CouplingFacing.SOUTH);
+                CarriageDefinition def = new CarriageDefinition(
+                        carId, bogeyDefs, List.of(northEp, southEp), rearExtent, frontExtent);
+                cachedDef = new CachedHuntingDef(defSig, def, northEp, southEp);
+                cachedDefinitions.put(carId, cachedDef);
+            }
 
-            CouplingEndpoint northEp = syntheticEndpoint(
-                    new UUID(carId.getMostSignificantBits() ^ NORTH_EP_SALT, carId.getLeastSignificantBits()),
-                    new Point3(0.0, 0.0, -frontExtent),
-                    CouplingFacing.NORTH);
-            CouplingEndpoint southEp = syntheticEndpoint(
-                    new UUID(carId.getMostSignificantBits() ^ SOUTH_EP_SALT, carId.getLeastSignificantBits()),
-                    new Point3(0.0, 0.0, rearExtent),
-                    CouplingFacing.SOUTH);
-
-            CarriageDefinition def = new CarriageDefinition(
-                    carId, bogeyDefs, List.of(northEp, southEp), rearExtent, frontExtent);
-
-            runtimeAccess.definitions.put(carId, def);
+            runtimeAccess.definitions.put(carId, cachedDef.definition());
             runtimeAccess.speeds.put(carId, in.speedMps());
             runtimeAccess.bodyPoses.put(carId, alignedPose);
-            runtimeAccess.registerEndpoint(carId, northEp, alignedPose);
-            runtimeAccess.registerEndpoint(carId, southEp, alignedPose);
+            runtimeAccess.registerEndpoint(carId, cachedDef.northEp(), alignedPose);
+            runtimeAccess.registerEndpoint(carId, cachedDef.southEp(), alignedPose);
 
             Boolean prevRev = prevReversedByCarriage.get(carId);
             if (in.snapped() || prevRev == null || prevRev.booleanValue() != in.reversed()) {

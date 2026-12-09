@@ -459,6 +459,11 @@ public final class CreateOccupancyBridge {
                 return;
             }
             UUID trainId = step.trainId();
+            // Shadow-owned consists report native occupancy directly via HexieShadowTrain's Create graph points;
+            // adding a separate virtual marker here would make the train see its own marker as a red-signal blocker!
+            if (CreateShadowTrainManager.shadowTrain(trainId).isPresent()) {
+                return;
+            }
             TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
             TrainSimulationWorld.ConsistState state = sim != null
                     ? sim.runtimeState(trainId).orElse(null)

@@ -67,6 +67,10 @@ public final class CustomClientAssetCache {
     private static volatile Path overrideCacheDir;
     private static volatile boolean cacheDirConfigured;
     private static volatile boolean packDefault25GAttempted;
+    private static final java.util.concurrent.ConcurrentHashMap<String, DynamicTextureSpec> CACHED_TEXTURE_SPECS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile Map<String, DynamicTextureSpec> cachedBuiltinDefaultSpecs;
+    private static volatile long cachedBuiltinDefaultGen = Long.MIN_VALUE;
 
     static {
         WORKBENCH_SESSION.setAssetRequestHandler(hash -> {
@@ -418,11 +422,67 @@ public final class CustomClientAssetCache {
     }
 
     public static DynamicTextureSpec toTextureSpec(String textureId, DecodedRgba img) {
-        return DynamicTextureSpec.tightTopDown(textureId, img.revision(), img.width(), img.height(), img.rgbaTopDown());
+        if (textureId == null || img == null) return null;
+        DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
+        if (cached != null && cached.revision() == img.revision()
+                && cached.width() == img.width() && cached.height() == img.height()) {
+            return cached;
+        }
+        DynamicTextureSpec built = DynamicTextureSpec.tightTopDown(
+                textureId, img.revision(), img.width(), img.height(), img.rgbaTopDown());
+        CACHED_TEXTURE_SPECS.put(textureId, built);
+        return built;
+    }
+
+    public static DynamicTextureSpec toWorkbenchSmoothTextureSpec(
+            String textureId, String hash, DecodedRgba img, boolean translucent) {
+        if (textureId == null || hash == null || img == null) return null;
+        DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
+        if (cached != null && cached.revision() == img.revision()
+                && cached.width() == img.width() && cached.height() == img.height()) {
+            return cached;
+        }
+        DynamicTextureSpec built = willow.train.hexie.custom.CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
+                hash, img.revision(), img.width(), img.height(), img.rgbaTopDown(), translucent);
+        CACHED_TEXTURE_SPECS.put(textureId, built);
+        return built;
+    }
+
+    public static Map<String, DynamicTextureSpec> cachedBuiltinDefaultTextureSpecs() {
+        long gen = generation();
+        Map<String, DynamicTextureSpec> existing = cachedBuiltinDefaultSpecs;
+        if (existing != null && cachedBuiltinDefaultGen == gen) {
+            return existing;
+        }
+        Map<String, DynamicTextureSpec> map = new java.util.LinkedHashMap<>(20);
+        map.put(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
+                toTextureSpec(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, default25GFrontRgba()));
+        map.put(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID,
+                toTextureSpec(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, default25GBackRgba()));
+        for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+            String texId = willow.train.hexie.custom.CustomSceneEmitter.defaultRoofSlotTexId(slot);
+            map.put(texId, toTextureSpec(texId, defaultRoofSlotRgba(slot)));
+        }
+        for (PaintFace pf : PaintFace.values()) {
+            String texId = willow.train.hexie.custom.CustomSceneEmitter.defaultOmniFaceTexId(pf);
+            map.put(texId, toTextureSpec(texId, defaultOmniFaceRgba(pf)));
+        }
+        Map<String, DynamicTextureSpec> immutable = java.util.Collections.unmodifiableMap(map);
+        cachedBuiltinDefaultSpecs = immutable;
+        cachedBuiltinDefaultGen = gen;
+        return immutable;
     }
 
     public static DynamicTextureSpec toTextureSpec(String textureId, CustomClientAssetManager.RgbaImage img) {
-        return img.toTextureSpec(textureId);
+        if (textureId == null || img == null) return null;
+        DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
+        if (cached != null && cached.revision() == img.revision()
+                && cached.width() == img.width() && cached.height() == img.height()) {
+            return cached;
+        }
+        DynamicTextureSpec built = img.toTextureSpec(textureId);
+        CACHED_TEXTURE_SPECS.put(textureId, built);
+        return built;
     }
 
     /**
@@ -432,6 +492,9 @@ public final class CustomClientAssetCache {
     public static void onResourceReload() {
         synchronized (PACK_TEX_LOCK) {
             packDefault25GAttempted = false;
+            cachedBuiltinDefaultSpecs = null;
+            cachedBuiltinDefaultGen = Long.MIN_VALUE;
+            CACHED_TEXTURE_SPECS.remove(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID);
         }
         WORKBENCH_SESSION.onResourceReload();
     }
@@ -453,6 +516,9 @@ public final class CustomClientAssetCache {
     public static void clearAll() {
         synchronized (PACK_TEX_LOCK) {
             packDefault25GAttempted = false;
+            cachedBuiltinDefaultSpecs = null;
+            cachedBuiltinDefaultGen = Long.MIN_VALUE;
+            CACHED_TEXTURE_SPECS.clear();
         }
         WORKBENCH_SESSION.onServerDisconnect();
         MANAGER.clearMemoryCachesForTest();

@@ -83,12 +83,19 @@ public final class ServerCarriagePlayerManager {
         CarriageLookup l = resolver(sim); for (ServerPlayer p : s.getPlayerList().getPlayers()) TRACKER.captureLogoutAnchor(p.getUUID(), seatOf(p), poseOf(p), dimOf(p), l).ifPresent(a -> saveAnchor(p, a));
     }
     public static void projectAttachedPlayers(MinecraftServer srv, TrainSimulationWorld sim) {
-        if (srv == null || sim == null) return;
+        if (srv == null || sim == null || srv.getPlayerList().getPlayers().isEmpty()) return;
         serverTick = srv.overworld() != null ? srv.overworld().getGameTime() : serverTick + 1L;
-        for (ConsistTopology topo : sim.consists().allConsists()) for (UUID cid : topo.orderedCarriages()) sim.consists().blockSpace(cid).ifPresent(sp -> {
-            Pose po = sp.worldPose(); var r = po.rotation(); Vec prev = sim.previousSupportFrame(cid).map(SupportFrame::origin).orElse(po.position());
-            TRACKER.recordCarriageBoardingSample(cid, serverTick, po.position(), po.position().subtract(prev), new Quat(r.x(), r.y(), r.z(), r.w()));
-        });
+        for (ConsistTopology topo : sim.consists().allConsists()) {
+            boolean moving = Math.abs(topo.speedMps()) > 1e-5;
+            if (!moving && (serverTick % 10L) != 0L) continue;
+            for (UUID cid : topo.orderedCarriages()) {
+                sim.consists().blockSpace(cid).ifPresent(sp -> {
+                    Pose po = sp.worldPose(); var r = po.rotation();
+                    Vec prev = moving ? sim.previousSupportFrame(cid).map(SupportFrame::origin).orElse(po.position()) : po.position();
+                    TRACKER.recordCarriageBoardingSample(cid, serverTick, po.position(), moving ? po.position().subtract(prev) : Vec.ZERO, new Quat(r.x(), r.y(), r.z(), r.w()));
+                });
+            }
+        }
         TRACKER.pruneBoardingHistory(serverTick);
         TickSyncResult res = TRACKER.tickServer(serverTick, resolver(sim), id -> ctxOf(srv.getPlayerList().getPlayer(id), false), id -> poseOf(srv.getPlayerList().getPlayer(id)));
         for (IdleProjection ip : res.idleProjections()) { ServerPlayer pl = srv.getPlayerList().getPlayer(ip.playerId()); if (pl != null && pl.connection instanceof CarriagePlayerConnectionAccess c) c.hexie$projectIdleCarriagePose(v3(ip.worldPos()), ip.worldYaw()); }

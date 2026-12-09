@@ -26,19 +26,28 @@ import willow.train.hexie.base.space.payload.BogeyCellData;
  *       vertical drift across repeated floor-height adjustments and deploy/pickup cycles.</li>
  * </ul>
  */
-public record CarriageDefinition(
-        UUID id,
-        List<BogeyDefinition> baseBogeys,
-        List<CouplingEndpoint> baseCouplings,
-        double rearExtent,
-        double frontExtent,
-        int floorHeight
-) {
+public final class CarriageDefinition {
     public static final int MIN_FLOOR_HEIGHT = BogeyCellData.MIN_HEIGHT;
     public static final int DEFAULT_FLOOR_HEIGHT = BogeyCellData.DEFAULT_HEIGHT;
     public static final int ORIGINAL_FLOOR_HEIGHT = BogeyCellData.ORIGINAL_HEIGHT;
     public static final int MAX_FLOOR_HEIGHT = BogeyCellData.MAX_HEIGHT;
     public static final double RAIL_HEIGHT_INCREASE = BogeyCellData.RAIL_HEIGHT_INCREASE;
+
+    private final UUID id;
+    private final List<BogeyDefinition> baseBogeys;
+    private final List<CouplingEndpoint> baseCouplings;
+    private final double rearExtent;
+    private final double frontExtent;
+    private final int floorHeight;
+
+    // Precomputed derived views so hot solver/sync/render paths incur zero stream/list allocations.
+    private final double cachedFloorOffset;
+    private final List<BogeyMount> cachedBaseBogeyMounts;
+    private final List<BogeyMount> cachedEffectiveBogeyMounts;
+    private final List<BogeyDefinition> cachedEffectiveBogeys;
+    private final List<CouplingEndpoint> cachedEffectiveCouplings;
+    private final double cachedMassKg;
+    private final BogeyDefinition cachedReferenceBogey;
 
     /** Canonical unshifted carriage with {@link #DEFAULT_FLOOR_HEIGHT} ({@code 20}, zero floor offset). */
     public CarriageDefinition(UUID id, List<BogeyDefinition> baseBogeys, List<CouplingEndpoint> baseCouplings,
@@ -62,11 +71,15 @@ public record CarriageDefinition(
                 floorHeightFromOffset(floorOffset));
     }
 
-    public CarriageDefinition {
-        Objects.requireNonNull(id, "id");
-        baseBogeys = List.copyOf(baseBogeys);
-        baseCouplings = List.copyOf(baseCouplings);
-        if (baseBogeys.isEmpty()) {
+    public CarriageDefinition(UUID id, List<BogeyDefinition> baseBogeys, List<CouplingEndpoint> baseCouplings,
+                              double rearExtent, double frontExtent, int floorHeight) {
+        this.id = Objects.requireNonNull(id, "id");
+        this.baseBogeys = List.copyOf(baseBogeys);
+        this.baseCouplings = List.copyOf(baseCouplings);
+        this.rearExtent = rearExtent;
+        this.frontExtent = frontExtent;
+        this.floorHeight = floorHeight;
+        if (this.baseBogeys.isEmpty()) {
             throw new IllegalArgumentException("A carriage requires registered bogeys");
         }
         if (!Double.isFinite(rearExtent) || !Double.isFinite(frontExtent)
@@ -77,19 +90,95 @@ public record CarriageDefinition(
             throw new IllegalArgumentException("Floor height must be between 10 and 30: " + floorHeight);
         }
         var ids = new HashSet<UUID>();
-        for (BogeyDefinition bogey : baseBogeys) {
+        double massSum = 0.0;
+        for (BogeyDefinition bogey : this.baseBogeys) {
             if (!ids.add(bogey.id())) {
                 throw new IllegalArgumentException("Duplicate bogey UUID");
             }
+            massSum += bogey.parameters().loadKg();
         }
-        for (CouplingEndpoint endpoint : baseCouplings) {
+        for (CouplingEndpoint endpoint : this.baseCouplings) {
             if (!ids.add(endpoint.id())) {
                 throw new IllegalArgumentException("Duplicate endpoint UUID");
             }
         }
-        if (!Double.isFinite(baseBogeys.stream().mapToDouble(b -> b.parameters().loadKg()).sum())) {
+        if (!Double.isFinite(massSum)) {
             throw new IllegalArgumentException("Carriage mass overflow");
         }
+        this.cachedMassKg = massSum;
+        this.cachedFloorOffset = BogeyCellData.heightOffset(floorHeight);
+
+        List<BogeyMount> baseMounts = new ArrayList<>(this.baseBogeys.size());
+        for (BogeyDefinition b : this.baseBogeys) {
+            baseMounts.add(b.mount());
+        }
+        this.cachedBaseBogeyMounts = List.copyOf(baseMounts);
+
+        if (this.cachedFloorOffset == 0.0) {
+            this.cachedEffectiveBogeyMounts = this.cachedBaseBogeyMounts;
+            this.cachedEffectiveBogeys = this.baseBogeys;
+            this.cachedEffectiveCouplings = this.baseCouplings;
+        } else {
+            Point3 shift = new Point3(0.0, -this.cachedFloorOffset, 0.0);
+            List<BogeyMount> effMounts = new ArrayList<>(this.baseBogeys.size());
+            List<BogeyDefinition> effBogeys = new ArrayList<>(this.baseBogeys.size());
+            for (BogeyDefinition b : this.baseBogeys) {
+                BogeyDefinition sb = shiftBogey(b, shift);
+                effBogeys.add(sb);
+                effMounts.add(sb.mount());
+            }
+            this.cachedEffectiveBogeyMounts = List.copyOf(effMounts);
+            this.cachedEffectiveBogeys = List.copyOf(effBogeys);
+
+            List<CouplingEndpoint> effCouplings = new ArrayList<>(this.baseCouplings.size());
+            for (CouplingEndpoint e : this.baseCouplings) {
+                effCouplings.add(shiftCoupling(e, shift));
+            }
+            this.cachedEffectiveCouplings = List.copyOf(effCouplings);
+        }
+
+        BogeyDefinition ref = this.cachedEffectiveBogeys.get(0);
+        for (int i = 1; i < this.cachedEffectiveBogeys.size(); i++) {
+            BogeyDefinition cand = this.cachedEffectiveBogeys.get(i);
+            if (Double.compare(cand.offset(), ref.offset()) < 0) {
+                ref = cand;
+            }
+        }
+        this.cachedReferenceBogey = ref;
+    }
+
+    public UUID id() { return id; }
+    public List<BogeyDefinition> baseBogeys() { return baseBogeys; }
+    public List<CouplingEndpoint> baseCouplings() { return baseCouplings; }
+    public double rearExtent() { return rearExtent; }
+    public double frontExtent() { return frontExtent; }
+    public int floorHeight() { return floorHeight; }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof CarriageDefinition other)) return false;
+        return Double.compare(other.rearExtent, rearExtent) == 0
+                && Double.compare(other.frontExtent, frontExtent) == 0
+                && floorHeight == other.floorHeight
+                && id.equals(other.id)
+                && baseBogeys.equals(other.baseBogeys)
+                && baseCouplings.equals(other.baseCouplings);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(id, baseBogeys, baseCouplings, rearExtent, frontExtent, floorHeight);
+    }
+
+    @Override
+    public String toString() {
+        return "CarriageDefinition[id=" + id
+                + ", baseBogeys=" + baseBogeys
+                + ", baseCouplings=" + baseCouplings
+                + ", rearExtent=" + rearExtent
+                + ", frontExtent=" + frontExtent
+                + ", floorHeight=" + floorHeight + "]";
     }
 
     /** Exact {@code BogeyFloorData} / {@link BogeyCellData} height-to-offset formula. */
@@ -111,12 +200,12 @@ public record CarriageDefinition(
 
     /** Exact physical floor offset in blocks derived from canonical {@link #floorHeight()}. */
     public double floorOffset() {
-        return BogeyCellData.heightOffset(floorHeight);
+        return cachedFloorOffset;
     }
 
     /** Canonical unshifted bogey mounts matching {@link #baseBogeys()} order. */
     public List<BogeyMount> baseBogeyMounts() {
-        return baseBogeys.stream().map(BogeyDefinition::mount).toList();
+        return cachedBaseBogeyMounts;
     }
 
     /**
@@ -124,51 +213,31 @@ public record CarriageDefinition(
      * each canonical {@link #baseBogeyMounts()} {@code bodyPoint.y()}; {@code trackPivot} stays fixed.
      */
     public List<BogeyMount> effectiveBogeyMounts() {
-        double offset = floorOffset();
-        if (offset == 0.0) {
-            return baseBogeyMounts();
-        }
-        Point3 shift = new Point3(0.0, -offset, 0.0);
-        return baseBogeys.stream()
-                .map(b -> {
-                    BogeyMount m = b.mount();
-                    return new BogeyMount(m.bodyPoint().plus(shift), m.trackPivot(), m.type(), m.lateralLimit());
-                })
-                .toList();
+        return cachedEffectiveBogeyMounts;
     }
 
     /** Effective bogey definitions with {@link #floorOffset()} applied purely on read. */
     public List<BogeyDefinition> effectiveBogeys() {
-        double offset = floorOffset();
-        if (offset == 0.0) {
-            return baseBogeys;
-        }
-        Point3 shift = new Point3(0.0, -offset, 0.0);
-        return baseBogeys.stream().map(b -> shiftBogey(b, shift)).toList();
+        return cachedEffectiveBogeys;
     }
 
     /** Effective coupling endpoints with {@link #floorOffset()} applied to {@code start}/{@code complete} on read. */
     public List<CouplingEndpoint> effectiveCouplings() {
-        double offset = floorOffset();
-        if (offset == 0.0) {
-            return baseCouplings;
-        }
-        Point3 shift = new Point3(0.0, -offset, 0.0);
-        return baseCouplings.stream().map(e -> shiftCoupling(e, shift)).toList();
+        return cachedEffectiveCouplings;
     }
 
     /** Solver-space view of bogey definitions (alias for {@link #effectiveBogeys()}). */
     public List<BogeyDefinition> bogeys() {
-        return effectiveBogeys();
+        return cachedEffectiveBogeys;
     }
 
     /** Solver-space view of coupling endpoints (alias for {@link #effectiveCouplings()}). */
     public List<CouplingEndpoint> couplings() {
-        return effectiveCouplings();
+        return cachedEffectiveCouplings;
     }
 
     public double massKg() {
-        return baseBogeys.stream().mapToDouble(b -> b.parameters().loadKg()).sum();
+        return cachedMassKg;
     }
 
     /** Updates canonical {@link #floorHeight()} without mutating {@link #baseBogeys()} or {@link #baseCouplings()}. */
@@ -246,7 +315,7 @@ public record CarriageDefinition(
 
     /** Keep one geometric end as the rail anchor, independently of scan/list order or velocity. */
     public BogeyDefinition referenceBogey() {
-        return effectiveBogeys().stream().min(Comparator.comparingDouble(BogeyDefinition::offset)).orElseThrow();
+        return cachedReferenceBogey;
     }
 
     private static List<BogeyDefinition> unshiftBogeys(List<BogeyDefinition> bogeys, double floorOffset) {

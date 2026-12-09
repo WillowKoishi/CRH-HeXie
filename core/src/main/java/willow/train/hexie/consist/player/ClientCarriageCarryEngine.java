@@ -469,9 +469,19 @@ public final class ClientCarriageCarryEngine {
             return false;
         }
         double safeWidth = Double.isFinite(entityWidth) && entityWidth >= 0.0 ? entityWidth : 0.6;
+        double fx = feetWorld.x(), fy = feetWorld.y(), fz = feetWorld.z();
+        double pad = safeWidth + 2.0;
+        if (!isNearAnyActiveCarriage(fx, fy, fz, pad)) {
+            return false;
+        }
         for (int i = 0; i < activeCarriages.size(); i++) {
             ActiveCarriageView car = activeCarriages.get(i);
-            if (car.hasCollision() && car.volume().hasFloor(feetWorld, safeWidth, car.currFrame(), queryScratch)) {
+            if (!car.hasCollision()) continue;
+            Vec c = car.worldCenter();
+            double dx = fx - c.x(), dy = fy - c.y(), dz = fz - c.z();
+            double maxR = car.radius() + pad;
+            if (dx * dx + dy * dy + dz * dz > maxR * maxR) continue;
+            if (car.volume().hasFloor(feetWorld, safeWidth, car.currFrame(), queryScratch)) {
                 return true;
             }
         }
@@ -483,13 +493,26 @@ public final class ClientCarriageCarryEngine {
                 || !isFinite(worldBox.min()) || !isFinite(worldBox.max())) {
             return false;
         }
+        double bx = (worldBox.min().x() + worldBox.max().x()) * 0.5;
+        double by = (worldBox.min().y() + worldBox.max().y()) * 0.5;
+        double bz = (worldBox.min().z() + worldBox.max().z()) * 0.5;
+        double hx = (worldBox.max().x() - worldBox.min().x()) * 0.5;
+        double hy = (worldBox.max().y() - worldBox.min().y()) * 0.5;
+        double hz = (worldBox.max().z() - worldBox.min().z()) * 0.5;
+        double boxR = Math.sqrt(hx * hx + hy * hy + hz * hz) + 1.5;
+        if (!isNearAnyActiveCarriage(bx, by, bz, boxR)) {
+            return false;
+        }
         for (int i = 0; i < activeCarriages.size(); i++) {
             ActiveCarriageView car = activeCarriages.get(i);
-            if (car.hasCollision() && car.volume().hasClimbableCells()) {
-                ConvexShape.OrientedBox obb = ConvexShape.OrientedBox.fromWorldAabbInFrame(worldBox, car.currFrame());
-                if (car.volume().isClimbable(obb.localBounds())) {
-                    return true;
-                }
+            if (!car.hasCollision() || !car.volume().hasClimbableCells()) continue;
+            Vec c = car.worldCenter();
+            double dx = bx - c.x(), dy = by - c.y(), dz = bz - c.z();
+            double maxR = car.radius() + boxR;
+            if (dx * dx + dy * dy + dz * dz > maxR * maxR) continue;
+            ConvexShape.OrientedBox obb = ConvexShape.OrientedBox.fromWorldAabbInFrame(worldBox, car.currFrame());
+            if (car.volume().isClimbable(obb.localBounds())) {
+                return true;
             }
         }
         return false;
@@ -505,6 +528,40 @@ public final class ClientCarriageCarryEngine {
 
     public long movementEpoch() {
         return movementEpoch;
+    }
+
+    private double unionMinX = Double.POSITIVE_INFINITY, unionMinY = Double.POSITIVE_INFINITY, unionMinZ = Double.POSITIVE_INFINITY;
+    private double unionMaxX = Double.NEGATIVE_INFINITY, unionMaxY = Double.NEGATIVE_INFINITY, unionMaxZ = Double.NEGATIVE_INFINITY;
+
+    private void recomputeActiveUnionBounds() {
+        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+        for (int i = 0, n = activeCarriages.size(); i < n; i++) {
+            ActiveCarriageView car = activeCarriages.get(i);
+            Vec c = car.worldCenter();
+            double r = car.radius();
+            if (c.x() - r < minX) minX = c.x() - r;
+            if (c.y() - r < minY) minY = c.y() - r;
+            if (c.z() - r < minZ) minZ = c.z() - r;
+            if (c.x() + r > maxX) maxX = c.x() + r;
+            if (c.y() + r > maxY) maxY = c.y() + r;
+            if (c.z() + r > maxZ) maxZ = c.z() + r;
+        }
+        this.unionMinX = minX; this.unionMinY = minY; this.unionMinZ = minZ;
+        this.unionMaxX = maxX; this.unionMaxY = maxY; this.unionMaxZ = maxZ;
+    }
+
+    /** Zero-allocation check replacing {@code !activeCarriages().isEmpty()} on hot entity-move/tick paths. */
+    public boolean hasActiveCarriages() {
+        return !activeCarriages.isEmpty();
+    }
+
+    /** Zero-allocation O(1) union AABB rejection for non-train entities (mobs/items/projectiles). */
+    public boolean isNearAnyActiveCarriage(double x, double y, double z, double margin) {
+        if (activeCarriages.isEmpty()) return false;
+        return x >= unionMinX - margin && x <= unionMaxX + margin
+                && y >= unionMinY - margin && y <= unionMaxY + margin
+                && z >= unionMinZ - margin && z <= unionMaxZ + margin;
     }
 
     public List<ActiveCarriageView> activeCarriages() {
@@ -611,6 +668,7 @@ public final class ClientCarriageCarryEngine {
         activeCarriages.clear();
         activeById.clear();
         if (carriages == null || carriages.isEmpty()) {
+            recomputeActiveUnionBounds();
             return;
         }
         for (int i = 0; i < carriages.size(); i++) {
@@ -619,6 +677,7 @@ public final class ClientCarriageCarryEngine {
             activeCarriages.add(car);
             activeById.put(car.carriageId(), car);
         }
+        recomputeActiveUnionBounds();
     }
 
     /**
@@ -743,6 +802,7 @@ public final class ClientCarriageCarryEngine {
         if (carriageId == null) return;
         activeById.remove(carriageId);
         activeCarriages.removeIf(car -> carriageId.equals(car.carriageId()));
+        recomputeActiveUnionBounds();
         if (carriageId.equals(carriedCarriageId)) {
             detachLocal();
         }
@@ -761,6 +821,7 @@ public final class ClientCarriageCarryEngine {
     public void clear() {
         activeCarriages.clear();
         activeById.clear();
+        recomputeActiveUnionBounds();
         detachLocal();
         localPostCarryWorldPos = null;
         placedThisTick = false;
@@ -1327,6 +1388,15 @@ public final class ClientCarriageCarryEngine {
             }
             ActiveCarriageView car = activeCarriages.get(i);
             boolean carriedByThis = input.isLocalPlayer() && car.carriageId().equals(carriedCarriageId);
+            double sdx = currPos.x() - car.worldCenter().x();
+            double sdy = entityCenterY - car.worldCenter().y();
+            double sdz = currPos.z() - car.worldCenter().z();
+            double distSq = sdx * sdx + sdy * sdy + sdz * sdz;
+            // Fast coarse bounding-sphere reject BEFORE computing prevFrame transforms & sqrts
+            double coarseR = car.radius() + entityRadius + Math.abs(car.speedMps()) * 0.12 + 4.0;
+            if (!carriedByThis && distSq > coarseR * coarseR) {
+                continue;
+            }
             SupportFrame effectivePrevFrame = effectivePrevFrameForEntity(input.isLocalPlayer(), carriedByThis, car);
 
             double originDelta = effectivePrevFrame.origin().subtract(car.currFrame().origin()).length();
@@ -1337,11 +1407,8 @@ public final class ClientCarriageCarryEngine {
                             Double.isFinite(centerDelta) ? centerDelta : 0.0),
                     Math.abs(car.speedMps()) * 0.08);
 
-            double sdx = currPos.x() - car.worldCenter().x();
-            double sdy = entityCenterY - car.worldCenter().y();
-            double sdz = currPos.z() - car.worldCenter().z();
             double maxR = car.radius() + entityRadius + sweepMargin;
-            if (sdx * sdx + sdy * sdy + sdz * sdz > maxR * maxR) {
+            if (distSq > maxR * maxR) {
                 continue;
             }
 

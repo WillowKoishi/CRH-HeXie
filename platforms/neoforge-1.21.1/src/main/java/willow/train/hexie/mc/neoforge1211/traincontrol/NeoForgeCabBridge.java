@@ -108,8 +108,12 @@ public final class NeoForgeCabBridge {
     private static final double CARRIAGE_REACH_MARGIN = 1.5;
     private static final double MAX_CARRIAGE_SPEED_REACH_BONUS = 8.0;
 
+    private record SeedStamp(UUID trainId, long topoRevision, long spaceRevision) {}
+
     private static final CabServerSessionManager SESSIONS = new CabServerSessionManager();
     private static final Map<ConsoleKey, HandleStateMsg> LAST_BROADCAST_HANDLES = new ConcurrentHashMap<>();
+    private static final Map<UUID, SeedStamp> LAST_SEEDED_CARRIAGES = new ConcurrentHashMap<>();
+    private static final Map<UUID, DmiSnapshotMsg> LAST_BROADCAST_DMI = new ConcurrentHashMap<>();
     private static volatile ExternalDispatchFeed externalDispatchOverride;
     private static volatile ExternalPassengerDisplaySource passengerDisplayOverride;
     private static volatile boolean lifecycleListenersRegistered = false;
@@ -238,6 +242,8 @@ public final class NeoForgeCabBridge {
     public static void clearState() {
         SESSIONS.clearAll();
         LAST_BROADCAST_HANDLES.clear();
+        LAST_SEEDED_CARRIAGES.clear();
+        LAST_BROADCAST_DMI.clear();
         telemetryTickCounter = 0;
     }
 
@@ -267,6 +273,8 @@ public final class NeoForgeCabBridge {
         List<ReleaseEffect> effects = SESSIONS.onServerStopping();
         applyReleaseEffects(NeoForgeHexieServerState.simulationWorld(), event.getServer(), effects);
         LAST_BROADCAST_HANDLES.clear();
+        LAST_SEEDED_CARRIAGES.clear();
+        LAST_BROADCAST_DMI.clear();
         telemetryTickCounter = 0;
     }
 
@@ -347,7 +355,9 @@ public final class NeoForgeCabBridge {
             }
             for (ConsistTopology topo : sim.consists().allConsists()) {
                 refreshConsistDeskMetadata(sim, topo);
-                evaluateAndBroadcast(server, sim, topo, broadcast10Hz);
+                if (shouldTickConsistThisTick(topo)) {
+                    evaluateAndBroadcast(server, sim, topo, broadcast10Hz);
+                }
             }
         }
 
@@ -771,11 +781,34 @@ public final class NeoForgeCabBridge {
                 : (auth.mayBuild() && auth.withinReachAndPermitted());
     }
 
+    private static boolean shouldTickConsistThisTick(ConsistTopology topo) {
+        if (Math.abs(topo.speedMps()) > 1e-5) {
+            return true;
+        }
+        if (SESSIONS.stationStopState(topo.trainId()).waitingForDeparture()) {
+            return true;
+        }
+        for (TrainControlInput.DeskInput di : SESSIONS.deskInputsForTrain(topo.trainId())) {
+            if (di.state().enabled()) {
+                return true;
+            }
+        }
+        // Stationary, non-departing consist with no enabled driving desk: poll external dispatch at 2 Hz
+        // (still wakes immediately on any player cab action via applyActionResult).
+        return (telemetryTickCounter % 10) == 0;
+    }
+
     private static void seedConsistDesks(TrainSimulationWorld sim, ConsistTopology topo) {
         if (sim == null || topo == null) return;
+        UUID trainId = topo.trainId();
+        long topoRev = topo.revision();
         for (UUID carriageId : topo.orderedCarriages()) {
             CarriageBlockSpace space = sim.consists().blockSpace(carriageId).orElse(null);
             if (space == null) continue;
+            SeedStamp stamp = new SeedStamp(trainId, topoRev, space.revision());
+            if (stamp.equals(LAST_SEEDED_CARRIAGES.get(carriageId))) {
+                continue;
+            }
             long token = carriageInstanceToken(space);
             for (var entry : space.cells().entrySet()) {
                 if (CabServerSessionManager.isDrivingConsoleBlock(entry.getValue())) {
@@ -783,6 +816,7 @@ public final class NeoForgeCabBridge {
                             .ifPresent(t -> SESSIONS.seedCarriageDesk(t, null));
                 }
             }
+            LAST_SEEDED_CARRIAGES.put(carriageId, stamp);
         }
     }
 
@@ -859,12 +893,16 @@ public final class NeoForgeCabBridge {
                 }
                 DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(
                         topo.trainId(), out.displayState(), originName, destName);
-                byte[] dmiBytes = CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap);
-                for (ServerPlayer sp : recipients) {
-                    HexieCore.network().sendToPlayer(sp.getUUID(), CabInteractionProtocol.DMI_STATE_S2C, dmiBytes);
+                boolean keepalive = (telemetryTickCounter % HANDLE_KEEPALIVE_TICKS) == 0;
+                DmiSnapshotMsg prevDmi = LAST_BROADCAST_DMI.get(topo.trainId());
+                if (keepalive || !snap.equals(prevDmi)) {
+                    LAST_BROADCAST_DMI.put(topo.trainId(), snap);
+                    byte[] dmiBytes = CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap);
+                    for (ServerPlayer sp : recipients) {
+                        HexieCore.network().sendToPlayer(sp.getUUID(), CabInteractionProtocol.DMI_STATE_S2C, dmiBytes);
+                    }
                 }
 
-                boolean keepalive = (telemetryTickCounter % HANDLE_KEEPALIVE_TICKS) == 0;
                 String dim = topo.dimensionId();
                 for (HandleStateMsg hsMsg : SESSIONS.handleStatesForTrain(topo.trainId())) {
                     ConsoleKey key = ConsoleKey.carriage(dim, hsMsg.carriageId(), hsMsg.cell());
@@ -993,6 +1031,8 @@ public final class NeoForgeCabBridge {
         if (trainId == null) return;
         LAST_BROADCAST_HANDLES.entrySet().removeIf(
                 e -> e.getKey().inCarriage() && trainId.equals(e.getValue().trainId()));
+        LAST_SEEDED_CARRIAGES.entrySet().removeIf(e -> trainId.equals(e.getValue().trainId()));
+        LAST_BROADCAST_DMI.remove(trainId);
     }
 
     private static void broadcastStaticBenchDmi(ServerLevel level, ConsoleKey benchKey) {
@@ -1028,11 +1068,18 @@ public final class NeoForgeCabBridge {
         if (binding == null) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
 
         double headM = 0.0;
-        var carStates = st.runtime().states();
-        if (!carStates.isEmpty()) {
-            headM = cabDir >= 0
-                    ? carStates.stream().mapToDouble(c -> c.distance()).max().orElse(0.0)
-                    : carStates.stream().mapToDouble(c -> c.distance()).min().orElse(0.0);
+        var bogeyPositions = st.runtime().placement().bogeyPositions();
+        if (!bogeyPositions.isEmpty()) {
+            double best = cabDir >= 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+            for (var bp : bogeyPositions.values()) {
+                double d = bp.distance();
+                if (cabDir >= 0 ? d > best : d < best) {
+                    best = d;
+                }
+            }
+            if (Double.isFinite(best)) {
+                headM = best;
+            }
         }
 
         List<Z1SignalRouteObserver.OccupiedTrackPoint> occupied = new ArrayList<>();
@@ -1041,10 +1088,6 @@ public final class NeoForgeCabBridge {
             if (!other.dimensionId().equals(st.dimensionId()) || other.routeBinding() == null) continue;
             for (var bp : other.runtime().placement().bogeyPositions().values()) {
                 var ep = other.routeBinding().locateEdge(bp.distance());
-                occupied.add(new Z1SignalRouteObserver.OccupiedTrackPoint(ep.edgeId(), ep.edgeArcLengthM()));
-            }
-            for (var cs : other.runtime().states()) {
-                var ep = other.routeBinding().locateEdge(cs.distance());
                 occupied.add(new Z1SignalRouteObserver.OccupiedTrackPoint(ep.edgeId(), ep.edgeArcLengthM()));
             }
         }

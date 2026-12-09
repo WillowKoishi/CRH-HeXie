@@ -65,13 +65,18 @@ public final class ServerTrainSyncScheduler {
             boolean lastStopped,
             DerailState.Status lastDerailStatus,
             int lastRouteRevision,
-            boolean lastUsedFallback) {}
+            boolean lastUsedFallback,
+            long lastRegionsVersion) {}
 
     private static final class PlayerSyncState {
         String dimensionId;
+        String lastRegionDim;
+        int lastRegionCenterX = Integer.MIN_VALUE;
+        int lastRegionCenterZ = Integer.MIN_VALUE;
         Function<RegionKey, RegionSnapshot> currentSnapshotProvider;
         final RegionSync.Subscription subscription;
         final Set<RegionKey> activeRegions = new LinkedHashSet<>();
+        long activeRegionsVersion = 0L;
         final Map<UUID, Long> sentMetaRevisions = new HashMap<>();
         final Map<UUID, SentTrainState> visibleTrains = new LinkedHashMap<>();
         boolean l1MapSubscribed;
@@ -149,9 +154,21 @@ public final class ServerTrainSyncScheduler {
         state.dimensionId = dimensionId;
         state.currentSnapshotProvider = snapshotProvider;
 
-        Id dim = Id.parse(dimensionId);
         int chunkX = (int) Math.floor(playerX / 16.0);
         int chunkZ = (int) Math.floor(playerZ / 16.0);
+        int regionX = Math.floorDiv(chunkX, 16);
+        int regionZ = Math.floorDiv(chunkZ, 16);
+        if (dimensionId.equals(state.lastRegionDim)
+                && regionX == state.lastRegionCenterX
+                && regionZ == state.lastRegionCenterZ
+                && !state.activeRegions.isEmpty()) {
+            return List.of();
+        }
+        state.lastRegionDim = dimensionId;
+        state.lastRegionCenterX = regionX;
+        state.lastRegionCenterZ = regionZ;
+
+        Id dim = Id.parse(dimensionId);
         RegionKey center = RegionKey.fromChunk(dim, networkId, chunkX, chunkZ);
 
         Set<RegionKey> target = new LinkedHashSet<>();
@@ -171,6 +188,7 @@ public final class ServerTrainSyncScheduler {
         }
         for (RegionKey oldKey : departed) {
             state.activeRegions.remove(oldKey);
+            state.activeRegionsVersion++;
             state.subscription.unsubscribe(oldKey);
             messages.add(new ConsistSyncProtocol.RegionMsg.Leave(oldKey));
         }
@@ -178,6 +196,7 @@ public final class ServerTrainSyncScheduler {
         // Subscribe newly entered regions
         for (RegionKey key : target) {
             if (state.activeRegions.add(key)) {
+                state.activeRegionsVersion++;
                 RegionSnapshot snap = state.subscription.subscribe(key);
                 messages.add(new ConsistSyncProtocol.RegionMsg.Snapshot(snap, true));
             }
@@ -216,7 +235,9 @@ public final class ServerTrainSyncScheduler {
         state.currentSnapshotProvider = snapshotProvider;
         RegionSnapshot snap = safeSnapshot(snapshotProvider, key);
         state.subscription.subscribe(snap);
-        state.activeRegions.add(key);
+        if (state.activeRegions.add(key)) {
+            state.activeRegionsVersion++;
+        }
         return Optional.of(new ConsistSyncProtocol.RegionMsg.Snapshot(snap, true));
     }
 
@@ -278,9 +299,38 @@ public final class ServerTrainSyncScheduler {
         List<TrainMotionEntry> updatedTrains = new ArrayList<>();
 
         for (UUID trainId : nowVisible) {
-            Optional<TrainMetaMsg> metaOpt = sim.extractTrainMeta(trainId);
-            if (metaOpt.isEmpty()) continue;
-            TrainMetaMsg meta = metaOpt.get();
+            Optional<TrainSimulationWorld.TrainMotionStatus> statusOpt = sim.probeTrainMotionStatus(trainId);
+            if (statusOpt.isEmpty()) continue;
+            TrainSimulationWorld.TrainMotionStatus status = statusOpt.get();
+
+            Long prevMetaRev = state.sentMetaRevisions.get(trainId);
+            boolean metaChanged = prevMetaRev == null || prevMetaRev.longValue() != status.metaRevision();
+            if (metaChanged) {
+                Optional<TrainMetaMsg> metaOpt = sim.extractTrainMeta(trainId);
+                if (metaOpt.isEmpty()) continue;
+                metaMessages.add(metaOpt.get());
+                state.sentMetaRevisions.put(trainId, status.metaRevision());
+            }
+
+            SentTrainState prev = state.visibleTrains.get(trainId);
+            boolean newlyEntered = (prev == null);
+            boolean derailChanged = prev != null && prev.lastDerailStatus != status.derailStatus();
+            boolean routeChanged = prev != null && prev.lastRouteRevision != status.routeRevision();
+            boolean speedChanged = prev != null
+                    && Math.abs(status.speedMps() - prev.lastSpeed) > SPEED_DELTA_TRIGGER_MPS;
+            boolean accelChanged = prev != null
+                    && Math.abs(status.accelMps2() - prev.lastAccel) > ACCEL_DELTA_TRIGGER_MPS2;
+            boolean stopTransition = prev != null && prev.lastStopped != status.stopped();
+            boolean movingHeartbeat = !status.stopped()
+                    && prev != null
+                    && (serverTick - prev.lastSentTick) >= MOVING_HEARTBEAT_INTERVAL_TICKS;
+            boolean regionsChanged = prev != null && prev.lastRegionsVersion != state.activeRegionsVersion;
+
+            // Fast-path: avoid calling extractTrainMotionSnapshot at 20 Hz on non-trigger ticks!
+            if (!newlyEntered && !metaChanged && !derailChanged && !routeChanged
+                    && !speedChanged && !accelChanged && !stopTransition && !movingHeartbeat && !regionsChanged) {
+                continue;
+            }
 
             Optional<TrainSimulationWorld.TrainMotionSnapshot> probeOpt =
                     sim.extractTrainMotionSnapshot(trainId, false, false);
@@ -288,32 +338,12 @@ public final class ServerTrainSyncScheduler {
             TrainSimulationWorld.TrainMotionSnapshot probe = probeOpt.get();
             TrainMotionEntry probeEntry = probe.entry();
 
-            Long prevMetaRev = state.sentMetaRevisions.get(trainId);
-            boolean metaChanged = prevMetaRev == null || prevMetaRev.longValue() != meta.metaRevision();
-            if (metaChanged) {
-                metaMessages.add(meta);
-                state.sentMetaRevisions.put(trainId, meta.metaRevision());
-            }
-
             boolean derailed = probeEntry.derailStatus() == DerailState.Status.DERAILED;
             boolean hasAllRegions = probeEntry.onTrack()
                     && !probe.requiredRegions().isEmpty()
                     && state.activeRegions.containsAll(probe.requiredRegions());
             boolean needFallback = derailed || !hasAllRegions;
-
-            SentTrainState prev = state.visibleTrains.get(trainId);
-            boolean newlyEntered = (prev == null);
-            boolean derailChanged = prev != null && prev.lastDerailStatus != probeEntry.derailStatus();
             boolean fallbackFlipped = prev != null && prev.lastUsedFallback != needFallback;
-            boolean routeChanged = prev != null && prev.lastRouteRevision != probeEntry.routeRevision();
-            boolean speedChanged = prev != null
-                    && Math.abs(probeEntry.speedMps() - prev.lastSpeed) > SPEED_DELTA_TRIGGER_MPS;
-            boolean accelChanged = prev != null
-                    && Math.abs(probeEntry.accelMps2() - prev.lastAccel) > ACCEL_DELTA_TRIGGER_MPS2;
-            boolean stopTransition = prev != null && prev.lastStopped != probeEntry.stopped();
-            boolean movingHeartbeat = !probeEntry.stopped()
-                    && prev != null
-                    && (serverTick - prev.lastSentTick) >= MOVING_HEARTBEAT_INTERVAL_TICKS;
 
             boolean shouldSendMotion = newlyEntered
                     || metaChanged
@@ -345,7 +375,14 @@ public final class ServerTrainSyncScheduler {
                         finalEntry.stopped(),
                         finalEntry.derailStatus(),
                         finalEntry.routeRevision(),
-                        needFallback));
+                        needFallback,
+                        state.activeRegionsVersion));
+            } else if (regionsChanged && prev != null) {
+                // Regions changed without flipping fallback state; advance lastRegionsVersion so next tick fast-exits.
+                state.visibleTrains.put(trainId, new SentTrainState(
+                        prev.lastSentTick, prev.lastSpeed, prev.lastAccel, prev.lastStopped,
+                        prev.lastDerailStatus, prev.lastRouteRevision, prev.lastUsedFallback,
+                        state.activeRegionsVersion));
             }
         }
 

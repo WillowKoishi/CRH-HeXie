@@ -131,38 +131,47 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
                 return;
             }
             Pose pose = space.worldPose();
-            this.lastServerPose = pose;
-            Vec p = pose.position();
-            if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
-                setPos(p.x(), p.y(), p.z());
-                Vec fwd = pose.rotation().rotate(new Vec(0, 0, 1));
-                this.yaw = (float) Math.toDegrees(Math.atan2(-fwd.x(), fwd.z()));
-                this.pitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y(), -1.0, 1.0)));
-                setYRot(this.yaw);
-                setXRot(this.pitch);
+            boolean poseChanged = !pose.equals(this.lastServerPose);
+            if (poseChanged) {
+                this.lastServerPose = pose;
+                Vec p = pose.position();
+                if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
+                    setPos(p.x(), p.y(), p.z());
+                    Vec fwd = pose.rotation().rotate(new Vec(0, 0, 1));
+                    this.yaw = (float) Math.toDegrees(Math.atan2(-fwd.x(), fwd.z()));
+                    this.pitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y(), -1.0, 1.0)));
+                    setYRot(this.yaw);
+                    setXRot(this.pitch);
+                }
+                updateBoundingBox();
             }
             Contraption c = getContraption();
             if (c != null) {
                 c.entity = this;
-                // Tick all Create & addon MovementBehaviours (PSI/PFI, CEE/PAW pantographs, sliding doors, etc.).
-                tickActors();
+                if (!c.getActors().isEmpty()) {
+                    // Tick all Create & addon MovementBehaviours (PSI/PFI, CEE/PAW pantographs, sliding doors, etc.).
+                    tickActors();
+                }
             }
-            updateBoundingBox();
         } else {
             // Client: mirror latest V3 client pose so entity frustum/tracking & client actors stay aligned.
             hexieCarriageId().flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, 1.0f))
                     .ifPresent(rp -> {
                         Vec p = rp.translation();
                         if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
-                            setPos(p.x(), p.y(), p.z());
+                            if (Math.abs(p.x() - getX()) > 1e-5 || Math.abs(p.y() - getY()) > 1e-5 || Math.abs(p.z() - getZ()) > 1e-5) {
+                                setPos(p.x(), p.y(), p.z());
+                                updateBoundingBox();
+                            }
                         }
                     });
             Contraption c = getContraption();
             if (c != null) {
                 c.entity = this;
-                tickActors();
+                if (!c.getActors().isEmpty()) {
+                    tickActors();
+                }
             }
-            updateBoundingBox();
         }
     }
 

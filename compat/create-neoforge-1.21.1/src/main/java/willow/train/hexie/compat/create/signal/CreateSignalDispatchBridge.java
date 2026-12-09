@@ -77,7 +77,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
     private static final long CREATE_SIGNAL_ANCHOR_TAG = 0x7A00_0000_0000_0000L;
     private static final long SIGNAL_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_5347L;
 
-    private static final int SYNC_INTERVAL_TICKS = 5;
+    private static final int DIGEST_CHECK_INTERVAL_TICKS = 20;
     private static final double MAX_LOOKAHEAD_METERS = 16000.0;
 
     private static final CreateSignalDispatchBridge INSTANCE = new CreateSignalDispatchBridge();
@@ -87,6 +87,9 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
     private static final Map<String, Map<String, StationAnchor>> SYNCED_STATIONS_BY_DIM = new ConcurrentHashMap<>();
 
     private static int tickCounter = 0;
+    private static long lastTrackSyncGen = Long.MIN_VALUE;
+    private static int lastRailwaysVersion = Integer.MIN_VALUE;
+    private static long lastPointsDigest = Long.MIN_VALUE;
 
     private record AheadSignal(
             String id,
@@ -110,17 +113,46 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
     }
 
     private static void onServerTickPost(ServerTickEvent.Post event) {
-        tickCounter++;
-        if ((tickCounter % SYNC_INTERVAL_TICKS) != 0) {
+        GlobalRailwayManager railways = Create.RAILWAYS;
+        if (railways == null || railways.trackNetworks == null) {
             return;
         }
+        tickCounter++;
+        long trackGen = CreateTrackGraphBridge.syncGeneration();
+        int railwaysVer = railways.version;
+        boolean fastChanged = trackGen != lastTrackSyncGen || railwaysVer != lastRailwaysVersion;
+        if (!fastChanged && lastPointsDigest != Long.MIN_VALUE && (tickCounter % DIGEST_CHECK_INTERVAL_TICKS) != 0) {
+            return;
+        }
+        long digest = computePointsDigest(railways);
+        if (!fastChanged && digest == lastPointsDigest) {
+            return;
+        }
+        lastTrackSyncGen = trackGen;
+        lastRailwaysVersion = railwaysVer;
+        lastPointsDigest = digest;
         syncAllDimensions(event.getServer());
+    }
+
+    private static long computePointsDigest(GlobalRailwayManager railways) {
+        long h = 1469598103934665603L;
+        for (TrackGraph graph : railways.trackNetworks.values()) {
+            if (graph == null || graph.isEmpty()) continue;
+            long gh = graph.id.getMostSignificantBits() ^ graph.id.getLeastSignificantBits();
+            int sigCount = graph.getPoints(EdgePointType.SIGNAL).size();
+            int stCount = graph.getPoints(EdgePointType.STATION).size();
+            h += (gh * 31L) ^ (((long) sigCount) << 32) ^ (stCount & 0xFFFFFFFFL);
+        }
+        return h;
     }
 
     private static void onServerStopping(ServerStoppingEvent event) {
         SYNCED_SIGNALS_BY_DIM.clear();
         SYNCED_STATIONS_BY_DIM.clear();
         tickCounter = 0;
+        lastTrackSyncGen = Long.MIN_VALUE;
+        lastRailwaysVersion = Integer.MIN_VALUE;
+        lastPointsDigest = Long.MIN_VALUE;
     }
 
     private static void syncAllDimensions(MinecraftServer server) {
@@ -338,11 +370,18 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         Direction travel = cabDirection < 0 ? Direction.BACKWARD : Direction.FORWARD;
 
         double headM = 0.0;
-        var carStates = state.runtime().states();
-        if (!carStates.isEmpty()) {
-            headM = cabDirection >= 0
-                    ? carStates.stream().mapToDouble(c -> c.distance()).max().orElse(0.0)
-                    : carStates.stream().mapToDouble(c -> c.distance()).min().orElse(0.0);
+        var bogeyPositions = state.runtime().placement().bogeyPositions();
+        if (!bogeyPositions.isEmpty()) {
+            double best = cabDirection >= 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+            for (var bp : bogeyPositions.values()) {
+                double d = bp.distance();
+                if (cabDirection >= 0 ? d > best : d < best) {
+                    best = d;
+                }
+            }
+            if (Double.isFinite(best)) {
+                headM = best;
+            }
         }
 
         // If this consist has an active passive HexieShadowTrain with a Create schedule or station
@@ -418,78 +457,48 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         }
 
         TrackNetwork net = binding.network();
-        if (net != null && !scanEdges.isEmpty() && boundAheadDistM < MAX_LOOKAHEAD_METERS) {
-            DirectedEdge tailInTravelDir = scanEdges.get(scanEdges.size() - 1);
-            int lookaheadSteer = travel == Direction.FORWARD ? state.manualSteer() : -state.manualSteer();
-            List<DirectedEdge> extra = net.walkForward(
-                    tailInTravelDir, MAX_LOOKAHEAD_METERS - boundAheadDistM, visitedEdgeIds, lookaheadSteer);
-            double cursorAhead = boundAheadDistM;
-            for (DirectedEdge de : extra) {
-                double edgeLen = net.arcLength(de.edgeId()).length();
-                scanEdges.add(de);
-                scanEdgeLens.add(edgeLen);
-                scanEdgeBaseAheadM.add(cursorAhead);
-                scanEdgeInBoundRoute.add(false);
-                scanEdgeRouteStartM.add(Double.NaN);
-                cursorAhead += edgeLen;
-            }
-        }
+        int lookaheadSteer = travel == Direction.FORWARD ? state.manualSteer() : -state.manualSteer();
+        DirectedEdge lookaheadTail = scanEdges.isEmpty() ? null : scanEdges.get(scanEdges.size() - 1);
 
         List<AheadSignal> aheadSignals = new ArrayList<>();
         GlobalStation proximityStation = null;
         double proximitySignedDistM = Double.POSITIVE_INFINITY;
         boolean hitBlocked = false;
 
+        // 1. Scan bound route edges first; terminate immediately upon hitting a blocked signal.
         for (int i = 0; i < scanEdges.size() && !hitBlocked; i++) {
             DirectedEdge de = scanEdges.get(i);
             double edgeLen = scanEdgeLens.get(i);
             double baseAheadM = scanEdgeBaseAheadM.get(i);
-            boolean inBound = scanEdgeInBoundRoute.get(i);
-            double segRouteStartM = scanEdgeRouteStartM.get(i);
-
             Optional<CreateEdgeRef> refOpt = CreateTrackGraphBridge.lookupEdge(dim, de.edgeId());
-            if (refOpt.isEmpty()) {
-                continue;
-            }
+            if (refOpt.isEmpty()) continue;
             CreateEdgeRef ref = refOpt.get();
-            TrackEdge createEdge = ref.edge();
             TrackNode enteringNode = (de.direction() == Direction.FORWARD) ? ref.to() : ref.from();
             TrackNode leavingNode = (de.direction() == Direction.FORWARD) ? ref.from() : ref.to();
-            var edgeData = createEdge.getEdgeData();
-            if (edgeData == null) {
-                continue;
-            }
+            var edgeData = ref.edge().getEdgeData();
+            if (edgeData == null) continue;
+            var points = edgeData.getPoints();
+            if (points.isEmpty()) continue;
 
-            List<AheadSignal> edgeSignals = new ArrayList<>();
-            for (TrackEdgePoint pt : edgeData.getPoints()) {
+            List<AheadSignal> edgeSignals = null;
+            for (TrackEdgePoint pt : points) {
                 double sOnEdge = pointArcLengthOnHexieEdge(ref, edgeLen, pt);
                 double offsetAlongTravel = (de.direction() == Direction.FORWARD) ? sOnEdge : (edgeLen - sOnEdge);
                 double aheadM = baseAheadM + offsetAlongTravel;
 
                 if (pt instanceof SignalBoundary signal && signal.canNavigateVia(enteringNode)) {
                     boolean primary = signal.isPrimary(enteringNode);
-                    // Verbatim CreateManualSignalPreview: only observe signals mounted facing our direction.
-                    if (signal.blockEntities.get(primary).isEmpty()) {
-                        continue;
-                    }
+                    if (signal.blockEntities.get(primary).isEmpty()) continue;
                     if (aheadM >= 0.0 && aheadM <= MAX_LOOKAHEAD_METERS) {
                         boolean blocked = isSignalBlocked(railways, signal, enteringNode, leavingNode, trainId);
-                        if (!blocked && !inBound && otherOccupiedEdgeIds.contains(de.edgeId())) {
-                            blocked = true;
-                        }
                         boolean linked = signal.types.get(primary) == SignalBlock.SignalType.CROSS_SIGNAL;
                         UUID groupId = signal.getGroup(enteringNode);
                         String secId = groupId != null ? groupId.toString() : signal.id.toString();
-                        double sOnRoute = Double.NaN;
-                        if (inBound) {
-                            sOnRoute = travel == Direction.FORWARD
-                                    ? (headM + aheadM)
-                                    : (headM - aheadM);
-                        }
-                        edgeSignals.add(new AheadSignal(
-                                secId, signal.id, primary, aheadM, sOnRoute, blocked, linked));
+                        double sOnRoute = travel == Direction.FORWARD ? (headM + aheadM) : (headM - aheadM);
+                        if (edgeSignals == null) edgeSignals = new ArrayList<>(4);
+                        edgeSignals.add(new AheadSignal(secId, signal.id, primary, aheadM, sOnRoute, blocked, linked));
                     }
-                } else if (inBound && pt instanceof GlobalStation station && station.canApproachFrom(enteringNode)) {
+                } else if (pt instanceof GlobalStation station && station.canApproachFrom(enteringNode)) {
                     if (Math.abs(aheadM) <= StationStopControl.ARRIVAL_DISTANCE_M
                             && Math.abs(aheadM) < Math.abs(proximitySignedDistM)) {
                         proximitySignedDistM = aheadM;
@@ -497,12 +506,77 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                     }
                 }
             }
-            edgeSignals.sort(Comparator.comparingDouble(AheadSignal::aheadM));
-            for (AheadSignal sig : edgeSignals) {
-                aheadSignals.add(sig);
-                if (sig.blocked()) {
-                    hitBlocked = true;
-                    break;
+            if (edgeSignals != null) {
+                if (edgeSignals.size() > 1) {
+                    edgeSignals.sort(Comparator.comparingDouble(AheadSignal::aheadM));
+                }
+                for (AheadSignal sig : edgeSignals) {
+                    aheadSignals.add(sig);
+                    if (sig.blocked()) {
+                        hitBlocked = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 2. Lazy edge-by-edge lookahead beyond the bound route window (matching H:\hexie CreateManualSignalPreview):
+        //    stops immediately upon hitting the first blocked signal or dead-end instead of walking 16,000m up-front!
+        if (!hitBlocked && net != null && lookaheadTail != null && boundAheadDistM < MAX_LOOKAHEAD_METERS) {
+            DirectedEdge cursor = lookaheadTail;
+            double cursorAhead = boundAheadDistM;
+            Set<DirectedEdge> walked = new HashSet<>();
+            walked.add(cursor);
+            while (!hitBlocked && cursorAhead < MAX_LOOKAHEAD_METERS) {
+                Optional<DirectedEdge> nextOpt = net.nextContinuation(cursor, lookaheadSteer);
+                if (nextOpt.isEmpty()) break;
+                DirectedEdge de = nextOpt.get();
+                if (visitedEdgeIds.contains(de.edgeId()) || !walked.add(de)) break;
+                double edgeLen = net.arcLength(de.edgeId()).length();
+                double baseAheadM = cursorAhead;
+                cursorAhead += edgeLen;
+                cursor = de;
+
+                Optional<CreateEdgeRef> refOpt = CreateTrackGraphBridge.lookupEdge(dim, de.edgeId());
+                if (refOpt.isEmpty()) continue;
+                CreateEdgeRef ref = refOpt.get();
+                var edgeData = ref.edge().getEdgeData();
+                if (edgeData == null) continue;
+                var points = edgeData.getPoints();
+                if (points.isEmpty()) continue;
+
+                TrackNode enteringNode = (de.direction() == Direction.FORWARD) ? ref.to() : ref.from();
+                TrackNode leavingNode = (de.direction() == Direction.FORWARD) ? ref.from() : ref.to();
+                boolean edgeOccupiedByOther = otherOccupiedEdgeIds.contains(de.edgeId());
+                List<AheadSignal> edgeSignals = null;
+                for (TrackEdgePoint pt : points) {
+                    if (!(pt instanceof SignalBoundary signal) || !signal.canNavigateVia(enteringNode)) continue;
+                    boolean primary = signal.isPrimary(enteringNode);
+                    if (signal.blockEntities.get(primary).isEmpty()) continue;
+                    double sOnEdge = pointArcLengthOnHexieEdge(ref, edgeLen, pt);
+                    double offsetAlongTravel = (de.direction() == Direction.FORWARD) ? sOnEdge : (edgeLen - sOnEdge);
+                    double aheadM = baseAheadM + offsetAlongTravel;
+                    if (aheadM >= 0.0 && aheadM <= MAX_LOOKAHEAD_METERS) {
+                        boolean blocked = edgeOccupiedByOther
+                                || isSignalBlocked(railways, signal, enteringNode, leavingNode, trainId);
+                        boolean linked = signal.types.get(primary) == SignalBlock.SignalType.CROSS_SIGNAL;
+                        UUID groupId = signal.getGroup(enteringNode);
+                        String secId = groupId != null ? groupId.toString() : signal.id.toString();
+                        if (edgeSignals == null) edgeSignals = new ArrayList<>(4);
+                        edgeSignals.add(new AheadSignal(secId, signal.id, primary, aheadM, Double.NaN, blocked, linked));
+                    }
+                }
+                if (edgeSignals != null) {
+                    if (edgeSignals.size() > 1) {
+                        edgeSignals.sort(Comparator.comparingDouble(AheadSignal::aheadM));
+                    }
+                    for (AheadSignal sig : edgeSignals) {
+                        aheadSignals.add(sig);
+                        if (sig.blocked()) {
+                            hitBlocked = true;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -760,9 +834,6 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             for (var bp : other.runtime().placement().bogeyPositions().values()) {
                 occupied.add(other.routeBinding().locateEdge(bp.distance()).edgeId());
             }
-            for (var cs : other.runtime().states()) {
-                occupied.add(other.routeBinding().locateEdge(cs.distance()).edgeId());
-            }
         }
         return occupied == null ? Set.of() : occupied;
     }
@@ -811,10 +882,6 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             }
             for (var bp : other.runtime().placement().bogeyPositions().values()) {
                 var ep = other.routeBinding().locateEdge(bp.distance());
-                occByEdge.computeIfAbsent(ep.edgeId(), k -> new ArrayList<>()).add(ep.edgeArcLengthM());
-            }
-            for (var cs : other.runtime().states()) {
-                var ep = other.routeBinding().locateEdge(cs.distance());
                 occByEdge.computeIfAbsent(ep.edgeId(), k -> new ArrayList<>()).add(ep.edgeArcLengthM());
             }
         }

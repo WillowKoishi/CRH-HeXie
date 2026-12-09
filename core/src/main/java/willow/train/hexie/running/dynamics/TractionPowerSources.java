@@ -16,6 +16,10 @@ public final class TractionPowerSources {
         SOURCES.add(Objects.requireNonNull(source));
     }
 
+    public static boolean hasSources() {
+        return !SOURCES.isEmpty();
+    }
+
     /** The active train backend supplies the same carriage type to registration and dispatch. */
     @SuppressWarnings("unchecked")
     public static <T> boolean isPowered(T carriage) {

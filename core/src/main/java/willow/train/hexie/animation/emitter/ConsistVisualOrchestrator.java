@@ -6,6 +6,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -46,13 +47,37 @@ public final class ConsistVisualOrchestrator {
         }
     }
 
+    private static final double BOGEY_DETAIL_LOD_DIST_SQ = 96.0 * 96.0;
+
+    private static final class CachedBogeyEval {
+        String modelId;
+        double angle;
+        boolean reversed;
+        Mat4 bodyInBogey;
+        double signedSpeedBpt;
+        RenderPose lastSupport;
+        RenderPose lastMount;
+        List<ModelPartRef> parts = List.of();
+        long[] partGroupIds = new long[0];
+        long[] partRevs = new long[0];
+        List<List<ModelPartRef>> identityParts = List.of();
+        RenderPose cachedFramesSupport;
+        ActionGroupFrame[] cachedFrames = new ActionGroupFrame[0];
+    }
+
     private static final class Car {
+        final long bodyGroupId;
         final CarriagePoseInterpolation<Motion> playback = new CarriagePoseInterpolation<>();
         UUID train;
         List<AttachmentEntry> attachments = List.of();
         Map<Cell, BlockStateData> compiledCells;
         List<ModelPartRef> bodyParts = List.of();
+        final Map<UUID, CachedBogeyEval> bogeyEvalCache = new HashMap<>();
         long lastTick = Long.MIN_VALUE;
+
+        Car(UUID id) {
+            this.bodyGroupId = ActionGroupId.forMovingPart(id, "body");
+        }
     }
 
     private final SyncClientCache<?> cache;
@@ -102,7 +127,7 @@ public final class ConsistVisualOrchestrator {
     }
 
     private Car bind(UUID train, UUID id) {
-        Car car = cars.computeIfAbsent(id, ignored -> new Car());
+        Car car = cars.computeIfAbsent(id, Car::new);
         if (!train.equals(car.train)) {
             car.playback.attach(timelines.computeIfAbsent(train, ignored -> new CarriagePoseInterpolation.Timeline()));
             discardEmptyTimeline(car.train);
@@ -183,7 +208,7 @@ public final class ConsistVisualOrchestrator {
     }
 
     public void setAttachments(UUID carriage, List<AttachmentEntry> attachments) {
-        cars.computeIfAbsent(carriage, ignored -> new Car()).attachments = List.copyOf(attachments);
+        cars.computeIfAbsent(carriage, Car::new).attachments = List.copyOf(attachments);
     }
 
     public void tick(long clientTick) {
@@ -275,10 +300,19 @@ public final class ConsistVisualOrchestrator {
             var w = windows.get(id);
             var hunting = huntingByCar.getOrDefault(id, HuntingFrame.ZERO);
             var bodyPose = interpolatedAllPoses.get(id);
-            var gid = ActionGroupId.forMovingPart(id, "body");
+            long gid = car.bodyGroupId;
             out.addGroup(new ActionGroupFrame(gid, ActionGroupFrame.ROOT_PARENT,
                     ActionGroupFrame.GroupKind.CARRIAGE_BODY, body.contentRevision(), bodyPose,
                     Optional.empty(), bodyParts(car, body.cells()), InstanceParams.DEFAULT));
+
+            boolean farLod = false;
+            if (camera != null) {
+                Vec bp = bodyPose.translation();
+                double dx = bp.x() - camera.x();
+                double dy = bp.y() - camera.y();
+                double dz = bp.z() - camera.z();
+                farLod = (dx * dx + dy * dy + dz * dz) > BOGEY_DETAIL_LOD_DIST_SQ;
+            }
 
             Motion a = w.from().payload(), b = w.to().payload();
             double t = w.fraction();
@@ -291,16 +325,103 @@ public final class ConsistVisualOrchestrator {
                 BogeySample sample = entry.getValue();
                 var first = a.bogeys().getOrDefault(bogeyId, sample);
                 var last = b.bogeys().getOrDefault(bogeyId, sample);
-                var support = rigidLerp(first.support(), last.support(), t);
+                var support = (t <= 0.0 || first.support().equals(last.support()))
+                        ? first.support() : rigidLerp(first.support(), last.support(), t);
                 var presentedSupport = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(support, hunting, bogeyIndex++);
-                var mount = rigidLerp(first.bodyMount(), last.bodyMount(), t);
-                Mat4 bodyInBogey = presentedSupport.toMat4().invertAffine().mul(mount.toMat4());
-                double angle = first.wheelDegrees() + (last.wheelDegrees() - first.wheelDegrees()) * t;
-                var parts = BogeyRenderEmitter.emitParts(sample.modelId(), angle, sample.reversed(),
-                        bodyInBogey, true, signedSpeedBpt, QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
-                out.addGroup(new ActionGroupFrame(ActionGroupId.forMovingPart(id, "bogey:" + bogeyId), gid,
-                        ActionGroupFrame.GroupKind.BOGEY, Integer.toUnsignedLong(parts.hashCode()),
-                        presentedSupport, Optional.empty(), parts, InstanceParams.DEFAULT));
+                var mount = (t <= 0.0 || first.bodyMount().equals(last.bodyMount()))
+                        ? first.bodyMount() : rigidLerp(first.bodyMount(), last.bodyMount(), t);
+                double rawAngle = first.wheelDegrees() + (last.wheelDegrees() - first.wheelDegrees()) * t;
+                double angle = farLod ? Math.rint(rawAngle / 3.0) * 3.0 : rawAngle;
+
+                CachedBogeyEval eval = car.bogeyEvalCache.computeIfAbsent(bogeyId, ignored -> new CachedBogeyEval());
+                boolean sameSupportAndMount = eval.lastSupport != null
+                        && eval.lastSupport.equals(presentedSupport)
+                        && eval.lastMount != null
+                        && eval.lastMount.equals(mount);
+
+                Mat4 bodyInBogey;
+                if (farLod) {
+                    bodyInBogey = Mat4.IDENTITY;
+                } else if (sameSupportAndMount && eval.bodyInBogey != null) {
+                    bodyInBogey = eval.bodyInBogey;
+                } else if (presentedSupport.isRigidUnitScale() && mount.isRigidUnitScale()) {
+                    Quat invQ = presentedSupport.rotation().conjugate();
+                    Quat relQ = invQ.mul(mount.rotation()).normalize();
+                    Vec relT = invQ.rotate(mount.translation().subtract(presentedSupport.translation()));
+                    bodyInBogey = Mat4.fromTRS(relT, relQ, new Vec(1.0, 1.0, 1.0));
+                } else {
+                    bodyInBogey = presentedSupport.toMat4().invertAffine().mul(mount.toMat4());
+                }
+
+                boolean needsEval = eval.parts.isEmpty()
+                        || !Objects.equals(eval.modelId, sample.modelId())
+                        || eval.reversed != sample.reversed()
+                        || Double.compare(eval.angle, angle) != 0
+                        || Double.compare(eval.signedSpeedBpt, signedSpeedBpt) != 0
+                        || !Objects.equals(eval.bodyInBogey, bodyInBogey);
+                if (needsEval) {
+                    List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(sample.modelId(), angle, sample.reversed(),
+                            bodyInBogey, !farLod, signedSpeedBpt, QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
+                    eval.modelId = sample.modelId();
+                    eval.angle = angle;
+                    eval.reversed = sample.reversed();
+                    eval.bodyInBogey = bodyInBogey;
+                    eval.signedSpeedBpt = signedSpeedBpt;
+                    eval.lastSupport = presentedSupport;
+                    eval.lastMount = mount;
+                    eval.parts = parts;
+                    eval.cachedFramesSupport = null;
+                    int pn = parts.size();
+                    if (eval.partGroupIds.length != pn) {
+                        eval.partGroupIds = new long[pn];
+                        eval.partRevs = new long[pn];
+                        List<List<ModelPartRef>> idParts = new ArrayList<>(pn);
+                        for (int pi = 0; pi < pn; pi++) {
+                            ModelPartRef pr = parts.get(pi);
+                            eval.partGroupIds[pi] = ActionGroupId.forMovingPart(id, "bogey:" + bogeyId + ":p" + pi);
+                            eval.partRevs[pi] = stableBogeyPartRev(pr);
+                            idParts.add(List.of(new ModelPartRef(
+                                    pr.geometryId(), pr.materialId(), RenderPose.IDENTITY, pr.params())));
+                        }
+                        eval.identityParts = idParts;
+                    } else {
+                        for (int pi = 0; pi < pn; pi++) {
+                            ModelPartRef pr = parts.get(pi);
+                            long rev = stableBogeyPartRev(pr);
+                            if (eval.partRevs[pi] != rev) {
+                                eval.partRevs[pi] = rev;
+                                eval.identityParts.set(pi, List.of(new ModelPartRef(
+                                        pr.geometryId(), pr.materialId(), RenderPose.IDENTITY, pr.params())));
+                            }
+                        }
+                    }
+                } else {
+                    eval.lastSupport = presentedSupport;
+                    eval.lastMount = mount;
+                }
+                // Original BogeyGroups pattern: reuse cached ActionGroupFrame[] when pose & parts unchanged
+                // -> ZERO compose() math & ZERO allocations on stationary/settled bogeys!
+                int pn = eval.parts.size();
+                if (eval.cachedFramesSupport == null
+                        || !eval.cachedFramesSupport.equals(presentedSupport)
+                        || eval.cachedFrames.length != pn) {
+                    ActionGroupFrame[] frames = eval.cachedFrames.length == pn
+                            ? eval.cachedFrames : new ActionGroupFrame[pn];
+                    for (int pi = 0; pi < pn; pi++) {
+                        ModelPartRef pr = eval.parts.get(pi);
+                        RenderPose partPose = pr.localPose().equals(RenderPose.IDENTITY)
+                                ? presentedSupport
+                                : presentedSupport.compose(pr.localPose());
+                        frames[pi] = new ActionGroupFrame(
+                                eval.partGroupIds[pi], gid, ActionGroupFrame.GroupKind.BOGEY, eval.partRevs[pi],
+                                partPose, Optional.empty(), eval.identityParts.get(pi), InstanceParams.DEFAULT);
+                    }
+                    eval.cachedFrames = frames;
+                    eval.cachedFramesSupport = presentedSupport;
+                }
+                for (int pi = 0; pi < pn; pi++) {
+                    out.addGroup(eval.cachedFrames[pi]);
+                }
             }
 
             var velocity = lerp(vec(w.from().velocity()), vec(w.to().velocity()), t);
@@ -312,6 +433,14 @@ public final class ConsistVisualOrchestrator {
             lamps.add(new CarriageLightingEmitter.CarriageLightInput(id, gid, body.contentRevision(),
                     bodyPose, body.cells()));
         }
+    }
+
+    private static long stableBogeyPartRev(ModelPartRef part) {
+        long h = 17L;
+        h = h * 31L + part.geometryId().hashCode();
+        h = h * 31L + part.materialId().hashCode();
+        h = h * 31L + part.params().hashCode();
+        return h == 0L ? 1L : (h & 0x7FFF_FFFF_FFFF_FFFFL);
     }
 
     public void removeCarriage(UUID id) {

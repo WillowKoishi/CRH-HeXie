@@ -67,10 +67,34 @@ public final class ActionGroupId {
     }
 
     private static long mixString(long h, String s) {
-        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
-        for (byte b : bytes) {
-            h ^= (b & 0xFFL);
-            h *= FNV_PRIME;
+        for (int i = 0, n = s.length(); i < n; i++) {
+            char c = s.charAt(i);
+            if (c < 0x80) {
+                h ^= c;
+                h *= FNV_PRIME;
+            } else if (c < 0x800) {
+                h ^= (0xC0 | (c >> 6));
+                h *= FNV_PRIME;
+                h ^= (0x80 | (c & 0x3F));
+                h *= FNV_PRIME;
+            } else if (Character.isHighSurrogate(c) && i + 1 < n && Character.isLowSurrogate(s.charAt(i + 1))) {
+                int cp = Character.toCodePoint(c, s.charAt(++i));
+                h ^= (0xF0 | (cp >> 18));
+                h *= FNV_PRIME;
+                h ^= (0x80 | ((cp >> 12) & 0x3F));
+                h *= FNV_PRIME;
+                h ^= (0x80 | ((cp >> 6) & 0x3F));
+                h *= FNV_PRIME;
+                h ^= (0x80 | (cp & 0x3F));
+                h *= FNV_PRIME;
+            } else {
+                h ^= (0xE0 | (c >> 12));
+                h *= FNV_PRIME;
+                h ^= (0x80 | ((c >> 6) & 0x3F));
+                h *= FNV_PRIME;
+                h ^= (0x80 | (c & 0x3F));
+                h *= FNV_PRIME;
+            }
         }
         return h;
     }

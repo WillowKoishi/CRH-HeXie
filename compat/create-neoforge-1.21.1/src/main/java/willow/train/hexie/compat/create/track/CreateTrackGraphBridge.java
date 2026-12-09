@@ -63,7 +63,7 @@ public final class CreateTrackGraphBridge {
     private static final long EDGE_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_4544L;
     private static final long PORTAL_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_5054L;
 
-    private static final int SYNC_INTERVAL_TICKS = 5;
+    private static final int DIGEST_CHECK_INTERVAL_TICKS = 40;
 
     public record CreateEdgeRef(
             TrackGraph graph,
@@ -122,6 +122,11 @@ public final class CreateTrackGraphBridge {
     private static int tickCounter = 0;
     private static int lastObservedRailwaysVersion = Integer.MIN_VALUE;
     private static long lastGraphDigest = Long.MIN_VALUE;
+    private static volatile long syncGeneration = 0L;
+
+    public static long syncGeneration() {
+        return syncGeneration;
+    }
 
     private CreateTrackGraphBridge() {}
 
@@ -220,7 +225,13 @@ public final class CreateTrackGraphBridge {
 
     private static void onServerStarted(ServerStartedEvent event) {
         clearState();
+        GlobalRailwayManager railways = Create.RAILWAYS;
+        if (railways != null && railways.trackNetworks != null) {
+            lastObservedRailwaysVersion = railways.version;
+            lastGraphDigest = computeGraphDigest(railways);
+        }
         syncAllDimensions(event.getServer(), true);
+        syncGeneration++;
     }
 
     private static void onServerStopping(ServerStoppingEvent event) {
@@ -234,14 +245,19 @@ public final class CreateTrackGraphBridge {
         }
         tickCounter++;
         int currentVersion = railways.version;
+        boolean versionChanged = (currentVersion != lastObservedRailwaysVersion);
+        if (!versionChanged && lastGraphDigest != Long.MIN_VALUE && (tickCounter % DIGEST_CHECK_INTERVAL_TICKS) != 0) {
+            return;
+        }
         long currentDigest = computeGraphDigest(railways);
-        boolean changed = (currentVersion != lastObservedRailwaysVersion) || (currentDigest != lastGraphDigest);
-        if (!changed && (tickCounter % SYNC_INTERVAL_TICKS) != 0) {
+        boolean changed = versionChanged || (currentDigest != lastGraphDigest);
+        if (!changed) {
             return;
         }
         lastObservedRailwaysVersion = currentVersion;
         lastGraphDigest = currentDigest;
         syncAllDimensions(event.getServer(), false);
+        syncGeneration++;
     }
 
     private static void clearState() {
@@ -252,6 +268,7 @@ public final class CreateTrackGraphBridge {
         tickCounter = 0;
         lastObservedRailwaysVersion = Integer.MIN_VALUE;
         lastGraphDigest = Long.MIN_VALUE;
+        syncGeneration = 0L;
     }
 
     private static long computeGraphDigest(GlobalRailwayManager railways) {
