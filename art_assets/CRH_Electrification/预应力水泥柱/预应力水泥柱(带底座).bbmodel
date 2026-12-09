@@ -1,0 +1,1013 @@
+{
+    "meta": {
+        "format_version": "5.0",
+        "model_format": "free",
+        "box_uv": false
+    },
+    "name": "预应力水泥柱(带底座)",
+    "model_identifier": "",
+    "visible_box": [
+        1,
+        1,
+        0
+    ],
+    "variable_placeholders": "",
+    "multi_file_ruleset": "",
+    "variable_placeholder_buttons": [],
+    "timeline_setups": [],
+    "unhandled_root_fields": {},
+    "basecolor_workshop_recipe": {},
+    "resolution": {
+        "width": 16,
+        "height": 16
+    },
+    "elements": [
+        {
+            "name": "cylinder",
+            "color": 5,
+            "origin": [
+                0,
+                2,
+                0
+            ],
+            "rotation": [
+                0,
+                0,
+                0
+            ],
+            "shading": "flat",
+            "export": true,
+            "visibility": true,
+            "locked": false,
+            "render_order": "default",
+            "scope": 0,
+            "allow_mirror_modeling": true,
+            "vertices": {
+                "7IiC": [
+                    0,
+                    -2,
+                    0
+                ],
+                "LACd": [
+                    0,
+                    14,
+                    0
+                ],
+                "mxP0": [
+                    1.24264,
+                    -2,
+                    3
+                ],
+                "Cxta": [
+                    1.24264,
+                    14,
+                    3
+                ],
+                "xgx9": [
+                    3,
+                    -2,
+                    1.24264
+                ],
+                "Ir15": [
+                    3,
+                    14,
+                    1.24264
+                ],
+                "RIlW": [
+                    3,
+                    -2,
+                    -1.24264
+                ],
+                "Tu73": [
+                    3,
+                    14,
+                    -1.24264
+                ],
+                "iU1J": [
+                    1.24264,
+                    -2,
+                    -3
+                ],
+                "WYfG": [
+                    1.24264,
+                    14,
+                    -3
+                ],
+                "RwDH": [
+                    -1.24264,
+                    -2,
+                    -3
+                ],
+                "RO9y": [
+                    -1.24264,
+                    14,
+                    -3
+                ],
+                "lT2p": [
+                    -3,
+                    -2,
+                    -1.24264
+                ],
+                "l3mm": [
+                    -3,
+                    14,
+                    -1.24264
+                ],
+                "7uVu": [
+                    -3,
+                    -2,
+                    1.24264
+                ],
+                "JY22": [
+                    -3,
+                    14,
+                    1.24264
+                ],
+                "5sIe": [
+                    -1.24264,
+                    -2,
+                    3
+                ],
+                "BUd7": [
+                    -1.24264,
+                    14,
+                    3
+                ]
+            },
+            "faces": {
+                "OGBrllCo": {
+                    "uv": {
+                        "7IiC": [
+                            26.4142,
+                            23
+                        ],
+                        "mxP0": [
+                            27.65687,
+                            25.99997
+                        ],
+                        "xgx9": [
+                            25.17153,
+                            25.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "xgx9",
+                        "mxP0",
+                        "7IiC"
+                    ]
+                },
+                "qLh4GmcU": {
+                    "uv": {
+                        "Cxta": [
+                            6,
+                            17
+                        ],
+                        "Ir15": [
+                            8,
+                            17
+                        ],
+                        "xgx9": [
+                            8,
+                            33
+                        ],
+                        "mxP0": [
+                            6,
+                            33
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "mxP0",
+                        "xgx9",
+                        "Ir15",
+                        "Cxta"
+                    ]
+                },
+                "kTSxzTGf": {
+                    "uv": {
+                        "LACd": [
+                            19.4142,
+                            19
+                        ],
+                        "Ir15": [
+                            20.65687,
+                            21.99997
+                        ],
+                        "Cxta": [
+                            18.17153,
+                            21.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "Cxta",
+                        "Ir15",
+                        "LACd"
+                    ]
+                },
+                "k77GnxVW": {
+                    "uv": {
+                        "7IiC": [
+                            23,
+                            23
+                        ],
+                        "xgx9": [
+                            24.2426,
+                            26
+                        ],
+                        "RIlW": [
+                            21.7574,
+                            26
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "RIlW",
+                        "xgx9",
+                        "7IiC"
+                    ]
+                },
+                "sxt9F7Ss": {
+                    "uv": {
+                        "Ir15": [
+                            7,
+                            0
+                        ],
+                        "Tu73": [
+                            9,
+                            0
+                        ],
+                        "RIlW": [
+                            9,
+                            16
+                        ],
+                        "xgx9": [
+                            7,
+                            16
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "xgx9",
+                        "RIlW",
+                        "Tu73",
+                        "Ir15"
+                    ]
+                },
+                "TGRU3eQu": {
+                    "uv": {
+                        "LACd": [
+                            23,
+                            19
+                        ],
+                        "Tu73": [
+                            24.2426,
+                            22
+                        ],
+                        "Ir15": [
+                            21.7574,
+                            22
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "Ir15",
+                        "Tu73",
+                        "LACd"
+                    ]
+                },
+                "4fBt0gYA": {
+                    "uv": {
+                        "7IiC": [
+                            19.4142,
+                            23
+                        ],
+                        "RIlW": [
+                            20.65687,
+                            25.99997
+                        ],
+                        "iU1J": [
+                            18.17153,
+                            25.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "iU1J",
+                        "RIlW",
+                        "7IiC"
+                    ]
+                },
+                "uKyCQ4Nh": {
+                    "uv": {
+                        "Tu73": [
+                            16,
+                            0
+                        ],
+                        "WYfG": [
+                            18,
+                            0
+                        ],
+                        "iU1J": [
+                            18,
+                            16
+                        ],
+                        "RIlW": [
+                            16,
+                            16
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "RIlW",
+                        "iU1J",
+                        "WYfG",
+                        "Tu73"
+                    ]
+                },
+                "x9nrBZZP": {
+                    "uv": {
+                        "LACd": [
+                            26.4142,
+                            19
+                        ],
+                        "WYfG": [
+                            27.65687,
+                            21.99997
+                        ],
+                        "Tu73": [
+                            25.17153,
+                            21.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "Tu73",
+                        "WYfG",
+                        "LACd"
+                    ]
+                },
+                "BBvaRJfy": {
+                    "uv": {
+                        "7IiC": [
+                            16,
+                            23
+                        ],
+                        "iU1J": [
+                            17.2426,
+                            26
+                        ],
+                        "RwDH": [
+                            14.7574,
+                            26
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "RwDH",
+                        "iU1J",
+                        "7IiC"
+                    ]
+                },
+                "plptdtyK": {
+                    "uv": {
+                        "WYfG": [
+                            13,
+                            0
+                        ],
+                        "RO9y": [
+                            15,
+                            0
+                        ],
+                        "RwDH": [
+                            15,
+                            16
+                        ],
+                        "iU1J": [
+                            13,
+                            16
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "iU1J",
+                        "RwDH",
+                        "RO9y",
+                        "WYfG"
+                    ]
+                },
+                "CSrpjuyh": {
+                    "uv": {
+                        "LACd": [
+                            30,
+                            19
+                        ],
+                        "RO9y": [
+                            31.2426,
+                            22
+                        ],
+                        "WYfG": [
+                            28.7574,
+                            22
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "WYfG",
+                        "RO9y",
+                        "LACd"
+                    ]
+                },
+                "00PtUTHV": {
+                    "uv": {
+                        "7IiC": [
+                            40.5858,
+                            23
+                        ],
+                        "RwDH": [
+                            41.82847,
+                            25.99997
+                        ],
+                        "lT2p": [
+                            39.34313,
+                            25.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "lT2p",
+                        "RwDH",
+                        "7IiC"
+                    ]
+                },
+                "P5AX12SU": {
+                    "uv": {
+                        "RO9y": [
+                            9,
+                            17
+                        ],
+                        "l3mm": [
+                            11,
+                            17
+                        ],
+                        "lT2p": [
+                            11,
+                            33
+                        ],
+                        "RwDH": [
+                            9,
+                            33
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "RwDH",
+                        "lT2p",
+                        "l3mm",
+                        "RO9y"
+                    ]
+                },
+                "yseS9Lpw": {
+                    "uv": {
+                        "LACd": [
+                            33.5858,
+                            19
+                        ],
+                        "l3mm": [
+                            34.82847,
+                            21.99997
+                        ],
+                        "RO9y": [
+                            32.34313,
+                            21.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "RO9y",
+                        "l3mm",
+                        "LACd"
+                    ]
+                },
+                "GrbDrS2N": {
+                    "uv": {
+                        "7IiC": [
+                            37,
+                            23
+                        ],
+                        "lT2p": [
+                            38.2426,
+                            26
+                        ],
+                        "7uVu": [
+                            35.7574,
+                            26
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "7uVu",
+                        "lT2p",
+                        "7IiC"
+                    ]
+                },
+                "HaVkwJG0": {
+                    "uv": {
+                        "l3mm": [
+                            0,
+                            14
+                        ],
+                        "JY22": [
+                            2,
+                            14
+                        ],
+                        "7uVu": [
+                            2,
+                            30
+                        ],
+                        "lT2p": [
+                            0,
+                            30
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "lT2p",
+                        "7uVu",
+                        "JY22",
+                        "l3mm"
+                    ]
+                },
+                "VMgNlAKA": {
+                    "uv": {
+                        "LACd": [
+                            37,
+                            19
+                        ],
+                        "JY22": [
+                            38.2426,
+                            22
+                        ],
+                        "l3mm": [
+                            35.7574,
+                            22
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "l3mm",
+                        "JY22",
+                        "LACd"
+                    ]
+                },
+                "sd8h04PD": {
+                    "uv": {
+                        "7IiC": [
+                            33.5858,
+                            23
+                        ],
+                        "7uVu": [
+                            34.82847,
+                            25.99997
+                        ],
+                        "5sIe": [
+                            32.34313,
+                            25.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "5sIe",
+                        "7uVu",
+                        "7IiC"
+                    ]
+                },
+                "tQONCCsI": {
+                    "uv": {
+                        "JY22": [
+                            3,
+                            14
+                        ],
+                        "BUd7": [
+                            5,
+                            14
+                        ],
+                        "5sIe": [
+                            5,
+                            30
+                        ],
+                        "7uVu": [
+                            3,
+                            30
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "7uVu",
+                        "5sIe",
+                        "BUd7",
+                        "JY22"
+                    ]
+                },
+                "w4Q2BX6E": {
+                    "uv": {
+                        "LACd": [
+                            40.5858,
+                            19
+                        ],
+                        "BUd7": [
+                            41.82847,
+                            21.99997
+                        ],
+                        "JY22": [
+                            39.34313,
+                            21.99997
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "JY22",
+                        "BUd7",
+                        "LACd"
+                    ]
+                },
+                "2yR65N2P": {
+                    "uv": {
+                        "7IiC": [
+                            30,
+                            23
+                        ],
+                        "5sIe": [
+                            31.2426,
+                            26
+                        ],
+                        "mxP0": [
+                            28.7574,
+                            26
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "mxP0",
+                        "5sIe",
+                        "7IiC"
+                    ]
+                },
+                "y5VmpYW1": {
+                    "uv": {
+                        "BUd7": [
+                            10,
+                            0
+                        ],
+                        "Cxta": [
+                            12,
+                            0
+                        ],
+                        "mxP0": [
+                            12,
+                            16
+                        ],
+                        "5sIe": [
+                            10,
+                            16
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "5sIe",
+                        "mxP0",
+                        "Cxta",
+                        "BUd7"
+                    ]
+                },
+                "TX8HGmUy": {
+                    "uv": {
+                        "LACd": [
+                            16,
+                            19
+                        ],
+                        "Cxta": [
+                            17.2426,
+                            22
+                        ],
+                        "BUd7": [
+                            14.7574,
+                            22
+                        ]
+                    },
+                    "texture": 0,
+                    "vertices": [
+                        "BUd7",
+                        "Cxta",
+                        "LACd"
+                    ]
+                }
+            },
+            "type": "mesh",
+            "uuid": "03cc95c7-3237-6686-4199-cd12d630a8b2"
+        },
+        {
+            "name": "mesh",
+            "color": 5,
+            "origin": [
+                0,
+                0,
+                0
+            ],
+            "rotation": [
+                0,
+                0,
+                0
+            ],
+            "shading": "flat",
+            "export": true,
+            "visibility": true,
+            "locked": false,
+            "render_order": "default",
+            "scope": 0,
+            "allow_mirror_modeling": true,
+            "vertices": {
+                "qI58": [
+                    5,
+                    4,
+                    5
+                ],
+                "cT48": [
+                    5,
+                    4,
+                    -5
+                ],
+                "2jtK": [
+                    5,
+                    0,
+                    5
+                ],
+                "LtsQ": [
+                    5,
+                    0,
+                    -5
+                ],
+                "PHEv": [
+                    -5,
+                    4,
+                    5
+                ],
+                "EWia": [
+                    -5,
+                    4,
+                    -5
+                ],
+                "AqBq": [
+                    -5,
+                    0,
+                    5
+                ],
+                "BvfJ": [
+                    -5,
+                    0,
+                    -5
+                ]
+            },
+            "faces": {
+                "dkA6s4qY": {
+                    "uv": {
+                        "LtsQ": [
+                            21,
+                            4
+                        ],
+                        "2jtK": [
+                            11,
+                            4
+                        ],
+                        "qI58": [
+                            11,
+                            0
+                        ],
+                        "cT48": [
+                            21,
+                            0
+                        ]
+                    },
+                    "texture": 1,
+                    "vertices": [
+                        "cT48",
+                        "qI58",
+                        "2jtK",
+                        "LtsQ"
+                    ]
+                },
+                "skvNw7So": {
+                    "uv": {
+                        "BvfJ": [
+                            11,
+                            9
+                        ],
+                        "EWia": [
+                            11,
+                            5
+                        ],
+                        "PHEv": [
+                            21,
+                            5
+                        ],
+                        "AqBq": [
+                            21,
+                            9
+                        ]
+                    },
+                    "texture": 1,
+                    "vertices": [
+                        "AqBq",
+                        "PHEv",
+                        "EWia",
+                        "BvfJ"
+                    ]
+                },
+                "nnNQpl6z": {
+                    "uv": {
+                        "EWia": [
+                            0,
+                            0
+                        ],
+                        "cT48": [
+                            10,
+                            0
+                        ],
+                        "qI58": [
+                            10,
+                            10
+                        ],
+                        "PHEv": [
+                            0,
+                            10
+                        ]
+                    },
+                    "texture": 1,
+                    "vertices": [
+                        "PHEv",
+                        "qI58",
+                        "cT48",
+                        "EWia"
+                    ]
+                },
+                "5dPwm9x7": {
+                    "uv": {
+                        "BvfJ": [
+                            0,
+                            21
+                        ],
+                        "AqBq": [
+                            0,
+                            11
+                        ],
+                        "2jtK": [
+                            10,
+                            11
+                        ],
+                        "LtsQ": [
+                            10,
+                            21
+                        ]
+                    },
+                    "texture": 1,
+                    "vertices": [
+                        "LtsQ",
+                        "2jtK",
+                        "AqBq",
+                        "BvfJ"
+                    ]
+                },
+                "YM0vDRSB": {
+                    "uv": {
+                        "AqBq": [
+                            11,
+                            14
+                        ],
+                        "PHEv": [
+                            11,
+                            10
+                        ],
+                        "qI58": [
+                            21,
+                            10
+                        ],
+                        "2jtK": [
+                            21,
+                            14
+                        ]
+                    },
+                    "texture": 1,
+                    "vertices": [
+                        "2jtK",
+                        "qI58",
+                        "PHEv",
+                        "AqBq"
+                    ]
+                },
+                "jGOPgh1g": {
+                    "uv": {
+                        "BvfJ": [
+                            21,
+                            19
+                        ],
+                        "LtsQ": [
+                            11,
+                            19
+                        ],
+                        "cT48": [
+                            11,
+                            15
+                        ],
+                        "EWia": [
+                            21,
+                            15
+                        ]
+                    },
+                    "texture": 1,
+                    "vertices": [
+                        "EWia",
+                        "cT48",
+                        "LtsQ",
+                        "BvfJ"
+                    ]
+                }
+            },
+            "type": "mesh",
+            "uuid": "115d9825-8d78-deb7-583e-33d7ef1b9132"
+        }
+    ],
+    "groups": [],
+    "outliner": [
+        "03cc95c7-3237-6686-4199-cd12d630a8b2",
+        "115d9825-8d78-deb7-583e-33d7ef1b9132"
+    ],
+    "textures": [
+        {
+            "name": "预应力水泥柱.png",
+            "relative_path": "../预应力水泥柱.png",
+            "folder": "",
+            "namespace": "",
+            "id": "0",
+            "group": "",
+            "scope": 0,
+            "width": 64,
+            "height": 64,
+            "uv_width": 64,
+            "uv_height": 64,
+            "particle": false,
+            "use_as_default": false,
+            "layers_enabled": false,
+            "sync_to_project": "",
+            "file_format": "png",
+            "render_mode": "default",
+            "render_sides": "auto",
+            "wrap_mode": "limited",
+            "pbr_channel": "color",
+            "fps": 7,
+            "force_translucent": false,
+            "frame_time": 1,
+            "frame_order_type": "loop",
+            "frame_order": "",
+            "frame_interpolate": false,
+            "visible": true,
+            "internal": true,
+            "saved": true,
+            "uuid": "ceb6b475-82d7-00b0-73d2-155202463520",
+            "source": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAEqElEQVR4AexYYXMbNRDdlc4hTVKSwA/kAzBJS03rKRCGYaZDCgEnNATaAf5j+V7bdyfx3t6d3XScaz12Mz3Nnb3SW0l3p31arXRy3/74JC4TwXX620V8Ov49Asrp2Tie/npu+OrFv/Hyr78NM798/o9htuuauLYO72zvyPZHd6zJ9p1d2dnZNXx4+KkcHhwazstCyrI03MWklQCfOYkxmF1ORTKfVZgKdCpb2UBqSLVz4tp6XJZhbnQIQUoI24cQRbW6VRXm15h1XZPKipZeN7Y570UlWkvVKI6GQ5vls3k51M79WwmgkRxtWqWqEmoPULCSFwWLTZpyUzqWuIuff9JlUtlRjbjhuMARONaxwTsvAbq16WDSugwWiO4+83OzcuhUGPVVMfehBIj3rY6EFh/uv7XnHvPewd3Z/Yj5v5VVqwBxU240REvZrHPSSgDneqznvXdOGm8Y+AHoWNhKQhZat1ArAQHzPNSmcppzStA8dTpfBYqinGPp4NVKgAp+tXurqjh4geDKsfR5TA9AUZDR6VWARtwk3nlscwur5hoAOgyrOGm8ISAwRrqHdPNqXQZDKCXHXp+mOe+lCXxlKLBFJiUig8GA1Z0VN352Fc8u/jBrfjl/Fs/OLw3TIm59lQCiCoQ/oCA0zMmICJJ1Mas6J27/4BM52D+wjjO/+/G+YSbm2s4RSsDObzqdGn41fSWT2cQwg2QgOaZ9+MmbPXRlkWOeV5+zHl97W4NqrWfD70ZDPXk0tAEeDe8pdZYPj7/Q488/s/KT0dd6gnYs76JgeFWa9b3AKEt9PcVhyJOzsU0HHoBcXD03XFcnk4GAyMXODHJwZQ+hsrt7V/ZwCEK8t7s3PxihnpKAABWb67QKxnNOE2aI+lAJcQ5QSvbaNwELx3++iLctfO+mxQUsdWXt+s55UQUneIuHwR4kAAqnRlNOPSWB1ztpRpqGNnsaByKy+uPHYSVw3l2z+7+XL+W25VoHNqQ4XOIR/fk82ClcFYhZNtiqNzkNQ6yoZdkZwvsuq1+90czRzZHYQ1W9kBAq3O9PJzNCixFlwS9/Uy257fnP99mLN5y4iAPOgDjA58aIrW8dDwRfgU1wjNztLfEC3tN1cUWJjRD3trAkNAEAuPrYiUCgApnPbN9jOpPbnv98H9+7aXE86x/4aveXz2YS4BH2EhiNv0FQgPw6Ae97vi97Pjqx8T88oJQS5//2ZLh5hOsTAwpdn9g7J6Fpw4KExMXa/WmTqs6DoOpixLOMq8HCHyShy9GWKU54mDMEzKZV5KceEPwsB0mRlVQSEze896WOvjqy4R49ONLHD+8bnkwm0oSDPM9tO5yY7WaOeYChNxLuDfK8+v5nFXeGzLsmb+vvjQRMZ1Px9epQYJ8wmS7IeNtDu1R/IwE/fDPS7x8/tOnw6P6Rjh4cG+6Sce/S1xsJeJebU2jTE5DCKK5jQ+8B67CXwr29B6QwiuvY0HvAOuylcG/vASmM4jo29B6wDnsp3JucB6w6KD0BqzKWWvveA1Ib0VXt6T1gVcZSa997QGojuqo9vQesylhq7XsPSG1EV7Wn94BVGUutfe8BXR/Rdfv/PwAAAP//xYlxNQAAAAZJREFUAwABYimuMKUCQQAAAABJRU5ErkJggg=="
+        },
+        {
+            "name": "水泥柱底座.png",
+            "relative_path": "../水泥柱底座.png",
+            "folder": "",
+            "namespace": "",
+            "id": "2",
+            "group": "",
+            "scope": 0,
+            "width": 32,
+            "height": 32,
+            "uv_width": 32,
+            "uv_height": 32,
+            "particle": false,
+            "use_as_default": false,
+            "layers_enabled": false,
+            "sync_to_project": "",
+            "file_format": "png",
+            "render_mode": "default",
+            "render_sides": "auto",
+            "wrap_mode": "limited",
+            "pbr_channel": "color",
+            "fps": 7,
+            "force_translucent": false,
+            "frame_time": 1,
+            "frame_order_type": "loop",
+            "frame_order": "",
+            "frame_interpolate": false,
+            "visible": true,
+            "internal": true,
+            "saved": true,
+            "uuid": "48c5d9e5-e62e-08e5-41d3-743688701820",
+            "source": "data:image/png;base64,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"
+        }
+    ]
+}
