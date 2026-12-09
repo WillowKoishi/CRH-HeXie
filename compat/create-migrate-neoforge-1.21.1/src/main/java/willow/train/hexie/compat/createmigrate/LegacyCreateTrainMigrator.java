@@ -967,14 +967,13 @@ public final class LegacyCreateTrainMigrator {
         }
         if (!attached && hasSingle) {
             try {
-                // Single-edge fallback: bogeyMidpointDistanceMeters is measured from placement.edge() start.
+                // Connected-graph fallback: walk backward/forward from placement.edge() across TrackNetwork
+                // so multi-edge legacy consists whose bogeys cross an edge boundary attach cleanly on track.
                 double edgeDist = hasExplicit ? computeEdgeLocalDist(net, placement.explicitEdges(), placement.edge(), exactLeadAnchorDist) : exactLeadAnchorDist;
-                sim.attachConsistToExplicitRoute(
-                        topology, placement.dimensionId(), net,
-                        List.of(placement.edge()), edgeDist, false);
+                sim.attachConsistToTrack(topology, placement.dimensionId(), net, placement.edge(), edgeDist);
                 attached = sim.isBoundToTrack(freshTrainId);
             } catch (RuntimeException ex) {
-                LOGGER.warn("[HeXie Create Migrate] Single-edge attach failed for consist {}: {}",
+                LOGGER.warn("[HeXie Create Migrate] Connected-edge attach failed for consist {}: {}",
                         freshTrainId, ex.getMessage());
             }
         }

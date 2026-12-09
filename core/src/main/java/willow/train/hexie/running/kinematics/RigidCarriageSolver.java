@@ -343,7 +343,15 @@ final class RigidCarriageSolver {
         Vector localForward = localChord.normalized();
         Vector localUp = perpendicular(new Vector(0, 1, 0), localForward);
         Vector localRight = cross(localForward, localUp);
-        Vector forward = lastAttachment.subtract(firstAttachment).normalized();
+        Vector attachmentChord = lastAttachment.subtract(firstAttachment);
+        double attachmentLen = length(attachmentChord);
+        if (!Double.isFinite(attachmentLen) || attachmentLen < 1e-9) {
+            BodyPose frame = a.frame;
+            BodyPose pose = new BodyPose(a.pivot.subtract(frame.rotate(first.mount().bodyPoint())),
+                    frame.yaw(), frame.pitch(), frame.roll());
+            return new Shape(pose, a, bestB);
+        }
+        Vector forward = attachmentChord.scale(1.0 / attachmentLen);
         Vector up = perpendicular(add(a.sample.normal(), bestB.sample.normal()), forward);
         Vector right = cross(forward, up);
         Vector y = add(add(right.scale(localRight.y()), up.scale(localUp.y())), forward.scale(localForward.y()));

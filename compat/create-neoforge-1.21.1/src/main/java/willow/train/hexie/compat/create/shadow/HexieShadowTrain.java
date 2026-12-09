@@ -5,8 +5,14 @@ import com.simibubi.create.content.trains.entity.Train;
 import com.simibubi.create.content.trains.entity.TrainIconType;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.station.GlobalStation;
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import net.createmod.catnip.data.Pair;
 import net.minecraft.core.BlockPos;
@@ -81,6 +87,8 @@ public final class HexieShadowTrain extends Train {
     public String displayOrigin = "";
     public String displayDestination = "";
 
+    private static volatile List<Field> cachedAddonCollectionFields;
+
     public HexieShadowTrain(
             UUID trainId,
             TrackGraph graph,
@@ -88,6 +96,8 @@ public final class HexieShadowTrain extends Train {
             List<Integer> carriageSpacing,
             List<UUID> carriageIds,
             Component name) {
+        // Call Create's standard 7-arg public constructor (the same overload Create's station assembly calls)
+        // so third-party addon Mixin constructor hooks (e.g. Steam 'n' Rails, RailX, CEE) execute normally.
         super(
                 trainId,
                 null,
@@ -95,13 +105,61 @@ public final class HexieShadowTrain extends Train {
                 new ArrayList<>(carriages),
                 new ArrayList<>(carriageSpacing),
                 true,
-                name != null ? name : Component.literal("HeXie-" + trainId.toString().substring(0, 8)),
-                TrainIconType.getDefault(),
                 0);
+        this.name = name != null ? name : Component.literal("HeXie-" + trainId.toString().substring(0, 8));
+        this.icon = TrainIconType.getDefault();
+        ensureAddonMixinCollectionsInitialized();
         this.hexieTrainId = trainId;
         this.carriageIds = List.copyOf(carriageIds);
         this.updateSignalBlocks = true;
         this.carriageWaitingForChunks = -1;
+    }
+
+    /**
+     * Guards against third-party Create addon Mixins (e.g. Steam 'n' Rails {@code railways$occupiedCouplers})
+     * that inject {@code @Unique} collection fields on {@link Train} and only initialize them in specific
+     * constructors or {@code Train.read(...)}.
+     */
+    private void ensureAddonMixinCollectionsInitialized() {
+        List<Field> fields = cachedAddonCollectionFields;
+        if (fields == null) {
+            List<Field> discovered = new ArrayList<>();
+            for (Field f : Train.class.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) {
+                    continue;
+                }
+                if (f.getName().indexOf('$') < 0) {
+                    continue;
+                }
+                Class<?> type = f.getType();
+                if (type == Set.class || type == HashSet.class
+                        || type == Map.class || type == HashMap.class
+                        || type == List.class || type == ArrayList.class) {
+                    try {
+                        f.setAccessible(true);
+                        discovered.add(f);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+            fields = List.copyOf(discovered);
+            cachedAddonCollectionFields = fields;
+        }
+        for (Field f : fields) {
+            try {
+                if (f.get(this) == null) {
+                    Class<?> type = f.getType();
+                    if (type == Set.class || type == HashSet.class) {
+                        f.set(this, new HashSet<>());
+                    } else if (type == Map.class || type == HashMap.class) {
+                        f.set(this, new HashMap<>());
+                    } else if (type == List.class || type == ArrayList.class) {
+                        f.set(this, new ArrayList<>());
+                    }
+                }
+            } catch (IllegalAccessException | RuntimeException ignored) {
+            }
+        }
     }
 
     @Override
