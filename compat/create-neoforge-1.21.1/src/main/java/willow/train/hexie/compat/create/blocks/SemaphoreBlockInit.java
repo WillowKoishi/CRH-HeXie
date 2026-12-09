@@ -6,11 +6,12 @@ import com.tterrag.registrate.util.entry.BlockEntry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.material.MapColor;
+import willow.train.hexie.compat.create.HexieCreateCompatBootstrap;
 import willow.train.hexie.compat.create.HexieCreateCompatMod;
 
 /** Registers HeXie's color-light and adjustable semaphores with exact legacy {@code hexie:*} IDs. */
 public final class SemaphoreBlockInit {
-    private static final CreateRegistrate REGISTRATE = HexieCreateCompatMod.registrate();
+    private static final CreateRegistrate REGISTRATE = HexieCreateCompatBootstrap.registrate();
 
     public static final BlockEntry<ThroughSignalBlock> HX_SEMAPHORE = REGISTRATE
             .block("create_hx_semaphore", ThroughSignalBlock::new)

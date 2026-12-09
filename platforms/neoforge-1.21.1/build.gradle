@@ -5,6 +5,8 @@ plugins {
 
 def artifactLoaderName = 'NeoForge'
 def artifactArchiveVersion = rootProject.ext.hexieArtifactArchiveVersion
+def createCompatJarName = "Hexie-Create-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
+def createMigrateJarName = "Hexie-Create-Migrate-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 
 base {
     archivesName = "Hexie-${mc_1_21_1_version}-${artifactLoaderName}"
@@ -30,6 +32,8 @@ repositories {
             includeGroup 'dev.simulated_team.simulated'
         }
     }
+    maven { url = 'https://maven.createmod.net' }
+    maven { url = 'https://maven.ithundxr.dev/snapshots' }
     mavenCentral()
 }
 
@@ -50,12 +54,30 @@ sourceSets {
             srcDirs = ['compat/straight-track/resources']
         }
     }
+    createCompat {
+        java {
+            srcDirs = ['../../compat/create-neoforge-1.21.1/src/main/java']
+        }
+        resources {
+            srcDirs = ['../../compat/create-neoforge-1.21.1/src/main/resources']
+        }
+    }
+    createMigrate {
+        java {
+            srcDirs = ['../../compat/create-migrate-neoforge-1.21.1/src/main/java']
+        }
+        resources {
+            srcDirs = ['../../compat/create-migrate-neoforge-1.21.1/src/main/resources']
+        }
+    }
 }
 
 neoForge {
     version = neoforge_1_21_1_version
 
     addModdingDependenciesTo(sourceSets.straightTrackCompat)
+    addModdingDependenciesTo(sourceSets.createCompat)
+    addModdingDependenciesTo(sourceSets.createMigrate)
 
     runs {
         client {
@@ -76,6 +98,12 @@ neoForge {
         }
         hexie_straight_track {
             sourceSet(sourceSets.straightTrackCompat)
+        }
+        hexie_create {
+            sourceSet(sourceSets.createCompat)
+        }
+        hexie_create_migrate {
+            sourceSet(sourceSets.createMigrate)
         }
     }
 }
@@ -107,10 +135,41 @@ def extractSodium08 = tasks.register('extractSodium08') {
 }
 
 dependencies {
+    // Core & main mod (strictly NO Create on compileClasspath)
     implementation project(':core')
 
+    // Straight-track compat sourceSet
     straightTrackCompatImplementation project(':core')
     straightTrackCompatImplementation sourceSets.main.output
+
+    // Create 6 compat sourceSet (bundled via Jar-in-Jar inside main mod jar)
+    createCompatImplementation project(':core')
+    createCompatImplementation sourceSets.main.output
+    createCompatImplementation("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") {
+        transitive = false
+    }
+    createCompatImplementation "com.tterrag.registrate:Registrate:${registrate_1_21_1_version}"
+    createCompatImplementation "net.createmod.ponder:ponder-neoforge:${ponder_1_21_1_version}+mc${mc_1_21_1_version}"
+    createCompatCompileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
+
+    // Legacy Create save migration sourceSet (bundled via Jar-in-Jar inside main mod jar)
+    createMigrateImplementation project(':core')
+    createMigrateImplementation sourceSets.main.output
+    createMigrateImplementation sourceSets.createCompat.output
+    createMigrateImplementation("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") {
+        transitive = false
+    }
+    createMigrateImplementation "com.tterrag.registrate:Registrate:${registrate_1_21_1_version}"
+    createMigrateImplementation "net.createmod.ponder:ponder-neoforge:${ponder_1_21_1_version}+mc${mc_1_21_1_version}"
+    createMigrateCompileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
+
+    // Always load Create + dependencies in unified 1.21.1 dev runs (runtimeOnly keeps main compileClasspath Create-free)
+    runtimeOnly("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") {
+        transitive = false
+    }
+    runtimeOnly "com.tterrag.registrate:Registrate:${registrate_1_21_1_version}"
+    runtimeOnly "net.createmod.ponder:ponder-neoforge:${ponder_1_21_1_version}+mc${mc_1_21_1_version}"
+    runtimeOnly "dev.engine-room.flywheel:flywheel-neoforge-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
 
     // Compile-only optional graphics/sublevel hooks for the built-in standalone renderer
     compileOnly files(sodium08Inner) { builtBy(extractSodium08) }
@@ -148,12 +207,37 @@ tasks.named('processResources', ProcessResources).configure {
     from(rootProject.ext.hexieMergedCreativeCatalogDir)
 }
 
+def compatResourceProps = [
+        mod_version      : mod_version,
+        mod_license      : mod_license,
+        minecraft_version: mc_1_21_1_version,
+        neo_version      : neoforge_1_21_1_version
+]
+
+tasks.named('processCreateCompatResources', ProcessResources).configure {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    inputs.properties(compatResourceProps)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(compatResourceProps)
+    }
+}
+
+tasks.named('processCreateMigrateResources', ProcessResources).configure {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    inputs.properties(compatResourceProps)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(compatResourceProps)
+    }
+}
+
 tasks.withType(Jar).configureEach {
     archiveVersion = artifactArchiveVersion
     if (name != 'fontsJar') {
         if (rootProject.file('LICENSE.txt').isFile()) {
             from(rootProject.file('LICENSE.txt')) { into 'META-INF' }
         }
+    }
+    if (name == 'jar' || name == 'sourcesJar') {
         if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
             from(rootProject.file('THIRD_PARTY_NOTICES.txt')) { into 'META-INF' }
         }
@@ -163,6 +247,57 @@ tasks.withType(Jar).configureEach {
                 into 'META-INF/licenses/hexie-art'
             }
         }
+    }
+}
+
+def createCompatJar = tasks.register('createCompatJar', Jar) {
+    group = 'build'
+    description = 'Packages the bundled Create 6 compatibility mod jar for Jar-in-Jar embedding.'
+    archiveFileName = createCompatJarName
+    destinationDirectory = layout.buildDirectory.dir('jarjar')
+    from(sourceSets.createCompat.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+def createMigrateJar = tasks.register('createMigrateJar', Jar) {
+    group = 'build'
+    description = 'Packages the bundled Create legacy save migration mod jar for Jar-in-Jar embedding.'
+    archiveFileName = createMigrateJarName
+    destinationDirectory = layout.buildDirectory.dir('jarjar')
+    from(sourceSets.createMigrate.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+def jarJarMetadataFile = layout.buildDirectory.file('jarjar/metadata.json')
+
+def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
+    group = 'build'
+    description = 'Generates META-INF/jarjar/metadata.json for bundled Create compat and legacy migration jars.'
+    inputs.property('mod_group_id', mod_group_id)
+    inputs.property('mod_version', mod_version)
+    inputs.property('createCompatJarName', createCompatJarName)
+    inputs.property('createMigrateJarName', createMigrateJarName)
+    outputs.file(jarJarMetadataFile)
+    doLast {
+        def out = jarJarMetadataFile.get().asFile
+        out.parentFile.mkdirs()
+        def payload = [
+                jars: [
+                        [
+                                identifier  : [group: mod_group_id, artifact: 'hexie-create'],
+                                version     : [range: "[${mod_version},)".toString(), artifactVersion: mod_version.toString()],
+                                path        : "META-INF/jarjar/${createCompatJarName}".toString(),
+                                isObfuscated: false
+                        ],
+                        [
+                                identifier  : [group: mod_group_id, artifact: 'hexie-create-migrate'],
+                                version     : [range: "[${mod_version},)".toString(), artifactVersion: mod_version.toString()],
+                                path        : "META-INF/jarjar/${createMigrateJarName}".toString(),
+                                isObfuscated: false
+                        ]
+                ]
+        ]
+        out.setText(groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(payload)) + '\n', 'UTF-8')
     }
 }
 
@@ -214,6 +349,8 @@ def artSourcesZip = tasks.register('artSourcesZip', Zip) {
 tasks.named('sourcesJar', Jar).configure {
     destinationDirectory = layout.buildDirectory.dir('sources')
     from(project(':core').sourceSets.main.allJava)
+    from(sourceSets.createCompat.allJava)
+    from(sourceSets.createMigrate.allJava)
     from(rootProject.file('resources/fonts/common/META-INF/THIRD_PARTY_NOTICES.txt')) {
         into 'META-INF/licenses/sign-fonts'
     }
@@ -221,8 +358,11 @@ tasks.named('sourcesJar', Jar).configure {
 }
 
 tasks.named('jar', Jar).configure {
-    dependsOn(':core:classes', fontsJar)
+    dependsOn(':core:classes', fontsJar, createCompatJar, createMigrateJar, generateJarJarMetadata)
     from(project(':core').sourceSets.main.output)
+    from(createCompatJar) { into 'META-INF/jarjar' }
+    from(createMigrateJar) { into 'META-INF/jarjar' }
+    from(jarJarMetadataFile) { into 'META-INF/jarjar' }
     exclude rootProject.ext.hexieFontResourcePatterns
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }

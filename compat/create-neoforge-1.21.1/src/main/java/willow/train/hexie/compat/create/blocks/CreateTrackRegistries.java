@@ -25,6 +25,7 @@ import net.neoforged.neoforge.common.extensions.IMenuTypeExtension;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.compat.create.HexieCreateCompatBootstrap;
 import willow.train.hexie.compat.create.HexieCreateCompatMod;
 import willow.train.hexie.compat.create.client.BallastTrackModel;
 
@@ -157,7 +158,7 @@ public final class CreateTrackRegistries {
     private static BlockEntry<TrackBlock> registerTrack(
             String blockPath, String legacyBlockPath, TrackMaterial material
     ) {
-        CreateRegistrate registrate = HexieCreateCompatMod.registrate();
+        CreateRegistrate registrate = HexieCreateCompatBootstrap.registrate();
         ResourceLocation oldId = HexieCreateCompatMod.hexieId(legacyBlockPath);
         ResourceLocation newId = HexieCreateCompatMod.hexieId(blockPath);
 
@@ -183,7 +184,7 @@ public final class CreateTrackRegistries {
     private static ItemEntry<SequencedAssemblyItem> registerSequencedIncomplete(String suffix) {
         ResourceLocation legacy = HexieCreateCompatMod.hexieId("track_incomplete_" + suffix);
         ResourceLocation current = HexieCreateCompatMod.hexieId("create_track_incomplete_" + suffix);
-        return HexieCreateCompatMod.registrate()
+        return HexieCreateCompatBootstrap.registrate()
                 .item(current.getPath(), SequencedAssemblyItem::new)
                 .onRegister(item -> BuiltInRegistries.ITEM.addAlias(legacy, current))
                 .register();
@@ -192,7 +193,7 @@ public final class CreateTrackRegistries {
     private static ItemEntry<Item> registerResourceIncomplete(String legacyPath) {
         ResourceLocation legacy = HexieCreateCompatMod.hexieId(legacyPath);
         ResourceLocation current = HexieCreateCompatMod.hexieId("create_" + legacyPath);
-        return HexieCreateCompatMod.registrate()
+        return HexieCreateCompatBootstrap.registrate()
                 .item(current.getPath(), Item::new)
                 .onRegister(item -> BuiltInRegistries.ITEM.addAlias(legacy, current))
                 .register();

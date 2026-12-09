@@ -2,6 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "willow.train.hexie.compat.create.mixin",
+  "plugin": "willow.train.hexie.compat.create.mixin.CreateCompatMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "MixinTrackBallastData",
