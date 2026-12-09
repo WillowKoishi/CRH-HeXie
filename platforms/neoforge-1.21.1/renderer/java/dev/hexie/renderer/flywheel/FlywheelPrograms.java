@@ -71,9 +71,12 @@ public final class FlywheelPrograms {
 
     private static volatile java.lang.reflect.Method glProgramHandleMethod;
     private static volatile boolean glProgramHandleChecked;
+    private static Object lastProgObj;
+    private static int lastProgId;
 
     private static int resolveProgramHandle(Object glProgram) {
         if (glProgram == null) return 0;
+        if (glProgram == lastProgObj) return lastProgId;
         java.lang.reflect.Method m = glProgramHandleMethod;
         if (m == null && !glProgramHandleChecked) {
             glProgramHandleChecked = true;
@@ -87,7 +90,10 @@ public final class FlywheelPrograms {
         }
         if (m == null) return 0;
         try {
-            return ((Integer) m.invoke(glProgram)).intValue();
+            int id = ((Integer) m.invoke(glProgram)).intValue();
+            lastProgObj = glProgram;
+            lastProgId = id;
+            return id;
         } catch (Throwable ignored) {
             return 0;
         }
@@ -95,10 +101,17 @@ public final class FlywheelPrograms {
 
     /** Zero-glGetInteger, zero-allocation fast path when Flywheel's GlProgram is already in hand. */
     public static void drawWithProgram(Object glProgram, Runnable original) {
-        if (!ForwardLight.isActive()
-                && dev.hexie.renderer.mc.ClientRenderState.demo != null
-                && dev.hexie.renderer.mc.ClientRenderState.engine().route().tier() == dev.hexie.renderer.mc.RenderSettings.Tier.IRIS
-                && !ForwardLight.needsInactiveSanitize()) {
+        if (!ForwardLight.isActive()) {
+            if (dev.hexie.renderer.mc.ClientRenderState.demo != null
+                    && dev.hexie.renderer.mc.ClientRenderState.engine().route().tier() == dev.hexie.renderer.mc.RenderSettings.Tier.IRIS
+                    && !ForwardLight.needsInactiveSanitize()) {
+                original.run();
+                return;
+            }
+            int progId = resolveProgramHandle(glProgram);
+            if (!ForwardLight.isSanitizedInactive(progId)) {
+                ForwardLight.ensureSafeInactiveSamplers(progId);
+            }
             original.run();
             return;
         }

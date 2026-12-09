@@ -13,7 +13,13 @@ import willow.train.hexie.track.graph.TrackArcLength.ArcMap;
  * This class neither chooses a junction nor extends/wraps a route at its ends.
  */
 public final class TrackRoute implements TrackPath {
-    static final double TOLERANCE = 1e-4;
+    /**
+     * Maximum permitted 3D endpoint gap between two topologically adjacent segments sharing a node.
+     * Must accommodate RailX 1/128 quantization (~0.008 m), multi-curve turnout snaps, sloped
+     * curve joints, and HeXie (0.75 m) <-> Create (0.25 m) rail-surface height transitions (0.50 m),
+     * while still rejecting genuinely disconnected segments (>= 0.75 m apart).
+     */
+    static final double TOLERANCE = 0.75;
 
     private final List<Span> spans;
     private final double[] ends;

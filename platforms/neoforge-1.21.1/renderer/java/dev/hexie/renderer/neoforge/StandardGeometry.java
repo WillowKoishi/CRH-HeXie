@@ -114,7 +114,7 @@ final class StandardGeometry {
         uniform sampler2D u_Tex;
         layout(binding = 3) uniform sampler3D u_Volume;
         layout(binding = 2) uniform sampler2D u_Lightmap;
-        uniform vec3 u_VolumeOrigin, u_VolumeSize;
+        uniform vec3 u_VolumeOrigin, u_VolumeSize, u_VolumeRingOffset;
         uniform int u_Cutout;
         uniform int u_Translucent;
         uniform float u_FogStart;
@@ -134,7 +134,8 @@ final class StandardGeometry {
                 vec3 cell = v_Pos + nrm * 0.46 - u_VolumeOrigin;
                 vec3 edge = min(cell, u_VolumeSize - cell);
                 float weight = smoothstep(0.0, 16.0, min(edge.x, min(edge.y, edge.z)));
-                light = mix(light, texture(u_Volume, clamp(cell / u_VolumeSize, vec3(0.002), vec3(0.998))).rg, weight);
+                vec3 uvw = (clamp(cell, vec3(0.5), u_VolumeSize - vec3(0.5)) + u_VolumeRingOffset) / u_VolumeSize;
+                light = mix(light, texture(u_Volume, uvw).rg, weight);
             }
             bool hasBlockOverride = v_StyleMeta.y >= 0.0;
             bool hasSkyOverride = v_StyleMeta.z >= 0.0;
@@ -177,7 +178,7 @@ final class StandardGeometry {
     private static int program, vao;
     private static boolean styleBindingEnabled;
     private static int locTex, locVolume, locLightmap, locCutout, locTranslucent, locModelView, locProjection, locFogStart, locFogEnd, locFogColor;
-    private static int locVolumeOrigin, locVolumeSize;
+    private static int locVolumeOrigin, locVolumeSize, locVolumeRingOffset;
     private static final float[] MAT_MV = new float[16];
     private static final float[] MAT_PROJ = new float[16];
     private static final float[] MAT_GROUP_ROT = new float[9];
@@ -219,7 +220,41 @@ final class StandardGeometry {
 
     // Long-lived shared GPU geometry pool keyed by CompiledMesh identity + submesh start (zero duplication across 100+ carriages/doors!)
     private static final Map<CompiledMesh, Map<Integer, SharedGpuMesh>> SHARED_GPU_MESHES = new java.util.WeakHashMap<>();
+    private record PendingGpuMeshFree(long freeAfterFrame, CompiledMesh mesh) {}
+    private static final java.util.ArrayDeque<PendingGpuMeshFree> PENDING_GPU_MESH_FREES = new java.util.ArrayDeque<>(64);
+    private static long lastEvictPumpFrame = Long.MIN_VALUE;
+    private static int gpuPrewarmedStickerCount;
     private static int[] seqIndexScratch = new int[0];
+
+    /** Drains evicted CompiledMeshes from HexieRenderEngine and frees their GPU VBO/IBO slots after 8 in-flight frames. */
+    static void pumpEvictedGpuMeshes(long frameId) {
+        if (lastEvictPumpFrame == frameId) return;
+        lastEvictPumpFrame = frameId;
+        var eng = engine();
+        long releaseFrame = frameId + 8L;
+        eng.drainEvictedCompiledMeshes(mesh -> {
+            if (mesh != null) {
+                PENDING_GPU_MESH_FREES.addLast(new PendingGpuMeshFree(releaseFrame, mesh));
+                IrisInstancedGeometry.enqueueEvictedMesh(mesh, releaseFrame);
+            }
+        });
+        while (!PENDING_GPU_MESH_FREES.isEmpty() && PENDING_GPU_MESH_FREES.peekFirst().freeAfterFrame() <= frameId) {
+            CompiledMesh dead = PENDING_GPU_MESH_FREES.removeFirst().mesh();
+            if (eng.isCompiledMeshRegistered(dead)) continue;
+            Map<Integer, SharedGpuMesh> byStart = SHARED_GPU_MESHES.remove(dead);
+            if (byStart != null && fullArena != null && fullIndexArena != null) {
+                for (SharedGpuMesh sm : byStart.values()) {
+                    if (sm.vboFirst >= 0 && sm.vboCap > 0) {
+                        fullArena.free(sm.vboFirst, sm.vboCap);
+                    }
+                    if (sm.iboFirst >= 0 && sm.iboCap > 0) {
+                        fullIndexArena.free(sm.iboFirst, sm.iboCap);
+                    }
+                }
+            }
+        }
+        IrisInstancedGeometry.pumpEvictedMeshes(frameId, eng);
+    }
 
     // IRIS / BASIC tier unified GPU arenas keyed by ACTUAL runtime VertexFormat
     // (e.g. IrisVertexFormats.TERRAIN 52B when shaders active, DefaultVertexFormat.BLOCK 32B when vanilla!)
@@ -353,7 +388,8 @@ final class StandardGeometry {
     private record VanillaBatchKey(long group, int instanceIdx, int start, String material, boolean blockFormat, boolean useLod1) {}
     private static final int VANILLA_LOD1_MIN_TRIS = 1500;
     private static final double VANILLA_LOD1_DIST_SQ = 48.0 * 48.0;
-    private static final int MAX_VANILLA_RELIGHTS_PER_FRAME = 1;
+    private static final int MAX_VANILLA_RELIGHTS_PER_FRAME = 12;
+    private static final Set<Long> IRIS_DEFORMED_FALLBACK = new java.util.HashSet<>(16);
 
     private static final class VanillaBatch {
         VanillaArena arena;
@@ -369,6 +405,8 @@ final class StandardGeometry {
         InstanceStyle bakedStyle = InstanceStyle.DEFAULT;
         InstanceStyle relightStyle = InstanceStyle.DEFAULT;
         boolean constantLight;
+        boolean mixedPerSliceLight;
+        boolean styleLightPending;
         Vec localOrigin = Vec.ZERO;
         float minX, minY, minZ, maxX, maxY, maxZ;
         float centerX, centerY, centerZ, radius;
@@ -607,25 +645,21 @@ final class StandardGeometry {
     }
 
     private static void uploadRgbaSubImage(int w, int h, ByteBuffer upload) {
-        int prevPbo = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
-        int prevRowLen = glGetInteger(GL_UNPACK_ROW_LENGTH);
-        int prevSkipPixels = glGetInteger(GL_UNPACK_SKIP_PIXELS);
-        int prevSkipRows = glGetInteger(GL_UNPACK_SKIP_ROWS);
-        int prevAlign = glGetInteger(GL_UNPACK_ALIGNMENT);
-        try {
-            if (prevPbo != 0) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, upload);
-        } finally {
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, prevRowLen);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, prevSkipRows);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
-            if (prevPbo != 0) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevPbo);
-        }
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, upload);
+    }
+
+    private static void uploadRgbaSubImageDsa(int texId, int w, int h, ByteBuffer upload) {
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTextureSubImage2D(texId, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, upload);
     }
 
     /**
@@ -647,6 +681,49 @@ final class StandardGeometry {
                 ByteBuffer upload = copyLeaseToUploadScratch(lease);
                 long nowNs = System.nanoTime();
                 boolean isDynamic = src instanceof PixelImageSource pis && pis.isDynamicSurface();
+                if (entry.texture != null && entry.location != null && entry.width == w && entry.height == h
+                        && GL.getCapabilities().OpenGL45) {
+                    // GL 4.5 DSA zero-bind, zero-glGetInteger fast path for 20 Hz DMI/PIS dynamic updates!
+                    int texId = entry.texture.getId();
+                    uploadRgbaSubImageDsa(texId, w, h, upload);
+                    if (isDynamic) {
+                        if (!entry.dynamicSurface) {
+                            entry.dynamicSurface = true;
+                            entry.mipLevels = 0;
+                            glTextureParameteri(texId, GL_TEXTURE_BASE_LEVEL, 0);
+                            glTextureParameteri(texId, GL_TEXTURE_MAX_LEVEL, 0);
+                            glTextureParameteri(texId, GL_TEXTURE_MAX_LOD, 0);
+                            glTextureParameteri(texId, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                            glTextureParameteri(texId, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        }
+                    } else if (entry.dynamicSurface) {
+                        int mipLevels = Math.min(5, 31 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(w, h))));
+                        glTextureParameteri(texId, GL_TEXTURE_BASE_LEVEL, 0);
+                        glTextureParameteri(texId, GL_TEXTURE_MAX_LEVEL, mipLevels);
+                        glTextureParameteri(texId, GL_TEXTURE_MAX_LOD, mipLevels);
+                        glTextureParameteri(texId, GL_TEXTURE_MIN_FILTER,
+                                mipLevels > 0 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+                        glTextureParameteri(texId, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        if (mipLevels > 0) {
+                            glGenerateTextureMipmap(texId);
+                        }
+                        if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
+                            if (cachedMaxAniso < 0f) {
+                                cachedMaxAniso = Math.min(8f, Math.max(1f, glGetFloat(0x84FF)));
+                            }
+                            glTextureParameterf(texId, 0x84FE, cachedMaxAniso);
+                        }
+                        entry.mipLevels = mipLevels;
+                        entry.dynamicSurface = false;
+                    } else if (entry.mipLevels > 0) {
+                        glGenerateTextureMipmap(texId);
+                    }
+                    entry.source = src;
+                    entry.revision = lease.revision();
+                    entry.lastUpdateFrame = curFrame;
+                    entry.lastUpdateNanos = nowNs;
+                    return true;
+                }
                 int prevActiveTex = GlStateManager._getActiveTexture();
                 RenderSystem.activeTexture(GL_TEXTURE0);
                 int prevTex2d = glGetInteger(GL_TEXTURE_BINDING_2D);
@@ -778,6 +855,7 @@ final class StandardGeometry {
         if (vao != 0) glDeleteVertexArrays(vao);
         STATIC_BATCHES.clear();
         SHARED_GPU_MESHES.clear();
+        gpuPrewarmedStickerCount = 0;
         if (fullArena != null) { fullArena.dispose(); fullArena = null; }
         fullArenaBoundGen = -1;
         if (fullIndexArena != null) { fullIndexArena.dispose(); fullIndexArena = null; }
@@ -1266,12 +1344,16 @@ final class StandardGeometry {
             } else if (tier == RenderSettings.Tier.IRIS && GL.getCapabilities().OpenGL43) {
                 Matrix4f activeProj = projection != null ? projection : RenderSystem.getProjectionMatrix();
                 boolean hasFrustum = extractFrustumPlanes(activeProj, modelView, FRUSTUM_PLANES);
+                IRIS_DEFORMED_FALLBACK.clear();
                 if (!IrisInstancedGeometry.draw(view, pass, scene, camera, modelView, projection, volume,
-                        GROUP_BUCKET_CACHE, FRUSTUM_PLANES, hasFrustum)) {
-                    drawVanilla(view, pass, scene, camera, modelView, projection);
+                        GROUP_BUCKET_CACHE, FRUSTUM_PLANES, hasFrustum, IRIS_DEFORMED_FALLBACK)) {
+                    drawVanilla(view, pass, scene, camera, modelView, projection, null);
+                } else if (!IRIS_DEFORMED_FALLBACK.isEmpty()) {
+                    drawVanilla(view, pass, scene, camera, modelView, projection, IRIS_DEFORMED_FALLBACK);
+                    IRIS_DEFORMED_FALLBACK.clear();
                 }
             } else {
-                drawVanilla(view, pass, scene, camera, modelView, projection);
+                drawVanilla(view, pass, scene, camera, modelView, projection, null);
             }
         } finally {
             ClientRenderState.timings.geomDrawNs += System.nanoTime() - start;
@@ -1318,6 +1400,7 @@ final class StandardGeometry {
         locLightmap = glGetUniformLocation(p, "u_Lightmap");
         locVolumeOrigin = glGetUniformLocation(p, "u_VolumeOrigin");
         locVolumeSize = glGetUniformLocation(p, "u_VolumeSize");
+        locVolumeRingOffset = glGetUniformLocation(p, "u_VolumeRingOffset");
         locCutout = glGetUniformLocation(p, "u_Cutout");
         locTranslucent = glGetUniformLocation(p, "u_Translucent");
         locModelView = glGetUniformLocation(p, "u_ModelView");
@@ -1409,6 +1492,40 @@ final class StandardGeometry {
                 it.remove();
             }
         }
+    }
+
+    /**
+     * Incrementally uploads disk-prewarmed append-only {@code StickerModifiedModelCache} structure meshes
+     * into the persistent GPU {@code fullArena} / {@code SHARED_GPU_MESHES} under a 1.5 ms/frame budget so
+     * confirmed sticker/window cutouts stay 100% GPU-resident across all local worlds and servers on this MC client.
+     */
+    private static void pumpResidentStickerGpuPrewarm(float defaultSky) {
+        if (fullArena == null || fullIndexArena == null) return;
+        long deadlineNs = System.nanoTime() + 1_500_000L;
+        int uploadedTotal = 0;
+        for (CompiledMesh cm : dev.hexie.renderer.parse.StickerModifiedModelCache.cachedStructureMeshes()) {
+            if (cm == null || cm.isEmpty()) {
+                uploadedTotal++;
+                continue;
+            }
+            Map<Integer, SharedGpuMesh> existing = SHARED_GPU_MESHES.get(cm);
+            if (existing != null && existing.size() >= cm.submeshes().size()) {
+                uploadedTotal++;
+                continue;
+            }
+            for (var sub : cm.submeshes()) {
+                if (sub.start() == sub.end()) continue;
+                var sm = new RendererBackend.Submesh(
+                        sub.materialId(), sub.start(), sub.end(), sub.argb(),
+                        sub.translucent(), InstanceStyle.DEFAULT);
+                getOrUploadSharedGpuMesh(cm, sm, defaultSky);
+            }
+            uploadedTotal++;
+            if (System.nanoTime() >= deadlineNs) {
+                return;
+            }
+        }
+        gpuPrewarmedStickerCount = uploadedTotal;
     }
 
     static SharedGpuMesh getOrUploadSharedGpuMesh(CompiledMesh compiled, RendererBackend.Submesh mesh, float defaultSky) {
@@ -1664,6 +1781,8 @@ final class StandardGeometry {
         return batch;
     }
 
+    private static final List<PassEntry> FULL_FALLBACK_SCRATCH = new ArrayList<>(16);
+
     private static void drawPerPixel(Object view, Pass pass, RendererBackend.Snapshot scene, Camera camera, Matrix4f modelView,
                                      Matrix4f projection, WorldLightVolume volume) {
         var pos = camera.getPosition();
@@ -1673,7 +1792,12 @@ final class StandardGeometry {
         long start = System.nanoTime();
         int volumeId = volume.update(world, scene, eye);
         ClientRenderState.timings.volumeNs += System.nanoTime() - start;
+        pumpEvictedGpuMeshes(engine().route().frameId());
         evictStaleBatches(scene);
+        if (pass == Pass.SOLID && fullArena != null
+                && gpuPrewarmedStickerCount < dev.hexie.renderer.parse.StickerModifiedModelCache.cachedStructureCount()) {
+            pumpResidentStickerGpuPrewarm(defaultSky);
+        }
 
         var mc = Minecraft.getInstance();
         var texManager = mc.getTextureManager();
@@ -1684,22 +1808,22 @@ final class StandardGeometry {
         boolean anyTranslucentTint = hasAnyTranslucentGroupTint(scene);
 
         List<PassEntry> entries;
-        if (!anyTranslucentTint && fastOwnership && FullInstancedGeometry.isSupported()) {
+        if (fastOwnership && FullInstancedGeometry.isSupported()) {
             modelView.get(MAT_MV);
             projection.get(MAT_PROJ);
             float[] fogColor = RenderSystem.getShaderFogColor();
             float fogStart = RenderSystem.getShaderFogStart();
             float fogEnd = RenderSystem.getShaderFogEnd();
-            var fallback = new ArrayList<PassEntry>();
+            FULL_FALLBACK_SCRATCH.clear();
             int sharedSubmitted = FullInstancedGeometry.drawPass(
                     pass, scene, eye, defaultSky, hasFrustum, FRUSTUM_PLANES,
                     volumeId, volume.grid(), mc.gameRenderer.lightTexture()::turnOnLightLayer,
-                    MAT_MV, MAT_PROJ, fogStart, fogEnd, fogColor, fallback);
+                    MAT_MV, MAT_PROJ, fogStart, fogEnd, fogColor, FULL_FALLBACK_SCRATCH);
             if (sharedSubmitted >= 0) {
                 if (sharedSubmitted > 0) {
                     ownership.recordFastHexieSubmitted(sharedSubmitted);
                 }
-                entries = fallback;
+                entries = FULL_FALLBACK_SCRATCH;
             } else {
                 entries = entriesForPass(pass, scene, false);
             }
@@ -2089,6 +2213,9 @@ final class StandardGeometry {
             if (volumeId != 0 && grid != null) {
                 glUniform3f(locVolumeOrigin, (float) (grid.x() - eye.x()), (float) (grid.y() - eye.y()), (float) (grid.z() - eye.z()));
                 glUniform3f(locVolumeSize, grid.width(), grid.height(), grid.depth());
+                if (locVolumeRingOffset >= 0) {
+                    glUniform3f(locVolumeRingOffset, grid.ringOffX(), grid.ringOffY(), grid.ringOffZ());
+                }
             } else glUniform3f(locVolumeSize, 0, 0, 0);
             RenderSystem.activeTexture(GL_TEXTURE0);
             glBindSampler(0, 0);
@@ -3176,6 +3303,21 @@ final class StandardGeometry {
         }
     }
 
+    private static boolean isOnlyLightOverrideChanged(InstanceStyle a, InstanceStyle b) {
+        if (a == null || b == null) return false;
+        return a.argbTint() == b.argbTint()
+                && Float.compare(a.uvOffU(), b.uvOffU()) == 0
+                && Float.compare(a.uvOffV(), b.uvOffV()) == 0
+                && Float.compare(a.uvScaleU(), b.uvScaleU()) == 0
+                && Float.compare(a.uvScaleV(), b.uvScaleV()) == 0
+                && Float.compare(a.emissive(), b.emissive()) == 0
+                && Float.compare(a.cutoutAlphaThreshold(), b.cutoutAlphaThreshold()) == 0
+                && Float.compare(a.shaderParam0(), b.shaderParam0()) == 0
+                && Float.compare(a.shaderParam1(), b.shaderParam1()) == 0
+                && Float.compare(a.shaderParam2(), b.shaderParam2()) == 0
+                && Float.compare(a.shaderParam3(), b.shaderParam3()) == 0;
+    }
+
     private static VanillaBatch buildOrGetVanillaBatch(VanillaPassEntry vpe, Pose pose,
                                                        InstanceStyle groupStyle,
                                                        RendererBackend.Snapshot scene, ClientLevel world,
@@ -3191,17 +3333,49 @@ final class StandardGeometry {
                 && section.revision().host() instanceof StructureRevision.SurfaceHostId.World
                 && pose.isLinearIdentity()
                 && pose.translation().equals(Vec.ZERO);
-        boolean sameStyle = batch != null && (batch.bakedStyle == groupStyle || groupStyle.equals(batch.bakedStyle));
-        boolean sameGeoAndDeform = batch != null && batch.section == section
+        boolean sameGeoLayout = batch != null && batch.section == section
                 && batch.bakedDeform == deformedTris
-                && batch.bakedDeformNormals == deformedNormals
-                && sameStyle;
+                && batch.bakedDeformNormals == deformedNormals;
+        boolean sameStyle = batch != null && (batch.bakedStyle == groupStyle || groupStyle.equals(batch.bakedStyle));
+        boolean lightOverrideOnly = sameGeoLayout && !sameStyle
+                && !staticWorld && !batch.mixedPerSliceLight
+                && isOnlyLightOverrideChanged(batch.bakedStyle, groupStyle)
+                && batch.arena != null && batch.arenaFirst >= 0 && batch.baseWords != null;
+        if (lightOverrideOnly) {
+            batch.bakedStyle = groupStyle;
+            InstanceStyle nextRelight = vpe.mergedSlices == null
+                    ? groupStyle.compose(vpe.singleMesh.style()) : groupStyle;
+            batch.relightStyle = nextRelight;
+            batch.constantLight = isStyleLightConstant(nextRelight);
+            batch.styleLightPending = true;
+            sameStyle = true;
+        }
+        boolean sameGeoAndDeform = sameGeoLayout && sameStyle;
 
-        if (sameGeoAndDeform
+        if (sameGeoAndDeform && !batch.styleLightPending
                 && (shadow || useLod1 || batch.constantLight)
                 && (batch.empty || (batch.arena != null && batch.arenaFirst >= 0))) {
             // Shadow, distant LOD1, & constant-light (emissive/full-override) batches reuse the exact same pooled Arena slot without CPU relights!
             return batch;
+        }
+
+        if (sameGeoAndDeform && batch.styleLightPending
+                && (batch.empty || (batch.arena != null && batch.arenaFirst >= 0))) {
+            if (shadow || useLod1 || batch.empty) {
+                batch.styleLightPending = false;
+                return batch;
+            }
+            if (vanillaRelightsThisFrame >= MAX_VANILLA_RELIGHTS_PER_FRAME) {
+                return batch;
+            }
+            if (batch.arena != null && relightDynamicBatchInPlace(batch, batch.arena, pose, world)) {
+                vanillaRelightsThisFrame++;
+                batch.styleLightPending = false;
+                batch.bakedTick = nowTick;
+                return batch;
+            }
+            batch.styleLightPending = false;
+            sameGeoAndDeform = false;
         }
 
         long secRev;
@@ -3306,6 +3480,8 @@ final class StandardGeometry {
         batch.bakedStyle = groupStyle;
         batch.relightStyle = batchRelightStyle;
         batch.constantLight = batchConstantLight;
+        batch.mixedPerSliceLight = mixedPerSliceLight;
+        batch.styleLightPending = false;
         batch.staticWorld = staticWorld;
         batch.blockFormat = useBlockFormat;
         batch.bakedTick = nowTick;
@@ -3554,7 +3730,7 @@ final class StandardGeometry {
     }
 
     private static void drawVanilla(Object view, Pass pass, RendererBackend.Snapshot scene, Camera camera,
-                                    Matrix4f modelView, Matrix4f projection) {
+                                    Matrix4f modelView, Matrix4f projection, Set<Long> onlyGroups) {
         var pos = camera.getPosition();
         Vec eye = new Vec(pos.x, pos.y, pos.z);
         var world = Minecraft.getInstance().level;
@@ -3587,6 +3763,7 @@ final class StandardGeometry {
 
         for (int i = 0, sz = entries.size(); i < sz; i++) {
             VanillaPassEntry vpe = entries.get(i);
+            if (onlyGroups != null && !onlyGroups.contains(vpe.group)) continue;
             if (skipOpaqueForTint && scene.groupStyle(vpe.group).isTranslucentTint()) continue;
             Pose groupPose = worldPoses.get(vpe.group);
             if (groupPose == null) continue;

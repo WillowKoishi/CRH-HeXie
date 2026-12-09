@@ -49,6 +49,7 @@ import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Pose;
@@ -148,6 +149,9 @@ public final class NeoForgeCabClientController {
     private static Vec3 cachedEntryEye;
     private static Vec3 cachedEntryLook;
     private static PointedEntryCandidate cachedEntryHit;
+    private static long cachedHudHoverGameTick = Long.MIN_VALUE;
+    private static PointedControlHit cachedHudControlHit;
+    private static PointedEntryCandidate cachedHudEntryHit;
 
     private record CachedConsoleCell(Cell cell, Face face, ConsoleKind kind) {}
     private record CachedCarriageConsoles(long contentRevision, List<CachedConsoleCell> consoles) {}
@@ -313,7 +317,11 @@ public final class NeoForgeCabClientController {
                 if (msg.hasCabKey()) {
                     CabTargetKey key = new CabTargetKey(msg.carriageId(), msg.cell());
                     SYNCED_CAB_KEYS.add(key);
-                    CONTROLLER.onServerControlState(key, null);
+                    if (!msg.controlValues().isEmpty()) {
+                        CONTROLLER.onServerControlState(key, new ControlState(msg.controlValues()));
+                    } else {
+                        CONTROLLER.onServerControlState(key, null);
+                    }
                     CONTROLLER.onServerHandleState(
                             msg.trainId(),
                             msg.carriageId(),
@@ -321,7 +329,19 @@ public final class NeoForgeCabClientController {
                             msg.toHandleState(),
                             msg.simple());
                 } else {
-                    CONTROLLER.onServerHandleState(msg.trainId(), msg.toHandleState());
+                    if (!msg.controlValues().isEmpty()) {
+                        CabTargetKey benchKey = new CabTargetKey(CabCaptureController.NO_CARRIAGE, msg.cell());
+                        SYNCED_CAB_KEYS.add(benchKey);
+                        CONTROLLER.onServerControlState(benchKey, new ControlState(msg.controlValues()));
+                        CONTROLLER.onServerHandleState(
+                                msg.trainId(),
+                                CabCaptureController.NO_CARRIAGE,
+                                msg.cell(),
+                                msg.toHandleState(),
+                                msg.simple());
+                    } else {
+                        CONTROLLER.onServerHandleState(msg.trainId(), msg.toHandleState());
+                    }
                 }
             });
         });
@@ -368,6 +388,11 @@ public final class NeoForgeCabClientController {
     /** Returns the latest server-synced 3D handle state for a live train (neutral if unknown). */
     public static HandleState handleStateForTrain(UUID trainId) {
         return CONTROLLER.handleStateForTrain(trainId);
+    }
+
+    /** Returns the per-cab server-synced 3D handle state if received, or empty to fall back to cell data. */
+    public static Optional<HandleState> syncedHandleStateForCab(UUID carriageId, Cell cell) {
+        return CONTROLLER.syncedHandleStateForCab(carriageId, cell);
     }
 
     /** Returns the per-cab server-synced 3D handle state for an exact console (inactive rear cabs stay neutral). */
@@ -720,12 +745,18 @@ public final class NeoForgeCabClientController {
                 capturedHover = pickActiveConsoleControl(mc, active, CONTROLLER.pointerMode(), activeState).orElse(null);
             }
         } else {
-            PointedControlHit hit = pickPointedConsoleControl(mc);
-            if (hit != null) {
-                unseatedHover = hit.controlPick();
-                unseatedState = hit.state();
+            long gameTick = mc.level != null ? mc.level.getGameTime() : Long.MIN_VALUE;
+            if (gameTick != cachedHudHoverGameTick) {
+                cachedHudHoverGameTick = gameTick;
+                PointedControlHit hit = pickPointedConsoleControl(mc);
+                cachedHudControlHit = hit;
+                cachedHudEntryHit = hit == null ? findPointedEntry(mc, null) : null;
+            }
+            if (cachedHudControlHit != null) {
+                unseatedHover = cachedHudControlHit.controlPick();
+                unseatedState = cachedHudControlHit.state();
             } else {
-                pointedEntry = findPointedEntry(mc, null);
+                pointedEntry = cachedHudEntryHit;
             }
         }
 
@@ -760,6 +791,9 @@ public final class NeoForgeCabClientController {
         CONSOLE_CELLS_CACHE.clear();
         cachedEntryFrame = -1L;
         cachedEntryHit = null;
+        cachedHudHoverGameTick = Long.MIN_VALUE;
+        cachedHudControlHit = null;
+        cachedHudEntryHit = null;
         invalidatePointerCache();
     }
 
@@ -1147,6 +1181,21 @@ public final class NeoForgeCabClientController {
             BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(desc.cell());
             return resolveStaticWorldControlState(mc.level, pos, desc.cell(), desc.kind(), desc);
         }
+        if (desc.inCarriage() && !SYNCED_CAB_KEYS.contains(desc.key())) {
+            Optional<ControlState> fromBody = NeoForgeConsistClientBridge.clientBody(desc.targetId())
+                    .map(body -> body.cells().get(desc.cell()))
+                    .flatMap(st -> st.payloadAs(ConsoleCellData.class))
+                    .map(data -> {
+                        if (!data.controlValues().isEmpty()) {
+                            return new ControlState(data.controlValues());
+                        }
+                        return new HandleState(data.power(), data.brake(), data.reverser(),
+                                data.emergencyHandle(), data.automatic()).toControlState(desc.kind());
+                    });
+            if (fromBody.isPresent()) {
+                return fromBody.get();
+            }
+        }
         return CONTROLLER.controlStateFor(desc);
     }
 
@@ -1157,6 +1206,10 @@ public final class NeoForgeCabClientController {
         }
         if (NeoForgeRayPickBridge.blockEntityIfLoaded(level, pos)
                 instanceof willow.train.hexie.mc.neoforge1211.packs.blocks.PackDrivingConsoleBlockEntity be) {
+            ControlState surface = be.surfaceState();
+            if (surface != null && !surface.positions().isEmpty()) {
+                return surface;
+            }
             HandleState hs = be.handleState();
             return (hs != null ? hs : HandleState.NEUTRAL).toControlState(kind);
         }

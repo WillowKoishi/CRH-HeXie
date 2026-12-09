@@ -88,7 +88,7 @@ public final class ClientCarriageCarryEngine {
     // Public Value Records
     // =========================================================================
 
-    /** Per-tick snapshot of an active carriage with BOTH pose frames and baked collision volume. */
+    /** Per-tick snapshot of an active carriage with BOTH pose frames, baked collision volume, and tight swept world AABB. */
     public record ActiveCarriageView(
             UUID carriageId,
             SupportFrame prevFrame,
@@ -96,7 +96,8 @@ public final class ClientCarriageCarryEngine {
             CarriageCollisionVolume volume,
             Vec worldCenter,
             double radius,
-            double speedMps
+            double speedMps,
+            AABB sweptWorldAabb
     ) {
         public ActiveCarriageView {
             Objects.requireNonNull(carriageId, "carriageId");
@@ -104,6 +105,7 @@ public final class ClientCarriageCarryEngine {
             Objects.requireNonNull(currFrame, "currFrame");
             Objects.requireNonNull(volume, "volume");
             Objects.requireNonNull(worldCenter, "worldCenter");
+            Objects.requireNonNull(sweptWorldAabb, "sweptWorldAabb");
             if (!isFinite(worldCenter)) {
                 throw new IllegalArgumentException("Non-finite worldCenter: " + worldCenter);
             }
@@ -123,26 +125,75 @@ public final class ClientCarriageCarryEngine {
                 double speedMps) {
             Objects.requireNonNull(currFrame, "currFrame");
             Objects.requireNonNull(volume, "volume");
+            SupportFrame safePrev = prevFrame == null ? currFrame : prevFrame;
+            Vec center = currFrame.world(volume.localCenter());
+            double rad = volume.boundingRadius();
+            double safeSpeed = Double.isFinite(speedMps) ? speedMps : 0.0;
+            AABB swept = computeSweptWorldAabb(safePrev, currFrame, volume, center, rad, safeSpeed);
             return new ActiveCarriageView(
                     carriageId,
-                    prevFrame == null ? currFrame : prevFrame,
+                    safePrev,
                     currFrame,
                     volume,
-                    currFrame.world(volume.localCenter()),
-                    volume.boundingRadius(),
-                    Double.isFinite(speedMps) ? speedMps : 0.0);
+                    center,
+                    rad,
+                    safeSpeed,
+                    swept);
+        }
+
+        private static AABB computeSweptWorldAabb(
+                SupportFrame prevFrame,
+                SupportFrame currFrame,
+                CarriageCollisionVolume volume,
+                Vec center,
+                double radius,
+                double speedMps) {
+            AABB env = volume.localEnvelope();
+            if (env == null) {
+                double pad = radius + Math.min(4.0, Math.abs(speedMps) * 0.06) + 2.0;
+                return new AABB(
+                        center.x() - pad, center.y() - pad, center.z() - pad,
+                        center.x() + pad, center.y() + pad, center.z() + pad);
+            }
+            double cx = (env.minX() + env.maxX()) * 0.5;
+            double cy = (env.minY() + env.maxY()) * 0.5;
+            double cz = (env.minZ() + env.maxZ()) * 0.5;
+            double hx = (env.maxX() - env.minX()) * 0.5;
+            double hy = (env.maxY() - env.minY()) * 0.5;
+            double hz = (env.maxZ() - env.minZ()) * 0.5;
+
+            double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+            double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+            int frames = (prevFrame == currFrame) ? 1 : 2;
+            for (int f = 0; f < frames; f++) {
+                SupportFrame frame = (f == 0) ? currFrame : prevFrame;
+                Vec o = frame.origin(), ax = frame.x(), ay = frame.y(), az = frame.z();
+                double wcx = o.x() + ax.x() * cx + ay.x() * cy + az.x() * cz;
+                double wcy = o.y() + ax.y() * cx + ay.y() * cy + az.y() * cz;
+                double wcz = o.z() + ax.z() * cx + ay.z() * cy + az.z() * cz;
+                double ex = Math.abs(ax.x()) * hx + Math.abs(ay.x()) * hy + Math.abs(az.x()) * hz;
+                double ey = Math.abs(ax.y()) * hx + Math.abs(ay.y()) * hy + Math.abs(az.y()) * hz;
+                double ez = Math.abs(ax.z()) * hx + Math.abs(ay.z()) * hy + Math.abs(az.z()) * hz;
+                if (wcx - ex < minX) minX = wcx - ex;
+                if (wcy - ey < minY) minY = wcy - ey;
+                if (wcz - ez < minZ) minZ = wcz - ez;
+                if (wcx + ex > maxX) maxX = wcx + ex;
+                if (wcy + ey > maxY) maxY = wcy + ey;
+                if (wcz + ez > maxZ) maxZ = wcz + ez;
+            }
+            double margin = 2.5 + Math.min(4.0, Math.abs(speedMps) * 0.05);
+            return new AABB(
+                    minX - margin, minY - margin, minZ - margin,
+                    maxX + margin, maxY + margin, maxZ + margin);
         }
 
         public boolean hasCollision() {
             return !volume.isEmpty() && volume.localEnvelope() != null;
         }
 
-        /** Broad-phase world AABB enclosing this carriage plus speed-scaled sweep padding. */
+        /** Tight swept world AABB enclosing both previous and current carriage poses plus 1.75 m margin. */
         public AABB queryWorldAabb() {
-            double pad = radius + Math.abs(speedMps) * 0.08 + 2.5;
-            return new AABB(
-                    worldCenter.x() - pad, worldCenter.y() - pad, worldCenter.z() - pad,
-                    worldCenter.x() + pad, worldCenter.y() + pad, worldCenter.z() + pad);
+            return sweptWorldAabb;
         }
     }
 
@@ -532,20 +583,43 @@ public final class ClientCarriageCarryEngine {
 
     private double unionMinX = Double.POSITIVE_INFINITY, unionMinY = Double.POSITIVE_INFINITY, unionMinZ = Double.POSITIVE_INFINITY;
     private double unionMaxX = Double.NEGATIVE_INFINITY, unionMaxY = Double.NEGATIVE_INFINITY, unionMaxZ = Double.NEGATIVE_INFINITY;
+    private double[] carQueryBounds = new double[0];
+    private int carQueryCount = 0;
 
     private void recomputeActiveUnionBounds() {
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-        for (int i = 0, n = activeCarriages.size(); i < n; i++) {
+        int n = activeCarriages.size();
+        if (carQueryBounds.length < n * 6) {
+            carQueryBounds = new double[Math.max(n * 6, 48)];
+        }
+        carQueryCount = n;
+        for (int i = 0; i < n; i++) {
             ActiveCarriageView car = activeCarriages.get(i);
-            Vec c = car.worldCenter();
-            double r = car.radius();
-            if (c.x() - r < minX) minX = c.x() - r;
-            if (c.y() - r < minY) minY = c.y() - r;
-            if (c.z() - r < minZ) minZ = c.z() - r;
-            if (c.x() + r > maxX) maxX = c.x() + r;
-            if (c.y() + r > maxY) maxY = c.y() + r;
-            if (c.z() + r > maxZ) maxZ = c.z() + r;
+            AABB q = car.queryWorldAabb();
+            double bx0, by0, bz0, bx1, by1, bz1;
+            if (q != null) {
+                bx0 = q.min().x(); by0 = q.min().y(); bz0 = q.min().z();
+                bx1 = q.max().x(); by1 = q.max().y(); bz1 = q.max().z();
+            } else {
+                Vec c = car.worldCenter();
+                double r = car.radius();
+                bx0 = c.x() - r; by0 = c.y() - r; bz0 = c.z() - r;
+                bx1 = c.x() + r; by1 = c.y() + r; bz1 = c.z() + r;
+            }
+            int off = i * 6;
+            carQueryBounds[off] = bx0;
+            carQueryBounds[off + 1] = by0;
+            carQueryBounds[off + 2] = bz0;
+            carQueryBounds[off + 3] = bx1;
+            carQueryBounds[off + 4] = by1;
+            carQueryBounds[off + 5] = bz1;
+            if (bx0 < minX) minX = bx0;
+            if (by0 < minY) minY = by0;
+            if (bz0 < minZ) minZ = bz0;
+            if (bx1 > maxX) maxX = bx1;
+            if (by1 > maxY) maxY = by1;
+            if (bz1 > maxZ) maxZ = bz1;
         }
         this.unionMinX = minX; this.unionMinY = minY; this.unionMinZ = minZ;
         this.unionMaxX = maxX; this.unionMaxY = maxY; this.unionMaxZ = maxZ;
@@ -556,12 +630,27 @@ public final class ClientCarriageCarryEngine {
         return !activeCarriages.isEmpty();
     }
 
-    /** Zero-allocation O(1) union AABB rejection for non-train entities (mobs/items/projectiles). */
+    /**
+     * Zero-allocation broad-phase rejection for non-train entities (mobs/items/projectiles):
+     * rejects outside global union in O(1), then verifies against tight per-carriage flat bounds
+     * so entities located in empty space between distant trains NEVER enter {@code resolveEntityStep}.
+     */
     public boolean isNearAnyActiveCarriage(double x, double y, double z, double margin) {
-        if (activeCarriages.isEmpty()) return false;
-        return x >= unionMinX - margin && x <= unionMaxX + margin
-                && y >= unionMinY - margin && y <= unionMaxY + margin
-                && z >= unionMinZ - margin && z <= unionMaxZ + margin;
+        if (carQueryCount <= 0) return false;
+        if (x < unionMinX - margin || x > unionMaxX + margin
+                || y < unionMinY - margin || y > unionMaxY + margin
+                || z < unionMinZ - margin || z > unionMaxZ + margin) {
+            return false;
+        }
+        double[] b = this.carQueryBounds;
+        for (int i = 0, limit = carQueryCount * 6; i < limit; i += 6) {
+            if (x >= b[i] - margin && x <= b[i + 3] + margin
+                    && y >= b[i + 1] - margin && y <= b[i + 4] + margin
+                    && z >= b[i + 2] - margin && z <= b[i + 5] + margin) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public List<ActiveCarriageView> activeCarriages() {

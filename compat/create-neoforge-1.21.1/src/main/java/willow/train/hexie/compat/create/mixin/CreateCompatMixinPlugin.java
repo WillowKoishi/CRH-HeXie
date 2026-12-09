@@ -17,6 +17,11 @@ public final class CreateCompatMixinPlugin implements IMixinConfigPlugin {
         return mods != null && mods.getModFileById("create") != null;
     }
 
+    private static boolean hasRailx() {
+        LoadingModList mods = LoadingModList.get();
+        return mods != null && mods.getModFileById("railx") != null;
+    }
+
     @Override
     public void onLoad(String mixinPackage) {
     }
@@ -28,7 +33,13 @@ public final class CreateCompatMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        return hasCreate();
+        if (!hasCreate()) {
+            return false;
+        }
+        if (mixinClassName != null && mixinClassName.contains("MixinRailx")) {
+            return hasRailx();
+        }
+        return true;
     }
 
     @Override

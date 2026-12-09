@@ -71,7 +71,10 @@ public final class ClientRenderState {
     public static int maxTextureSize=4096;
     private static final java.util.concurrent.atomic.AtomicLong SECTION_REVISION_COUNTER =
             new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong WORLD_SECTION_COUNTER =
+            new java.util.concurrent.atomic.AtomicLong();
     public static volatile long sectionRevision;
+    public static volatile long worldSectionChangeCounter;
     public static final FrameTimings timings = new FrameTimings();
     private static final Map<String, HostFrameProvider> HOST_PROVIDERS = new ConcurrentHashMap<>();
     private static final Map<String, BlockCasterOverride> CASTER_OVERRIDES = new ConcurrentHashMap<>();
@@ -84,6 +87,7 @@ public final class ClientRenderState {
     private static final IdentityHashMap<Object, Boolean> FAST_SKIP_WORLD_BES = new IdentityHashMap<>(2048);
     private static final Set<Long> DIRTY_CASTER_SECTIONS = ConcurrentHashMap.newKeySet();
     private static final Set<Long> DIRTY_VOLUME_SECTIONS = ConcurrentHashMap.newKeySet();
+    private static final Set<Long> DIRTY_WORLD_CHUNKS = ConcurrentHashMap.newKeySet();
     private static final Map<Long, Long> REGION_REVISIONS = new ConcurrentHashMap<>();
     private static boolean trackingActive;
     private static int minSectionX, minSectionY, minSectionZ, maxSectionX, maxSectionY, maxSectionZ;
@@ -302,6 +306,22 @@ public final class ClientRenderState {
         }
     }
 
+    public static void drainDirtyWorldChunks(Set<Long> out) {
+        if (DIRTY_WORLD_CHUNKS.isEmpty()) return;
+        var it = DIRTY_WORLD_CHUNKS.iterator();
+        while (it.hasNext()) {
+            out.add(it.next());
+            it.remove();
+        }
+    }
+
+    private static void markDirtyWorldChunk(int secX, int secZ) {
+        worldSectionChangeCounter = WORLD_SECTION_COUNTER.incrementAndGet();
+        if (DIRTY_WORLD_CHUNKS.size() < 512) {
+            DIRTY_WORLD_CHUNKS.add((((long) secX) & 0xFFFFFFFFL) | ((((long) secZ) & 0xFFFFFFFFL) << 32));
+        }
+    }
+
     public static long sectionLightRevision(int secX, int secY, int secZ) {
         return sectionRevision + REGION_REVISIONS.getOrDefault(packSectionKey(secX, secY, secZ), 0L);
     }
@@ -312,6 +332,7 @@ public final class ClientRenderState {
 
     public static void onSectionPublished(int secX, int secY, int secZ) {
         bumpSectionLight(secX, secY, secZ);
+        markDirtyWorldChunk(secX, secZ);
         if (trackingActive && secX >= minSectionX && secX <= maxSectionX
                 && secY >= minSectionY && secY <= maxSectionY && secZ >= minSectionZ && secZ <= maxSectionZ) {
             synchronized (SECTION_REVISION_COUNTER) {
@@ -326,6 +347,7 @@ public final class ClientRenderState {
     /** Marks a chunk section dirty for shadow casters and light volume after a Channel F cutout update. */
     public static void markCutoutSectionDirty(int secX, int secY, int secZ) {
         bumpSectionLight(secX, secY, secZ);
+        markDirtyWorldChunk(secX, secZ);
         long key = packSectionKey(secX, secY, secZ);
         DIRTY_CASTER_SECTIONS.add(key);
         DIRTY_VOLUME_SECTIONS.add(key);

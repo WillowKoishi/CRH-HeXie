@@ -332,8 +332,10 @@ public final class ServerTrainSyncScheduler {
                 continue;
             }
 
+            boolean derailedStatus = status.derailStatus() == DerailState.Status.DERAILED;
+            boolean wantRouteEdgesUpfront = !derailedStatus && (newlyEntered || routeChanged);
             Optional<TrainSimulationWorld.TrainMotionSnapshot> probeOpt =
-                    sim.extractTrainMotionSnapshot(trainId, false, false);
+                    sim.extractTrainMotionSnapshot(trainId, wantRouteEdgesUpfront, derailedStatus);
             if (probeOpt.isEmpty()) continue;
             TrainSimulationWorld.TrainMotionSnapshot probe = probeOpt.get();
             TrainMotionEntry probeEntry = probe.entry();
@@ -359,8 +361,10 @@ public final class ServerTrainSyncScheduler {
                 boolean includeRouteEdges = !needFallback
                         && probeEntry.onTrack()
                         && (newlyEntered || routeChanged || fallbackFlipped);
+                boolean alreadyHasRoute = !includeRouteEdges || wantRouteEdgesUpfront;
+                boolean alreadyHasFallback = !needFallback || derailedStatus;
                 TrainMotionEntry finalEntry;
-                if (includeRouteEdges || needFallback) {
+                if (!alreadyHasRoute || !alreadyHasFallback) {
                     finalEntry = sim.extractTrainMotionSnapshot(trainId, includeRouteEdges, needFallback)
                             .map(TrainSimulationWorld.TrainMotionSnapshot::entry)
                             .orElse(probeEntry);

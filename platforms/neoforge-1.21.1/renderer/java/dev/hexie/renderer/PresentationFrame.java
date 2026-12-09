@@ -35,7 +35,9 @@ public record PresentationFrame(long frameId, float partialTick, List<GroupPose>
             var p = attached.get(i);
             Pose parentPose = world.get(p.attachParentId());
             if (parentPose != null) {
-                if (world.put(p.groupId(), parentPose.compose(p.localAt(partialTick))) != null)
+                Pose local = p.localAt(partialTick);
+                Pose composed = (local == Pose.IDENTITY) ? parentPose : parentPose.compose(local);
+                if (world.put(p.groupId(), composed) != null)
                     throw new IllegalArgumentException("invalid group");
             } else {
                 if (deep == null) deep = new ArrayList<>();

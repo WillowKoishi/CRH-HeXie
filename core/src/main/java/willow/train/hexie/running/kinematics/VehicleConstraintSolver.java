@@ -29,11 +29,20 @@ import willow.train.hexie.track.graph.TrackPath;
  */
 public final class VehicleConstraintSolver {
     private final SimultaneousConstraintSolver simultaneous = new SimultaneousConstraintSolver(this);
+    private final RigidCarriageSolver rigidSolver;
+    private List<CarriageDefinition> cachedTreeDefs;
+    private List<CouplingConnection> cachedTreeConns;
+    private java.util.Set<UUID> cachedTreePins;
+    private List<SolveStep> cachedTreeOrder;
+    private boolean hasCachedTreeOrder;
     public static final double POSITION_TOLERANCE = 1e-5;
 
     final TrackPath path;
 
-    public VehicleConstraintSolver(TrackPath path) { this.path = Objects.requireNonNull(path); }
+    public VehicleConstraintSolver(TrackPath path) {
+        this.path = Objects.requireNonNull(path);
+        this.rigidSolver = new RigidCarriageSolver(this.path);
+    }
 
     /** R_y(yaw) R_x(pitch) R_z(roll), acting on north-forward (-Z) model coordinates. */
     public record BodyPose(Vector position, double yaw, double pitch, double roll) {
@@ -128,11 +137,12 @@ public final class VehicleConstraintSolver {
     private Solution solveUnchecked(List<CarriageDefinition> definitions, List<CouplingConnection> connections,
                                     Map<UUID, Double> proposedDistances, Map<UUID, Double> pinnedDistances,
                                     Solution previous) {
+        rigidSolver.clearTrackCache();
         if (definitions.isEmpty()) return new Solution(Map.of(), Map.of(), Map.of());
         if (definitions.size() == 1) {
             return solveCarriage(definitions.get(0), connections, proposedDistances, pinnedDistances, previous, null);
         }
-        List<SolveStep> ordered = treeOrder(definitions, connections, pinnedDistances);
+        List<SolveStep> ordered = cachedTreeOrder(definitions, connections, pinnedDistances);
         if (ordered == null) {
             return simultaneous.solve(definitions, connections, proposedDistances, pinnedDistances, previous, null);
         }
@@ -159,11 +169,29 @@ public final class VehicleConstraintSolver {
         return new Solution(bodies, bogeys, endpoints, broken);
     }
 
+    private List<SolveStep> cachedTreeOrder(List<CarriageDefinition> definitions,
+                                            List<CouplingConnection> connections,
+                                            Map<UUID, Double> pinned) {
+        if (hasCachedTreeOrder
+                && cachedTreeDefs.equals(definitions)
+                && cachedTreeConns.equals(connections)
+                && cachedTreePins.equals(pinned.keySet())) {
+            return cachedTreeOrder;
+        }
+        List<SolveStep> computed = treeOrder(definitions, connections, pinned);
+        cachedTreeDefs = List.copyOf(definitions);
+        cachedTreeConns = List.copyOf(connections);
+        cachedTreePins = java.util.Set.copyOf(pinned.keySet());
+        cachedTreeOrder = computed;
+        hasCachedTreeOrder = true;
+        return computed;
+    }
+
     private Solution solveCarriage(CarriageDefinition definition, List<CouplingConnection> connections,
                                    Map<UUID, Double> proposed, Map<UUID, Double> pinned,
                                    Solution previous, FixedEndpoint fixed) {
         if (pinned.size() == 1 && fixed == null || pinned.isEmpty() && fixed != null) {
-            return new RigidCarriageSolver(path).solve(definition, connections, proposed, pinned, previous, fixed);
+            return rigidSolver.solve(definition, connections, proposed, pinned, previous, fixed);
         }
         return simultaneous.solve(List.of(definition), connections, proposed, pinned, previous, fixed);
     }

@@ -40,6 +40,12 @@ public final class OpeningCutoutHost {
         return c != null ? c.forLevel(level) : null;
     }
 
+    /** Lock-free fast check: true iff the resolved controller for {@code level} has any active window cuts. */
+    public static boolean hasAnyActiveCuts(BlockGetter level) {
+        OpeningCutoutController c = forLevel(level);
+        return c != null && c.hasAnyCuts();
+    }
+
     public static boolean hasWindowCutAt(BlockPos pos) {
         OpeningCutoutController c = active;
         return c != null && c.hasWindowCutAt(pos);

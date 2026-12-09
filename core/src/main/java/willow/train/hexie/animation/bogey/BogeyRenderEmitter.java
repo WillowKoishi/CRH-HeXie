@@ -275,26 +275,20 @@ public final class BogeyRenderEmitter {
             case "pk209p_no_motor" -> {
                 emitSuspension(out, BogeySuspensionCatalog.PK209P, bodyMat, reversed, 0.0);
                 addPart(out, PK209P_NO_MOTOR, Mat4.translation(0, 0.91, 0), reversed);
-                for (int side : new int[]{-1, 1}) {
-                    addPart(out, PK209P_WHEEL2, Mat4.translation(0, 0.8, side * 1.2)
-                            .mul(Mat4.rotationX(Math.toRadians(effectiveWheelAngle))), reversed);
-                }
+                addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, -1.2, Math.toRadians(effectiveWheelAngle), false, reversed);
+                addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, 1.2, Math.toRadians(effectiveWheelAngle), false, reversed);
             }
             case "sw160" -> {
                 addPart(out, SW160_FRAME, Mat4.translation(0, 0.264, 0), reversed);
                 emitSuspension(out, BogeySuspensionCatalog.SW160, bodyMat, reversed, 0.0);
-                for (int side : new int[]{-1, 1}) {
-                    addPart(out, SW160_WHEEL, Mat4.translation(0, 0.805, side * 1.28)
-                            .mul(Mat4.rotationX(Math.toRadians(effectiveWheelAngle))), reversed);
-                }
+                addWheelPart(out, SW160_WHEEL, 0.0, 0.805, -1.28, Math.toRadians(effectiveWheelAngle), false, reversed);
+                addWheelPart(out, SW160_WHEEL, 0.0, 0.805, 1.28, Math.toRadians(effectiveWheelAngle), false, reversed);
             }
             case "sw220k", "sw220k_backward" -> {
                 addPart(out, SW220K_FRAME, Mat4.translation(0, 0.635, 0), reversed);
                 emitSuspension(out, BogeySuspensionCatalog.SW220K, bodyMat, reversed, 0.0);
-                for (int side : new int[]{-1, 1}) {
-                    addPart(out, PK209P_WHEEL2, Mat4.translation(0, 0.805, side * 1.25)
-                            .mul(Mat4.rotationX(Math.toRadians(effectiveWheelAngle))), reversed);
-                }
+                addWheelPart(out, PK209P_WHEEL2, 0.0, 0.805, -1.25, Math.toRadians(effectiveWheelAngle), false, reversed);
+                addWheelPart(out, PK209P_WHEEL2, 0.0, 0.805, 1.25, Math.toRadians(effectiveWheelAngle), false, reversed);
             }
             case "dt206" -> emitCrhTwoAxle(out, DT206_FRAME, DT206_WHEEL, 0.7726, 5.0 / 16.0, 1.25,
                     BogeySuspensionCatalog.DT206, effectiveWheelAngle, reversed, bodyMat);
@@ -313,10 +307,8 @@ public final class BogeyRenderEmitter {
                 // CW2 / hx_standard_bogey
                 addPart(out, HX_STANDARD_FRAME, Mat4.IDENTITY, reversed);
                 emitSuspension(out, BogeySuspensionCatalog.CW2, bodyMat, reversed, 0.0);
-                for (int side : new int[]{-1, 1}) {
-                    addPart(out, HX_STANDARD_WHEEL, Mat4.translation(0, 0.805, side * 1.2)
-                            .mul(Mat4.rotationX(Math.toRadians(effectiveWheelAngle))), reversed);
-                }
+                addWheelPart(out, HX_STANDARD_WHEEL, 0.0, 0.805, -1.2, Math.toRadians(effectiveWheelAngle), false, reversed);
+                addWheelPart(out, HX_STANDARD_WHEEL, 0.0, 0.805, 1.2, Math.toRadians(effectiveWheelAngle), false, reversed);
             }
         }
         return out;
@@ -330,20 +322,14 @@ public final class BogeyRenderEmitter {
 
         if (flip) {
             addPart(out, PK209P_MAIN, Mat4.rotationY(Math.PI).mul(Mat4.translation(0, 0.91, 0)), reversed);
-            addPart(out, PK209P_WHEEL, Mat4.translation(0, 0.8, -1.2)
-                    .mul(Mat4.rotationY(Math.PI)).mul(Mat4.rotationX(Math.toRadians(-wheelAngle))), reversed);
-            addPart(out, PK209P_WHEEL2, Mat4.translation(0, 0.8, 1.2)
-                    .mul(Mat4.rotationY(Math.PI)).mul(Mat4.rotationX(Math.toRadians(-wheelAngle))), reversed);
-            addPart(out, PK209P_MOTORWHEEL, Mat4.translation(-1.117, 0.82, -2.165)
-                    .mul(Mat4.rotationY(Math.PI)).mul(Mat4.rotationX(Math.toRadians(-wheelAngle * 3.256))), reversed);
+            addWheelPart(out, PK209P_WHEEL, 0.0, 0.8, -1.2, Math.toRadians(-wheelAngle), true, reversed);
+            addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, 1.2, Math.toRadians(-wheelAngle), true, reversed);
+            addWheelPart(out, PK209P_MOTORWHEEL, -1.117, 0.82, -2.165, Math.toRadians(-wheelAngle * 3.256), true, reversed);
         } else {
             addPart(out, PK209P_MAIN, Mat4.translation(0, 0.91, 0), reversed);
-            addPart(out, PK209P_WHEEL, Mat4.translation(0, 0.8, 1.2)
-                    .mul(Mat4.rotationX(Math.toRadians(wheelAngle))), reversed);
-            addPart(out, PK209P_WHEEL2, Mat4.translation(0, 0.8, -1.2)
-                    .mul(Mat4.rotationX(Math.toRadians(wheelAngle))), reversed);
-            addPart(out, PK209P_MOTORWHEEL, Mat4.translation(1.117, 0.82, 2.165)
-                    .mul(Mat4.rotationX(Math.toRadians(wheelAngle * 3.256))), reversed);
+            addWheelPart(out, PK209P_WHEEL, 0.0, 0.8, 1.2, Math.toRadians(wheelAngle), false, reversed);
+            addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, -1.2, Math.toRadians(wheelAngle), false, reversed);
+            addWheelPart(out, PK209P_MOTORWHEEL, 1.117, 0.82, 2.165, Math.toRadians(wheelAngle * 3.256), false, reversed);
         }
     }
 
@@ -353,10 +339,9 @@ public final class BogeyRenderEmitter {
                                        double wheelAngle, boolean reversed, Mat4 bodyMat) {
         addPart(out, frameModel, Mat4.translation(0, axleHeight + frameOffset, 0), reversed);
         emitSuspension(out, suspension, bodyMat, reversed, 0.0);
-        for (int side : new int[]{-1, 1}) {
-            addPart(out, wheelModel, Mat4.translation(0, axleHeight, side * axleHalfSpacing)
-                    .mul(Mat4.rotationX(Math.toRadians(wheelAngle))), reversed);
-        }
+        double rad = Math.toRadians(wheelAngle);
+        addWheelPart(out, wheelModel, 0.0, axleHeight, -axleHalfSpacing, rad, false, reversed);
+        addWheelPart(out, wheelModel, 0.0, axleHeight, axleHalfSpacing, rad, false, reversed);
     }
 
     private static void emitDf11g(List<ModelPartRef> out, double wheelAngle, boolean reversed,
@@ -370,10 +355,10 @@ public final class BogeyRenderEmitter {
                 ? Mat4.rotationY(Math.PI).mul(Mat4.translation(0, 0.375, 0))
                 : Mat4.translation(0, 0.375, 0);
         addPart(out, DF11G_FRAME, frameMat, reversed);
-        for (int side = -1; side <= 1; side++) {
-            addPart(out, DF11G_WHEEL, Mat4.translation(0, 0.88, side * 2.0)
-                    .mul(Mat4.rotationX(Math.toRadians(wAngle))), reversed);
-        }
+        double rad = Math.toRadians(wAngle);
+        addWheelPart(out, DF11G_WHEEL, 0.0, 0.88, -2.0, rad, false, reversed);
+        addWheelPart(out, DF11G_WHEEL, 0.0, 0.88, 0.0, rad, false, reversed);
+        addWheelPart(out, DF11G_WHEEL, 0.0, 0.88, 2.0, rad, false, reversed);
     }
 
     private static void emitSs7dFront(List<ModelPartRef> out, double wheelAngle, boolean reversed, Mat4 bodyMat) {
@@ -383,10 +368,9 @@ public final class BogeyRenderEmitter {
                 Mat4.translation(0, SS7D_FRAME_OFFSET, 0).mul(ss7dTractionLink(bodyInFrame, true)), reversed);
         addPart(out, SS7D_FRONT_TRACTION_RIGHT,
                 Mat4.translation(0, SS7D_FRAME_OFFSET, 0).mul(ss7dTractionLink(bodyInFrame, false)), reversed);
-        addPart(out, SS7D_FRONT_WHEEL_FRONT, Mat4.translation(0, SS7D_AXLE_HEIGHT, -SS7D_AXLE_HALF_SPACING)
-                .mul(Mat4.rotationX(Math.toRadians(wheelAngle))), reversed);
-        addPart(out, SS7D_FRONT_WHEEL_REAR, Mat4.translation(0, SS7D_AXLE_HEIGHT, SS7D_AXLE_HALF_SPACING)
-                .mul(Mat4.rotationX(Math.toRadians(wheelAngle))), reversed);
+        double rad = Math.toRadians(wheelAngle);
+        addWheelPart(out, SS7D_FRONT_WHEEL_FRONT, 0.0, SS7D_AXLE_HEIGHT, -SS7D_AXLE_HALF_SPACING, rad, false, reversed);
+        addWheelPart(out, SS7D_FRONT_WHEEL_REAR, 0.0, SS7D_AXLE_HEIGHT, SS7D_AXLE_HALF_SPACING, rad, false, reversed);
     }
 
     /** Verbatim pure-Java port of {@code SS7DTractionLink.transform}, delegating directly to {@link BogeyLinkMath}. */
@@ -419,6 +403,161 @@ public final class BogeyRenderEmitter {
         if (model == null) return;
         for (BogeySuspensionCatalog.EvaluatedPart part : model.evaluate(bodyInBogey, reversed, modelYawDeg)) {
             addPart(out, part.geometryId(), part.localTransform(), reversed);
+        }
+    }
+
+    private static final willow.train.hexie.base.math.Quat ROT_Y_PI =
+            willow.train.hexie.base.math.Quat.rotationY(Math.PI);
+    private static final willow.train.hexie.base.spatial.model.Vec REVERSED_SCALE =
+            new willow.train.hexie.base.spatial.model.Vec(1.0, 1.0, -1.0);
+
+    /**
+     * Direct zero-SVD wheel pose constructor matching {@link #addPart} exactly:
+     * {@code S_z * T(x, y + lift, z) * R_y(flip) * R_x(angle) == T(x, y + lift, -z) * R_y(flip) * R_x(-angle) * S_z}.
+     */
+    private static ModelPartRef buildWheelPart(String geometryId, double x, double y, double z,
+                                               double angleRad, boolean flipY, boolean reversed) {
+        double effRad = reversed ? -angleRad : angleRad;
+        willow.train.hexie.base.math.Quat rx = willow.train.hexie.base.math.Quat.rotationX(effRad);
+        willow.train.hexie.base.math.Quat q = flipY ? ROT_Y_PI.mul(rx) : rx;
+        willow.train.hexie.base.spatial.model.Vec t = new willow.train.hexie.base.spatial.model.Vec(
+                x, y + RAIL_HEIGHT_INCREASE, reversed ? -z : z);
+        RenderPose pose = reversed ? RenderPose.mirrored(t, q, false, false, true) : RenderPose.rigid(t, q);
+        return new ModelPartRef(geometryId, "cutout", pose, InstanceParams.DEFAULT);
+    }
+
+    private static void addWheelPart(List<ModelPartRef> out, String geometryId, double x, double y, double z,
+                                     double angleRad, boolean flipY, boolean reversed) {
+        out.add(buildWheelPart(geometryId, x, y, z, angleRad, flipY, reversed));
+    }
+
+    /**
+     * Returns the number of trailing spinning wheelset parts emitted by {@link #emitParts} for the given bogey,
+     * or {@code 0} for bogeys whose parts are all animated / custom-emitted (e.g. QJ steam running gear or
+     * registered custom animators). All leading {@code parts.size() - trailingWheelPartCount} parts are
+     * bogey-frame &amp; suspension parts that can be merged into a single rigid {@code bogey:frame} group.
+     */
+    public static int trailingWheelPartCount(String bogeyIdOrPath) {
+        String key = normalizeKey(bogeyIdOrPath);
+        if (CUSTOM_ANIMATORS.containsKey(key) || "qj".equals(key) || "qj_backward".equals(key)) {
+            return 0;
+        }
+        return switch (key) {
+            case "pk209p", "pk209p_backward", "df11g", "df11g_backward" -> 3;
+            default -> 2;
+        };
+    }
+
+    /**
+     * Fast-path in-place update of ONLY the trailing spinning wheel parts when {@code bodyInBogey}
+     * has not changed, skipping suspension evaluation and Mat4/SVD decomposition.
+     *
+     * @return number of trailing wheel parts updated, or {@code -1} if full {@link #emitParts} is required
+     */
+    public static int updateWheelPartsInPlace(
+            String bogeyIdOrPath,
+            List<ModelPartRef> existingParts,
+            double wheelAngleDeg,
+            boolean reversed,
+            boolean inConsist,
+            boolean isSouthOrEast) {
+        if (existingParts == null || existingParts.isEmpty()) return -1;
+        String key = normalizeKey(bogeyIdOrPath);
+        if (CUSTOM_ANIMATORS.containsKey(key) || "qj".equals(key) || "qj_backward".equals(key)) {
+            return -1;
+        }
+        double effectiveWheelAngle = reversed ? -wheelAngleDeg : wheelAngleDeg;
+        int n = existingParts.size();
+        switch (key) {
+            case "pk209p", "pk209p_backward" -> {
+                if (n < 3) return -1;
+                boolean backward = "pk209p_backward".equals(key);
+                boolean flip = backward ? (!isSouthOrEast || inConsist) : (isSouthOrEast && !inConsist);
+                if (flip) {
+                    existingParts.set(n - 3, buildWheelPart(PK209P_WHEEL, 0.0, 0.8, -1.2, Math.toRadians(-effectiveWheelAngle), true, reversed));
+                    existingParts.set(n - 2, buildWheelPart(PK209P_WHEEL2, 0.0, 0.8, 1.2, Math.toRadians(-effectiveWheelAngle), true, reversed));
+                    existingParts.set(n - 1, buildWheelPart(PK209P_MOTORWHEEL, -1.117, 0.82, -2.165, Math.toRadians(-effectiveWheelAngle * 3.256), true, reversed));
+                } else {
+                    existingParts.set(n - 3, buildWheelPart(PK209P_WHEEL, 0.0, 0.8, 1.2, Math.toRadians(effectiveWheelAngle), false, reversed));
+                    existingParts.set(n - 2, buildWheelPart(PK209P_WHEEL2, 0.0, 0.8, -1.2, Math.toRadians(effectiveWheelAngle), false, reversed));
+                    existingParts.set(n - 1, buildWheelPart(PK209P_MOTORWHEEL, 1.117, 0.82, 2.165, Math.toRadians(effectiveWheelAngle * 3.256), false, reversed));
+                }
+                return 3;
+            }
+            case "pk209p_no_motor" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(PK209P_WHEEL2, 0.0, 0.8, -1.2, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(PK209P_WHEEL2, 0.0, 0.8, 1.2, rad, false, reversed));
+                return 2;
+            }
+            case "sw160" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(SW160_WHEEL, 0.0, 0.805, -1.28, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(SW160_WHEEL, 0.0, 0.805, 1.28, rad, false, reversed));
+                return 2;
+            }
+            case "sw220k", "sw220k_backward" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(PK209P_WHEEL2, 0.0, 0.805, -1.25, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(PK209P_WHEEL2, 0.0, 0.805, 1.25, rad, false, reversed));
+                return 2;
+            }
+            case "dt206" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(DT206_WHEEL, 0.0, 0.7726, -1.25, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(DT206_WHEEL, 0.0, 0.7726, 1.25, rad, false, reversed));
+                return 2;
+            }
+            case "sktb200" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(SKTB200_WHEEL, 0.0, 0.7726, -1.25, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(SKTB200_WHEEL, 0.0, 0.7726, 1.25, rad, false, reversed));
+                return 2;
+            }
+            case "crh1a_motor" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(CRH1A_MOTOR_WHEEL, 0.0, 0.8006, -1.35, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(CRH1A_MOTOR_WHEEL, 0.0, 0.8006, 1.35, rad, false, reversed));
+                return 2;
+            }
+            case "crh1a_trailer" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(CRH1A_TRAILER_WHEEL, 0.0, 0.8006, -1.35, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(CRH1A_TRAILER_WHEEL, 0.0, 0.8006, 1.35, rad, false, reversed));
+                return 2;
+            }
+            case "df11g", "df11g_backward" -> {
+                if (n < 3) return -1;
+                boolean backward = "df11g_backward".equals(key);
+                double effAngle = backward ? -effectiveWheelAngle : effectiveWheelAngle;
+                boolean flipFrame = backward ? (!isSouthOrEast || inConsist) : (isSouthOrEast && !inConsist);
+                double rad = Math.toRadians((backward && flipFrame) ? -effAngle : effAngle);
+                existingParts.set(n - 3, buildWheelPart(DF11G_WHEEL, 0.0, 0.88, -2.0, rad, false, reversed));
+                existingParts.set(n - 2, buildWheelPart(DF11G_WHEEL, 0.0, 0.88, 0.0, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(DF11G_WHEEL, 0.0, 0.88, 2.0, rad, false, reversed));
+                return 3;
+            }
+            case "ss7d_front" -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(SS7D_FRONT_WHEEL_FRONT, 0.0, SS7D_AXLE_HEIGHT, -SS7D_AXLE_HALF_SPACING, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(SS7D_FRONT_WHEEL_REAR, 0.0, SS7D_AXLE_HEIGHT, SS7D_AXLE_HALF_SPACING, rad, false, reversed));
+                return 2;
+            }
+            default -> {
+                if (n < 2) return -1;
+                double rad = Math.toRadians(effectiveWheelAngle);
+                existingParts.set(n - 2, buildWheelPart(HX_STANDARD_WHEEL, 0.0, 0.805, -1.2, rad, false, reversed));
+                existingParts.set(n - 1, buildWheelPart(HX_STANDARD_WHEEL, 0.0, 0.805, 1.2, rad, false, reversed));
+                return 2;
+            }
         }
     }
 

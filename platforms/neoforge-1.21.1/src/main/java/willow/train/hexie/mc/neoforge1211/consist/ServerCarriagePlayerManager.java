@@ -83,11 +83,33 @@ public final class ServerCarriagePlayerManager {
         CarriageLookup l = resolver(sim); for (ServerPlayer p : s.getPlayerList().getPlayers()) TRACKER.captureLogoutAnchor(p.getUUID(), seatOf(p), poseOf(p), dimOf(p), l).ifPresent(a -> saveAnchor(p, a));
     }
     public static void projectAttachedPlayers(MinecraftServer srv, TrainSimulationWorld sim) {
-        if (srv == null || sim == null || srv.getPlayerList().getPlayers().isEmpty()) return;
+        if (srv == null || sim == null) return;
+        List<ServerPlayer> onlinePlayers = srv.getPlayerList().getPlayers();
+        if (onlinePlayers.isEmpty()) return;
         serverTick = srv.overworld() != null ? srv.overworld().getGameTime() : serverTick + 1L;
+        final double boardingInterestRadiusSq = 96.0 * 96.0;
         for (ConsistTopology topo : sim.consists().allConsists()) {
             boolean moving = Math.abs(topo.speedMps()) > 1e-5;
             if (!moving && (serverTick % 10L) != 0L) continue;
+            // Skip 20 Hz boarding history for distant unattended consists (>96m from all online players).
+            boolean anyPlayerNear = false;
+            String trainDim = topo.dimensionId();
+            for (int pi = 0, psz = onlinePlayers.size(); pi < psz; pi++) {
+                ServerPlayer sp = onlinePlayers.get(pi);
+                if (sp == null) continue;
+                if (TRACKER.attachedCarriageId(sp.getUUID()).map(topo::containsCarriage).orElse(false)) {
+                    anyPlayerNear = true;
+                    break;
+                }
+                if (!trainDim.equals(dimOf(sp))) continue;
+                double dSq = sim.minCarriageDistanceSq(
+                        topo.trainId(), new willow.train.hexie.base.math.Point3(sp.getX(), sp.getY(), sp.getZ()));
+                if (dSq <= boardingInterestRadiusSq) {
+                    anyPlayerNear = true;
+                    break;
+                }
+            }
+            if (!anyPlayerNear) continue;
             for (UUID cid : topo.orderedCarriages()) {
                 sim.consists().blockSpace(cid).ifPresent(sp -> {
                     Pose po = sp.worldPose(); var r = po.rotation();

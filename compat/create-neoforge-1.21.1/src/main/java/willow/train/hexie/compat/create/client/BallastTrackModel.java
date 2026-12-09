@@ -24,6 +24,7 @@ import willow.train.hexie.compat.create.blocks.TrackBallast;
 /** Wraps HeXie's straight track models to append dynamic painted ballast or ballastless slab quads. */
 public final class BallastTrackModel extends BakedModelWrapper<BakedModel> {
     public static final ModelProperty<BlockState> TEXTURE = new ModelProperty<>();
+    public static final ModelProperty<List<BakedQuad>> FLEXI_BALLAST = new ModelProperty<>();
 
     public static BakedModel create(BakedModel original) {
         return new TrackModel(new BallastTrackModel(original));
@@ -73,7 +74,7 @@ public final class BallastTrackModel extends BakedModelWrapper<BakedModel> {
             List<BakedQuad> result = new ArrayList<>(original);
             BlockPos pos = data.get(SlabTrackModels.POSITION);
             SlabTrackModels.addStraight(result, state.getValue(TrackBlock.SHAPE),
-                    pos == null ? BlockPos.ZERO : pos);
+                    pos == null ? BlockPos.ZERO : pos, data.get(SlabTrackModels.FLEXI_PHASE));
             return result;
         }
         if (!TrackBallast.enabled(state)) {
@@ -81,7 +82,8 @@ public final class BallastTrackModel extends BakedModelWrapper<BakedModel> {
         }
         List<BakedQuad> result = new ArrayList<>(original);
         BlockState texture = data.get(TEXTURE);
-        result.addAll(BallastModels.straight(state.getValue(TrackBlock.SHAPE),
+        List<BakedQuad> projected = data.get(FLEXI_BALLAST);
+        result.addAll(projected != null ? projected : BallastModels.straight(state.getValue(TrackBlock.SHAPE),
                 texture == null ? Blocks.COBBLESTONE.defaultBlockState() : texture));
         return result;
     }

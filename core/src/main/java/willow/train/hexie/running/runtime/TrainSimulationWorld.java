@@ -234,6 +234,17 @@ public final class TrainSimulationWorld {
 
     private final List<RegionPatch> pendingTrackPatches = new ArrayList<>();
     private final List<ActiveApproach> activeApproaches = new ArrayList<>();
+    private final Map<UUID, Double> pendingCouplingCabResets = new LinkedHashMap<>();
+
+    /** Drains coupled consist IDs and minimum coupling brake demands awaiting cab desk synchronization. */
+    public Map<UUID, Double> drainPendingCouplingCabResets() {
+        if (pendingCouplingCabResets.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Double> out = new LinkedHashMap<>(pendingCouplingCabResets);
+        pendingCouplingCabResets.clear();
+        return out;
+    }
     private boolean committingApproach = false;
     private List<VehicleContactPreparation.ContactCandidate> lastContactCandidates = List.of();
     private long tickIndex = 0L;
@@ -1481,6 +1492,9 @@ public final class TrainSimulationWorld {
                 maxBrake = Math.max(maxBrake, reset.brake());
             }
             consists.setCommand(merged.trainId(), new TrainCommand(0.0, maxBrake));
+            pendingCouplingCabResets.merge(merged.trainId(), maxBrake, Math::max);
+        } else {
+            pendingCouplingCabResets.merge(merged.trainId(), 0.0, Math::max);
         }
         return merged;
     }
@@ -1713,6 +1727,9 @@ public final class TrainSimulationWorld {
     }
 
     public void coupleConsistsRuntime(UUID trainA, ConsistTopology mergedTopo, TrackNetwork fallbackNetwork, String fallbackDim) {
+        if (mergedTopo != null) {
+            pendingCouplingCabResets.merge(mergedTopo.trainId(), 0.0, Math::max);
+        }
         ConsistState stateA = runtimes.get(trainA);
         if (stateA != null && stateA.routeBinding != null && stateA.routeBinding.network() != null) {
             Optional<ConsistStateCodec.TrackAnchor> anchor = currentTrackAnchor(trainA);
@@ -1952,15 +1969,54 @@ public final class TrainSimulationWorld {
         Set<Long> removedIds = new HashSet<>();
         for (RegionPatch patch : patches) removedIds.addAll(patch.removed());
 
-        boolean anyMissing = false;
+        boolean anyBogeyMissing = false;
+        int minBogeySeg = Integer.MAX_VALUE;
+        int maxBogeySeg = Integer.MIN_VALUE;
+        TrackRoute currentRoute = binding.route();
         for (BogeyPosition bp : state.runtime.placement().bogeyPositions().values()) {
-            RouteBinding.EdgePosition ep = binding.locateEdge(bp.distance());
-            if (removedIds.contains(ep.edgeId()) || !net.hasEdge(ep.edgeId())) {
-                anyMissing = true;
-                break;
+            double clamped = Math.max(currentRoute.minimumDistance(), Math.min(currentRoute.maximumDistance(), bp.distance()));
+            int segIdx = currentRoute.segmentIndex(clamped);
+            if (segIdx < minBogeySeg) minBogeySeg = segIdx;
+            if (segIdx > maxBogeySeg) maxBogeySeg = segIdx;
+            long eid = binding.edges().get(segIdx).edgeId();
+            if (removedIds.contains(eid) || !net.hasEdge(eid)) {
+                anyBogeyMissing = true;
             }
         }
-        if (!anyMissing) return;
+        if (!anyBogeyMissing) {
+            // Even if bogeys are still on valid edges, check whether an unoccupied head/tail edge
+            // in binding.edges() was deleted/split (e.g. extending track ahead of the train). Trim off
+            // the stale head/tail outside the bogey span so extendRouteIfNeeded can immediately re-walk!
+            List<DirectedEdge> oldEdges = binding.edges();
+            int n = oldEdges.size();
+            if (minBogeySeg > maxBogeySeg || minBogeySeg < 0 || maxBogeySeg >= n) return;
+            int validStart = minBogeySeg;
+            while (validStart > 0) {
+                long eid = oldEdges.get(validStart - 1).edgeId();
+                if (removedIds.contains(eid) || !net.hasEdge(eid)) break;
+                validStart--;
+            }
+            int validEnd = maxBogeySeg + 1;
+            while (validEnd < n) {
+                long eid = oldEdges.get(validEnd).edgeId();
+                if (removedIds.contains(eid) || !net.hasEdge(eid)) break;
+                validEnd++;
+            }
+            if (validStart > 0 || validEnd < n) {
+                try {
+                    double trimmedFront = validStart > 0 ? currentRoute.segmentStart(validStart) : 0.0;
+                    TrackRoute sliced = currentRoute.slice(validStart, validEnd);
+                    List<DirectedEdge> slicedEdges = List.copyOf(oldEdges.subList(validStart, validEnd));
+                    state.runtime = state.runtime.rebind(sliced, -trimmedFront);
+                    state.setRouteBinding(new RouteBinding(binding.dimensionId(), sliced, slicedEdges, net));
+                    state.currentPlacement = state.runtime.placement();
+                    extendRouteIfNeeded(state);
+                } catch (RuntimeException ex) {
+                    LOG.log(Level.FINE, "Failed trimming stale head/tail track edges", ex);
+                }
+            }
+            return;
+        }
 
         UUID leadCar = topology.orderedCarriages().get(0);
         CarriageDefinition orientedLead = state.runtime.placement().bodyPoses().containsKey(leadCar)
@@ -1976,14 +2032,18 @@ public final class TrainSimulationWorld {
         if (refPos == null) return;
 
         Point3 refWorld = new Point3(refPos.position().x(), refPos.position().y(), refPos.position().z());
-        var nearestOpt = net.findNearestEdge(refWorld, 0.75);
+        TrackGeometry.Vector oldTan = refPos.track().tangent();
+        Point3 preferredForward = new Point3(oldTan.x(), oldTan.y(), oldTan.z());
+        var nearestOpt = net.findNearestEdge(refWorld, 0.75, preferredForward);
+        if (nearestOpt.isEmpty()) {
+            nearestOpt = net.findNearestEdge(refWorld, 0.75);
+        }
         if (nearestOpt.isEmpty()) return;
         var nearest = nearestOpt.get();
         long replId = nearest.edge().edgeId();
         if (removedIds.contains(replId) || !net.hasEdge(replId)) return;
 
         // Verify tangent alignment with the bogey's prior track tangent (pick matching or opposite direction)
-        TrackGeometry.Vector oldTan = refPos.track().tangent();
         TrackGeometry.Sample replSample = net.arcLength(replId).sampleMetres(nearest.arcOffsetMeters(), false);
         double dot = oldTan.x() * replSample.tangent().x()
                 + oldTan.y() * replSample.tangent().y()
@@ -2039,103 +2099,136 @@ public final class TrainSimulationWorld {
         boolean needTrimBack = backSlack > ROUTE_TRIM_THRESHOLD_M;
         if (!needPrepend && !needAppend && !needTrimFront && !needTrimBack) return;
 
-        List<DirectedEdge> currentEdges = binding.edges();
+        List<DirectedEdge> workingEdges = binding.edges();
         TrackRoute workingRoute = route;
-        List<DirectedEdge> workingEdges = currentEdges;
+        double trimmedFrontLen = 0.0;
         double prependedLen = 0.0;
 
-        if (needPrepend || needAppend) {
-            Set<Long> usedIds = new HashSet<>(currentEdges.size() * 2);
-            for (DirectedEdge e : currentEdges) usedIds.add(e.edgeId());
+        // 1. Trim passed edges FIRST (also when approaching the opposite end on closed loops shorter
+        //    than ROUTE_TRIM_THRESHOLD_M so passed loop edges are released from usedIds before extending!).
+        boolean trimFrontNow = (needTrimFront || (needAppend && frontSlack > ROUTE_KEEP_MARGIN_M)) && workingEdges.size() > 1;
+        boolean trimBackNow = (needTrimBack || (needPrepend && backSlack > ROUTE_KEEP_MARGIN_M)) && workingEdges.size() > 1;
+        if (trimFrontNow || trimBackNow) {
+            int firstKeep = 0;
+            int endKeep = workingEdges.size();
+            if (trimFrontNow) {
+                double trimFrontCutoff = minBogey - ROUTE_KEEP_MARGIN_M;
+                while (firstKeep + 1 < endKeep) {
+                    double segEnd = workingRoute.segmentStart(firstKeep) + workingRoute.segmentLength(firstKeep);
+                    if (segEnd <= trimFrontCutoff) {
+                        firstKeep++;
+                    } else {
+                        break;
+                    }
+                }
+                if (firstKeep > 0) {
+                    trimmedFrontLen = workingRoute.segmentStart(firstKeep);
+                }
+            }
+            if (trimBackNow) {
+                double trimBackCutoff = maxBogey + ROUTE_KEEP_MARGIN_M;
+                while (endKeep - 1 > firstKeep) {
+                    double segStart = workingRoute.segmentStart(endKeep - 1);
+                    if (segStart >= trimBackCutoff) {
+                        endKeep--;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if (firstKeep > 0 || endKeep < workingEdges.size()) {
+                workingRoute = workingRoute.slice(firstKeep, endKeep);
+                workingEdges = List.copyOf(workingEdges.subList(firstKeep, endKeep));
+            }
+        }
 
-            List<DirectedEdge> prependEdges = List.of();
-            double candidatePrependedLen = 0.0;
+        // 2. Extend prepend (behind) and append (ahead) INDEPENDENTLY, accepting the maximal connected
+        //    prefix on each side so a single discontinuity far away NEVER aborts valid extension edges!
+        if (needPrepend || needAppend) {
+            Set<Long> usedIds = new HashSet<>(workingEdges.size() * 2 + 16);
+            for (DirectedEdge e : workingEdges) usedIds.add(e.edgeId());
+
             if (needPrepend) {
-                DirectedEdge headEdge = currentEdges.get(0);
+                DirectedEdge headEdge = workingEdges.get(0);
                 List<DirectedEdge> backWalk = walkWithPlan(
                         net, headEdge.reverse(), ROUTE_EXTEND_CHUNK_M, usedIds, -state.manualSteer, state.plannedRoute);
                 if (!backWalk.isEmpty()) {
-                    List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
+                    List<DirectedEdge> acceptedBack = new ArrayList<>(backWalk.size());
+                    List<TrackRoute.DirectedSegment> acceptedBeforeSegs = new ArrayList<>(backWalk.size());
+                    double acceptedLen = 0.0;
+                    // backWalk[0] is adjacent to headEdge; try full list first, else peel back to maximal connected prefix.
                     for (int i = backWalk.size() - 1; i >= 0; i--) {
                         DirectedEdge de = backWalk.get(i).reverse();
-                        reversed.add(de);
-                        usedIds.add(de.edgeId());
-                        candidatePrependedLen += net.arcLength(de.edgeId()).length();
+                        acceptedBack.add(de);
+                        acceptedBeforeSegs.add(new TrackRoute.DirectedSegment(
+                                net.arcLength(de.edgeId()), de.direction() == Direction.BACKWARD));
                     }
-                    prependEdges = reversed;
+                    TrackRoute nextRoute = null;
+                    int dropFront = 0;
+                    while (dropFront < acceptedBack.size()) {
+                        try {
+                            List<TrackRoute.DirectedSegment> sub = dropFront == 0
+                                    ? acceptedBeforeSegs
+                                    : acceptedBeforeSegs.subList(dropFront, acceptedBeforeSegs.size());
+                            nextRoute = workingRoute.extendedDirected(sub, List.of());
+                            break;
+                        } catch (RuntimeException ex) {
+                            dropFront++;
+                        }
+                    }
+                    if (nextRoute != null) {
+                        List<DirectedEdge> keptPrepend = dropFront == 0
+                                ? acceptedBack
+                                : acceptedBack.subList(dropFront, acceptedBack.size());
+                        for (DirectedEdge de : keptPrepend) {
+                            usedIds.add(de.edgeId());
+                            acceptedLen += net.arcLength(de.edgeId()).length();
+                        }
+                        List<DirectedEdge> merged = new ArrayList<>(keptPrepend.size() + workingEdges.size());
+                        merged.addAll(keptPrepend);
+                        merged.addAll(workingEdges);
+                        workingRoute = nextRoute;
+                        workingEdges = merged;
+                        prependedLen = acceptedLen;
+                    }
                 }
             }
 
-            List<DirectedEdge> appendEdges = List.of();
             if (needAppend) {
-                DirectedEdge tailEdge = currentEdges.get(currentEdges.size() - 1);
-                appendEdges = walkWithPlan(
+                DirectedEdge tailEdge = workingEdges.get(workingEdges.size() - 1);
+                List<DirectedEdge> appendEdges = walkWithPlan(
                         net, tailEdge, ROUTE_EXTEND_CHUNK_M, usedIds, state.manualSteer, state.plannedRoute);
-            }
-
-            if (!prependEdges.isEmpty() || !appendEdges.isEmpty()) {
-                List<TrackRoute.DirectedSegment> beforeSegs = new ArrayList<>(prependEdges.size());
-                for (DirectedEdge de : prependEdges) {
-                    beforeSegs.add(new TrackRoute.DirectedSegment(
-                            net.arcLength(de.edgeId()), de.direction() == Direction.BACKWARD));
-                }
-                List<TrackRoute.DirectedSegment> afterSegs = new ArrayList<>(appendEdges.size());
-                for (DirectedEdge de : appendEdges) {
-                    afterSegs.add(new TrackRoute.DirectedSegment(
-                            net.arcLength(de.edgeId()), de.direction() == Direction.BACKWARD));
-                }
-                try {
-                    workingRoute = route.extendedDirected(beforeSegs, afterSegs);
-                    List<DirectedEdge> mergedEdges = new ArrayList<>(
-                            prependEdges.size() + currentEdges.size() + appendEdges.size());
-                    mergedEdges.addAll(prependEdges);
-                    mergedEdges.addAll(currentEdges);
-                    mergedEdges.addAll(appendEdges);
-                    workingEdges = mergedEdges;
-                    prependedLen = candidatePrependedLen;
-                } catch (RuntimeException ex) {
-                    LOG.log(Level.FINE, "Dynamic route extension skipped across junction discontinuity", ex);
-                }
-            }
-        }
-
-        double shiftedMinBogey = minBogey + prependedLen;
-        double shiftedMaxBogey = maxBogey + prependedLen;
-        double workingFrontSlack = shiftedMinBogey - workingRoute.minimumDistance();
-        double workingBackSlack = workingRoute.maximumDistance() - shiftedMaxBogey;
-
-        int firstKeep = 0;
-        int endKeep = workingEdges.size();
-        double trimmedFrontLen = 0.0;
-        if (workingFrontSlack > ROUTE_TRIM_THRESHOLD_M && endKeep > 1) {
-            double trimFrontCutoff = shiftedMinBogey - ROUTE_KEEP_MARGIN_M;
-            while (firstKeep + 1 < endKeep) {
-                double segEnd = workingRoute.segmentStart(firstKeep) + workingRoute.segmentLength(firstKeep);
-                if (segEnd <= trimFrontCutoff) {
-                    firstKeep++;
-                } else {
-                    break;
+                if (!appendEdges.isEmpty()) {
+                    List<TrackRoute.DirectedSegment> afterSegs = new ArrayList<>(appendEdges.size());
+                    for (DirectedEdge de : appendEdges) {
+                        afterSegs.add(new TrackRoute.DirectedSegment(
+                                net.arcLength(de.edgeId()), de.direction() == Direction.BACKWARD));
+                    }
+                    TrackRoute nextRoute = null;
+                    int keepCount = appendEdges.size();
+                    while (keepCount > 0) {
+                        try {
+                            List<TrackRoute.DirectedSegment> sub = keepCount == afterSegs.size()
+                                    ? afterSegs
+                                    : afterSegs.subList(0, keepCount);
+                            nextRoute = workingRoute.extendedDirected(List.of(), sub);
+                            break;
+                        } catch (RuntimeException ex) {
+                            keepCount--;
+                        }
+                    }
+                    if (nextRoute != null) {
+                        List<DirectedEdge> keptAppend = keepCount == appendEdges.size()
+                                ? appendEdges
+                                : appendEdges.subList(0, keepCount);
+                        List<DirectedEdge> merged = new ArrayList<>(workingEdges.size() + keptAppend.size());
+                        merged.addAll(workingEdges);
+                        merged.addAll(keptAppend);
+                        workingRoute = nextRoute;
+                        workingEdges = merged;
+                    }
                 }
             }
-            if (firstKeep > 0) {
-                trimmedFrontLen = workingRoute.segmentStart(firstKeep);
-            }
-        }
-        if (workingBackSlack > ROUTE_TRIM_THRESHOLD_M && endKeep - firstKeep > 1) {
-            double trimBackCutoff = shiftedMaxBogey + ROUTE_KEEP_MARGIN_M;
-            while (endKeep - 1 > firstKeep) {
-                double segStart = workingRoute.segmentStart(endKeep - 1);
-                if (segStart >= trimBackCutoff) {
-                    endKeep--;
-                } else {
-                    break;
-                }
-            }
-        }
-
-        if (firstKeep > 0 || endKeep < workingEdges.size()) {
-            workingRoute = workingRoute.slice(firstKeep, endKeep);
-            workingEdges = List.copyOf(workingEdges.subList(firstKeep, endKeep));
         }
 
         double deltaOffset = prependedLen - trimmedFrontLen;
@@ -2359,20 +2452,24 @@ public final class TrainSimulationWorld {
                 ? dtSeconds : VehicleContactPreparation.TICK_SECONDS;
         boolean needInterTrainChecks = !activeApproaches.isEmpty();
         if (!needInterTrainChecks && runtimes.size() >= 2) {
+            boolean anyMovingOrPowered = false;
             for (ConsistTopology topo : consists.allConsists()) {
                 ConsistState st = runtimes.get(topo.trainId());
                 if (st == null) continue;
                 if (Math.abs(st.lastSpeedMps) > 1e-5) {
-                    needInterTrainChecks = true;
+                    anyMovingOrPowered = true;
                     break;
                 }
                 for (UUID cid : topo.orderedCarriages()) {
                     if (Math.abs(consists.commandForCarriage(cid).throttle()) > 1e-6) {
-                        needInterTrainChecks = true;
+                        anyMovingOrPowered = true;
                         break;
                     }
                 }
-                if (needInterTrainChecks) break;
+                if (anyMovingOrPowered) break;
+            }
+            if (anyMovingOrPowered) {
+                needInterTrainChecks = anyTrainPairWithinBroadphase();
             }
         }
         if (needInterTrainChecks) {
@@ -3387,6 +3484,58 @@ public final class TrainSimulationWorld {
             return bp;
         }
         return new BodyPose(new TrackGeometry.Vector(0, 0, 0), 0, 0, 0);
+    }
+
+    private boolean anyTrainPairWithinBroadphase() {
+        Collection<ConsistTopology> all = consists.allConsists();
+        int n = all.size();
+        if (n < 2) return false;
+        double[] cx = new double[n];
+        double[] cy = new double[n];
+        double[] cz = new double[n];
+        double[] rad = new double[n];
+        String[] dims = new String[n];
+        int count = 0;
+        for (ConsistTopology topo : all) {
+            ConsistState st = runtimes.get(topo.trainId());
+            if (st == null || topo.derailState().isDerailed()) continue;
+            Solution sol = st.currentPlacement;
+            if (sol == null || sol.bodyPoses().isEmpty()) continue;
+            List<UUID> cars = topo.orderedCarriages();
+            if (cars.isEmpty()) continue;
+            BodyPose first = sol.bodyPoses().get(cars.get(0));
+            BodyPose last = sol.bodyPoses().get(cars.get(cars.size() - 1));
+            if (first == null || last == null) continue;
+            double mx = 0.5 * (first.position().x() + last.position().x());
+            double my = 0.5 * (first.position().y() + last.position().y());
+            double mz = 0.5 * (first.position().z() + last.position().z());
+            double halfSpan = 0.5 * Math.sqrt(
+                    sq(first.position().x() - last.position().x())
+                            + sq(first.position().y() - last.position().y())
+                            + sq(first.position().z() - last.position().z()));
+            double endPad = 24.0 + Math.abs(st.lastSpeedMps) * 0.15;
+            cx[count] = mx;
+            cy[count] = my;
+            cz[count] = mz;
+            rad[count] = halfSpan + endPad;
+            dims[count] = st.dimensionId;
+            count++;
+        }
+        for (int i = 0; i < count; i++) {
+            for (int j = i + 1; j < count; j++) {
+                if (!dims[i].equals(dims[j])) continue;
+                double limit = rad[i] + rad[j] + 16.0;
+                double dSq = sq(cx[i] - cx[j]) + sq(cy[i] - cy[j]) + sq(cz[i] - cz[j]);
+                if (dSq <= limit * limit) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static double sq(double v) {
+        return v * v;
     }
 
     private List<TrainCollisionHull> buildCollisionHulls() {

@@ -151,6 +151,10 @@ public final class ConsistManager {
         double brakingMultiplier;
         long revision;
         ConsistTopology cachedSnapshot;
+        long cachedCapsRevision = Long.MIN_VALUE;
+        double cachedCapsBrakingMult = Double.NaN;
+        Map<UUID, CarriageDefinition> cachedDefs;
+        ConsistCapabilities cachedCaps;
 
         Entry(UUID trainId, String dimensionId, List<UUID> orderedCarriages, List<Boolean> reversed,
               List<CouplingConnection> connections, VehicleKind kind) {
@@ -1504,11 +1508,28 @@ public final class ConsistManager {
         if (cached != null) {
             return cached;
         }
-        Map<UUID, CarriageDefinition> defs = new LinkedHashMap<>();
+        boolean reuseCaps = entry.cachedCaps != null
+                && entry.cachedDefs != null
+                && entry.cachedCapsRevision == entry.revision
+                && Double.compare(entry.cachedCapsBrakingMult, entry.brakingMultiplier) == 0
+                && entry.cachedDefs.size() == entry.orderedCarriages.size();
+        Map<UUID, CarriageDefinition> defs = reuseCaps ? entry.cachedDefs : new LinkedHashMap<>(entry.orderedCarriages.size() * 2);
         double traction = 0.0, brake = 0.0;
-        for (UUID id : entry.orderedCarriages) {
+        for (int i = 0, n = entry.orderedCarriages.size(); i < n; i++) {
+            UUID id = entry.orderedCarriages.get(i);
             CarriageDefinition def = definitions.get(id);
-            defs.put(id, def);
+            if (reuseCaps) {
+                if (defs.get(id) != def) {
+                    reuseCaps = false;
+                    defs = new LinkedHashMap<>(n * 2);
+                    for (int j = 0; j <= i; j++) {
+                        UUID prevId = entry.orderedCarriages.get(j);
+                        defs.put(prevId, definitions.get(prevId));
+                    }
+                }
+            } else {
+                defs.put(id, def);
+            }
             TrainCommand cmd = commandedByCarriage.getOrDefault(id, TrainCommand.NEUTRAL);
             brake = Math.max(brake, cmd.brake());
             for (var bogey : def.baseBogeys()) {
@@ -1517,7 +1538,16 @@ public final class ConsistManager {
                 }
             }
         }
-        ConsistCapabilities caps = ConsistCapabilities.fromCarriages(defs.values(), entry.brakingMultiplier);
+        ConsistCapabilities caps;
+        if (reuseCaps) {
+            caps = entry.cachedCaps;
+        } else {
+            caps = ConsistCapabilities.fromCarriages(defs.values(), entry.brakingMultiplier);
+            entry.cachedDefs = defs;
+            entry.cachedCaps = caps;
+            entry.cachedCapsRevision = entry.revision;
+            entry.cachedCapsBrakingMult = entry.brakingMultiplier;
+        }
         ConsistReadings readings = new ConsistReadings(entry.speedMps, caps.massKg(), caps.maximumBrakeForceN(),
                 traction, brake, entry.brakingMultiplier, caps);
         ConsistTopology snap = new ConsistTopology(entry.trainId, entry.dimensionId, entry.orderedCarriages, entry.reversed, defs,

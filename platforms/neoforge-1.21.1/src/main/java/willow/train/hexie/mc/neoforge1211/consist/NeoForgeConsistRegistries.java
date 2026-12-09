@@ -19,7 +19,7 @@ public final class NeoForgeConsistRegistries {
                     .sized(1, 1)
                     .fireImmune()
                     .setTrackingRange(15)
-                    .setUpdateInterval(3)
+                    .setUpdateInterval(20)
                     .setShouldReceiveVelocityUpdates(false)
                     .noSummon()
                     .build("carriage_runtime"));

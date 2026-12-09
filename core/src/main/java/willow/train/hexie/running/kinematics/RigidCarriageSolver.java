@@ -33,10 +33,23 @@ final class RigidCarriageSolver {
 
     RigidCarriageSolver(TrackPath path) { this.path = path; }
 
+    void clearTrackCache() {
+        if (!trackCache.isEmpty()) {
+            trackCache.clear();
+        }
+    }
+
     Solution solve(CarriageDefinition car, List<CouplingConnection> connections,
                    Map<UUID, Double> proposed, Map<UUID, Double> pinned, Solution previous, FixedEndpoint parent) {
-        BogeyDefinition low = car.bogeys().stream().min(Comparator.comparingDouble(BogeyDefinition::offset)).orElseThrow();
-        BogeyDefinition high = car.bogeys().stream().max(Comparator.comparingDouble(BogeyDefinition::offset)).orElseThrow();
+        List<BogeyDefinition> carBogeys = car.bogeys();
+        if (carBogeys.isEmpty()) throw new java.util.NoSuchElementException("Carriage has no bogeys");
+        BogeyDefinition low = carBogeys.get(0);
+        BogeyDefinition high = low;
+        for (int i = 1, n = carBogeys.size(); i < n; i++) {
+            BogeyDefinition b = carBogeys.get(i);
+            if (b.offset() < low.offset()) low = b;
+            if (b.offset() > high.offset()) high = b;
+        }
         BogeyDefinition first = low, last = high;
         if (pinned.containsKey(high.id())) { first = high; last = low; }
         if (parent == null && !pinned.containsKey(first.id())) {
@@ -49,7 +62,15 @@ final class RigidCarriageSolver {
         if (parent != null) {
             var connection = connections.get(0);
             UUID ownId = connection.first().equals(parent.definition().id()) ? connection.second() : connection.first();
-            coupling = car.couplings().stream().filter(c -> c.id().equals(ownId)).findFirst().orElseThrow();
+            List<CouplingEndpoint> carCouplings = car.couplings();
+            for (int i = 0, n = carCouplings.size(); i < n; i++) {
+                CouplingEndpoint c = carCouplings.get(i);
+                if (c.id().equals(ownId)) {
+                    coupling = c;
+                    break;
+                }
+            }
+            if (coupling == null) throw new java.util.NoSuchElementException("Missing coupling " + ownId);
             if (length(vector(coupling.localPivot()).subtract(vector(high.mount().bodyPoint())))
                     < length(vector(coupling.localPivot()).subtract(vector(low.mount().bodyPoint())))) {
                 first = high;

@@ -117,7 +117,8 @@ public final class CarbodyPartSwitches {
     private static BlockStateData withDoorOpen(BlockStateData state, boolean nextOpen) {
         BlockStateData updated = state.withProperty("open", Boolean.toString(nextOpen));
         if (updated.payload().orElse(null) instanceof DoorCellData door) {
-            return updated.withPayload(door.withOpen(nextOpen));
+            float target = nextOpen ? 1.0f : 0.0f;
+            return updated.withPayload(door.withOpen(nextOpen).withAnimation(target, target));
         }
         return updated;
     }

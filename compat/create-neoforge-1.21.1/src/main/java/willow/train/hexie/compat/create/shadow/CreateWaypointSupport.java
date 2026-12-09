@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import net.createmod.catnip.data.Couple;
 import net.minecraft.resources.ResourceLocation;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 
 /** Optional Steam 'n' Rails {@code railways:waypoint_destination} preview &amp; passage support. */
 public final class CreateWaypointSupport {
@@ -149,7 +150,7 @@ public final class CreateWaypointSupport {
     }
 
     public static TravellingPoint copyPoint(TravellingPoint src) {
-        return new TravellingPoint(src.node1, src.node2, src.edge, src.position, src.upsideDown);
+        return RailxCompat.copyPoint(src);
     }
 
     /** Read-only native search piercing intermediate waypoints to the next real stopping station. */
@@ -170,7 +171,7 @@ public final class CreateWaypointSupport {
                 : train.carriages.getLast().getTrailingPoint();
         if (start == null || start.edge == null) return null;
 
-        TrackGraph graph = train.graph;
+        TrackGraph graph = RailxCompat.connected(train.graph);
         List<Leg> legs = new ArrayList<>();
         GlobalStation currentDest = train.navigation.destination;
         double totalDist = 0.0;

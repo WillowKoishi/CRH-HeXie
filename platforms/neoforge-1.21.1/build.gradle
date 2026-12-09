@@ -34,6 +34,14 @@ repositories {
     }
     maven { url = 'https://maven.createmod.net' }
     maven { url = 'https://maven.ithundxr.dev/snapshots' }
+    // RailX publishes JARs on GitHub Releases rather than a Maven repository.
+    ivy {
+        name = 'RailXReleases'
+        url = 'https://github.com/lhwdev/railx/releases/download'
+        patternLayout { artifact "mc${mc_1_21_1_version}-[revision]/[artifact]-[revision].[ext]" }
+        metadataSources { artifact() }
+        content { includeModule 'com.lhwdev.minecraft.railx', 'railx' }
+    }
     mavenCentral()
 }
 
@@ -151,6 +159,12 @@ dependencies {
     createCompatImplementation "com.tterrag.registrate:Registrate:${registrate_1_21_1_version}"
     createCompatImplementation "net.createmod.ponder:ponder-neoforge:${ponder_1_21_1_version}+mc${mc_1_21_1_version}"
     createCompatCompileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
+    createCompatCompileOnly("com.lhwdev.minecraft.railx:railx:${railx_1_21_1_version}") {
+        transitive = false
+    }
+    createCompatCompileOnly("maven.modrinth:create-electro-energetics:${cee_1_21_1_version}") {
+        transitive = false
+    }
 
     // Legacy Create save migration sourceSet (bundled via Jar-in-Jar inside main mod jar)
     createMigrateImplementation project(':core')

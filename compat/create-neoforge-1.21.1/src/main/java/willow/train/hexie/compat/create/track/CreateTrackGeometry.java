@@ -12,6 +12,7 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Quaterniond;
 import org.joml.Vector3d;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.graph.TrackGeometry;
 
@@ -56,12 +57,12 @@ public final class CreateTrackGeometry implements TrackGeometry {
             this.straightEndSection = null;
         } else {
             this.curveSurface = null;
-            Vec3 p0 = edge.getPosition(graph, 0.0);
-            Vec3 p1 = edge.getPosition(graph, 1.0);
+            Vec3 p0 = RailxCompat.straightEndpoint(graph, edge, true);
+            Vec3 p1 = RailxCompat.straightEndpoint(graph, edge, false);
             AdjacentJoint startJoint = findAdjacentCurveJoint(true, p0);
             AdjacentJoint endJoint = findAdjacentCurveJoint(false, p1);
-            this.straightStartSection = buildStraightSection(true, p0, p1, startJoint);
-            this.straightEndSection = buildStraightSection(false, p0, p1, endJoint);
+            this.straightStartSection = buildStraightSection(true, p0, p1, startJoint, endJoint);
+            this.straightEndSection = buildStraightSection(false, p0, p1, endJoint, startJoint);
         }
     }
 
@@ -165,7 +166,12 @@ public final class CreateTrackGeometry implements TrackGeometry {
     }
 
     private AdjacentJoint findAdjacentCurveJoint(boolean first, Vec3 targetPos) {
-        TrackNode node = first ? edge.node1 : edge.node2;
+        TrackGraph owner = RailxCompat.physicalGraph(graph, edge);
+        TrackNode rawNode = first ? edge.node1 : edge.node2;
+        TrackNode node = owner != null ? owner.locateNode(rawNode.getLocation()) : null;
+        if (node == null) {
+            node = rawNode;
+        }
         Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(node);
         if (conns == null || conns.isEmpty()) {
             return null;
@@ -196,15 +202,39 @@ public final class CreateTrackGeometry implements TrackGeometry {
     }
 
     private TrackRailSurface.Section buildStraightSection(
-            boolean first, Vec3 p0, Vec3 p1, AdjacentJoint adjacentCurve) {
+            boolean first, Vec3 p0, Vec3 p1, AdjacentJoint adjacentCurve, AdjacentJoint oppositeCurve) {
         if (adjacentCurve != null) {
             return TrackRailSurface.endpoint(adjacentCurve.curve(), adjacentCurve.first(), surfaceHeight);
         }
         Vec3 p = first ? p0 : p1;
+        if (oppositeCurve != null && TrackRailSurface.flexibleEnd(oppositeCurve.curve(), oppositeCurve.first())) {
+            // The opposite node is often the center or far end of this same one-block flexible
+            // straight. Recover its exact pose from the saved, unrounded axis and normal.
+            BezierConnection curve = oppositeCurve.curve();
+            Vec3 base = Vec3.atBottomCenterOf(curve.bePositions.get(oppositeCurve.first()));
+            Vec3 axis = curve.axes.get(oppositeCurve.first());
+            double along = Math.rint(p.subtract(base).dot(axis) * 2.0) / 2.0;
+            if (Math.abs(along) <= 0.5 && p.distanceToSqr(base.add(axis.scale(along))) < 0.0002) {
+                return RailxCompat.flexibleSection(
+                        base, axis, curve.normals.get(oppositeCurve.first()), along, surfaceHeight);
+            }
+        }
+
         Vec3 tangentRaw = p1.subtract(p0);
         Vec3 tangent = tangentRaw.lengthSqr() >= 1e-12 ? tangentRaw.normalize() : new Vec3(0.0, 0.0, 1.0);
         Vec3 nodeNormal = (first ? edge.node1 : edge.node2).getNormal();
         Vec3 upRef = (nodeNormal != null && nodeNormal.lengthSqr() >= 1e-12) ? nodeNormal.normalize() : UP;
+
+        // At the center of a native ascending block y is a half-integer; at its ends y and
+        // exactly one horizontal coordinate are integers.
+        boolean blockSlope = Math.abs(tangent.horizontalDistance() - Math.abs(tangent.y)) < 1e-9
+                && Math.min(Math.abs(tangent.x), Math.abs(tangent.z)) < 1e-9
+                && (Math.abs(p.y - Math.floor(p.y) - 0.5) < 1e-9
+                || (p.y == Math.rint(p.y) && (p.x == Math.rint(p.x) || p.z == Math.rint(p.z))));
+        if (!blockSlope && RailxCompat.isLoaded()) {
+            return RailxCompat.flexibleSection(p, tangent, upRef, 0.0, surfaceHeight);
+        }
+
         Vec3 sideRaw = upRef.cross(tangent);
         if (sideRaw.lengthSqr() < 1e-12) {
             sideRaw = UP.cross(tangent);
@@ -215,7 +245,7 @@ public final class CreateTrackGeometry implements TrackGeometry {
         Vec3 side = sideRaw.normalize();
         Vec3 center = Math.abs(upRef.y - 1.0) < 1e-6
                 ? p.add(0.0, surfaceHeight, 0.0)
-                : p.add(upRef.scale(surfaceHeight));
+                : p.add(upRef.scale(surfaceHeight - 0.125).add(0.0, 0.125, 0.0));
         return new TrackRailSurface.Section(center, side, upRef);
     }
 

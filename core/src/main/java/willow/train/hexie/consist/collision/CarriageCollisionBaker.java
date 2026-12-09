@@ -616,8 +616,10 @@ public final class CarriageCollisionBaker {
 
             // 8. Pantograph, AC, cowcatcher, DF11G/SS7D/CR200J specific parts
             case "pantograph" -> {
-                boolean open = state.booleanProperty("open", false);
-                BuiltinShape shape = open ? BuiltinShape.PANTOGRAPH_RAISED : BuiltinShape.PANTOGRAPH_LOWERED;
+                boolean raised = state.properties().containsKey("raised")
+                        ? state.booleanProperty("raised", false)
+                        : state.booleanProperty("open", false);
+                BuiltinShape shape = raised ? BuiltinShape.PANTOGRAPH_RAISED : BuiltinShape.PANTOGRAPH_LOWERED;
                 return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(PackShapeCatalog.builtin(shape, facing), cell), extraShell);
             }
             case "air_condition_bsp25t" -> {
@@ -783,6 +785,13 @@ public final class CarriageCollisionBaker {
                     PackShapeCatalog.builtin(BuiltinShape.PANEL_2PX, facing), cell), extraShell);
         }
 
+        // Fallback to real platform BlockState.getCollisionShape() when available so unlisted HeXie blocks
+        // (e.g. decorative/passable/thin blocks) never falsely become solid 1x1x1 cubes.
+        Optional<CellShape> externalHexie = CarriageCollisionShapeCatalog.resolveExternalCollision(state, cell);
+        if (externalHexie.isPresent()) {
+            return combineShapes(externalHexie.get().shapes(), extraShell);
+        }
+
         // Solid full-cube HeXie blocks (cr200j_front, df11g_front2, hxd3d_front, qj_pot_carcass,
         // fake_df11g_bogey, marshalled_window_cr200j_wide_sealed, and unknown solid blocks)
         return combineShapes(CarriageCollisionShapeCatalog.translateToConvex(UNIT_CUBE_LIST, cell), extraShell);
@@ -884,24 +893,16 @@ public final class CarriageCollisionBaker {
     }
 
     /**
-     * Evaluates the verbatim {@code Crh1DoorBlock.fullyOpen} / {@code Crh2DoorBlock.fullyOpen} gate:
-     * requires {@code open == true} AND (when typed {@link DoorCellData} is attached to the lower root)
-     * {@code door.open() && door.progress() >= 1.0f}.
+     * On moving carriages ({@code CarriageBlockSpace}), door animation runs client-side in
+     * {@code DoorMotionChannel} and server-side {@link DoorCellData#progress()} is not ticked per tick;
+     * therefore block-state {@code open} is the authoritative collision passability gate so open CRH1A/CRH2A
+     * doors never remain solid walls.
      */
     private static boolean isEmuDoorFullyOpen(Map<Cell, BlockStateData> cells, Cell cell,
                                               BlockStateData state, boolean upper) {
         Cell lowerCell = upper ? new Cell(cell.x(), cell.y() - 1, cell.z()) : cell;
         BlockStateData rootState = cells.getOrDefault(lowerCell, state);
-        boolean stateOpen = state.booleanProperty("open", rootState.booleanProperty("open", false));
-        if (!stateOpen) {
-            return false;
-        }
-        Optional<DoorCellData> doorData = rootState.payloadAs(DoorCellData.class);
-        if (doorData.isPresent()) {
-            DoorCellData data = doorData.get();
-            return data.open() && data.progress() >= 1.0f;
-        }
-        return true;
+        return state.booleanProperty("open", rootState.booleanProperty("open", false));
     }
 
     private static Cell resolveMemberOwnerCell(Cell cell, BlockStateData state) {

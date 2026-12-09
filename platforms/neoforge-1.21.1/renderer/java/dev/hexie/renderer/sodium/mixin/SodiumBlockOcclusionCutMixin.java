@@ -18,6 +18,9 @@ public abstract class SodiumBlockOcclusionCutMixin {
     private void hexie$exposeFaceBehindCutBlock(
             BlockState selfState, BlockGetter view, BlockPos pos, Direction facing,
             CallbackInfoReturnable<Boolean> cir) {
+        if (!OpeningCutoutHost.hasAnyActiveCuts(view)) {
+            return;
+        }
         if (OpeningCutoutHost.shouldExposeFaceIntoCut(view, pos, facing, pos.relative(facing))) {
             cir.setReturnValue(true);
         }

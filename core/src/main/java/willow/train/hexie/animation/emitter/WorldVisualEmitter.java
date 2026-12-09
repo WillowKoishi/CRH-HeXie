@@ -211,12 +211,7 @@ public final class WorldVisualEmitter {
             }
             if (a.tick != tick) {
                 a.tick = tick;
-                if (fence(b.blockId().path())) {
-                    a.previousOffset = a.offset;
-                    a.offset = ElectricFenceDoorEmitter.stepOffsetPerTick(a.offset, b.booleanProperty("open", false));
-                } else {
-                    a.emitter.tickCarriageAnimations(a.id, a.id, RenderPose.IDENTITY, a.cells, tick, rain, handles);
-                }
+                tickAnimatedEntry(a, b, tick);
             }
         }
         visibleActive.clear();
@@ -369,6 +364,33 @@ public final class WorldVisualEmitter {
                 RenderPose.translated(c.x(), c.y(), c.z()), Optional.empty(),
                 List.of(ModelPartRef.of(baseGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose)),
                 InstanceParams.DEFAULT));
+    }
+
+    /**
+     * Advances all currently visible animated world blocks (doors, electric fence doors, couplers,
+     * wipers, fairings, driving consoles, workbench doors) at 20 Hz WITHOUT rebuilding the static
+     * world snapshot. Must be invoked every client tick even when static world blocks did not change.
+     */
+    public void tickAnimatedWorldBlocks(long tick) {
+        gameTick = tick;
+        if (visibleActive.isEmpty()) return;
+        for (Cell c : visibleActive) {
+            Animated a = active.get(c);
+            if (a == null || a.tick == tick) continue;
+            BlockStateData b = a.cells.get(c);
+            if (b == null || b.isAir()) continue;
+            a.tick = tick;
+            tickAnimatedEntry(a, b, tick);
+        }
+    }
+
+    private void tickAnimatedEntry(Animated a, BlockStateData b, long tick) {
+        if (fence(b.blockId().path())) {
+            a.previousOffset = a.offset;
+            a.offset = ElectricFenceDoorEmitter.stepOffsetPerTick(a.offset, b.booleanProperty("open", false));
+        } else {
+            a.emitter.tickCarriageAnimations(a.id, a.id, RenderPose.IDENTITY, a.cells, tick, rain, handles);
+        }
     }
 
     public Optional<RenderSubmission> emitAnimatedWorldFrame(long frameId, float partialTick, Vec camera) {

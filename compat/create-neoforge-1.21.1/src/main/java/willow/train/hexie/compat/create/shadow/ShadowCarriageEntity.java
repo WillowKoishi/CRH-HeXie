@@ -1,25 +1,37 @@
 package willow.train.hexie.compat.create.shadow;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.simibubi.create.Create;
 import com.simibubi.create.content.contraptions.Contraption;
+import com.simibubi.create.content.contraptions.behaviour.MovementContext;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
+import com.simibubi.create.content.trains.entity.Train;
+import java.lang.ref.WeakReference;
 import java.util.Optional;
 import java.util.UUID;
+import net.createmod.catnip.data.Couple;
+import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.apache.commons.lang3.tuple.MutablePair;
 import org.joml.Quaternionf;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.compat.create.cee.CeeCompat;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
+import willow.train.hexie.mc.neoforge1211.consist.CarriageChunkAccess;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.render.RenderPose;
@@ -33,11 +45,14 @@ import willow.train.hexie.running.runtime.TrainSimulationWorld;
  * <p>Never renders Create bogeys or static block meshes (preventing double rendering), never runs
  * Create contraption collision, never saves to chunk entities, and never disassembles.</p>
  */
-public final class ShadowCarriageEntity extends CarriageContraptionEntity {
+public final class ShadowCarriageEntity extends CarriageContraptionEntity
+        implements CarriageChunkAccess.ChunkIndependentEntity {
     private static final EntityDataAccessor<Optional<UUID>> HEXIE_CARRIAGE_ID =
             SynchedEntityData.defineId(ShadowCarriageEntity.class, EntityDataSerializers.OPTIONAL_UUID);
 
-    private Pose lastServerPose;
+    private Pose prevServerPose;
+    private Pose currServerPose;
+    private boolean boundsInitialized;
 
     public ShadowCarriageEntity(EntityType<?> type, Level level) {
         super(type, level);
@@ -60,9 +75,52 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
         entity.carriageIndex = carriageIndex;
         entity.setHexieCarriageId(carriageId);
         entity.setCarriage(carriage);
+        entity.initialized = true;
+        entity.prevPosInvalid = false;
         entity.validForRender = true;
         entity.firstPositionUpdate = false;
+        entity.updateBoundingBox();
+        entity.boundsInitialized = true;
         return entity;
+    }
+
+    /**
+     * Idempotent, retryable client/server initialization completing Create's render-ready lifecycle
+     * ({@code initialized = true}, {@code prevPosInvalid = false}, {@code contraption.entity = this},
+     * full contraption culling AABB, and client {@link Carriage} + CEE binding even if {@link Train}
+     * arrives after the entity spawn packet).
+     */
+    private void ensureInitializedAndBound() {
+        Contraption c = getContraption();
+        if (c != null) {
+            c.entity = this;
+            if (!this.initialized) {
+                this.initialized = true;
+            }
+            if (this.prevPosInvalid) {
+                this.prevPosInvalid = false;
+            }
+            if (!this.boundsInitialized) {
+                updateBoundingBox();
+                this.boundsInitialized = true;
+            }
+        }
+        this.validForRender = true;
+        this.firstPositionUpdate = false;
+        if (level().isClientSide() && getCarriage() == null && this.trainId != null) {
+            Train train = Create.RAILWAYS.sided(level()).trains.get(this.trainId);
+            if (train != null && this.carriageIndex >= 0 && this.carriageIndex < train.carriages.size()) {
+                Carriage found = train.carriages.get(this.carriageIndex);
+                if (found != null) {
+                    setCarriage(found);
+                    var dce = found.getDimensional(level());
+                    dce.entity = new WeakReference<>(this);
+                    if (c != null) {
+                        CeeCompat.bindCarriage(c, found);
+                    }
+                }
+            }
+        }
     }
 
     @Override
@@ -106,7 +164,8 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
 
     @Override
     public void tick() {
-        // Keep base entity prevPos/xo/yo/zo updated without running Create's carriage movement solver.
+        // Keep base entity tickCount & prevPos/xo/yo/zo updated without running Create's carriage movement solver.
+        this.tickCount++;
         this.xo = this.getX();
         this.yo = this.getY();
         this.zo = this.getZ();
@@ -115,6 +174,8 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
         this.zOld = this.getZ();
         this.prevYaw = this.yaw;
         this.prevPitch = this.pitch;
+        this.yRotO = this.getYRot();
+        this.xRotO = this.getXRot();
         this.validForRender = true;
         this.firstPositionUpdate = false;
 
@@ -131,37 +192,79 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
                 return;
             }
             Pose pose = space.worldPose();
-            boolean poseChanged = !pose.equals(this.lastServerPose);
-            if (poseChanged) {
-                this.lastServerPose = pose;
-                Vec p = pose.position();
-                if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
-                    setPos(p.x(), p.y(), p.z());
-                    Vec fwd = pose.rotation().rotate(new Vec(0, 0, 1));
-                    this.yaw = (float) Math.toDegrees(Math.atan2(-fwd.x(), fwd.z()));
-                    this.pitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y(), -1.0, 1.0)));
-                    setYRot(this.yaw);
-                    setXRot(this.pitch);
+            Vec p = pose.position();
+            if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
+                if (level() instanceof ServerLevel serverLevel
+                        && !serverLevel.hasChunk(((int) Math.floor(p.x())) >> 4, ((int) Math.floor(p.z())) >> 4)) {
+                    discard();
+                    return;
                 }
-                updateBoundingBox();
             }
             Contraption c = getContraption();
             if (c != null) {
                 c.entity = this;
-                if (!c.getActors().isEmpty()) {
-                    // Tick all Create & addon MovementBehaviours (PSI/PFI, CEE/PAW pantographs, sliding doors, etc.).
+                this.initialized = true;
+                this.prevPosInvalid = false;
+            }
+            boolean hasActors = c != null && !c.getActors().isEmpty();
+            this.prevServerPose = (this.currServerPose != null) ? this.currServerPose : pose;
+            boolean poseChanged = !pose.equals(this.currServerPose) || !this.boundsInitialized;
+            this.currServerPose = pose;
+            if (poseChanged) {
+                if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
+                    Level prevChunkAccess = CarriageChunkAccess.enter(this);
+                    try {
+                        setPos(p.x(), p.y(), p.z());
+                        Vec fwd = pose.rotation().rotate(new Vec(0, 0, 1));
+                        this.yaw = (float) Math.toDegrees(Math.atan2(-fwd.x(), fwd.z()));
+                        this.pitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y(), -1.0, 1.0)));
+                        setYRot(this.yaw);
+                        setXRot(this.pitch);
+                        updateBoundingBox();
+                        this.boundsInitialized = true;
+                    } finally {
+                        CarriageChunkAccess.exit(prevChunkAccess);
+                    }
+                }
+            }
+            if (c != null && hasActors) {
+                // Tick all Create & addon MovementBehaviours under CarriageChunkAccess so unloaded edges never stall!
+                Level prevChunkAccess = CarriageChunkAccess.enter(this);
+                try {
                     tickActors();
+                } finally {
+                    CarriageChunkAccess.exit(prevChunkAccess);
                 }
             }
         } else {
-            // Client: mirror latest V3 client pose so entity frustum/tracking & client actors stay aligned.
+            ensureInitializedAndBound();
+            // Client: mirror latest V3 client pose (position + yaw/pitch) so Flywheel ContraptionVisual,
+            // entity frustum/tracking, and client actors stay 100% frame-locked to V3.
             hexieCarriageId().flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, 1.0f))
                     .ifPresent(rp -> {
                         Vec p = rp.translation();
                         if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
-                            if (Math.abs(p.x() - getX()) > 1e-5 || Math.abs(p.y() - getY()) > 1e-5 || Math.abs(p.z() - getZ()) > 1e-5) {
+                            if (Math.abs(p.x() - getX()) > 1e-5 || Math.abs(p.y() - getY()) > 1e-5 || Math.abs(p.z() - getZ()) > 1e-5
+                                    || !this.boundsInitialized) {
                                 setPos(p.x(), p.y(), p.z());
                                 updateBoundingBox();
+                                this.boundsInitialized = true;
+                            }
+                            Quat q = new Quat(rp.rotation().x(), rp.rotation().y(), rp.rotation().z(), rp.rotation().w());
+                            Vec fwd = q.rotate(new Vec(0.0, 0.0, 1.0));
+                            float nextYaw = (float) Math.toDegrees(Math.atan2(-fwd.x(), fwd.z()));
+                            float nextPitch = (float) Math.toDegrees(Math.asin(Mth.clamp(fwd.y(), -1.0, 1.0)));
+                            this.yaw = nextYaw;
+                            this.pitch = nextPitch;
+                            setYRot(nextYaw);
+                            setXRot(nextPitch);
+                            Carriage carriage = getCarriage();
+                            if (carriage != null) {
+                                Vec3 worldVec = new Vec3(p.x(), p.y(), p.z());
+                                Vec3 backVec = new Vec3(p.x() - fwd.x(), p.y() - fwd.y(), p.z() - fwd.z());
+                                var dce = carriage.getDimensional(level());
+                                dce.positionAnchor = worldVec;
+                                dce.rotationAnchors = Couple.create(worldVec, backVec);
                             }
                         }
                     });
@@ -212,17 +315,23 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
     @Override
     public Vec3 toGlobalVector(Vec3 localVec, float partialTicks, boolean prevAnchor) {
         if (level().isClientSide()) {
+            float samplePt = prevAnchor ? 0.0f : partialTicks;
             Optional<RenderPose> rpOpt = hexieCarriageId()
-                    .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, partialTicks));
+                    .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, samplePt));
             if (rpOpt.isPresent()) {
                 RenderPose rp = rpOpt.get();
                 Quat q = new Quat(rp.rotation().x(), rp.rotation().y(), rp.rotation().z(), rp.rotation().w());
                 Vec w = rp.translation().add(q.rotate(new Vec(localVec.x, localVec.y, localVec.z)));
                 return new Vec3(w.x(), w.y(), w.z());
             }
-        } else if (lastServerPose != null) {
-            Vec w = lastServerPose.transform(new Vec(localVec.x, localVec.y, localVec.z));
-            return new Vec3(w.x(), w.y(), w.z());
+        } else {
+            Pose p = prevAnchor
+                    ? (prevServerPose != null ? prevServerPose : currServerPose)
+                    : currServerPose;
+            if (p != null) {
+                Vec w = p.transform(new Vec(localVec.x, localVec.y, localVec.z));
+                return new Vec3(w.x(), w.y(), w.z());
+            }
         }
         return super.toGlobalVector(localVec, partialTicks, prevAnchor);
     }
@@ -235,21 +344,50 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
     @Override
     public Vec3 toLocalVector(Vec3 globalVec, float partialTicks, boolean prevAnchor) {
         if (level().isClientSide()) {
+            float samplePt = prevAnchor ? 0.0f : partialTicks;
             Optional<RenderPose> rpOpt = hexieCarriageId()
-                    .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, partialTicks));
+                    .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, samplePt));
             if (rpOpt.isPresent()) {
                 RenderPose rp = rpOpt.get();
                 Quat inv = new Quat(-rp.rotation().x(), -rp.rotation().y(), -rp.rotation().z(), rp.rotation().w());
                 Vec local = inv.rotate(new Vec(globalVec.x, globalVec.y, globalVec.z).subtract(rp.translation()));
                 return new Vec3(local.x(), local.y(), local.z());
             }
-        } else if (lastServerPose != null) {
-            Quat q = lastServerPose.rotation();
-            Quat inv = new Quat(-q.x(), -q.y(), -q.z(), q.w());
-            Vec local = inv.rotate(new Vec(globalVec.x, globalVec.y, globalVec.z).subtract(lastServerPose.position()));
-            return new Vec3(local.x(), local.y(), local.z());
+        } else {
+            Pose p = prevAnchor
+                    ? (prevServerPose != null ? prevServerPose : currServerPose)
+                    : currServerPose;
+            if (p != null) {
+                Quat q = p.rotation();
+                Quat inv = new Quat(-q.x(), -q.y(), -q.z(), q.w());
+                Vec local = inv.rotate(new Vec(globalVec.x, globalVec.y, globalVec.z).subtract(p.position()));
+                return new Vec3(local.x(), local.y(), local.z());
+            }
         }
         return super.toLocalVector(globalVec, partialTicks, prevAnchor);
+    }
+
+    @Override
+    public void handleBlockChange(BlockPos localPos, BlockState newState) {
+        super.handleBlockChange(localPos, newState);
+        Contraption c = getContraption();
+        if (c == null || localPos == null || newState == null) {
+            return;
+        }
+        StructureBlockInfo updated = c.getBlocks().get(localPos);
+        if (updated == null) {
+            return;
+        }
+        for (MutablePair<StructureBlockInfo, MovementContext> pair : c.getActors()) {
+            StructureBlockInfo cur = pair.getLeft();
+            if (cur != null && localPos.equals(cur.pos())) {
+                pair.setLeft(updated);
+                MovementContext ctx = pair.getRight();
+                if (ctx != null) {
+                    ctx.state = updated.state();
+                }
+            }
+        }
     }
 
     @Override
@@ -286,7 +424,12 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity {
         if (compound.hasUUID("HeXieCarriageId")) {
             setHexieCarriageId(compound.getUUID("HeXieCarriageId"));
         }
-        this.validForRender = true;
-        this.firstPositionUpdate = false;
+        if (spawnData) {
+            this.xo = this.xOld = this.getX();
+            this.yo = this.yOld = this.getY();
+            this.zo = this.zOld = this.getZ();
+        }
+        this.boundsInitialized = false;
+        ensureInitializedAndBound();
     }
 }

@@ -29,7 +29,7 @@ public final class HexieRenderEngine implements RenderBridge {
 
     private final Map<Long, RendererBackend.Section> sections = new LinkedHashMap<>();
     private Map<Long, RendererBackend.Section> sectionsSnapshot = Map.of();
-    private long sectionsVersion = 1L;
+    private volatile long sectionsVersion = 1L;
     private volatile long clearGen = 1L;
     private final Object imageLock = new Object();
     private final Map<String, ImageSource> imageSources = new ConcurrentHashMap<>();
@@ -37,6 +37,9 @@ public final class HexieRenderEngine implements RenderBridge {
     private final Set<String> removedImageIds = ConcurrentHashMap.newKeySet();
     private final Map<String, GizmoOverlay> gizmoOverlays = new ConcurrentHashMap<>();
     private final Map<String, CompiledMesh> registeredCompiled = new ConcurrentHashMap<>();
+    private final Map<CompiledMesh, Integer> compiledMeshRefCounts = new IdentityHashMap<>();
+    private final java.util.concurrent.ConcurrentLinkedQueue<CompiledMesh> evictedCompiledMeshes =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final Map<String, List<Triangle>> registeredTriangles = new ConcurrentHashMap<>();
     private final Function<StructureRevision.ModelRef, List<Triangle>> models;
     private final Function<StructureRevision.ModelRef, CompiledMesh> compiledModels;
@@ -168,11 +171,14 @@ public final class HexieRenderEngine implements RenderBridge {
 
     public void registerCompiledModel(String geometryId, CompiledMesh mesh) {
         if (mesh == null) {
-            registeredCompiled.remove(geometryId);
+            CompiledMesh prev = registeredCompiled.remove(geometryId);
+            if (prev != null) releaseCompiledRef(prev);
         } else {
             // NEVER force canonicalize() here: ProceduralDeform relies on exact input LOD0 triangle/vertex order!
             CompiledMesh prev = registeredCompiled.put(geometryId, mesh);
             if (prev != mesh) {
+                addCompiledRef(mesh);
+                if (prev != null) releaseCompiledRef(prev);
                 IndexedLodMesh.prewarmAsync(mesh);
             }
         }
@@ -188,8 +194,45 @@ public final class HexieRenderEngine implements RenderBridge {
     }
 
     public void unregisterModel(String geometryId) {
-        registeredCompiled.remove(geometryId);
+        CompiledMesh prev = registeredCompiled.remove(geometryId);
         registeredTriangles.remove(geometryId);
+        if (prev != null) releaseCompiledRef(prev);
+    }
+
+    public boolean isCompiledMeshRegistered(CompiledMesh mesh) {
+        if (mesh == null) return false;
+        synchronized (compiledMeshRefCounts) {
+            return compiledMeshRefCounts.containsKey(mesh);
+        }
+    }
+
+    public void drainEvictedCompiledMeshes(java.util.function.Consumer<CompiledMesh> consumer) {
+        CompiledMesh m;
+        while ((m = evictedCompiledMeshes.poll()) != null) {
+            consumer.accept(m);
+        }
+    }
+
+    private void addCompiledRef(CompiledMesh mesh) {
+        synchronized (compiledMeshRefCounts) {
+            compiledMeshRefCounts.merge(mesh, 1, Integer::sum);
+        }
+    }
+
+    private void releaseCompiledRef(CompiledMesh mesh) {
+        boolean zero = false;
+        synchronized (compiledMeshRefCounts) {
+            Integer cur = compiledMeshRefCounts.get(mesh);
+            if (cur == null || cur <= 1) {
+                compiledMeshRefCounts.remove(mesh);
+                zero = true;
+            } else {
+                compiledMeshRefCounts.put(mesh, cur - 1);
+            }
+        }
+        if (zero) {
+            evictedCompiledMeshes.offer(mesh);
+        }
     }
 
     public synchronized void removeGroup(long groupId) {
@@ -207,7 +250,7 @@ public final class HexieRenderEngine implements RenderBridge {
         return sections.size();
     }
 
-    public synchronized long sectionsVersion() {
+    public long sectionsVersion() {
         return sectionsVersion;
     }
 
@@ -380,6 +423,31 @@ public final class HexieRenderEngine implements RenderBridge {
             baked = applyOpeningsDefault(host, revision.openings());
         }
 
+        if (!multipleHostStyles) {
+            InstanceStyle singleHostStyle = firstNonEmptyStyleIdx > 0
+                    ? residualPalette.get(firstNonEmptyStyleIdx)
+                    : InstanceStyle.DEFAULT;
+            if (singleHostStyle.isDefault() && !baked.isEmpty()) {
+                // Zero-copy SharedInstance fast path for confirmed sticker/window cutouts:
+                // shares ONE append-only CompiledMesh + ONE IndexedLodMesh + ONE GPU SharedGpuMesh
+                // across all identical carriages, local worlds, and remote servers on this MC client!
+                IndexedLodMesh.prewarmAsync(baked);
+                var submeshes = new ArrayList<RendererBackend.Submesh>(baked.submeshes().size());
+                for (var s : baked.submeshes()) {
+                    submeshes.add(new RendererBackend.Submesh(
+                            s.materialId(), s.start(), s.end(), s.argb(), s.translucent(), InstanceStyle.DEFAULT));
+                }
+                String cachedKey = "hexie:cut_cached:" + Integer.toHexString(System.identityHashCode(baked));
+                var instances = List.of(new RendererBackend.SharedInstance(
+                        cachedKey, baked, Pose.IDENTITY, InstanceStyle.DEFAULT));
+                sections.put(revision.groupId(),
+                        new RendererBackend.Section(revision, List.of(), submeshes, baked, instances));
+                sectionsSnapshot = null;
+                sectionsVersion++;
+                return;
+            }
+        }
+
         List<Triangle> triangles = baked.toRendererTriangles(revision.groupId() << 20);
         List<RendererBackend.Submesh> submeshes;
         if (multipleHostStyles) {
@@ -509,60 +577,135 @@ public final class HexieRenderEngine implements RenderBridge {
         return total;
     }
 
-    private static Map<Long, InstanceStyle> resolveGroupStyles(List<GroupPose> poses) {
-        int n = poses.size();
-        if (n == 0) return Map.of();
-        boolean anyStyled = false;
-        for (int i = 0; i < n; i++) {
-            if (!poses.get(i).style().isDefault()) {
-                anyStyled = true;
-                break;
-            }
-        }
-        if (!anyStyled) return Map.of();
+    private static final class CachedWorldPoseEntry {
+        Pose lastParent;
+        Pose lastLocal;
+        Pose composed;
+    }
+    private final Map<Long, CachedWorldPoseEntry> persistentWorldPoseEntries = new HashMap<>(256);
 
+    private Map<Long, Pose> resolveWorldPosesIncremental(PresentationFrame frame) {
+        List<GroupPose> poses = frame.poses();
+        int n = poses.size();
+        if (n == 0) {
+            if (!persistentWorldPoseEntries.isEmpty()) persistentWorldPoseEntries.clear();
+            return Map.of();
+        }
+        float pt = frame.partialTick();
         int cap = Math.max(16, (int) (n / 0.75f) + 1);
-        Map<Long, InstanceStyle> all = new HashMap<>(cap);
+        Map<Long, Pose> world = new HashMap<>(cap);
         List<GroupPose> attached = null;
         for (int i = 0; i < n; i++) {
             GroupPose p = poses.get(i);
+            long gid = p.groupId();
+            if (gid == GroupPose.ROOT) throw new IllegalArgumentException("invalid group");
             if (p.attachParentId() == GroupPose.ROOT) {
-                all.put(p.groupId(), p.style());
+                if (world.put(gid, p.localAt(pt)) != null) {
+                    throw new IllegalArgumentException("invalid group");
+                }
             } else {
                 if (attached == null) attached = new ArrayList<>();
                 attached.add(p);
             }
         }
-        if (attached != null) {
-            List<GroupPose> deep = null;
-            for (int i = 0, sz = attached.size(); i < sz; i++) {
-                GroupPose p = attached.get(i);
-                InstanceStyle parentStyle = all.get(p.attachParentId());
-                if (parentStyle != null) {
-                    all.put(p.groupId(), parentStyle.compose(p.style()));
+        if (attached == null) {
+            return Collections.unmodifiableMap(world);
+        }
+        List<GroupPose> deep = null;
+        for (int i = 0, sz = attached.size(); i < sz; i++) {
+            GroupPose p = attached.get(i);
+            Pose parentPose = world.get(p.attachParentId());
+            if (parentPose != null) {
+                Pose local = p.localAt(pt);
+                Pose composed;
+                if (local == Pose.IDENTITY) {
+                    composed = parentPose;
                 } else {
-                    if (deep == null) deep = new ArrayList<>();
-                    deep.add(p);
+                    Long boxedGid = p.groupId();
+                    CachedWorldPoseEntry entry = persistentWorldPoseEntries.get(boxedGid);
+                    if (entry != null && entry.lastParent == parentPose && entry.lastLocal == local) {
+                        composed = entry.composed;
+                    } else {
+                        composed = parentPose.compose(local);
+                        if (entry == null) {
+                            entry = new CachedWorldPoseEntry();
+                            persistentWorldPoseEntries.put(boxedGid, entry);
+                        }
+                        entry.lastParent = parentPose;
+                        entry.lastLocal = local;
+                        entry.composed = composed;
+                    }
                 }
-            }
-            if (deep != null) {
-                Map<Long, GroupPose> byId = new HashMap<>(cap);
-                for (int i = 0; i < n; i++) {
-                    GroupPose p = poses.get(i);
-                    byId.put(p.groupId(), p);
+                if (world.put(p.groupId(), composed) != null) {
+                    throw new IllegalArgumentException("invalid group");
                 }
-                Set<Long> active = new HashSet<>();
-                for (int i = 0, sz = deep.size(); i < sz; i++) {
-                    active.clear();
-                    resolveStyleChain(deep.get(i), byId, all, active);
-                }
+            } else {
+                if (deep == null) deep = new ArrayList<>();
+                deep.add(p);
             }
         }
+        if (deep != null) {
+            return frame.worldPoses();
+        }
+        if (persistentWorldPoseEntries.size() > attached.size() * 2 + 128) {
+            persistentWorldPoseEntries.keySet().retainAll(world.keySet());
+        }
+        return Collections.unmodifiableMap(world);
+    }
 
-        Map<Long, InstanceStyle> nonDefault = new HashMap<>();
-        for (var e : all.entrySet()) {
-            if (!e.getValue().isDefault()) {
-                nonDefault.put(e.getKey(), e.getValue());
+    private static Map<Long, InstanceStyle> resolveGroupStyles(List<GroupPose> poses) {
+        int n = poses.size();
+        if (n == 0) return Map.of();
+        Map<Long, InstanceStyle> rootStyled = null;
+        List<GroupPose> attached = null;
+        boolean anyStyled = false;
+        for (int i = 0; i < n; i++) {
+            GroupPose p = poses.get(i);
+            InstanceStyle st = p.style();
+            boolean styled = !st.isDefault();
+            if (styled) anyStyled = true;
+            if (p.attachParentId() == GroupPose.ROOT) {
+                if (styled) {
+                    if (rootStyled == null) rootStyled = new HashMap<>(16);
+                    rootStyled.put(p.groupId(), st);
+                }
+            } else {
+                if (attached == null) attached = new ArrayList<>();
+                attached.add(p);
+            }
+        }
+        if (!anyStyled) return Map.of();
+        if (attached == null) {
+            return Collections.unmodifiableMap(rootStyled);
+        }
+
+        // Fast path: rootStyled holds ONLY non-default roots (typically 0..5 entries instead of 1000+!).
+        // Depth-1 attached groups whose parent is absent from rootStyled inherit InstanceStyle.DEFAULT.
+        Map<Long, InstanceStyle> nonDefault = rootStyled != null ? new HashMap<>(rootStyled) : new HashMap<>(16);
+        List<GroupPose> deep = null;
+        for (int i = 0, sz = attached.size(); i < sz; i++) {
+            GroupPose p = attached.get(i);
+            long parentId = p.attachParentId();
+            InstanceStyle parentStyle = rootStyled != null ? rootStyled.get(parentId) : null;
+            if (parentStyle != null) {
+                InstanceStyle combined = parentStyle.compose(p.style());
+                if (!combined.isDefault()) {
+                    nonDefault.put(p.groupId(), combined);
+                }
+            } else if (!p.style().isDefault()) {
+                // Might have a depth >= 2 styled parent; check if parent is itself an attached group.
+                if (nonDefault.containsKey(parentId)) {
+                    InstanceStyle combined = nonDefault.get(parentId).compose(p.style());
+                    if (!combined.isDefault()) nonDefault.put(p.groupId(), combined);
+                } else {
+                    nonDefault.put(p.groupId(), p.style());
+                }
+            } else if (nonDefault.containsKey(parentId)) {
+                nonDefault.put(p.groupId(), nonDefault.get(parentId));
+            } else if (deep == null && rootStyled != null && !rootStyled.isEmpty()) {
+                // Depth >= 2 check only if needed; rare in practice (carriage children are depth 1).
+                deep = new ArrayList<>(4);
+                deep.add(p);
             }
         }
         return nonDefault.isEmpty() ? Map.of() : Collections.unmodifiableMap(nonDefault);
@@ -633,7 +776,7 @@ public final class HexieRenderEngine implements RenderBridge {
             secSnap = sections.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sections));
             sectionsSnapshot = secSnap;
         }
-        Map<Long, Pose> worldPoses = frame.worldPoses();
+        Map<Long, Pose> worldPoses = resolveWorldPosesIncremental(frame);
         Map<Long, InstanceStyle> groupStylesMap = resolveGroupStyles(frame.poses());
         var next = new RendererBackend.Snapshot(
                 frame, secSnap, worldPoses, deformedMap, groupStylesMap, deformedNormalsMap);

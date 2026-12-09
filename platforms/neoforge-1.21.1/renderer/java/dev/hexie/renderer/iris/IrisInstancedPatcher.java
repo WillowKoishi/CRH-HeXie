@@ -37,6 +37,7 @@ public final class IrisInstancedPatcher {
             uniform sampler3D hexie_LightVol;
             uniform vec3 hexie_VolOrigin;
             uniform vec3 hexie_VolSize;
+            uniform vec3 hexie_VolRingOffset;
             layout(location = 12) in vec4 hexie_Col0;
             layout(location = 13) in vec4 hexie_Col1;
             layout(location = 14) in vec4 hexie_Col2;
@@ -229,7 +230,8 @@ public final class IrisInstancedPatcher {
             }
             out.append("                vec3 hEdge = min(hCell, hexie_VolSize - hCell);\n");
             out.append("                float hW = smoothstep(0.0, 4.0, min(hEdge.x, min(hEdge.y, hEdge.z)));\n");
-            out.append("                vec2 hLv = texture(hexie_LightVol, clamp(hCell / hexie_VolSize, vec3(0.004), vec3(0.996))).rg;\n");
+            out.append("                vec3 hUvw = (clamp(hCell, vec3(0.5), hexie_VolSize - vec3(0.5)) + hexie_VolRingOffset) / hexie_VolSize;\n");
+            out.append("                vec2 hLv = texture(hexie_LightVol, hUvw).rg;\n");
             out.append("                hFinal = mix(vec2(").append(uv2Attr).append(") / 240.0, hLv, hW);\n");
             out.append("            } else {\n");
             out.append("                hFinal = vec2(").append(uv2Attr).append(") / 240.0;\n");

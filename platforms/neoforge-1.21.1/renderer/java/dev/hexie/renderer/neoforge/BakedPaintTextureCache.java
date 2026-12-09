@@ -31,6 +31,7 @@ public final class BakedPaintTextureCache {
 
     private static final Map<String, Entry> ENTRIES = new HashMap<>();
     private static volatile long cacheRevision = 1L;
+    private static float cachedMaxAniso = -1f;
 
     private BakedPaintTextureCache() {}
 
@@ -117,8 +118,10 @@ public final class BakedPaintTextureCache {
             glGenerateMipmap(GL_TEXTURE_2D);
         }
         if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
-            float maxAniso = glGetFloat(0x84FF);
-            glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(smoothRepeat ? 8f : 4f, Math.max(1f, maxAniso)));
+            if (cachedMaxAniso < 0f) {
+                cachedMaxAniso = Math.max(1f, glGetFloat(0x84FF));
+            }
+            glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(smoothRepeat ? 8f : 4f, cachedMaxAniso));
         }
         String safe = paintId.replaceAll("[^a-z0-9_.-]", "_");
         entry.location = ResourceLocation.fromNamespaceAndPath("hexie", "baked_paint/" + safe);

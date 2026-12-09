@@ -78,6 +78,7 @@ public final class ClientTrackMotionSolver {
         double localAnchorRouteDistM;
         double serverAnchorRouteDistM;
         double serverSampleAgeSeconds;
+        boolean poseDirty = true;
 
         Map<UUID, ClientCarriagePose> lastSolvedPoses = Map.of();
 
@@ -167,6 +168,7 @@ public final class ClientTrackMotionSolver {
             ActiveTrainMotion active = activeTrains.get(msg.trainId());
             if (active != null && (prev == null || msg.metaRevision() > prev.metaRevision())) {
                 active.lastSolvedPoses = Map.of();
+                active.poseDirty = true;
             }
         }
     }
@@ -232,6 +234,7 @@ public final class ClientTrackMotionSolver {
             }
             m.fallbackPoses = entry.fallbackPoses();
             m.serverSampleAgeSeconds = 0.0;
+            m.poseDirty = true;
 
             if (!m.onTrack || !m.fallbackPoses.isEmpty()) {
                 m.hasLocalAnchor = false;
@@ -289,6 +292,10 @@ public final class ClientTrackMotionSolver {
 
             // 2. Scalar on-track path via local L0 edgeCache + TrackRoute
             if (m.onTrack) {
+                if (m.stopped && !m.poseDirty && !m.lastSolvedPoses.isEmpty()) {
+                    result.putAll(m.lastSolvedPoses);
+                    continue;
+                }
                 int expectedBogeys = countBogeys(meta);
                 if (expectedBogeys == m.bogeyOffsetsFromAnchorM.size()) {
                     TrackRoute route = ensureRoute(m);
@@ -304,6 +311,19 @@ public final class ClientTrackMotionSolver {
                             double currentSpeed = advanceAnchor(m, route, dt);
                             Map<UUID, ClientCarriagePose> solved = solveOnTrackTrain(meta, m, route, currentSpeed);
                             m.lastSolvedPoses = solved;
+                            boolean offsetsSettled = true;
+                            if (m.stopped && m.smoothedBogeyOffsetsM != null) {
+                                for (int i = 0; i < m.smoothedBogeyOffsetsM.length; i++) {
+                                    if (Math.abs(m.bogeyOffsetsFromAnchorM.get(i) - m.smoothedBogeyOffsetsM[i]) >= 1e-5) {
+                                        offsetsSettled = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            m.poseDirty = !m.stopped
+                                    || Math.abs(MathClamp.clamp(m.serverAnchorRouteDistM, 0.0, route.length())
+                                            - m.localAnchorRouteDistM) >= 1e-4
+                                    || !offsetsSettled;
                             result.putAll(solved);
                             continue;
                         }

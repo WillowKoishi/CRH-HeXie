@@ -33,6 +33,7 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.slf4j.Logger;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.Id;
@@ -63,7 +64,7 @@ public final class CreateTrackGraphBridge {
     private static final long EDGE_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_4544L;
     private static final long PORTAL_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_5054L;
 
-    private static final int DIGEST_CHECK_INTERVAL_TICKS = 40;
+    private static final int DIGEST_CHECK_INTERVAL_TICKS = 10;
 
     public record CreateEdgeRef(
             TrackGraph graph,
@@ -281,7 +282,27 @@ public final class CreateTrackGraphBridge {
             graphCount++;
             long gHash = graph.id.getMostSignificantBits() ^ graph.id.getLeastSignificantBits();
             gHash = mix64(gHash ^ Integer.toUnsignedLong(graph.getChecksum()));
-            gHash = mix64(gHash ^ Integer.toUnsignedLong(graph.getNodes().size()));
+            // TrackGraph.getChecksum() only sums node netIds and omits edge/Bezier edits;
+            // mix directed connection count + turn count so edge-only edits are never missed.
+            int nodeCount = 0;
+            int connCount = 0;
+            int turnCount = 0;
+            for (TrackNodeLocation loc : graph.getNodes()) {
+                TrackNode n = graph.locateNode(loc);
+                if (n == null) continue;
+                nodeCount++;
+                Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(n);
+                if (conns != null && !conns.isEmpty()) {
+                    connCount += conns.size();
+                    for (TrackEdge e : conns.values()) {
+                        if (e != null && e.isTurn()) {
+                            turnCount++;
+                        }
+                    }
+                }
+            }
+            gHash = mix64(gHash ^ Integer.toUnsignedLong(nodeCount));
+            gHash = mix64(gHash ^ (Integer.toUnsignedLong(connCount) << 32) ^ Integer.toUnsignedLong(turnCount));
             // Order-independent accumulation across map iteration order.
             digest += gHash;
         }
@@ -549,8 +570,9 @@ public final class CreateTrackGraphBridge {
 
     private static EdgeGeometry sampleCanonicalEdge(DesiredEdge want, long revision) {
         CreateEdgeRef ref = want.ref();
+        TrackGraph samplingGraph = RailxCompat.connected(Create.RAILWAYS, ref.graph());
         EdgeGeometry geom = CreateTrackGeometry.sampleToEdgeGeometry(
-                want.edgeId(), want.fromNodeId(), want.toNodeId(), revision, ref.graph(), ref.edge());
+                want.edgeId(), want.fromNodeId(), want.toNodeId(), revision, samplingGraph, ref.edge());
         if (!ref.edgeInverted()) {
             return geom;
         }
@@ -569,8 +591,13 @@ public final class CreateTrackGraphBridge {
 
     private static EdgeSignature computeSignature(
             TrackGraph graph, long fromNodeId, long toNodeId, TrackEdge edge, boolean edgeInverted) {
-        Vec3 p0 = edge.getPosition(graph, 0.0);
-        Vec3 p1 = edge.getPosition(graph, 1.0);
+        TrackGraph endpointGraph = (!edge.isTurn() && RailxCompat.isLoaded())
+                ? RailxCompat.connected(Create.RAILWAYS, graph)
+                : graph;
+        Vec3 p0 = edge.isTurn() ? edge.getPosition(graph, 0.0)
+                : RailxCompat.straightEndpoint(endpointGraph, edge, true);
+        Vec3 p1 = edge.isTurn() ? edge.getPosition(graph, 1.0)
+                : RailxCompat.straightEndpoint(endpointGraph, edge, false);
         Vec3 n0 = edge.node1.getNormal();
         Vec3 n1 = edge.node2.getNormal();
         if (n0 == null) {
@@ -581,20 +608,14 @@ public final class CreateTrackGraphBridge {
         }
         long bezierHash = 0L;
         if (edge.isTurn()) {
-            BezierConnection c = edge.getTurn();
-            long h = 0x517C_C1B7_2722_0A95L;
-            h = mixVec(h, c.starts.getFirst());
-            h = mixVec(h, c.starts.getSecond());
-            h = mixVec(h, c.axes.getFirst());
-            h = mixVec(h, c.axes.getSecond());
-            h = mixVec(h, c.normals.getFirst());
-            h = mixVec(h, c.normals.getSecond());
-            h = mix64(h ^ Double.doubleToLongBits(c.getHandleLength()));
-            if (c.smoothing != null) {
-                h = mix64(h ^ Integer.toUnsignedLong(c.smoothing.getFirst()));
-                h = mix64(h ^ Integer.toUnsignedLong(c.smoothing.getSecond()));
-            }
-            bezierHash = h;
+            bezierHash = hashBezierConnection(edge.getTurn());
+        } else {
+            // Straight edges snap endpoints to adjacent curve joints (CreateTrackGeometry.findAdjacentCurveJoint).
+            // Include adjacent curve hashes so adding/removing/modifying a neighboring curve refreshes the straight edge!
+            long adjHash = 0L;
+            adjHash ^= hashAdjacentCurves(endpointGraph, edge.node1, edge);
+            adjHash ^= Long.rotateLeft(hashAdjacentCurves(endpointGraph, edge.node2, edge), 17);
+            bezierHash = adjHash;
         }
         TrackMaterial mat = edge.getTrackMaterial();
         String matId = (mat != null && mat.id != null) ? mat.id.toString() : "";
@@ -609,6 +630,43 @@ public final class CreateTrackGraphBridge {
                 bezierHash,
                 matId,
                 edgeInverted);
+    }
+
+    private static long hashBezierConnection(BezierConnection c) {
+        if (c == null) return 0L;
+        long h = 0x517C_C1B7_2722_0A95L;
+        h = mixVec(h, c.starts.getFirst());
+        h = mixVec(h, c.starts.getSecond());
+        h = mixVec(h, c.axes.getFirst());
+        h = mixVec(h, c.axes.getSecond());
+        h = mixVec(h, c.normals.getFirst());
+        h = mixVec(h, c.normals.getSecond());
+        h = mix64(h ^ Double.doubleToLongBits(c.getHandleLength()));
+        if (c.smoothing != null) {
+            h = mix64(h ^ Integer.toUnsignedLong(c.smoothing.getFirst()));
+            h = mix64(h ^ Integer.toUnsignedLong(c.smoothing.getSecond()));
+        }
+        return h;
+    }
+
+    private static long hashAdjacentCurves(TrackGraph graph, TrackNode node, TrackEdge self) {
+        if (graph == null || node == null) return 0L;
+        TrackNode resolved = graph.locateNode(node.getLocation());
+        if (resolved == null) resolved = node;
+        Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(resolved);
+        if (conns == null || conns.isEmpty()) return 0L;
+        long acc = 0L;
+        for (TrackEdge other : conns.values()) {
+            if (other == null || other == self || !other.isTurn()) continue;
+            long h = hashBezierConnection(other.getTurn());
+            TrackMaterial om = other.getTrackMaterial();
+            if (om != null && om.id != null) {
+                h = mix64(h ^ om.id.toString().hashCode());
+            }
+            // Order-independent accumulation across connection map order.
+            acc += h;
+        }
+        return acc;
     }
 
     private static Long findOwningChunk(TrackNetwork net, long edgeId, Long hintPrimary, Set<Long> hintChunks) {

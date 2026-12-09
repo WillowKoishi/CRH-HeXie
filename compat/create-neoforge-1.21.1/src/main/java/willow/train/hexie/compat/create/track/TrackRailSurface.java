@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.world.phys.Vec3;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.track.graph.TrackGeometry.Sample;
 import willow.train.hexie.track.graph.TrackGeometry.Vector;
@@ -192,6 +193,12 @@ public final class TrackRailSurface {
         Vec3 p = curve.starts.get(first);
         Vec3 base = Vec3.atBottomCenterOf(curve.bePositions.get(first));
         Vec3 normal = curve.normals.get(first);
+        // A RailX flexible block puts its graph endpoint half an axis from its bottom center.
+        // Create's rising block starts half a block higher and uses vertical section cuts.
+        if (flexibleEnd(curve, first)) {
+            Section section = RailxCompat.flexibleSection(base, axis, normal, 0.5, surfaceHeight);
+            return first ? section : new Section(section.center, section.side.scale(-1.0), section.heightAxis);
+        }
         Vec3 upRef = normal.lengthSqr() >= 1e-12 ? normal.normalize() : UP;
         Vec3 sideRaw = upRef.cross(tangent);
         if (sideRaw.lengthSqr() < 1e-12) {
@@ -223,6 +230,14 @@ public final class TrackRailSurface {
                 ? new Vec3(0.0, surfaceHeight, 0.0)
                 : upRef.scale(surfaceHeight - PIVOT).add(0.0, PIVOT, 0.0);
         return new Section(p.add(offset), side, upRef);
+    }
+
+    static boolean flexibleEnd(BezierConnection curve, boolean first) {
+        Vec3 axis = curve.axes.get(first);
+        Vec3 base = Vec3.atBottomCenterOf(curve.bePositions.get(first));
+        return Math.abs(axis.lengthSqr() - 1.0) < 1e-5
+                && base.add(axis.scale(0.5)).distanceToSqr(curve.starts.get(first)) < 1e-8
+                && RailxCompat.isLoaded();
     }
 
     public static Section rotatedSection(

@@ -69,6 +69,12 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     private final Map<Long, Set<Long>> spatialByChunk = new HashMap<>();
     private final Map<Long, Set<Long>> spatialChunksByEdge = new HashMap<>();
     private final List<Consumer<RegionPatch>> patchListeners = new CopyOnWriteArrayList<>();
+    private record BranchCandidate(DirectedEdge edge, double dot, double lat, double absLat) {}
+
+    private record CachedBranchNode(long exitNode, BranchCandidate[] candidates) {}
+
+    private final Map<DirectedEdge, CachedBranchNode> directedBranchCache = new HashMap<>();
+    private long directedBranchCacheRevision = Long.MIN_VALUE;
     private RailwayBackendHost backendHost = RailwayBackendHost.MINIMAL;
     private long topologyRevision = 1L;
 
@@ -464,6 +470,62 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return nextContinuationInternal(incoming, profile, turnoutBackend, checkReverseTravelRule, 0);
     }
 
+    private CachedBranchNode resolveCachedBranchNode(DirectedEdge incoming) {
+        if (directedBranchCacheRevision != topologyRevision) {
+            directedBranchCache.clear();
+            directedBranchCacheRevision = topologyRevision;
+        }
+        CachedBranchNode cached = directedBranchCache.get(incoming);
+        if (cached != null) {
+            return cached;
+        }
+        EdgeGeometry inGeom = graph.geometry(incoming.edgeId());
+        long exitNode = incoming.direction() == Direction.FORWARD ? inGeom.toNode() : inGeom.fromNode();
+        Set<DirectedEdge> candidates = graph.exitsFrom(exitNode);
+        if (candidates.isEmpty()) {
+            CachedBranchNode empty = new CachedBranchNode(exitNode, EMPTY_BRANCH_CANDIDATES);
+            directedBranchCache.put(incoming, empty);
+            return empty;
+        }
+        DirectedEdge reverseSelf = incoming.reverse();
+        GraphTrackGeometry inTrack = arcLength(incoming.edgeId());
+        TrackGeometry.Vector inTan = incoming.direction() == Direction.FORWARD
+                ? inTrack.sample(1.0).tangent()
+                : inTrack.sample(0.0).tangent().scale(-1.0);
+        double inH = Math.hypot(inTan.x(), inTan.z());
+        double ix = inH > 1e-6 ? inTan.x() / inH : 0.0;
+        double iz = inH > 1e-6 ? inTan.z() / inH : -1.0;
+
+        List<BranchCandidate> list = null;
+        for (DirectedEdge cand : candidates) {
+            if (cand.equals(reverseSelf) || !graph.hasEdge(cand.edgeId())) continue;
+            GraphTrackGeometry cTrack = arcLength(cand.edgeId());
+            TrackGeometry.Vector cTan = cand.direction() == Direction.FORWARD
+                    ? cTrack.sample(0.0).tangent()
+                    : cTrack.sample(1.0).tangent().scale(-1.0);
+            double dot = inTan.x() * cTan.x() + inTan.y() * cTan.y() + inTan.z() * cTan.z();
+            if (dot <= 0.15) continue;
+
+            // Measure chord direction ~16m into the candidate branch (falling back to full-edge chord
+            // if nearly collinear) so tangent-continuous Bezier/spline turnouts separate cleanly.
+            double len = Math.max(cTrack.length(), 1e-3);
+            double lat = lateralDeflection(cTrack, cand.direction(), Math.min(1.0, 16.0 / len), ix, iz, cTan);
+            if (Math.abs(lat) < 1e-4 && len > 16.0) {
+                lat = lateralDeflection(cTrack, cand.direction(), 1.0, ix, iz, cTan);
+            }
+            if (list == null) list = new ArrayList<>(Math.min(4, candidates.size()));
+            list.add(new BranchCandidate(cand, dot, lat, Math.abs(lat)));
+        }
+        BranchCandidate[] arr = (list == null || list.isEmpty())
+                ? EMPTY_BRANCH_CANDIDATES
+                : list.toArray(BranchCandidate[]::new);
+        CachedBranchNode built = new CachedBranchNode(exitNode, arr);
+        directedBranchCache.put(incoming, built);
+        return built;
+    }
+
+    private static final BranchCandidate[] EMPTY_BRANCH_CANDIDATES = new BranchCandidate[0];
+
     private Optional<DirectedEdge> nextContinuationInternal(
             DirectedEdge incoming,
             VehicleTrackProfile profile,
@@ -471,17 +533,16 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             boolean checkReverseTravelRule,
             int manualSteer) {
         if (incoming == null || !graph.hasEdge(incoming.edgeId())) return Optional.empty();
-        EdgeGeometry inGeom = graph.geometry(incoming.edgeId());
-        long exitNode = incoming.direction() == Direction.FORWARD ? inGeom.toNode() : inGeom.fromNode();
-        Set<DirectedEdge> candidates = graph.exitsFrom(exitNode);
-        if (candidates.isEmpty()) return Optional.empty();
-
+        CachedBranchNode node = resolveCachedBranchNode(incoming);
+        long exitNode = node.exitNode();
         DirectedEdge reverseSelf = incoming.reverse();
+
         if (turnoutBackend != null) {
             Optional<TurnoutBackend.TurnoutState> turnoutState = turnoutBackend.queryTurnout(exitNode);
             if (turnoutState.isPresent()) {
                 DirectedEdge activeBranch = turnoutState.get().activeBranchByIncoming().get(incoming);
                 if (activeBranch != null) {
+                    Set<DirectedEdge> candidates = graph.exitsFrom(exitNode);
                     if (!activeBranch.equals(reverseSelf)
                             && candidates.contains(activeBranch)
                             && graph.hasEdge(activeBranch.edgeId())
@@ -494,41 +555,30 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             }
         }
 
-        GraphTrackGeometry inTrack = arcLength(incoming.edgeId());
-        TrackGeometry.Vector inTan = incoming.direction() == Direction.FORWARD
-                ? inTrack.sample(1.0).tangent()
-                : inTrack.sample(0.0).tangent().scale(-1.0);
-
-        double inH = Math.hypot(inTan.x(), inTan.z());
-        double ix = inH > 1e-6 ? inTan.x() / inH : 0.0;
-        double iz = inH > 1e-6 ? inTan.z() / inH : -1.0;
+        BranchCandidate[] arr = node.candidates();
+        if (arr.length == 0) return Optional.empty();
+        if (arr.length == 1) {
+            DirectedEdge only = arr[0].edge();
+            if ((turnoutBackend == null || turnoutBackend.isTurnAllowed(exitNode, incoming, only))
+                    && isEdgeCompatible(only, profile, checkReverseTravelRule)) {
+                return Optional.of(only);
+            }
+            return Optional.empty();
+        }
 
         DirectedEdge best = null;
         double bestDot = 0.15;
         double bestSteerScore = Double.NEGATIVE_INFINITY;
         double bestAbsLat = Double.POSITIVE_INFINITY;
-        for (DirectedEdge cand : candidates) {
-            if (cand.equals(reverseSelf) || !graph.hasEdge(cand.edgeId())) continue;
+        for (int i = 0; i < arr.length; i++) {
+            BranchCandidate bc = arr[i];
+            DirectedEdge cand = bc.edge();
             if (turnoutBackend != null && !turnoutBackend.isTurnAllowed(exitNode, incoming, cand)) continue;
             if (!isEdgeCompatible(cand, profile, checkReverseTravelRule)) continue;
-            GraphTrackGeometry cTrack = arcLength(cand.edgeId());
-            TrackGeometry.Vector cTan = cand.direction() == Direction.FORWARD
-                    ? cTrack.sample(0.0).tangent()
-                    : cTrack.sample(1.0).tangent().scale(-1.0);
-            double dot = inTan.x() * cTan.x() + inTan.y() * cTan.y() + inTan.z() * cTan.z();
-            if (dot <= 0.15) continue;
 
-            // Measure chord direction ~16m into the candidate branch (falling back to full-edge chord
-            // if nearly collinear) so tangent-continuous Bezier/spline turnouts (where initial tangent
-            // at u=0 equals the straight track's tangent!) separate cleanly for straight, left, and right.
-            double len = Math.max(cTrack.length(), 1e-3);
-            double lat = lateralDeflection(cTrack, cand.direction(), Math.min(1.0, 16.0 / len), ix, iz, cTan);
-            if (Math.abs(lat) < 1e-4 && len > 16.0) {
-                lat = lateralDeflection(cTrack, cand.direction(), 1.0, ix, iz, cTan);
-            }
-
+            double dot = bc.dot();
             if (manualSteer != 0) {
-                double score = manualSteer > 0 ? lat : -lat;
+                double score = manualSteer > 0 ? bc.lat() : -bc.lat();
                 if (best == null
                         || score > bestSteerScore + 1e-6
                         || (Math.abs(score - bestSteerScore) <= 1e-6
@@ -540,7 +590,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             } else {
                 // Straight (manualSteer == 0): prefer the branch with smallest lateral deflection |lat|
                 // so straight track ALWAYS beats a tangent-continuous diverging curve at Create turnouts!
-                double absLat = Math.abs(lat);
+                double absLat = bc.absLat();
                 if (best == null
                         || absLat < bestAbsLat - 1e-5
                         || (Math.abs(absLat - bestAbsLat) <= 1e-5

@@ -69,6 +69,11 @@ public final class VehicleRuntime {
 
     private long capabilityRevision = -1;
     private final Map<UUID, ConsistCapabilities> capabilities = new HashMap<>();
+    private long groupsCacheRevision = Long.MIN_VALUE;
+    private int groupsCacheCarCount = -1;
+    private int groupsCacheConnCount = -1;
+    private List<Group> cachedGroups = List.of();
+    private final Map<UUID, Group> cachedGroupByCar = new HashMap<>();
 
     public VehicleRuntime() { this(TrackPath.straight()); }
 
@@ -537,20 +542,56 @@ public final class VehicleRuntime {
     boolean manualPair(Group a, Group b) { return couplings.manualPair(a, b); }
     boolean involved(CouplingApproach approach, UUID car) { return couplings.involved(approach, car); }
 
-    List<Group> groups() {
-        var result = new ArrayList<Group>();
-        var assigned = new HashSet<UUID>();
-        for (UUID id : cars.keySet()) {
-            if (assigned.contains(id)) continue;
-            Group group = group(id);
-            group.cars().forEach(c -> assigned.add(c.definition.id()));
-            result.add(group);
+    private void ensureGroupsCache() {
+        if (groupsCacheRevision == consistRevision
+                && groupsCacheCarCount == cars.size()
+                && groupsCacheConnCount == connections.size()) {
+            return;
         }
-        return result;
+        cachedGroupByCar.clear();
+        if (cars.isEmpty()) {
+            cachedGroups = List.of();
+        } else if (connections.isEmpty()) {
+            List<Group> list = new ArrayList<>(cars.size());
+            for (Car c : cars.values()) {
+                Group g = new Group(List.of(c));
+                list.add(g);
+                cachedGroupByCar.put(c.definition.id(), g);
+            }
+            cachedGroups = List.copyOf(list);
+        } else {
+            var result = new ArrayList<Group>();
+            var assigned = new HashSet<UUID>(cars.size() * 2);
+            for (UUID id : cars.keySet()) {
+                if (assigned.contains(id)) continue;
+                Group group = computeGroup(id);
+                for (Car c : group.cars()) {
+                    UUID cid = c.definition.id();
+                    assigned.add(cid);
+                    cachedGroupByCar.put(cid, group);
+                }
+                result.add(group);
+            }
+            cachedGroups = List.copyOf(result);
+        }
+        groupsCacheRevision = consistRevision;
+        groupsCacheCarCount = cars.size();
+        groupsCacheConnCount = connections.size();
+    }
+
+    List<Group> groups() {
+        ensureGroupsCache();
+        return cachedGroups;
     }
 
     Group group(UUID id) {
         car(id);
+        ensureGroupsCache();
+        Group g = cachedGroupByCar.get(id);
+        return g != null ? g : computeGroup(id);
+    }
+
+    private Group computeGroup(UUID id) {
         Set<UUID> ids = new HashSet<>();
         ids.add(id);
         boolean changed;
@@ -564,7 +605,13 @@ public final class VehicleRuntime {
                 }
             }
         } while (changed);
-        return new Group(cars.values().stream().filter(c -> ids.contains(c.definition.id())).toList());
+        List<Car> members = new ArrayList<>(ids.size());
+        for (Car c : cars.values()) {
+            if (ids.contains(c.definition.id())) {
+                members.add(c);
+            }
+        }
+        return new Group(List.copyOf(members));
     }
 
     public List<List<UUID>> consistGroups() {

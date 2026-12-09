@@ -578,23 +578,42 @@ public final class CreateOccupancyBridge {
             CreateNodeRef nodeRef = nodeRefOpt.get();
             CreateEdgeRef inRef = inRefOpt.get();
             CreateEdgeRef outRef = outRefOpt.get();
-            TrackGraph graph = nodeRef.graph();
-            TrackNode junction = nodeRef.node();
-
             TrackNode prevNode = incoming.direction() == Direction.FORWARD ? inRef.from() : inRef.to();
             TrackNode nextNode = outgoing.direction() == Direction.FORWARD ? outRef.to() : outRef.from();
-            if (prevNode == null || nextNode == null || prevNode == nextNode) {
+            if (prevNode == null || nextNode == null || nodeRef.node() == null) {
+                return true;
+            }
+            var junctionLoc = nodeRef.node().getLocation();
+            var prevLoc = prevNode.getLocation();
+            var nextLoc = nextNode.getLocation();
+            if (junctionLoc == null || prevLoc == null || nextLoc == null) {
+                return true;
+            }
+            if (prevLoc.equals(nextLoc)) {
                 return false;
             }
 
-            Map<TrackNode, TrackEdge> fromPrev = graph.getConnectionsFrom(prevNode);
-            Map<TrackNode, TrackEdge> fromJunction = graph.getConnectionsFrom(junction);
-            TrackEdge createIn = fromPrev != null ? fromPrev.get(junction) : null;
-            TrackEdge createOut = fromJunction != null ? fromJunction.get(nextNode) : null;
+            // Resolve edges on their OWN graphs by TrackNodeLocation value (never assuming single-graph
+            // or TrackNode object identity ==, which broke every RailX SplitGraph boundary and refreshed graph!).
+            TrackEdge createIn = resolveDirectedCreateEdge(inRef.graph(), prevLoc, junctionLoc);
+            TrackEdge createOut = resolveDirectedCreateEdge(outRef.graph(), junctionLoc, nextLoc);
             if (createIn == null || createOut == null) {
-                return false;
+                // Mid-sync split/merge or cross-graph transient mismatch: defer to TrackNetwork's tangent check.
+                return true;
             }
             return createIn.canTravelTo(createOut);
+        }
+
+        private static TrackEdge resolveDirectedCreateEdge(
+                TrackGraph graph,
+                com.simibubi.create.content.trains.graph.TrackNodeLocation fromLoc,
+                com.simibubi.create.content.trains.graph.TrackNodeLocation toLoc) {
+            if (graph == null || fromLoc == null || toLoc == null) return null;
+            TrackNode a = graph.locateNode(fromLoc);
+            TrackNode b = graph.locateNode(toLoc);
+            if (a == null || b == null) return null;
+            Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(a);
+            return conns != null ? conns.get(b) : null;
         }
 
         @Override

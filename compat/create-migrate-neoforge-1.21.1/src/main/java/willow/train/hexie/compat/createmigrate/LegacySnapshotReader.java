@@ -106,13 +106,15 @@ public final class LegacySnapshotReader {
             boolean hasSolvedBogeyMidDistance,
             double minBogeyDistance,
             double maxBogeyDistance,
+            double savedSpeedMps,
             SavedBodyPose savedBodyPose) {}
 
     public record LegacyCabModule(
             UUID carriageId,
             BlockPos localPos,
             CompoundTag controlsTag,
-            CompoundTag timetableExecutionTag) {}
+            CompoundTag timetableExecutionTag,
+            long inputSequence) {}
 
     public record CreateTrainLegacyLink(
             UUID createTrainId,
@@ -408,6 +410,8 @@ public final class LegacySnapshotReader {
                             if (rc.hasUUID("Id")) {
                                 UUID carUuid = rc.getUUID("Id");
                                 double carDist = readRuntimeDouble(rc, "Distance");
+                                double carSpeed = readRuntimeDouble(rc, "Speed");
+                                if (!Double.isFinite(carSpeed)) carSpeed = 0.0;
                                 double sumOff = 0.0;
                                 int offCount = 0;
                                 double sumSolved = 0.0;
@@ -454,7 +458,7 @@ public final class LegacySnapshotReader {
                                 if (!Double.isFinite(maxB)) maxB = carDist;
                                 runtimeCars.add(new RuntimeCarriageEntry(
                                         carUuid, carDist, meanOff, solvedMid, hasSolved, minB, maxB,
-                                        savedBodies.get(carUuid)));
+                                        carSpeed, savedBodies.get(carUuid)));
                             }
                         }
                     }
@@ -490,7 +494,10 @@ public final class LegacySnapshotReader {
                         CompoundTag timetableExec = cab.contains("TimetableExecution", Tag.TAG_COMPOUND)
                                 ? cab.getCompound("TimetableExecution").copy()
                                 : null;
-                        cabModules.add(new LegacyCabModule(cabCarId, cabPos, controls, timetableExec));
+                        long inputSeq = cab.contains("InputSequence", Tag.TAG_ANY_NUMERIC)
+                                ? Math.max(0L, cab.getLong("InputSequence"))
+                                : 0L;
+                        cabModules.add(new LegacyCabModule(cabCarId, cabPos, controls, timetableExec, inputSeq));
                     }
                 }
             }
@@ -568,9 +575,10 @@ public final class LegacySnapshotReader {
                         props.put(k, propTag.getString(k));
                     }
                 }
+                RawBlock prevBlock = byPos.get(pos);
                 CompoundTag beTag = item.contains("BlockEntity", Tag.TAG_COMPOUND)
                         ? item.getCompound("BlockEntity").copy()
-                        : (byPos.containsKey(pos) ? byPos.get(pos).blockEntityTag() : null);
+                        : (prevBlock != null && name.equals(prevBlock.blockName()) ? prevBlock.blockEntityTag() : null);
                 byPos.put(pos, new RawBlock(pos, name, props, beTag));
             }
         }

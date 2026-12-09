@@ -13,6 +13,9 @@ import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 
 /** Terrain reads made while following a carriage may inspect loaded chunks, but never wait for one. */
 public final class CarriageChunkAccess {
+    /** Marker interface for passive compat entities (e.g. Create shadow carriages) exempt from sync chunk loads. */
+    public interface ChunkIndependentEntity {}
+
     private static final ThreadLocal<Level> READING = new ThreadLocal<>();
     private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_READERS =
             new java.util.concurrent.atomic.AtomicInteger(0);
@@ -26,7 +29,7 @@ public final class CarriageChunkAccess {
 
     public static boolean independent(Entity entity) {
         if (entity == null) return false;
-        if (entity instanceof CarriageRuntimeEntity) return true;
+        if (entity instanceof CarriageRuntimeEntity || entity instanceof ChunkIndependentEntity) return true;
         if (entity instanceof HexieSeatEntity seat && seat.attachedCarriageId().isPresent()) return true;
         if (entity instanceof ServerPlayer player) {
             return ServerCarriagePlayerManager.isAttached(player.getUUID())

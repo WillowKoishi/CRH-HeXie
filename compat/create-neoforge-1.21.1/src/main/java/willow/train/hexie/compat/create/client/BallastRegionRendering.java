@@ -98,11 +98,22 @@ public final class BallastRegionRendering {
                             batch.add(entry);
                         }
                     }
+                    batch.sort(Comparator.comparingDouble(entry -> entry.bounds.distanceToSqr(camera)));
+                    long buildStart = System.nanoTime();
+                    boolean truncated = false;
                     for (int i = 0, sz = batch.size(); i < sz; i++) {
                         var entry = batch.get(i);
                         if (pending.remove(entry)) {
                             entry.build(cachedLevel);
+                            if (System.nanoTime() - buildStart >= 2_000_000L && i + 1 < sz) {
+                                truncated = true;
+                                break;
+                            }
                         }
+                    }
+                    if (truncated) {
+                        refreshQueue = true;
+                        nextViewCheck = 0L;
                     }
                     ready.clear();
                 }

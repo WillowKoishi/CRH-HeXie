@@ -202,17 +202,19 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     /** Compiles (and caches) a specific {@link BlockState} into a {@link CompiledMesh} for Channel D previews. */
     public CompiledMesh compileBlockState(BlockState state) {
         if (state == null) return CompiledMesh.EMPTY;
-        return blockStateMeshCache.computeIfAbsent(state, st -> {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc == null) return CompiledMesh.EMPTY;
-            BakedModel model = mc.getBlockRenderer().getBlockModel(st);
-            CompiledMesh mesh = compileBlockStateModel(model, st, ModelData.EMPTY);
-            if (!mesh.isEmpty()) {
-                IndexedLodMesh.prewarmAsync(mesh);
-                resolvedModelCache.putIfAbsent(canonicalBlockStateKey(st), mesh);
-            }
-            return mesh;
-        });
+        CompiledMesh cached = blockStateMeshCache.get(state);
+        if (cached != null) return cached;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null) return CompiledMesh.EMPTY;
+        BakedModel model = mc.getBlockRenderer().getBlockModel(state);
+        CompiledMesh mesh = compileBlockStateModel(model, state, ModelData.EMPTY);
+        CompiledMesh prev = blockStateMeshCache.putIfAbsent(state, mesh);
+        CompiledMesh resolved = prev != null ? prev : mesh;
+        if (!resolved.isEmpty()) {
+            IndexedLodMesh.prewarmAsync(resolved);
+            resolvedModelCache.putIfAbsent(canonicalBlockStateKey(state), resolved);
+        }
+        return resolved;
     }
 
     public String canonicalBlockStateKey(BlockState state) {
@@ -400,11 +402,15 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 || geometryId.startsWith("blockstate:")
                 || keyedBlockStates.containsKey(geometryId);
         String cacheKey = resolvedCacheKey(geometryId, materialHint);
-        return resolvedModelCache.computeIfAbsent(cacheKey, k -> {
-            CompiledMesh mesh = compileByGeometryId(geometryId, ignoreLayerHint ? null : materialHint);
-            IndexedLodMesh.prewarmAsync(mesh);
-            return mesh;
-        });
+        CompiledMesh cached = resolvedModelCache.get(cacheKey);
+        if (cached != null) return cached;
+        CompiledMesh compiled = compileByGeometryId(geometryId, ignoreLayerHint ? null : materialHint);
+        CompiledMesh prev = resolvedModelCache.putIfAbsent(cacheKey, compiled);
+        CompiledMesh resolved = prev != null ? prev : compiled;
+        if (!resolved.isEmpty()) {
+            IndexedLodMesh.prewarmAsync(resolved);
+        }
+        return resolved;
     }
 
     /** Registers a specific {@link BlockState} under a pure-string API-6 geometryId (zero renderer types exposed to UI). */

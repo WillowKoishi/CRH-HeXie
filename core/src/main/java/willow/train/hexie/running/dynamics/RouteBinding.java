@@ -29,8 +29,7 @@ public record RouteBinding(String dimensionId, TrackRoute route, List<DirectedEd
     /** Maps a route distance onto its exact directed edge and edge-local arc length in metres. */
     public EdgePosition locateEdge(double routeDistanceM) {
         double clamped = MathClamp.clamp(routeDistanceM, route.minimumDistance(), route.maximumDistance());
-        TrackRoute.Location loc = route.locate(clamped);
-        int segIdx = loc.segmentIndex();
+        int segIdx = route.segmentIndex(clamped);
         DirectedEdge directed = edges.get(segIdx);
         double segLen = route.segmentLength(segIdx);
         double segStart = route.segmentStart(segIdx);

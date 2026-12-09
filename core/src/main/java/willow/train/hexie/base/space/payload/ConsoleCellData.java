@@ -31,6 +31,8 @@ public record ConsoleCellData(
     public static final int MAX_CONTROL_ENTRIES = 256;
     public static final int MAX_CONTROL_KEY_LENGTH = 256;
     public static final int MAX_TIMETABLE_BYTES = 2 * 1024 * 1024;
+    /** Reserved persisted cab arbitration sequence key stored inside {@link #controlValues()}. */
+    public static final String INPUT_SEQUENCE_KEY = "hexie:cab_input_sequence";
 
     public static final ConsoleCellData NEUTRAL = new ConsoleCellData(
             false, false, false,
@@ -92,6 +94,12 @@ public record ConsoleCellData(
 
     public boolean hasPendingTimetable() {
         return pendingTimetableOpaque.length > 0;
+    }
+
+    /** Returns the persisted cab input-arbitration sequence (0 if unset). */
+    public long persistedInputSequence() {
+        Integer raw = controlValues.get(INPUT_SEQUENCE_KEY);
+        return raw != null && raw > 0 ? raw.longValue() : 0L;
     }
 
     public ConsoleCellData withPendingTimetableOpaque(byte[] nextBytes) {

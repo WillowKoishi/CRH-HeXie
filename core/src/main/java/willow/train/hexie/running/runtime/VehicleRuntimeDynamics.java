@@ -192,14 +192,20 @@ final class VehicleRuntimeDynamics {
             }
             if (motion.paused(group)) continue;
             var forces = forces(group);
-            double traction = forces.values().stream().mapToDouble(Force::traction).sum();
-            double opposition = forces.values().stream().mapToDouble(f -> Math.abs(f.brake()) + Math.abs(f.resistance())).sum();
-            double net = forces.values().stream().mapToDouble(Force::net).sum();
-            double previous = group.speed(), next = previous + net / group.mass() * dt;
+            double traction = 0.0;
+            double opposition = 0.0;
+            double net = 0.0;
+            for (Force f : forces.values()) {
+                traction += f.traction();
+                opposition += Math.abs(f.brake()) + Math.abs(f.resistance());
+                net += f.net();
+            }
+            double mass = group.mass();
+            double previous = group.speed(), next = previous + net / mass * dt;
             if (previous != 0 && Math.signum(previous) != Math.signum(next)) {
-                double afterStop = Math.max(0, dt - Math.abs(previous * group.mass() / net));
+                double afterStop = Math.max(0, dt - Math.abs(previous * mass / net));
                 next = Math.abs(traction) > opposition
-                        ? Math.signum(traction) * (Math.abs(traction) - opposition) / group.mass() * afterStop : 0;
+                        ? Math.signum(traction) * (Math.abs(traction) - opposition) / mass * afterStop : 0;
             }
             group.velocity(next);
         }
@@ -293,6 +299,9 @@ final class VehicleRuntimeDynamics {
             if (Double.isFinite(time) && time >= 0 && time <= duration && (event == null || time < event.time())) {
                 event = new Event(time, null, null, coupling);
             }
+        }
+        if (groups.size() <= 1 && runtime.approaches.isEmpty()) {
+            return null;
         }
         var occupied = new HashSet<UUID>();
         for (CouplingConnection connection : runtime.connections) {

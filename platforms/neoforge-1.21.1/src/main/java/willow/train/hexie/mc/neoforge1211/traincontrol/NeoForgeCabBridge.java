@@ -40,6 +40,7 @@ import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
+import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -196,7 +197,8 @@ public final class NeoForgeCabBridge {
                 BlockStateData st = entry.getValue();
                 if (st == null || !st.blockId().isHexie()) continue;
                 String p = st.blockId().path();
-                if (!p.contains("_psg_door") && !p.contains("folding_door") && !"ss7d_door".equals(p)) continue;
+                if (!p.contains("_psg_door") && !p.contains("_passenger_door")
+                        && !p.contains("folding_door") && !"ss7d_door".equals(p)) continue;
                 if (!st.properties().containsKey("open")) continue;
                 if (open && worldFacingFilter != null) {
                     Face localFacing = BlockStateData.parseHorizontalFace(st.properties().get("facing"));
@@ -208,7 +210,7 @@ public final class NeoForgeCabBridge {
                     }
                 }
                 if (!openStr.equals(st.properties().get("open"))) {
-                    space.setBlock(entry.getKey(), st.withProperty("open", openStr));
+                    space.setBlock(entry.getKey(), withDoorOpenState(st, open));
                     anyChanged = true;
                 }
             }
@@ -355,6 +357,31 @@ public final class NeoForgeCabBridge {
             }
             for (ConsistTopology topo : sim.consists().allConsists()) {
                 refreshConsistDeskMetadata(sim, topo);
+            }
+            Map<UUID, Double> couplingResets = sim.drainPendingCouplingCabResets();
+            if (!couplingResets.isEmpty()) {
+                for (Map.Entry<UUID, Double> resetEntry : couplingResets.entrySet()) {
+                    UUID coupledTrainId = resetEntry.getKey();
+                    double minBrake = resetEntry.getValue();
+                    sim.consists().consist(coupledTrainId).ifPresent(coupledTopo -> {
+                        seedConsistDesks(sim, coupledTopo);
+                        List<HandleStateMsg> synced = SESSIONS.applyCouplingControlReset(coupledTrainId, minBrake);
+                        if (!synced.isEmpty()) {
+                            List<ServerPlayer> recipients = recipientsForTrain(server, sim, coupledTopo);
+                            String dim = coupledTopo.dimensionId();
+                            for (HandleStateMsg hs : synced) {
+                                if (!hs.hasCabKey()) continue;
+                                ConsoleKey key = ConsoleKey.carriage(dim, hs.carriageId(), hs.cell());
+                                SESSIONS.currentCellData(key).ifPresent(cellData ->
+                                        persistCarriageCellData(sim, hs.carriageId(), hs.cell(), cellData));
+                                sendHandleStateToRecipients(key, hs, recipients);
+                            }
+                        }
+                        evaluateAndBroadcast(server, sim, coupledTopo, true);
+                    });
+                }
+            }
+            for (ConsistTopology topo : sim.consists().allConsists()) {
                 if (shouldTickConsistThisTick(topo)) {
                     evaluateAndBroadcast(server, sim, topo, broadcast10Hz);
                 }
@@ -606,6 +633,7 @@ public final class NeoForgeCabBridge {
             if (effect.handleStatePacket() != null && !result.handleStateBroadcasts().contains(effect.handleStatePacket())) {
                 sendHandleStateToAoi(server, sim, effect.key(), effect.trainId(), effect.handleStatePacket());
             }
+            propagateReleaseSiblingHandles(server, sim, effect);
             if (effect.shouldDismount() && !effect.playerId().equals(player.getUUID())) {
                 dismountIfInCabSeat(server, effect.playerId());
             }
@@ -711,6 +739,7 @@ public final class NeoForgeCabBridge {
             if (effect.handleStatePacket() != null) {
                 sendHandleStateToAoi(server, sim, effect.key(), effect.trainId(), effect.handleStatePacket());
             }
+            propagateReleaseSiblingHandles(server, sim, effect);
             if (effect.shouldDismount()) {
                 dismountIfInCabSeat(server, effect.playerId());
             }
@@ -722,6 +751,21 @@ public final class NeoForgeCabBridge {
             for (UUID trainId : affectedTrains) {
                 sim.consists().consist(trainId).ifPresent(topo -> evaluateAndBroadcast(server, sim, topo, true));
             }
+        }
+    }
+
+    private static void propagateReleaseSiblingHandles(
+            MinecraftServer server, TrainSimulationWorld sim, ReleaseEffect effect) {
+        if (effect == null || !effect.key().inCarriage() || effect.siblingHandleStates().isEmpty()) {
+            return;
+        }
+        String dim = effect.key().dimensionId();
+        for (HandleStateMsg siblingHs : effect.siblingHandleStates()) {
+            if (!siblingHs.hasCabKey()) continue;
+            ConsoleKey siblingKey = ConsoleKey.carriage(dim, siblingHs.carriageId(), siblingHs.cell());
+            SESSIONS.currentCellData(siblingKey).ifPresent(cellData ->
+                    persistCarriageCellData(sim, siblingHs.carriageId(), siblingHs.cell(), cellData));
+            sendHandleStateToAoi(server, sim, siblingKey, siblingHs.trainId(), siblingHs);
         }
     }
 
@@ -1296,11 +1340,11 @@ public final class NeoForgeCabBridge {
         for (ConsistDoor door : doors) {
             baseRevs.putIfAbsent(door.space(), door.space().revision());
             if (!openStr.equals(door.lowerState().properties().get("open"))) {
-                door.space().setBlock(door.lowerCell(), door.lowerState().withProperty("open", openStr));
+                door.space().setBlock(door.lowerCell(), withDoorOpenState(door.lowerState(), open));
                 anyChanged = true;
             }
             if (!openStr.equals(door.upperState().properties().get("open"))) {
-                door.space().setBlock(door.upperCell(), door.upperState().withProperty("open", openStr));
+                door.space().setBlock(door.upperCell(), withDoorOpenState(door.upperState(), open));
                 anyChanged = true;
             }
         }
@@ -1329,6 +1373,15 @@ public final class NeoForgeCabBridge {
         player.serverLevel().playSound(null, soundPos,
                 open ? SoundEvents.IRON_DOOR_OPEN : SoundEvents.IRON_DOOR_CLOSE,
                 SoundSource.BLOCKS, 1.0f, 0.9f);
+    }
+
+    private static BlockStateData withDoorOpenState(BlockStateData state, boolean open) {
+        BlockStateData updated = state.withProperty("open", Boolean.toString(open));
+        if (updated.payload().orElse(null) instanceof DoorCellData door) {
+            float target = open ? 1.0f : 0.0f;
+            return updated.withPayload(door.withOpen(open).withAnimation(target, target));
+        }
+        return updated;
     }
 
     private static void toggleStaticCrh1aDoors(ServerPlayer player, ConsoleTarget target, Face sourceSide) {

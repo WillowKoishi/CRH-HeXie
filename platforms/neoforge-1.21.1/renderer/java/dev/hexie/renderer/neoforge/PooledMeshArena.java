@@ -220,11 +220,11 @@ final class PooledMeshArena {
         return staging;
     }
 
-    /** Triple-buffered per-frame streaming GPU buffer (zero stalls across passes & frames). */
+    /** 6-deep per-frame streaming GPU buffer ring (zero stalls across 3-4 frames-in-flight drivers & passes). */
     static final class StreamingRingBuffer {
         private final boolean dsa;
-        private final int[] buffers = new int[3];
-        private final int[] capacities = new int[3];
+        private final int[] buffers = new int[6];
+        private final int[] capacities = new int[6];
         private int ring;
         private int cursorBytes;
         private long lastFrame = Long.MIN_VALUE;

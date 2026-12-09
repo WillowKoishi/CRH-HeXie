@@ -24,6 +24,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
@@ -34,10 +35,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
 import net.minecraft.world.phys.AABB;
 import org.apache.commons.lang3.tuple.MutablePair;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.compat.create.cee.CeeCompat;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
@@ -53,6 +57,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
  * excluded so Create never duplicates V3 geometry or interferes with HeXie's own block rendering.</p>
  */
 public final class ShadowCarriageContraption extends CarriageContraption {
+    private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-Create-Shadow");
     private long sourceSpaceRevision = Long.MIN_VALUE;
     private int lastSyncedCargoVersion = Integer.MIN_VALUE;
     private final Map<BlockPos, Cell> mountedStorageCells = new HashMap<>();
@@ -93,6 +98,18 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                 || AllBlocks.TRAIN_CONTROLS.has(state)) {
             return true;
         }
+        if (CeeCompat.isCeeManagedBlock(state)) {
+            return true;
+        }
+        // Include Create & Create-addon BlockEntities (Display Boards, Nixie Tubes, Kinetic blocks,
+        // Steam Whistles, etc.) so Create's BlockEntityRenderHelper & ContraptionVisual render them!
+        String ns = blockId.namespace().toLowerCase(Locale.ROOT);
+        if (block instanceof EntityBlock
+                && ("create".equals(ns) || "railways".equals(ns) || "electroenergetics".equals(ns)
+                        || "railx".equals(ns) || "createrailwaysnavigator".equals(ns)
+                        || "copycats".equals(ns) || "steam_rails".equals(ns))) {
+            return true;
+        }
         // Catch third-party addon blocks (e.g. CEE / PAW pantographs, Steam 'n' Rails conductors/whistles)
         // that scan contraption blocks by class/registry name rather than registering a MovementBehaviour.
         String path = blockId.path().toLowerCase(Locale.ROOT);
@@ -108,44 +125,20 @@ public final class ShadowCarriageContraption extends CarriageContraption {
      * Client-side mutually-exclusive dynamic-render classifier registered into
      * {@code NeoForgeModelMeshCompiler.setExternalDynamicBlockFilter}.
      *
-     * <p>Blocks returning {@code true} are excluded from V3's static carbody mesh because their
-     * animated parts are rendered once by {@link ShadowCarriageEntity}'s Create actor/BER pass
-     * locked to V3's exact interpolated {@code ClientCarriagePose}. Purely static blocks (chests,
-     * vaults, tanks, casings) return {@code false} and remain in V3's carbody mesh.</p>
+     * <p>Because {@code MixinShadowContraptionVisual} and {@code MixinShadowContraptionRenderer} suppress
+     * Create's static {@code setupStructure} / {@code chunkBufferLayers} mesh pass for
+     * {@link ShadowCarriageEntity}, ALL Create blocks with a static {@code RenderShape.MODEL} base
+     * (PSI/PFI base, Blaze Burner cage, Drill/Saw/Harvester/Deployer casings, CEE Pantograph base,
+     * seats, tanks, vaults, displays) MUST stay in V3's static carbody mesh so they never disappear!
+     * Meanwhile {@link #transformStaticCarbodyState} sets {@code SlidingDoorBlock.VISIBLE = false} so
+     * Create's {@code SlidingDoorMovementBehaviour} renders only the moving door leaves, and Create's
+     * {@code ActorVisual} / {@code BlockEntityRenderer} renders all moving sub-parts on top.</p>
      */
     public static boolean isCreateDynamicRenderedBlock(BlockState state) {
         if (state == null || state.isAir()) {
             return false;
         }
-        Block block = state.getBlock();
-        ResourceLocation key = BuiltInRegistries.BLOCK.getKey(block);
-        if (key != null && "hexie".equals(key.getNamespace())) {
-            return false;
-        }
-        // Sliding doors keep their static frame (with VISIBLE=false transform) in V3 mesh while
-        // Create's SlidingDoorMovementBehaviour renders the moving door leaves.
-        if (block instanceof SlidingDoorBlock) {
-            return false;
-        }
-        if (block instanceof PortableStorageInterfaceBlock || block instanceof BlazeBurnerBlock) {
-            return true;
-        }
-        MovementBehaviour mb = MovementBehaviour.REGISTRY.get(block);
-        if (mb != null && !mb.disableBlockEntityRendering()) {
-            return true;
-        }
-        if (mb != null) {
-            // Actors with custom dynamic visuals/renderers (pantographs, drills, harvesters, etc.)
-            String cls = block.getClass().getName().toLowerCase(Locale.ROOT);
-            String path = key != null ? key.getPath().toLowerCase(Locale.ROOT) : "";
-            if (path.contains("pantograph") || cls.contains("pantograph")
-                    || path.contains("drill") || path.contains("harvester")
-                    || path.contains("plough") || path.contains("saw")
-                    || path.contains("deployer")) {
-                return true;
-            }
-        }
-        return false;
+        return state.getRenderShape() == net.minecraft.world.level.block.RenderShape.ENTITYBLOCK_ANIMATED;
     }
 
     /**
@@ -186,6 +179,34 @@ public final class ShadowCarriageContraption extends CarriageContraption {
 
     public long sourceSpaceRevision() {
         return sourceSpaceRevision;
+    }
+
+    /** Advances {@code sourceSpaceRevision} without rebuilding when only HeXie-owned blocks changed. */
+    public void markSourceSpaceRevision(long revision) {
+        this.sourceSpaceRevision = revision;
+    }
+
+    /** Computes a deterministic hash of ONLY non-HeXie cells so HeXie door/sign/cab edits never churn Flywheel. */
+    public static long computeNonHexieContentHash(CarriageBlockSpace space) {
+        if (space == null || space.cells().isEmpty()) {
+            return 0L;
+        }
+        long h = 0L;
+        int count = 0;
+        for (Map.Entry<Cell, BlockStateData> entry : space.cells().entrySet()) {
+            BlockStateData data = entry.getValue();
+            if (data == null || data.isAir() || data.blockId().isHexie()) {
+                continue;
+            }
+            count++;
+            Cell c = entry.getKey();
+            long entryHash = (((long) c.x() * 73856093L) ^ ((long) c.y() * 19349663L) ^ ((long) c.z() * 83492791L));
+            entryHash = entryHash * 31L + data.blockId().hashCode();
+            entryHash = entryHash * 31L + data.properties().hashCode();
+            entryHash = entryHash * 31L + data.payload().hashCode();
+            h += Long.rotateLeft(entryHash, count & 31);
+        }
+        return count == 0 ? 0L : (h == 0L ? 1L : h);
     }
 
     public boolean hasManagedContent() {
@@ -232,15 +253,42 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                     tempBe = eb.newBlockEntity(localPos, mcState);
                     if (tempBe != null) {
                         tempBe.setLevel(level);
+                        CompoundTag rawPayloadTag = null;
                         if (data.payload().isPresent()) {
-                            beTag = BlockEntityPayloadCodec.toCompoundTag(
+                            rawPayloadTag = BlockEntityPayloadCodec.toCompoundTag(
                                     data.blockId(), data.payload().get(), mcState, localPos);
-                            tempBe.loadWithComponents(beTag, level.registryAccess());
-                        } else {
-                            beTag = tempBe.saveWithoutMetadata(level.registryAccess());
+                            try {
+                                tempBe.loadWithComponents(rawPayloadTag, level.registryAccess());
+                            } catch (Throwable loadEx) {
+                                LOGGER.warn("[ShadowCarriageContraption] Failed loadWithComponents for {} at {}: {}",
+                                        data.blockId(), localPos, loadEx.toString());
+                            }
+                        }
+                        // CRITICAL: saveWithFullMetadata writes "id", "x", "y", "z", and all DataComponents/NBT.
+                        // ClientContraption.readBlockEntity -> BlockEntity.loadStatic() REQUIRES "id" or returns null,
+                        // which previously left ClientContraption.presentBlockEntities empty (breaking Create doors,
+                        // Blaze Burners, PSI/PFI, display boards, and addon BlockEntityRenderers/ActorVisuals).
+                        beTag = tempBe.saveWithFullMetadata(level.registryAccess());
+                        if (rawPayloadTag != null) {
+                            for (String key : rawPayloadTag.getAllKeys()) {
+                                if (!beTag.contains(key)) {
+                                    Tag val = rawPayloadTag.get(key);
+                                    if (val != null) {
+                                        beTag.put(key, val.copy());
+                                    }
+                                }
+                            }
+                        }
+                        if (!beTag.contains("id")) {
+                            ResourceLocation beTypeKey = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(tempBe.getType());
+                            if (beTypeKey != null) {
+                                beTag.putString("id", beTypeKey.toString());
+                            }
                         }
                     }
-                } catch (Throwable ignored) {
+                } catch (Throwable ex) {
+                    LOGGER.warn("[ShadowCarriageContraption] Failed capturing BE for {} at {}: {}",
+                            data.blockId(), localPos, ex.toString());
                     tempBe = null;
                 }
             }
@@ -346,7 +394,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                     tempBe.loadWithComponents(prevTag, level.registryAccess());
                 }
                 cargo.unmount(level, info, localPos, tempBe);
-                CompoundTag updatedTag = tempBe.saveWithoutMetadata(level.registryAccess());
+                CompoundTag updatedTag = tempBe.saveWithFullMetadata(level.registryAccess());
                 Optional<CellPayload> updatedPayload = BlockEntityPayloadCodec.fromCompoundTag(
                         currentData.blockId(), updatedTag);
                 BlockStateData nextData = updatedPayload.isPresent()
@@ -354,7 +402,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                         : currentData;
                 if (!nextData.equals(currentData)) {
                     space.setBlock(cell, nextData);
-                    this.blocks.put(localPos, new StructureBlockInfo(localPos, info.state(), updatedTag));
+                    updateBlockAndActor(localPos, new StructureBlockInfo(localPos, info.state(), updatedTag));
                     anyWritten = true;
                 }
             } catch (Throwable ignored) {
@@ -367,6 +415,31 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             NeoForgeHexieServerState.markSavedDirty();
         }
         return anyWritten;
+    }
+
+    /**
+     * Atomically updates both {@code blocks} and any matching {@code actors} entry so
+     * {@link MovementBehaviour}s (e.g. Create sliding doors) observe the updated state without
+     * state-forking or resetting existing animation progress in {@link MovementContext#data}.
+     */
+    public void updateBlockAndActor(BlockPos localPos, StructureBlockInfo newInfo) {
+        if (localPos == null || newInfo == null) {
+            return;
+        }
+        this.blocks.put(localPos, newInfo);
+        for (MutablePair<StructureBlockInfo, MovementContext> pair : this.actors) {
+            StructureBlockInfo cur = pair.getLeft();
+            if (cur != null && localPos.equals(cur.pos())) {
+                pair.setLeft(newInfo);
+                MovementContext ctx = pair.getRight();
+                if (ctx != null) {
+                    ctx.state = newInfo.state();
+                    if (newInfo.nbt() != null) {
+                        ctx.blockEntityData = newInfo.nbt();
+                    }
+                }
+            }
+        }
     }
 
     /** Returns all local positions containing Create sliding doors in this shadow contraption. */

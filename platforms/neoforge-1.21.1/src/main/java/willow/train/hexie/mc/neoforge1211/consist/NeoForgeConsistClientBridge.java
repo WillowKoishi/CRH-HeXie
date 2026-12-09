@@ -54,6 +54,7 @@ import willow.train.hexie.base.picking.CarriagePickVolume;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
@@ -213,8 +214,8 @@ public final class NeoForgeConsistClientBridge {
     private static final HandleLookup HANDLE_LOOKUP = new HandleLookup() {
         @Override
         public HandleState forConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state) {
-            HandleState synced = NeoForgeCabClientController.handleStateForCab(trainId, carriageId, cell);
-            return synced != null ? synced : CarriageDynamicVisualEmitter.handleStateFromCellData(state);
+            return NeoForgeCabClientController.syncedHandleStateForCab(carriageId, cell)
+                    .orElseGet(() -> CarriageDynamicVisualEmitter.handleStateFromCellData(state));
         }
 
         @Override
@@ -457,12 +458,16 @@ public final class NeoForgeConsistClientBridge {
 
         HexieCore.network().register(PacketDirection.S2C, ConsistSyncProtocol.CELL_PATCH, (ctx, payload) -> {
             SyncMessage.CellPatch patch = ConsistSyncProtocol.CELL_PATCH_CODEC.decode(payload);
+            Optional<CarriageBody<CarriageCollisionVolume>> beforeBody = BODY_CACHE.body(patch.carriageId());
+            boolean consolePayloadOnly = isConsolePayloadOnlyPatch(beforeBody.orElse(null), patch);
             Optional<SyncMessage.GetBody> resync = BODY_CACHE.receive(patch);
             if (resync.isPresent()) {
                 PREFETCH_IN_FLIGHT.put(patch.carriageId(), audioTickCounter);
                 sendGetBody(resync.get());
-            } else {
-                PICK_VOLUME_CACHE.remove(patch.carriageId());
+            } else if (!consolePayloadOnly || beforeBody.isEmpty() || beforeBody.get().baked().isEmpty()) {
+                if (!consolePayloadOnly) {
+                    PICK_VOLUME_CACHE.remove(patch.carriageId());
+                }
                 scheduleAsyncBake(patch.carriageId(), patch.interestSeq(), patch.newRevision(),
                         isPriorityCarriage(patch.carriageId()));
             }
@@ -498,6 +503,7 @@ public final class NeoForgeConsistClientBridge {
                 return rc.compiler().compileCarriageBodyParts(
                         bodyGroupId, structureRev, level, anchorWorldPos, bodyOpt.get().cells());
             });
+            orchestrator().setSkipBodyPartList(true);
         }
         PassengerPanelGlassOverlay.setMovingSupplier(NeoForgeConsistClientBridge::collectMovingDisplayGlass);
     }
@@ -738,7 +744,8 @@ public final class NeoForgeConsistClientBridge {
             try {
                 if (gen != SESSION_GENERATION.get()) return;
                 BODY_CACHE.body(carriageId).ifPresent(body -> {
-                    if (body.contentRevision() != contentRevision || body.baked().isPresent()) return;
+                    if (body.contentRevision() != contentRevision) return;
+                    if (body.baked().isPresent() && body.baked().get().contentRevision() == contentRevision) return;
                     CarriageCollisionVolume baked = CarriageCollisionBaker.bake(body, attachmentsFor(carriageId));
                     if (seq >= 0L) {
                         BODY_CACHE.installBaked(carriageId, seq, contentRevision, baked);
@@ -947,6 +954,8 @@ public final class NeoForgeConsistClientBridge {
             List<PreparedTickCarriage> prepared = new ArrayList<>(CURR_POSES.size());
             Map<UUID, ClientHuntingController.CarriageInput> huntingInputs = new LinkedHashMap<>(CURR_POSES.size() * 2);
 
+            Vec camForHunting = cameraVec();
+            double huntingMaxDistSq = 112.0 * 112.0;
             for (ClientCarriagePose curr : CURR_POSES.values()) {
                 UUID carId = curr.carriageId();
                 ClientCarriagePose prev = PREV_POSES.get(carId);
@@ -976,21 +985,26 @@ public final class NeoForgeConsistClientBridge {
 
                 prepared.add(new PreparedTickCarriage(curr, prev, snap, currPos, currRot, prevPos, prevRot, velBpt));
 
-                List<ClientHuntingController.BogeyInput> huntingBogeys = new ArrayList<>(curr.bogeys().size());
-                for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
-                    huntingBogeys.add(new ClientHuntingController.BogeyInput(
-                            b.bogeyId(), b.modelId(), b.position(), b.tangent(), b.bodyMount(), b.reversed()));
+                double hdx = currPos.x() - camForHunting.x();
+                double hdy = currPos.y() - camForHunting.y();
+                double hdz = currPos.z() - camForHunting.z();
+                if (hdx * hdx + hdy * hdy + hdz * hdz <= huntingMaxDistSq) {
+                    List<ClientHuntingController.BogeyInput> huntingBogeys = new ArrayList<>(curr.bogeys().size());
+                    for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
+                        huntingBogeys.add(new ClientHuntingController.BogeyInput(
+                                b.bogeyId(), b.modelId(), b.position(), b.tangent(), b.bodyMount(), b.reversed()));
+                    }
+                    VehicleConstraintSolver.BodyPose bp = curr.bodyPose();
+                    huntingInputs.put(carId, new ClientHuntingController.CarriageInput(
+                            curr.trainId(),
+                            carId,
+                            isCarriageReversed(curr.trainId(), carId),
+                            curr.derailStatus() == DerailState.Status.DERAILED,
+                            snap,
+                            curr.speedMps(),
+                            new VehicleHuntingMotion.BodyPose(bp.position(), bp.yaw(), bp.pitch(), bp.roll()),
+                            huntingBogeys));
                 }
-                VehicleConstraintSolver.BodyPose bp = curr.bodyPose();
-                huntingInputs.put(carId, new ClientHuntingController.CarriageInput(
-                        curr.trainId(),
-                        carId,
-                        isCarriageReversed(curr.trainId(), carId),
-                        curr.derailStatus() == DerailState.Status.DERAILED,
-                        snap,
-                        curr.speedMps(),
-                        new VehicleHuntingMotion.BodyPose(bp.position(), bp.yaw(), bp.pitch(), bp.roll()),
-                        huntingBogeys));
             }
 
             boolean huntingEnabled = !VehicleConfig.SPEC.isLoaded() || VehicleConfig.HUNTING_ENABLED.get();
@@ -1082,7 +1096,11 @@ public final class NeoForgeConsistClientBridge {
                     }
                 }
             }
-            orch.tick(poseTickCounter);
+            Minecraft mcClock = Minecraft.getInstance();
+            long worldGameTime = (mcClock != null && mcClock.level != null)
+                    ? mcClock.level.getGameTime()
+                    : poseTickCounter;
+            orch.tick(poseTickCounter, worldGameTime);
             PREV_PLAYED_FRAMES.clear();
             CURR_PLAYED_FRAMES.clear();
             for (UUID carId : CURR_POSES.keySet()) {
@@ -1503,6 +1521,27 @@ public final class NeoForgeConsistClientBridge {
                 ConsistSyncProtocol.INTEREST_CODEC.encode(new SyncMessage.Interest(carriageId, 0L, tracking)));
     }
 
+    private static boolean isConsolePayloadOnlyPatch(CarriageBody<?> beforeBody, SyncMessage.CellPatch patch) {
+        if (beforeBody == null || patch == null || patch.changes().isEmpty()) {
+            return false;
+        }
+        Map<Cell, BlockStateData> prevCells = beforeBody.cells();
+        for (SyncMessage.CellChange ch : patch.changes()) {
+            BlockStateData prev = prevCells.get(ch.cell());
+            BlockStateData next = ch.block().orElse(null);
+            if (prev == null || next == null) {
+                return false;
+            }
+            if (!prev.blockId().equals(next.blockId()) || !prev.properties().equals(next.properties())) {
+                return false;
+            }
+            if (next.payloadAs(ConsoleCellData.class).isEmpty()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static void sendGetBody(SyncMessage.GetBody req) {
         HexieCore.network().sendToServer(ConsistSyncProtocol.GET_BODY,
                 ConsistSyncProtocol.GET_BODY_CODEC.encode(req));
@@ -1518,13 +1557,24 @@ public final class NeoForgeConsistClientBridge {
         }
         if (CURR_POSES.isEmpty() && !hadActiveConsist) return;
 
+        if (level == null) return;
+        Vec cam = cameraVec();
         for (ClientCarriagePose curr : CURR_POSES.values()) {
-            if (level == null) continue;
             double speedAbs = Math.abs(curr.speedMps());
+            if (speedAbs <= 0.08) continue;
+            var cPos = curr.bodyPose().position();
+            double cdx = cPos.x() - cam.x();
+            double cdy = cPos.y() - cam.y();
+            double cdz = cPos.z() - cam.z();
+            double carDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
+            if (carDistSq > 112.0 * 112.0) continue;
+            boolean withinSparks = carDistSq <= 48.0 * 48.0;
+            boolean withinAudio = carDistSq <= 64.0 * 64.0;
+            boolean withinChuff = carDistSq <= 96.0 * 96.0;
             for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
                 double deltaDeg = b.wheelRpm() * 6.0 * TICK_DT;
                 // QJ 2-10-2 steam exhaust chuff trigger: 4 chuffs per driver revolution (every 90 degrees)
-                if (b.modelId() != null && b.modelId().contains("qj") && speedAbs > 0.08) {
+                if (withinChuff && b.modelId() != null && b.modelId().contains("qj") && speedAbs > 0.08) {
                     double prevUnwrapped = QJ_UNWRAPPED_DEG.getOrDefault(b.bogeyId(), 0.0);
                     double nextUnwrapped = prevUnwrapped + Math.abs(deltaDeg);
                     QJ_UNWRAPPED_DEG.put(b.bogeyId(), nextUnwrapped);
@@ -1546,7 +1596,7 @@ public final class NeoForgeConsistClientBridge {
                                 (level.random.nextDouble() - 0.5) * 0.08);
                     }
                 }
-                if (speedAbs > 12.0 && (audioTickCounter & 7L) == 0L && level.random.nextFloat() < 0.25f) {
+                if (withinSparks && speedAbs > 12.0 && (audioTickCounter & 7L) == 0L && level.random.nextFloat() < 0.25f) {
                     level.addParticle(ParticleTypes.CRIT,
                             b.position().x(), b.position().y() + 0.15, b.position().z(),
                             (level.random.nextDouble() - 0.5) * 0.15,
@@ -1554,7 +1604,7 @@ public final class NeoForgeConsistClientBridge {
                             (level.random.nextDouble() - 0.5) * 0.15);
                 }
             }
-            if (speedAbs > 0.6 && !curr.bogeys().isEmpty()) {
+            if (withinAudio && speedAbs > 0.6 && !curr.bogeys().isEmpty()) {
                 int interval = Math.max(4, (int) Math.round(16.0 / Math.max(0.6, speedAbs * 0.25)));
                 if ((audioTickCounter % interval) == 0L) {
                     var firstB = curr.bogeys().values().iterator().next();
@@ -1575,10 +1625,12 @@ public final class NeoForgeConsistClientBridge {
 
     private static void emitConsistFrame(float partialTick) {
         float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
+        var rc = HexieNeoForgeClientInit.renderConsumer();
+        boolean emitLights = rc == null || rc.needsPointLights();
         RenderSubmission submission;
         synchronized (ORCHESTRATOR_LOCK) {
             frameCounter++;
-            submission = orchestrator().emitFrame(frameCounter, pt, cameraVec());
+            submission = orchestrator().emitFrame(frameCounter, pt, cameraVec(), emitLights);
         }
         HexieCore.renderer().submit(submission);
         hadActiveConsist = !submission.groups().isEmpty() || !CURR_POSES.isEmpty();

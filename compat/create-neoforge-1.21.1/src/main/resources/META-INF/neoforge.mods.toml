@@ -42,3 +42,17 @@ type="optional"
 versionRange="[6.0.10,6.1)"
 ordering="AFTER"
 side="BOTH"
+
+[[dependencies.hexie_create]]
+modId="railx"
+type="optional"
+versionRange="[0.2.0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.hexie_create]]
+modId="electroenergetics"
+type="optional"
+versionRange="[0.1,)"
+ordering="AFTER"
+side="BOTH"

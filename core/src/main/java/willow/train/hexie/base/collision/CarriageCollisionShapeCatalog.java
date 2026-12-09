@@ -805,14 +805,39 @@ public final class CarriageCollisionShapeCatalog {
         return resolveVanillaOrFallback(state, cell);
     }
 
+    /** Pure-Java SPI allowing platform runtimes to supply exact {@code BlockState.getCollisionShape()} boxes. */
+    @FunctionalInterface
+    public interface ExternalBlockCollisionResolver {
+        Optional<CellShape> resolve(BlockStateData state, Cell cell);
+    }
+
+    private static volatile ExternalBlockCollisionResolver externalCollisionResolver;
+
+    public static void setExternalBlockCollisionResolver(ExternalBlockCollisionResolver resolver) {
+        externalCollisionResolver = resolver;
+    }
+
+    public static Optional<CellShape> resolveExternalCollision(BlockStateData state, Cell cell) {
+        ExternalBlockCollisionResolver r = externalCollisionResolver;
+        if (r == null || state == null || cell == null || state.isAir()) {
+            return Optional.empty();
+        }
+        return r.resolve(state, cell);
+    }
+
     /**
-     * Resolves vanilla Minecraft block collision shapes and climbable flags, falling back to a
-     * standard 1x1x1 unit cube for unknown solid blocks.
+     * Resolves vanilla and third-party/modded block collision shapes via the registered platform
+     * {@link ExternalBlockCollisionResolver} (real {@code BlockState.getCollisionShape()} boxes) first,
+     * falling back to pure-Java vanilla rules in headless tests.
      */
     public static CellShape resolveVanillaOrFallback(BlockStateData state, Cell cell) {
         Objects.requireNonNull(state, "state");
         Objects.requireNonNull(cell, "cell");
         if (state.isAir()) return CellShape.EMPTY;
+        Optional<CellShape> external = resolveExternalCollision(state, cell);
+        if (external.isPresent()) {
+            return external.get();
+        }
         boolean climbable = isClimbable(state);
         BlockId id = state.blockId();
         String path = id.path();

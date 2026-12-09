@@ -254,17 +254,21 @@ public final class CarriageLightingEmitter {
             boolean poseMatched = cached.lastPose != null
                     && (cached.lastPose == pose || cached.lastPose.equals(pose));
             Vec worldCenter;
+            boolean positionsStale = false;
             if (poseMatched && cached.cachedWorldCenter != null) {
                 worldCenter = cached.cachedWorldCenter;
             } else {
                 worldCenter = pose.transformPoint(cached.localBoundsCenter);
                 cached.cachedWorldCenter = worldCenter;
-                cached.cachedWorldPositions = null;
                 cached.lastPose = pose;
+                positionsStale = true;
             }
             if (cameraFocus != null && !pose.hasNonUniformScale()) {
                 double reach = MAX_RANGE_METERS + cached.localBoundsRadius;
                 if (distSq(worldCenter, cameraFocus) > reach * reach) {
+                    if (positionsStale) {
+                        cached.lastPose = null;
+                    }
                     continue;
                 }
             }
@@ -273,10 +277,13 @@ public final class CarriageLightingEmitter {
             Vec[] worldPositions = cached.cachedWorldPositions;
             if (worldPositions == null || worldPositions.length != ln) {
                 worldPositions = new Vec[ln];
+                cached.cachedWorldPositions = worldPositions;
+                positionsStale = true;
+            }
+            if (positionsStale) {
                 for (int li = 0; li < ln; li++) {
                     worldPositions[li] = pose.transformPoint(localLamps.get(li).localPosition);
                 }
-                cached.cachedWorldPositions = worldPositions;
             }
 
             long bodyGroupId = input.bodyGroupId();

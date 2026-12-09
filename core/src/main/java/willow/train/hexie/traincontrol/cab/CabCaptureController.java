@@ -1245,6 +1245,14 @@ public final class CabCaptureController {
         return trainId == null ? HandleState.NEUTRAL : trainHandles.getOrDefault(trainId, HandleState.NEUTRAL);
     }
 
+    /** Returns the exact server-synced handle state for {@code (carriageId, cell)}, or empty before first sync. */
+    public Optional<HandleState> syncedHandleStateForCab(UUID carriageId, Cell cell) {
+        if (carriageId == null || cell == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(cabHandles.get(new CabTargetKey(carriageId, cell)));
+    }
+
     public HandleState handleStateForCab(UUID trainId, UUID carriageId, Cell cell) {
         if (carriageId != null && cell != null) {
             HandleState exact = cabHandles.get(new CabTargetKey(carriageId, cell));

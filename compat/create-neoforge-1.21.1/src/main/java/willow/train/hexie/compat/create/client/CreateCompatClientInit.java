@@ -10,6 +10,7 @@ import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsE
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
 import willow.train.hexie.compat.create.blocks.SemaphoreEntityInit;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.shadow.ShadowCarriageContraption;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
@@ -27,6 +28,7 @@ public final class CreateCompatClientInit {
         modBus.addListener(CreateCompatClientInit::onRegisterClientExtensions);
 
         BallastCurveBuffers.register(modBus);
+        RailxCompat.registerClient(modBus);
         NeoForge.EVENT_BUS.register(CurvedBallastInteraction.class);
         NeoForge.EVENT_BUS.register(SemaphoreScreenEvents.class);
 

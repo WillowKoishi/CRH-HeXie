@@ -338,34 +338,13 @@ public final class InterCarriageVisualEmitter {
     }
 
     /**
-     * Emits supported Channel E dynamic point lights attached cleanly to {@code ownerGroupId}
-     * (never fake attachment IDs 1L/2L and never unsupported SPOT kind) at exact per-head nose lamp positions.
+     * Unconditional head/tail point-light emission removed to match original {@code H:\hexie}
+     * (no phantom omni point lights on assembled train noses).
      */
     public static List<LightSubmission> emitHeadAndTailLights(long baseLightId, long ownerGroupId,
                                                               String headPath, Cell cell, Face facing,
                                                               boolean forwardLead) {
-        HeadLightProfile profile = HeadLightProfile.forBlockPath(headPath);
-        Mat4 frame = blockFacingTransform(facing);
-        Vec leftLocal = transformPoint(frame, profile.leftLamp()).add(new Vec(cell.x(), cell.y(), cell.z()));
-        Vec rightLocal = transformPoint(frame, profile.rightLamp()).add(new Vec(cell.x(), cell.y(), cell.z()));
-
-        if (forwardLead) {
-            Vec warmWhite = new Vec(1.0, 0.94, 0.80);
-            if (profile == HeadLightProfile.QJ) {
-                Vec topLamp = transformPoint(frame, new Vec(0.5, 2.85, -1.65)).add(new Vec(cell.x(), cell.y(), cell.z()));
-                return List.of(
-                        LightSubmission.point(baseLightId, ownerGroupId, ownerGroupId, topLamp, warmWhite, 14.0, 24.0, true),
-                        LightSubmission.point(baseLightId + 1L, ownerGroupId, ownerGroupId, leftLocal, warmWhite, 8.0, 16.0, true),
-                        LightSubmission.point(baseLightId + 2L, ownerGroupId, ownerGroupId, rightLocal, warmWhite, 8.0, 16.0, true));
-            }
-            return List.of(
-                    LightSubmission.point(baseLightId, ownerGroupId, ownerGroupId, leftLocal, warmWhite, 12.0, 22.0, true),
-                    LightSubmission.point(baseLightId + 1L, ownerGroupId, ownerGroupId, rightLocal, warmWhite, 12.0, 22.0, true));
-        }
-        Vec tailRed = new Vec(1.0, 0.08, 0.05);
-        return List.of(
-                LightSubmission.point(baseLightId, ownerGroupId, ownerGroupId, leftLocal, tailRed, 4.5, 9.0, true),
-                LightSubmission.point(baseLightId + 1L, ownerGroupId, ownerGroupId, rightLocal, tailRed, 4.5, 9.0, true));
+        return List.of();
     }
 
     public static Mat4 blockFacingTransform(Face facing) {

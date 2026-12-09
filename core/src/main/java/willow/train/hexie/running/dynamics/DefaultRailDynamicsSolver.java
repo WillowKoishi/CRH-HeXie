@@ -302,18 +302,29 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
     private DerailState checkMissingTrackEdge(DynamicsInput input, List<CarriageDefinition> defs) {
         RouteBinding binding = input.routeBinding();
         if (binding == null) return null;
-        Set<Long> removedIds = new HashSet<>();
-        for (RegionPatch patch : input.recentTrackPatches()) {
-            removedIds.addAll(patch.removed());
+        List<RegionPatch> patches = input.recentTrackPatches();
+        Set<Long> removedIds = null;
+        if (!patches.isEmpty()) {
+            for (int i = 0, n = patches.size(); i < n; i++) {
+                Set<Long> rem = patches.get(i).removed();
+                if (!rem.isEmpty()) {
+                    if (removedIds == null) removedIds = new HashSet<>(rem.size() * 2);
+                    removedIds.addAll(rem);
+                }
+            }
         }
+        var net = binding.network();
+        if (removedIds == null && net == null) return null;
         Solution placement = input.runtime().placement();
-        for (CarriageDefinition def : defs) {
-            for (BogeyDefinition bogey : def.bogeys()) {
+        for (int ci = 0, cn = defs.size(); ci < cn; ci++) {
+            List<BogeyDefinition> bogeys = defs.get(ci).bogeys();
+            for (int bi = 0, bn = bogeys.size(); bi < bn; bi++) {
+                BogeyDefinition bogey = bogeys.get(bi);
                 BogeyPosition pos = placement.bogeyPositions().get(bogey.id());
                 if (pos == null) continue;
                 RouteBinding.EdgePosition edgePos = binding.locateEdge(pos.distance());
-                boolean removedByPatch = removedIds.contains(edgePos.edgeId());
-                boolean absentFromGraph = binding.network() != null && !binding.network().hasEdge(edgePos.edgeId());
+                boolean removedByPatch = removedIds != null && removedIds.contains(edgePos.edgeId());
+                boolean absentFromGraph = net != null && !net.hasEdge(edgePos.edgeId());
                 if (removedByPatch || absentFromGraph) {
                     // TrainSimulationWorld rebinds RouteBinding onto valid tangent-aligned replacement edges
                     // prior to solver.solve(); any edge still missing here has no valid bound rail beneath the bogey.

@@ -73,11 +73,12 @@ final class GpuShadowMap {
     private static final String TRI_OPAQUE_VS = """
         #version 450 core
         layout(location = 0) in vec3 a_Pos;
+        layout(std430, binding = 0) readonly buffer ModelMats { mat4 u_ModelMats[]; };
         uniform mat4 u_SunMat;
-        uniform mat4 u_ModelMat;
+        uniform int u_BaseInst;
         uniform vec3 u_CamOrigin;
         void main() {
-            vec3 worldPos = (u_ModelMat * vec4(a_Pos, 1.0)).xyz;
+            vec3 worldPos = u_BaseInst < 0 ? a_Pos : (u_ModelMats[u_BaseInst + gl_InstanceID] * vec4(a_Pos, 1.0)).xyz;
             vec3 relPos = worldPos - u_CamOrigin;
             vec4 clip = u_SunMat * vec4(relPos, 1.0);
             float r2 = dot(clip.xy, clip.xy);
@@ -92,13 +93,14 @@ final class GpuShadowMap {
         layout(location = 0) in vec3 a_Pos;
         layout(location = 1) in vec2 a_Uv;
         layout(location = 2) in float a_Cutout;
+        layout(std430, binding = 0) readonly buffer ModelMats { mat4 u_ModelMats[]; };
         uniform mat4 u_SunMat;
-        uniform mat4 u_ModelMat;
+        uniform int u_BaseInst;
         uniform vec3 u_CamOrigin;
         out vec2 v_Uv;
         out float v_Cutout;
         void main() {
-            vec3 worldPos = (u_ModelMat * vec4(a_Pos, 1.0)).xyz;
+            vec3 worldPos = u_BaseInst < 0 ? a_Pos : (u_ModelMats[u_BaseInst + gl_InstanceID] * vec4(a_Pos, 1.0)).xyz;
             vec3 relPos = worldPos - u_CamOrigin;
             vec4 clip = u_SunMat * vec4(relPos, 1.0);
             float r2 = dot(clip.xy, clip.xy);
@@ -127,11 +129,12 @@ final class GpuShadowMap {
     private static final String POINT_TRI_OPAQUE_VS = """
         #version 450 core
         layout(location = 0) in vec3 a_Pos;
+        layout(std430, binding = 0) readonly buffer ModelMats { mat4 u_ModelMats[]; };
         uniform mat4 u_FaceMat;
-        uniform mat4 u_ModelMat;
+        uniform int u_BaseInst;
         uniform vec3 u_LampOrigin;
         void main() {
-            vec3 worldPos = (u_ModelMat * vec4(a_Pos, 1.0)).xyz;
+            vec3 worldPos = u_BaseInst < 0 ? a_Pos : (u_ModelMats[u_BaseInst + gl_InstanceID] * vec4(a_Pos, 1.0)).xyz;
             gl_Position = u_FaceMat * vec4(worldPos - u_LampOrigin, 1.0);
         }
         """;
@@ -141,13 +144,14 @@ final class GpuShadowMap {
         layout(location = 0) in vec3 a_Pos;
         layout(location = 1) in vec2 a_Uv;
         layout(location = 2) in float a_Cutout;
+        layout(std430, binding = 0) readonly buffer ModelMats { mat4 u_ModelMats[]; };
         uniform mat4 u_FaceMat;
-        uniform mat4 u_ModelMat;
+        uniform int u_BaseInst;
         uniform vec3 u_LampOrigin;
         out vec2 v_Uv;
         out float v_Cutout;
         void main() {
-            vec3 worldPos = (u_ModelMat * vec4(a_Pos, 1.0)).xyz;
+            vec3 worldPos = u_BaseInst < 0 ? a_Pos : (u_ModelMats[u_BaseInst + gl_InstanceID] * vec4(a_Pos, 1.0)).xyz;
             v_Uv = a_Uv;
             v_Cutout = a_Cutout;
             gl_Position = u_FaceMat * vec4(worldPos - u_LampOrigin, 1.0);
@@ -329,11 +333,8 @@ final class GpuShadowMap {
         directUploadFloats.clear();
         directUploadFloats.put(src, 0, floatCount);
         buf.position(0).limit(floatCount * Float.BYTES);
-        if (realloc) {
-            glNamedBufferData(vbo, buf, GL_DYNAMIC_DRAW);
-        } else {
-            glNamedBufferSubData(vbo, 0L, buf);
-        }
+        // Always orphan via glNamedBufferData so overwriting an in-flight shadow VBO never stalls the GPU driver
+        glNamedBufferData(vbo, buf, GL_DYNAMIC_DRAW);
     }
     private long renderFrame;
     private Vec renderedOrigin = Vec.ZERO;
@@ -349,6 +350,8 @@ final class GpuShadowMap {
     private boolean sunValid;
     private boolean pointValid;
     private List<ForwardLight.ShadowedLamp> publishedPointLamps = List.of();
+    private boolean hasSunAnchor;
+    private double sunAnchorX, sunAnchorY, sunAnchorZ;
 
     // Reusable zero-allocation scratch structures for render()
     private record LampCand(ForwardLight.Lamp lamp, double effDist) {}
@@ -386,6 +389,73 @@ final class GpuShadowMap {
     private final ArrayList<GeometryRange> localOpaqueTris = new ArrayList<>(32);
     private final ArrayList<GeometryRange> localCutoutTris = new ArrayList<>(32);
     private final ArrayList<Integer> localDyns = new ArrayList<>(16);
+    private int[] faceDynScratchIdx = new int[64];
+    private static final int DYN_MAT_RING_SLOTS = 6;
+    private final int[] dynMatSsbo = new int[DYN_MAT_RING_SLOTS];
+    private final int[] dynMatCap = new int[DYN_MAT_RING_SLOTS];
+    private int dynMatRingCursor;
+    private java.nio.ByteBuffer dynMatUploadBuf;
+    private java.nio.FloatBuffer dynMatUploadFloats;
+
+    /** Uploads {@code count} model matrices (indexed via {@code idxArr[0..count)}) into an orphaned ring SSBO slot and binds SSBO 0. */
+    private void uploadAndBindDynMatrices(int[] idxArr, int count) {
+        if (count <= 0) return;
+        int floats = count * 16;
+        int bytes = floats * Float.BYTES;
+        if (dynMatUploadBuf == null || dynMatUploadBuf.capacity() < bytes) {
+            if (dynMatUploadBuf != null) org.lwjgl.system.MemoryUtil.memFree(dynMatUploadBuf);
+            dynMatUploadBuf = org.lwjgl.system.MemoryUtil.memAlloc(Math.max(bytes, 16384))
+                    .order(java.nio.ByteOrder.nativeOrder());
+            dynMatUploadFloats = dynMatUploadBuf.asFloatBuffer();
+        }
+        dynMatUploadFloats.clear();
+        for (int i = 0; i < count; i++) {
+            dynMatUploadFloats.put(activeDynMats.get(idxArr[i]), 0, 16);
+        }
+        dynMatUploadBuf.position(0).limit(bytes);
+        int slot = dynMatRingCursor;
+        dynMatRingCursor = (dynMatRingCursor + 1) % DYN_MAT_RING_SLOTS;
+        if (dynMatSsbo[slot] == 0) dynMatSsbo[slot] = glCreateBuffers();
+        if (bytes > dynMatCap[slot]) {
+            int cap = Math.max(bytes, Math.max(16384, dynMatCap[slot] * 2));
+            glNamedBufferData(dynMatSsbo[slot], cap, GL_STREAM_DRAW);
+            dynMatCap[slot] = cap;
+        } else {
+            glNamedBufferData(dynMatSsbo[slot], dynMatCap[slot], GL_STREAM_DRAW);
+        }
+        glNamedBufferSubData(dynMatSsbo[slot], 0L, dynMatUploadBuf);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, dynMatSsbo[slot]);
+    }
+
+    /** Executes hardware-instanced dynamic shadow draws grouped by shared VBO across {@code idxArr[0..count)}. */
+    private void drawInstancedDynRuns(int prog, int locMat, int locOrig, int locBaseInst,
+                                      float[] viewProjMat, float ox, float oy, float oz,
+                                      int[] idxArr, int count, boolean cutout) {
+        boolean boundProg = false;
+        int i = 0;
+        while (i < count) {
+            CachedDynVbo cv = activeDynVbos.get(idxArr[i]);
+            int vbo = cv.vbo;
+            int runEnd = i + 1;
+            while (runEnd < count && activeDynVbos.get(idxArr[runEnd]).vbo == vbo) {
+                runEnd++;
+            }
+            int vertCount = cutout ? cv.cutoutVertexCount : cv.opaqueVertexCount;
+            if (vertCount > 0 && vbo != 0) {
+                if (!boundProg) {
+                    GlStateManager._glUseProgram(prog);
+                    GlStateManager._glBindVertexArray(triVao);
+                    glUniformMatrix4fv(locMat, false, viewProjMat);
+                    glUniform3f(locOrig, ox, oy, oz);
+                    boundProg = true;
+                }
+                glVertexArrayVertexBuffer(triVao, 0, vbo, 0L, TRI_STRIDE_BYTES);
+                glUniform1i(locBaseInst, i);
+                glDrawArraysInstanced(GL_TRIANGLES, cutout ? cv.opaqueVertexCount : 0, vertCount, runEnd - i);
+            }
+            i = runEnd;
+        }
+    }
     private java.nio.IntBuffer multiFirstsBuf;
     private java.nio.IntBuffer multiCountsBuf;
     private int multiCap;
@@ -479,9 +549,23 @@ final class GpuShadowMap {
         lastCamNs = nowNs;
         hasLastCam = true;
 
-        double ox = Math.floor((focus.x() + leadX) / 4.0) * 4.0;
-        double oy = Math.floor(focus.y() / 4.0) * 4.0;
-        double oz = Math.floor((focus.z() + leadZ) / 4.0) * 4.0;
+        double targetOx = Math.floor((focus.x() + leadX) / 4.0) * 4.0;
+        double targetOy = Math.floor(focus.y() / 4.0) * 4.0;
+        double targetOz = Math.floor((focus.z() + leadZ) / 4.0) * 4.0;
+        // Hysteresis anchor (16m XZ / 12m Y) cuts 377K-tri staticSunDepthTex re-renders by ~4x at 300 km/h
+        // while keeping staticSunDepthTex, dynamic overlay, and shader projection 100% locked to renderedOrigin.
+        if (!hasSunAnchor
+                || Math.abs(targetOx - sunAnchorX) >= 16.0
+                || Math.abs(targetOz - sunAnchorZ) >= 16.0
+                || Math.abs(targetOy - sunAnchorY) >= 12.0) {
+            sunAnchorX = targetOx;
+            sunAnchorY = targetOy;
+            sunAnchorZ = targetOz;
+            hasSunAnchor = true;
+        }
+        double ox = sunAnchorX;
+        double oy = sunAnchorY;
+        double oz = sunAnchorZ;
         renderedOrigin = new Vec(ox, oy, oz);
 
         // Upload static terrain boxes & exact static triangles ONLY when sections change (zero CPU work on steady frames!)
@@ -524,44 +608,43 @@ final class GpuShadowMap {
             for (int i = 0, n = dynamicMeshes.size(); i < n; i++) {
                 var dm = dynamicMeshes.get(i);
                 float[] m = dm.modelMatrix();
+                // 2mm (1/512 block) precision matrix signature — zero allocations, detects in-place pooled matrix updates!
+                long matSig = 17L;
+                for (int k = 0; k < 16; k++) matSig = matSig * 31L + Math.round(m[k] * 512.0f);
                 CachedDynEntry entry = dynEntryCache.get(dm);
                 CachedDynVbo cv;
                 double[] worldB;
-                long matSig;
                 if (entry != null && entry.cv != null && entry.cv.vbo != 0
-                        && entry.cv.contentRev == dm.contentRev() && entry.matRef == m) {
+                        && entry.cv.contentRev == dm.contentRev()) {
                     cv = entry.cv;
                     cv.lastUsedFrame = renderFrame;
+                    if (entry.bounds == null) entry.bounds = new double[6];
                     worldB = entry.bounds;
-                    matSig = entry.matSig;
-                    if (entry.lastSeenFrame == renderFrame - 1L) {
-                        if (entry.stableFrames < 4) entry.stableFrames++;
-                    } else if (entry.lastSeenFrame != renderFrame) {
+                    if (entry.matRef == m && entry.matSig == matSig) {
+                        if (entry.lastSeenFrame == renderFrame - 1L) {
+                            if (entry.stableFrames < 4) entry.stableFrames++;
+                        } else if (entry.lastSeenFrame != renderFrame) {
+                            entry.stableFrames = 0;
+                        }
+                    } else {
+                        transformBoundsInto(cv, m, worldB);
+                        entry.matRef = m;
+                        entry.matSig = matSig;
                         entry.stableFrames = 0;
                     }
                     entry.lastSeenFrame = renderFrame;
                 } else {
                     cv = getOrUploadDynVbo(dm);
                     if (cv == null || cv.vertexCount <= 0) continue;
-                    if (cv.lastMatRef == m && cv.cachedBounds != null) {
-                        worldB = cv.cachedBounds;
-                        matSig = cv.cachedMatSig;
-                    } else {
-                        worldB = transformBounds(cv, m);
-                        matSig = 17L;
-                        // 2mm (1/512 block) precision so sliding doors & moving carriages cast butter-smooth per-frame shadows!
-                        for (int k = 0; k < 16; k++) matSig = matSig * 31L + Math.round(m[k] * 512.0f);
-                        cv.lastMatRef = m;
-                        cv.cachedBounds = worldB;
-                        cv.cachedMatSig = matSig;
-                    }
                     if (entry == null) {
                         entry = new CachedDynEntry();
                         dynEntryCache.put(dm, entry);
                     }
+                    if (entry.bounds == null) entry.bounds = new double[6];
+                    worldB = entry.bounds;
+                    transformBoundsInto(cv, m, worldB);
                     entry.cv = cv;
                     entry.matRef = m;
-                    entry.bounds = worldB;
                     entry.matSig = matSig;
                     entry.lastSeenFrame = renderFrame;
                     entry.stableFrames = 0;
@@ -950,7 +1033,7 @@ final class GpuShadowMap {
                         GlStateManager._glUseProgram(triOpaqueProg);
                         glUniformMatrix4fv(triOpLocSunMat, false, sunMatrixArr);
                         glUniform3f(triOpLocCamOrigin, (float) ox, (float) oy, (float) oz);
-                        glUniformMatrix4fv(triOpLocModelMat, false, identityArr);
+                        glUniform1i(triOpLocModelMat, -1);
                         GlStateManager._glBindVertexArray(triVao);
                         glVertexArrayVertexBuffer(triVao, 0, staticOpaqueTriVbo, 0L, TRI_STRIDE_BYTES);
                         glDrawArrays(GL_TRIANGLES, 0, staticOpaqueTriVerts);
@@ -959,43 +1042,21 @@ final class GpuShadowMap {
                         GlStateManager._glUseProgram(triProg);
                         glUniformMatrix4fv(triLocSunMat, false, sunMatrixArr);
                         glUniform3f(triLocCamOrigin, (float) ox, (float) oy, (float) oz);
-                        glUniformMatrix4fv(triLocModelMat, false, identityArr);
+                        glUniform1i(triLocModelMat, -1);
                         GlStateManager._glBindVertexArray(triVao);
                         glVertexArrayVertexBuffer(triVao, 0, staticCutoutTriVbo, 0L, TRI_STRIDE_BYTES);
                         glDrawArrays(GL_TRIANGLES, 0, staticCutoutTriVerts);
                     }
-                    // Bake stationary dynamic meshes (parked depot carriages/doors/bogeys) ONCE into staticSunDepthTex!
+                    // Bake stationary dynamic meshes (parked depot carriages/doors/bogeys) via hardware instancing!
                     if (stationaryDynCount > 0) {
-                        GlStateManager._glBindVertexArray(triVao);
-                        boolean boundOp = false, boundCut = false;
-                        for (int si = 0; si < stationaryDynCount; si++) {
-                            int idx = stationaryDynIdx[si];
-                            CachedDynVbo cv = activeDynVbos.get(idx);
-                            if (cv.opaqueVertexCount <= 0) continue;
-                            if (!boundOp) {
-                                GlStateManager._glUseProgram(triOpaqueProg);
-                                glUniformMatrix4fv(triOpLocSunMat, false, sunMatrixArr);
-                                glUniform3f(triOpLocCamOrigin, (float) ox, (float) oy, (float) oz);
-                                boundOp = true;
-                            }
-                            glUniformMatrix4fv(triOpLocModelMat, false, activeDynMats.get(idx));
-                            glVertexArrayVertexBuffer(triVao, 0, cv.vbo, 0L, TRI_STRIDE_BYTES);
-                            glDrawArrays(GL_TRIANGLES, 0, cv.opaqueVertexCount);
-                        }
-                        for (int si = 0; si < stationaryDynCount; si++) {
-                            int idx = stationaryDynIdx[si];
-                            CachedDynVbo cv = activeDynVbos.get(idx);
-                            if (cv.cutoutVertexCount <= 0) continue;
-                            if (!boundCut) {
-                                GlStateManager._glUseProgram(triProg);
-                                glUniformMatrix4fv(triLocSunMat, false, sunMatrixArr);
-                                glUniform3f(triLocCamOrigin, (float) ox, (float) oy, (float) oz);
-                                boundCut = true;
-                            }
-                            glUniformMatrix4fv(triLocModelMat, false, activeDynMats.get(idx));
-                            glVertexArrayVertexBuffer(triVao, 0, cv.vbo, 0L, TRI_STRIDE_BYTES);
-                            glDrawArrays(GL_TRIANGLES, cv.opaqueVertexCount, cv.cutoutVertexCount);
-                        }
+                        sortDynIndicesByVbo(stationaryDynIdx, stationaryDynCount);
+                        uploadAndBindDynMatrices(stationaryDynIdx, stationaryDynCount);
+                        drawInstancedDynRuns(triOpaqueProg, triOpLocSunMat, triOpLocCamOrigin, triOpLocModelMat,
+                                sunMatrixArr, (float) ox, (float) oy, (float) oz,
+                                stationaryDynIdx, stationaryDynCount, false);
+                        drawInstancedDynRuns(triProg, triLocSunMat, triLocCamOrigin, triLocModelMat,
+                                sunMatrixArr, (float) ox, (float) oy, (float) oz,
+                                stationaryDynIdx, stationaryDynCount, true);
                     }
                     staticSunValid = true;
                     lastStaticSunSig = staticSunSig;
@@ -1006,43 +1067,19 @@ final class GpuShadowMap {
                         depthTex, GL_TEXTURE_2D, 0, 0, 0, 0, sunRes, sunRes, 1);
 
                 if (movingDynCount > 0) {
+                    sortDynIndicesByVbo(movingDynIdx, movingDynCount);
                     GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, fbo);
                     GlStateManager._viewport(0, 0, sunRes, sunRes);
                     GlStateManager._disableScissorTest();
                     glEnable(GL_DEPTH_CLAMP);
                     glPolygonOffset(0.35f, 0.50f);
-                    GlStateManager._glBindVertexArray(triVao);
-                    boolean boundOp = false, boundCut = false;
-                    // Pass A: ONLY actively moving opaque dynamic geometry within sun shadow range
-                    for (int mi = 0; mi < movingDynCount; mi++) {
-                        int idx = movingDynIdx[mi];
-                        CachedDynVbo cv = activeDynVbos.get(idx);
-                        if (cv.opaqueVertexCount <= 0) continue;
-                        if (!boundOp) {
-                            GlStateManager._glUseProgram(triOpaqueProg);
-                            glUniformMatrix4fv(triOpLocSunMat, false, sunMatrixArr);
-                            glUniform3f(triOpLocCamOrigin, (float) ox, (float) oy, (float) oz);
-                            boundOp = true;
-                        }
-                        glUniformMatrix4fv(triOpLocModelMat, false, activeDynMats.get(idx));
-                        glVertexArrayVertexBuffer(triVao, 0, cv.vbo, 0L, TRI_STRIDE_BYTES);
-                        glDrawArrays(GL_TRIANGLES, 0, cv.opaqueVertexCount);
-                    }
-                    // Pass B: ONLY actively moving cutout triangles within sun shadow range
-                    for (int mi = 0; mi < movingDynCount; mi++) {
-                        int idx = movingDynIdx[mi];
-                        CachedDynVbo cv = activeDynVbos.get(idx);
-                        if (cv.cutoutVertexCount <= 0) continue;
-                        if (!boundCut) {
-                            GlStateManager._glUseProgram(triProg);
-                            glUniformMatrix4fv(triLocSunMat, false, sunMatrixArr);
-                            glUniform3f(triLocCamOrigin, (float) ox, (float) oy, (float) oz);
-                            boundCut = true;
-                        }
-                        glUniformMatrix4fv(triLocModelMat, false, activeDynMats.get(idx));
-                        glVertexArrayVertexBuffer(triVao, 0, cv.vbo, 0L, TRI_STRIDE_BYTES);
-                        glDrawArrays(GL_TRIANGLES, cv.opaqueVertexCount, cv.cutoutVertexCount);
-                    }
+                    uploadAndBindDynMatrices(movingDynIdx, movingDynCount);
+                    drawInstancedDynRuns(triOpaqueProg, triOpLocSunMat, triOpLocCamOrigin, triOpLocModelMat,
+                            sunMatrixArr, (float) ox, (float) oy, (float) oz,
+                            movingDynIdx, movingDynCount, false);
+                    drawInstancedDynRuns(triProg, triLocSunMat, triLocCamOrigin, triLocModelMat,
+                            sunMatrixArr, (float) ox, (float) oy, (float) oz,
+                            movingDynIdx, movingDynCount, true);
                 }
                 sunValid = true;
                 lastSunSig = sunSig;
@@ -1163,7 +1200,7 @@ final class GpuShadowMap {
                                 GlStateManager._glBindVertexArray(triVao);
                                 glUniformMatrix4fv(pTriOpLocFaceMat, false, faceVpArr);
                                 glUniform3f(pTriOpLocOrigin, lx, ly, lz);
-                                glUniformMatrix4fv(pTriOpLocModelMat, false, identityArr);
+                                glUniform1i(pTriOpLocModelMat, -1);
                                 glVertexArrayVertexBuffer(triVao, 0, staticOpaqueTriVbo, 0L, TRI_STRIDE_BYTES);
                                 multiFirstsBuf.position(0).limit(drawCount);
                                 multiCountsBuf.position(0).limit(drawCount);
@@ -1174,7 +1211,7 @@ final class GpuShadowMap {
                             GlStateManager._glBindVertexArray(triVao);
                             glUniformMatrix4fv(pTriOpLocFaceMat, false, faceVpArr);
                             glUniform3f(pTriOpLocOrigin, lx, ly, lz);
-                            glUniformMatrix4fv(pTriOpLocModelMat, false, identityArr);
+                            glUniform1i(pTriOpLocModelMat, -1);
                             glVertexArrayVertexBuffer(triVao, 0, staticOpaqueTriVbo, 0L, TRI_STRIDE_BYTES);
                             glDrawArrays(GL_TRIANGLES, 0, staticOpaqueTriVerts);
                         }
@@ -1195,7 +1232,7 @@ final class GpuShadowMap {
                                 GlStateManager._glBindVertexArray(triVao);
                                 glUniformMatrix4fv(pTriLocFaceMat, false, faceVpArr);
                                 glUniform3f(pTriLocOrigin, lx, ly, lz);
-                                glUniformMatrix4fv(pTriLocModelMat, false, identityArr);
+                                glUniform1i(pTriLocModelMat, -1);
                                 glVertexArrayVertexBuffer(triVao, 0, staticCutoutTriVbo, 0L, TRI_STRIDE_BYTES);
                                 multiFirstsBuf.position(0).limit(drawCount);
                                 multiCountsBuf.position(0).limit(drawCount);
@@ -1206,50 +1243,33 @@ final class GpuShadowMap {
                             GlStateManager._glBindVertexArray(triVao);
                             glUniformMatrix4fv(pTriLocFaceMat, false, faceVpArr);
                             glUniform3f(pTriLocOrigin, lx, ly, lz);
-                            glUniformMatrix4fv(pTriLocModelMat, false, identityArr);
+                            glUniform1i(pTriLocModelMat, -1);
                             glVertexArrayVertexBuffer(triVao, 0, staticCutoutTriVbo, 0L, TRI_STRIDE_BYTES);
                             glDrawArrays(GL_TRIANGLES, 0, staticCutoutTriVerts);
                         }
 
                         if (!localDyns.isEmpty()) {
-                            boolean boundOp = false, boundCut = false;
-                            for (int k = 0, lds = localDyns.size(); k < lds; k++) {
-                                int di = localDyns.get(k);
-                                CachedDynVbo cv = activeDynVbos.get(di);
-                                if (cv.opaqueVertexCount <= 0) continue;
-                                double[] b = curDynBounds.get(di);
-                                if (!inFaceHalfSpace(face, lx, ly, lz,
-                                        (float) b[0], (float) b[1], (float) b[2],
-                                        (float) b[3], (float) b[4], (float) b[5])) continue;
-                                if (!boundOp) {
-                                    GlStateManager._glUseProgram(pointTriOpaqueProg);
-                                    GlStateManager._glBindVertexArray(triVao);
-                                    glUniformMatrix4fv(pTriOpLocFaceMat, false, faceVpArr);
-                                    glUniform3f(pTriOpLocOrigin, lx, ly, lz);
-                                    boundOp = true;
-                                }
-                                glUniformMatrix4fv(pTriOpLocModelMat, false, activeDynMats.get(di));
-                                glVertexArrayVertexBuffer(triVao, 0, cv.vbo, 0L, TRI_STRIDE_BYTES);
-                                glDrawArrays(GL_TRIANGLES, 0, cv.opaqueVertexCount);
+                            int lds = localDyns.size();
+                            if (faceDynScratchIdx.length < lds) {
+                                faceDynScratchIdx = new int[Math.max(lds, faceDynScratchIdx.length * 2)];
                             }
-                            for (int k = 0, lds = localDyns.size(); k < lds; k++) {
+                            int faceCount = 0;
+                            for (int k = 0; k < lds; k++) {
                                 int di = localDyns.get(k);
-                                CachedDynVbo cv = activeDynVbos.get(di);
-                                if (cv.cutoutVertexCount <= 0) continue;
                                 double[] b = curDynBounds.get(di);
-                                if (!inFaceHalfSpace(face, lx, ly, lz,
+                                if (inFaceHalfSpace(face, lx, ly, lz,
                                         (float) b[0], (float) b[1], (float) b[2],
-                                        (float) b[3], (float) b[4], (float) b[5])) continue;
-                                if (!boundCut) {
-                                    GlStateManager._glUseProgram(pointTriProg);
-                                    GlStateManager._glBindVertexArray(triVao);
-                                    glUniformMatrix4fv(pTriLocFaceMat, false, faceVpArr);
-                                    glUniform3f(pTriLocOrigin, lx, ly, lz);
-                                    boundCut = true;
+                                        (float) b[3], (float) b[4], (float) b[5])) {
+                                    faceDynScratchIdx[faceCount++] = di;
                                 }
-                                glUniformMatrix4fv(pTriLocModelMat, false, activeDynMats.get(di));
-                                glVertexArrayVertexBuffer(triVao, 0, cv.vbo, 0L, TRI_STRIDE_BYTES);
-                                glDrawArrays(GL_TRIANGLES, cv.opaqueVertexCount, cv.cutoutVertexCount);
+                            }
+                            if (faceCount > 0) {
+                                sortDynIndicesByVbo(faceDynScratchIdx, faceCount);
+                                uploadAndBindDynMatrices(faceDynScratchIdx, faceCount);
+                                drawInstancedDynRuns(pointTriOpaqueProg, pTriOpLocFaceMat, pTriOpLocOrigin, pTriOpLocModelMat,
+                                        faceVpArr, lx, ly, lz, faceDynScratchIdx, faceCount, false);
+                                drawInstancedDynRuns(pointTriProg, pTriLocFaceMat, pTriLocOrigin, pTriLocModelMat,
+                                        faceVpArr, lx, ly, lz, faceDynScratchIdx, faceCount, true);
                             }
                         }
                     }
@@ -1271,6 +1291,7 @@ final class GpuShadowMap {
                 }
             }
         } finally {
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
             GlStateManager._glUseProgram(0);
             GlStateManager._glBindVertexArray(0);
             BufferUploader.reset();
@@ -1351,21 +1372,28 @@ final class GpuShadowMap {
         };
     }
 
+    /** Exact 3x3 OBB->AABB projection written in-place into {@code out[6]} (zero heap allocations). */
+    private static void transformBoundsInto(CachedDynVbo cv, float[] m, double[] out) {
+        double cx = (cv.minX + cv.maxX) * 0.5;
+        double cy = (cv.minY + cv.maxY) * 0.5;
+        double cz = (cv.minZ + cv.maxZ) * 0.5;
+        double hx = (cv.maxX - cv.minX) * 0.5;
+        double hy = (cv.maxY - cv.minY) * 0.5;
+        double hz = (cv.maxZ - cv.minZ) * 0.5;
+        double wcx = m[0] * cx + m[4] * cy + m[8] * cz + m[12];
+        double wcy = m[1] * cx + m[5] * cy + m[9] * cz + m[13];
+        double wcz = m[2] * cx + m[6] * cy + m[10] * cz + m[14];
+        double ex = Math.abs(m[0]) * hx + Math.abs(m[4]) * hy + Math.abs(m[8]) * hz;
+        double ey = Math.abs(m[1]) * hx + Math.abs(m[5]) * hy + Math.abs(m[9]) * hz;
+        double ez = Math.abs(m[2]) * hx + Math.abs(m[6]) * hy + Math.abs(m[10]) * hz;
+        out[0] = wcx - ex; out[1] = wcy - ey; out[2] = wcz - ez;
+        out[3] = wcx + ex; out[4] = wcy + ey; out[5] = wcz + ez;
+    }
+
     private static double[] transformBounds(CachedDynVbo cv, float[] m) {
-        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
-        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-        for (int i = 0; i < 8; i++) {
-            float x = (i & 1) == 0 ? cv.minX : cv.maxX;
-            float y = (i & 2) == 0 ? cv.minY : cv.maxY;
-            float z = (i & 4) == 0 ? cv.minZ : cv.maxZ;
-            double wx = m[0] * x + m[4] * y + m[8] * z + m[12];
-            double wy = m[1] * x + m[5] * y + m[9] * z + m[13];
-            double wz = m[2] * x + m[6] * y + m[10] * z + m[14];
-            if (wx < minX) minX = wx; if (wx > maxX) maxX = wx;
-            if (wy < minY) minY = wy; if (wy > maxY) maxY = wy;
-            if (wz < minZ) minZ = wz; if (wz > maxZ) maxZ = wz;
-        }
-        return new double[]{minX, minY, minZ, maxX, maxY, maxZ};
+        double[] out = new double[6];
+        transformBoundsInto(cv, m, out);
+        return out;
     }
 
     private static boolean intersectsAny(double px, double py, double pz, double r, List<double[]> bounds) {
@@ -1578,6 +1606,19 @@ final class GpuShadowMap {
         }
     }
 
+    private void sortDynIndicesByVbo(int[] indices, int count) {
+        for (int i = 1; i < count; i++) {
+            int key = indices[i];
+            int keyVbo = activeDynVbos.get(key).vbo;
+            int j = i - 1;
+            while (j >= 0 && activeDynVbos.get(indices[j]).vbo > keyVbo) {
+                indices[j + 1] = indices[j];
+                j--;
+            }
+            indices[j + 1] = key;
+        }
+    }
+
     private CachedDynVbo getOrUploadDynVbo(ClientRenderState.DynamicShadowMesh dm) {
         CachedDynVbo cv = dynVbos.get(dm.meshKey());
         if (cv == null) {
@@ -1745,18 +1786,18 @@ final class GpuShadowMap {
         boxLocSunMat = glGetUniformLocation(boxProg, "u_SunMat");
         boxLocCamOrigin = glGetUniformLocation(boxProg, "u_CamOrigin");
         triOpLocSunMat = glGetUniformLocation(triOpaqueProg, "u_SunMat");
-        triOpLocModelMat = glGetUniformLocation(triOpaqueProg, "u_ModelMat");
+        triOpLocModelMat = glGetUniformLocation(triOpaqueProg, "u_BaseInst");
         triOpLocCamOrigin = glGetUniformLocation(triOpaqueProg, "u_CamOrigin");
         triLocSunMat = glGetUniformLocation(triProg, "u_SunMat");
-        triLocModelMat = glGetUniformLocation(triProg, "u_ModelMat");
+        triLocModelMat = glGetUniformLocation(triProg, "u_BaseInst");
         triLocCamOrigin = glGetUniformLocation(triProg, "u_CamOrigin");
         pBoxLocFaceMat = glGetUniformLocation(pointBoxProg, "u_FaceMat");
         pBoxLocOrigin = glGetUniformLocation(pointBoxProg, "u_LampOrigin");
         pTriOpLocFaceMat = glGetUniformLocation(pointTriOpaqueProg, "u_FaceMat");
-        pTriOpLocModelMat = glGetUniformLocation(pointTriOpaqueProg, "u_ModelMat");
+        pTriOpLocModelMat = glGetUniformLocation(pointTriOpaqueProg, "u_BaseInst");
         pTriOpLocOrigin = glGetUniformLocation(pointTriOpaqueProg, "u_LampOrigin");
         pTriLocFaceMat = glGetUniformLocation(pointTriProg, "u_FaceMat");
-        pTriLocModelMat = glGetUniformLocation(pointTriProg, "u_ModelMat");
+        pTriLocModelMat = glGetUniformLocation(pointTriProg, "u_BaseInst");
         pTriLocOrigin = glGetUniformLocation(pointTriProg, "u_LampOrigin");
 
         // Sun shadow depth texture
@@ -1939,6 +1980,18 @@ final class GpuShadowMap {
         if (boxInstanceVbo != 0) glDeleteBuffers(boxInstanceVbo);
         if (staticOpaqueTriVbo != 0) glDeleteBuffers(staticOpaqueTriVbo);
         if (staticCutoutTriVbo != 0) glDeleteBuffers(staticCutoutTriVbo);
+        for (int i = 0; i < DYN_MAT_RING_SLOTS; i++) {
+            if (dynMatSsbo[i] != 0) {
+                glDeleteBuffers(dynMatSsbo[i]);
+                dynMatSsbo[i] = 0;
+                dynMatCap[i] = 0;
+            }
+        }
+        if (dynMatUploadBuf != null) {
+            org.lwjgl.system.MemoryUtil.memFree(dynMatUploadBuf);
+            dynMatUploadBuf = null;
+            dynMatUploadFloats = null;
+        }
         if (directUploadBuf != null) {
             org.lwjgl.system.MemoryUtil.memFree(directUploadBuf);
             directUploadBuf = null;

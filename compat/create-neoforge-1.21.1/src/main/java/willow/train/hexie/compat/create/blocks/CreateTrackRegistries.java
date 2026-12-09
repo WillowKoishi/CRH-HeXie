@@ -28,6 +28,7 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.compat.create.HexieCreateCompatBootstrap;
 import willow.train.hexie.compat.create.HexieCreateCompatMod;
 import willow.train.hexie.compat.create.client.BallastTrackModel;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 
 /**
  * Registers HeXie's three Create-style tracks (standard, ballastless, tieless),
@@ -100,6 +101,7 @@ public final class CreateTrackRegistries {
 
     public static void register(IEventBus modBus) {
         MENUS.register(modBus);
+        RailxCompat.registerTracks(modBus);
     }
 
     public static boolean supports(TrackMaterial material) {
@@ -120,7 +122,15 @@ public final class CreateTrackRegistries {
     }
 
     public static Block[] allTrackBlocks() {
-        return new Block[] { STANDARD_TRACK.get(), BALLASTLESS_TRACK.get(), TIELESS_TRACK.get() };
+        Block[] base = new Block[] { STANDARD_TRACK.get(), BALLASTLESS_TRACK.get(), TIELESS_TRACK.get() };
+        Block[] railx = RailxCompat.allRailxTrackBlocks();
+        if (railx.length == 0) {
+            return base;
+        }
+        Block[] combined = new Block[base.length + railx.length];
+        System.arraycopy(base, 0, combined, 0, base.length);
+        System.arraycopy(railx, 0, combined, base.length, railx.length);
+        return combined;
     }
 
     private static TrackMaterial createMaterial(

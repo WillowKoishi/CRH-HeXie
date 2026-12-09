@@ -1,8 +1,20 @@
 package willow.train.hexie.mc.neoforge1211;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -13,6 +25,9 @@ import net.neoforged.fml.loading.FMLEnvironment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
+import willow.train.hexie.base.spatial.model.AABB;
+import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.base.HexieEffects;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.base.HexieSounds;
@@ -121,6 +136,70 @@ public final class HexieNeoForgeMod {
                     return new HexieSeatEntity(NeoForgeBaseRegistries.SEAT_ENTITY.get(), level);
                 }
             });
+            registerExternalBlockCollisionResolver();
+        });
+    }
+
+    private record CachedBlockCollision(List<AABB> localBoxes, boolean climbable) {}
+    private static final ConcurrentHashMap<BlockState, CachedBlockCollision> EXTERNAL_COLLISION_CACHE =
+            new ConcurrentHashMap<>(512);
+
+    private static void registerExternalBlockCollisionResolver() {
+        CarriageCollisionShapeCatalog.setExternalBlockCollisionResolver((stateData, cell) -> {
+            BlockState mcState = BlockEntityEditMenu.resolveBlockState(stateData);
+            if (mcState == null || mcState.isAir()) {
+                return Optional.of(CarriageCollisionShapeCatalog.CellShape.EMPTY);
+            }
+            CachedBlockCollision cached = EXTERNAL_COLLISION_CACHE.get(mcState);
+            if (cached == null) {
+                try {
+                    BlockState shapeState = mcState;
+                    // Create's SlidingDoorBlock hides its closed collision shape when visible=false outside
+                    // ContraptionWorld (EmptyBlockGetter is not ContraptionWorld). Normalize visible=true on
+                    // any DoorBlock carrying a "visible" BooleanProperty so closed doors stay solid and open
+                    // doors use their open passable shape.
+                    if (shapeState.getBlock() instanceof DoorBlock) {
+                        for (Property<?> prop : shapeState.getProperties()) {
+                            if (prop instanceof BooleanProperty bp
+                                    && "visible".equals(bp.getName())
+                                    && !shapeState.getValue(bp)) {
+                                shapeState = shapeState.setValue(bp, true);
+                                break;
+                            }
+                        }
+                    }
+                    VoxelShape shape = shapeState.getCollisionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+                    List<AABB> localBoxes;
+                    if (shape == null || shape.isEmpty()) {
+                        localBoxes = List.of();
+                    } else {
+                        List<net.minecraft.world.phys.AABB> mcBoxes = shape.toAabbs();
+                        if (mcBoxes.isEmpty()) {
+                            localBoxes = List.of();
+                        } else {
+                            List<AABB> converted = new ArrayList<>(mcBoxes.size());
+                            for (int i = 0, n = mcBoxes.size(); i < n; i++) {
+                                net.minecraft.world.phys.AABB b = mcBoxes.get(i);
+                                if (b.maxX > b.minX && b.maxY > b.minY && b.maxZ > b.minZ) {
+                                    converted.add(new AABB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
+                                }
+                            }
+                            localBoxes = converted.isEmpty() ? List.of() : List.copyOf(converted);
+                        }
+                    }
+                    boolean climbable = !stateData.blockId().isHexie() && mcState.is(BlockTags.CLIMBABLE);
+                    cached = new CachedBlockCollision(localBoxes, climbable);
+                    EXTERNAL_COLLISION_CACHE.put(mcState, cached);
+                } catch (Throwable ignored) {
+                    return Optional.empty();
+                }
+            }
+            if (cached.localBoxes().isEmpty()) {
+                return Optional.of(new CarriageCollisionShapeCatalog.CellShape(List.of(), cached.climbable()));
+            }
+            return Optional.of(new CarriageCollisionShapeCatalog.CellShape(
+                    CarriageCollisionShapeCatalog.translateToConvex(cached.localBoxes(), cell),
+                    cached.climbable()));
         });
     }
 

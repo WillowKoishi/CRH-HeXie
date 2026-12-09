@@ -262,6 +262,16 @@ public final class StickerModifiedModelCache {
         IO_POOL.execute(() -> prewarmFromDisk(dir));
     }
 
+    /** Number of confirmed structure/carriage cutout meshes currently resident in the append-only RAM cache. */
+    public static int cachedStructureCount() {
+        return STRUCTURE_CACHE.size();
+    }
+
+    /** Live read-only view of all confirmed append-only structure/carriage cutout meshes for GPU arena pre-upload. */
+    public static java.util.Collection<CompiledMesh> cachedStructureMeshes() {
+        return java.util.Collections.unmodifiableCollection(STRUCTURE_CACHE.values());
+    }
+
     private static void prewarmFromDisk(Path dir) {
         if (!Files.isDirectory(dir)) return;
         try (Stream<Path> files = Files.list(dir)) {

@@ -2455,12 +2455,14 @@ public final class CarriageInteractionEngine {
             return handleSimpleDoubleDoor(req, space, localCell, state);
         }
 
-        // Openable windows, Series25/CR200J endfaces, and ladders with an "open" property
+        // Openable windows, Series25/CR200J endfaces, ladders, wooden trapdoors, and fence gates with "open"
         if (state.properties().containsKey("open")) {
             boolean isWindow = path.contains("window");
             boolean isEndFace = path.startsWith("end_face_");
             boolean isLadder = path.startsWith("ladder_");
-            if (isWindow || isEndFace || isLadder) {
+            boolean isTrapdoor = path.contains("trapdoor") && !path.contains("iron_trapdoor");
+            boolean isFenceGate = path.contains("fence_gate");
+            if (isWindow || isEndFace || isLadder || isTrapdoor || isFenceGate) {
                 if (!req.mayBuild()) {
                     return InteractOutcome.NoOp.rejected("no_build_permission");
                 }
@@ -2468,7 +2470,7 @@ public final class CarriageInteractionEngine {
                 if (!CarbodyPartSwitches.toggleWindow(space, localCell)) {
                     return InteractOutcome.NoOp.PASS;
                 }
-                String sound = isWindow
+                String sound = (isWindow || isFenceGate)
                         ? (nextOpen ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE)
                         : (isEndFace
                                 ? (nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE)

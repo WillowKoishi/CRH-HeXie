@@ -188,6 +188,78 @@ public final class ArcLengthTable {
         return new Pose(position, new Quat(qx, qy, qz, qw));
     }
 
+    /** Zero-trig frame sample equivalent to {@code pose().position(), rotate(FORWARD), rotate(UP)}. */
+    public record SampleFrame(Point3 position, Point3 tangent, Point3 normal) {}
+
+    /**
+     * Evaluates position, unit tangent, and unit surface normal directly from precomputed tangent vectors
+     * with ZERO {@code atan2}/{@code sin}/{@code cos} calls on uncanted edges (99% of tracks).
+     */
+    public SampleFrame sampleFrame(double sM, Direction direction) {
+        if (!(sM >= 0 && sM <= lengthM())) throw new IllegalArgumentException("Outside edge");
+        int at = sM == 0 ? 0 : Arrays.binarySearch(distances, sM);
+        int segment = at < 0 ? -at - 2 : at;
+        if (at > 0 && direction == Direction.BACKWARD) segment--;
+        segment = Math.min(segment, points.size() - 2);
+        Point3 a = points.get(segment), b = points.get(segment + 1);
+        double fraction = (sM - distances[segment]) / (distances[segment + 1] - distances[segment]);
+        Point3 position = at >= 0 ? points.get(at) : interpolate(a, b, fraction);
+        double sign = direction == Direction.FORWARD ? 1.0 : -1.0;
+        double dx, dy, dz;
+        if (at >= 0) {
+            dx = tanX[at] * sign;
+            dy = tanY[at] * sign;
+            dz = tanZ[at] * sign;
+        } else {
+            dx = (tanX[segment] + (tanX[segment + 1] - tanX[segment]) * fraction) * sign;
+            dy = (tanY[segment] + (tanY[segment + 1] - tanY[segment]) * fraction) * sign;
+            dz = (tanZ[segment] + (tanZ[segment + 1] - tanZ[segment]) * fraction) * sign;
+        }
+        double hSq = dx * dx + dz * dz;
+        double lenSq = hSq + dy * dy;
+        if (hSq < 1e-18 || lenSq < 1e-18) {
+            Pose p = pose(sM, direction);
+            return new SampleFrame(p.position(), p.rotation().rotate(new Point3(0, 0, 1)), p.rotation().rotate(new Point3(0, 1, 0)));
+        }
+        double invLen = 1.0 / Math.sqrt(lenSq);
+        double fx = dx * invLen;
+        double fy = dy * invLen;
+        double fz = dz * invLen;
+        double h = Math.sqrt(hSq);
+        double invH = 1.0 / h;
+        double ux, uy, uz;
+        if (Math.abs(dy) < 1e-12) {
+            ux = 0.0;
+            uy = 1.0;
+            uz = 0.0;
+        } else {
+            double k = -fy * invH;
+            ux = k * dx;
+            uy = h * invLen;
+            uz = k * dz;
+        }
+        if (rolls != null) {
+            double roll = at >= 0
+                    ? rolls[at]
+                    : rolls[segment] + (rolls[segment + 1] - rolls[segment]) * fraction;
+            if (roll != 0.0) {
+                double effRoll = direction == Direction.FORWARD ? roll : -roll;
+                double cr = Math.cos(effRoll);
+                double sr = Math.sin(effRoll);
+                // Local +X after yaw is (dz / h, 0, -dx / h); intrinsic roll rotates +Y toward -X.
+                double lx = dz * invH;
+                double lz = -dx * invH;
+                double rux = ux * cr - lx * sr;
+                double ruy = uy * cr;
+                double ruz = uz * cr - lz * sr;
+                ux = rux;
+                uy = ruy;
+                uz = ruz;
+            }
+        }
+        return new SampleFrame(position, new Point3(fx, fy, fz), new Point3(ux, uy, uz));
+    }
+
     public static final class Cache {
         private record Key(long edgeId, long revision) {}
         private int capacity;

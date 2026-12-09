@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.consist.CarriageRuntimeEntity;
-import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRegistries;
+import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
 
 /** Supplement occupied carriers, carriage seats, and their players when terrain excludes them from the ordinary pass. */
@@ -56,11 +56,12 @@ public abstract class MixinOccupiedCarriageServerTick {
             original.call(entities, tick);
             return;
         }
-        final Set<UUID> targetCarIds = occupiedCarIds;
-        Map<CarriageRuntimeEntity, Integer> cars = new LinkedHashMap<>();
-        for (CarriageRuntimeEntity car : level.getEntities(NeoForgeConsistRegistries.CARRIAGE_ENTITY.get(),
-                c -> c.carriageId().filter(targetCarIds::contains).isPresent())) {
-            cars.put(car, car.tickCount);
+        Map<CarriageRuntimeEntity, Integer> cars = new LinkedHashMap<>(occupiedCarIds.size() * 2);
+        for (UUID cid : occupiedCarIds) {
+            CarriageRuntimeEntity car = NeoForgeConsistRuntimeBridge.runtimeEntityForCarriage(cid);
+            if (car != null && !car.isRemoved() && car.level() == level) {
+                cars.put(car, car.tickCount);
+            }
         }
         original.call(entities, tick);
         for (Map.Entry<CarriageRuntimeEntity, Integer> entry : cars.entrySet()) {

@@ -9,8 +9,11 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -18,6 +21,8 @@ import willow.train.hexie.base.network.PacketCodec;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInput;
+import willow.train.hexie.base.picking.ControlState;
+import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 
@@ -128,7 +133,8 @@ public final class CabInteractionProtocol {
             double crh2BrakeNotch,
             double crh2ReverserNotch,
             boolean simple,
-            boolean automatic
+            boolean automatic,
+            Map<String, Integer> controlValues
     ) {
         public static final UUID NO_CARRIAGE = new UUID(0L, 0L);
 
@@ -142,6 +148,31 @@ public final class CabInteractionProtocol {
             requireFinite(crh2PowerNotch, "crh2PowerNotch");
             requireFinite(crh2BrakeNotch, "crh2BrakeNotch");
             requireFinite(crh2ReverserNotch, "crh2ReverserNotch");
+            if (controlValues == null || controlValues.isEmpty()) {
+                controlValues = Map.of();
+            } else {
+                Map<String, Integer> copy = new LinkedHashMap<>();
+                for (Map.Entry<String, Integer> e : controlValues.entrySet()) {
+                    String k = e.getKey();
+                    Integer v = e.getValue();
+                    if (k != null && !k.isEmpty() && v != null
+                            && !ConsoleCellData.INPUT_SEQUENCE_KEY.equals(k)
+                            && copy.size() < ConsoleCellData.MAX_CONTROL_ENTRIES) {
+                        copy.put(k, v);
+                    }
+                }
+                controlValues = copy.isEmpty() ? Map.of() : Collections.unmodifiableMap(copy);
+            }
+        }
+
+        public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
+                              double power, double brake, int reverser, boolean emergency,
+                              double crh1Notch, double crh2PowerNotch,
+                              double crh2BrakeNotch, double crh2ReverserNotch,
+                              boolean simple, boolean automatic) {
+            this(trainId, carriageId, cell, power, brake, reverser, emergency,
+                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch,
+                    simple, automatic, Map.of());
         }
 
         public HandleStateMsg(UUID trainId, double power, double brake, int reverser, boolean emergency) {
@@ -154,7 +185,7 @@ public final class CabInteractionProtocol {
                               double crh2BrakeNotch, double crh2ReverserNotch,
                               boolean simple) {
             this(trainId, carriageId, cell, power, brake, reverser, emergency,
-                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, simple, false);
+                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, simple, false, Map.of());
         }
 
         public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
@@ -165,7 +196,7 @@ public final class CabInteractionProtocol {
                     new DrivingConsoleVisualEmitter.HandleState(power, brake, reverser, emergency).crh2PowerNotch(),
                     new DrivingConsoleVisualEmitter.HandleState(power, brake, reverser, emergency).crh2BrakeNotch(),
                     new DrivingConsoleVisualEmitter.HandleState(power, brake, reverser, emergency).crh2ReverserNotch(),
-                    simple, false);
+                    simple, false, Map.of());
         }
 
         public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
@@ -173,7 +204,7 @@ public final class CabInteractionProtocol {
                               double crh1Notch, double crh2PowerNotch,
                               double crh2BrakeNotch, double crh2ReverserNotch) {
             this(trainId, carriageId, cell, power, brake, reverser, emergency,
-                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, false, false);
+                    crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, false, false, Map.of());
         }
 
         public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
@@ -185,7 +216,15 @@ public final class CabInteractionProtocol {
                               DrivingConsoleVisualEmitter.HandleState hs, boolean simple) {
             this(trainId, carriageId, cell, hs.power(), hs.brake(), hs.reverser(), hs.emergency(),
                     hs.crh1Notch(), hs.crh2PowerNotch(), hs.crh2BrakeNotch(), hs.crh2ReverserNotch(),
-                    simple, hs.automatic());
+                    simple, hs.automatic(), Map.of());
+        }
+
+        public HandleStateMsg(UUID trainId, UUID carriageId, Cell cell,
+                              DrivingConsoleVisualEmitter.HandleState hs, boolean simple,
+                              Map<String, Integer> controlValues) {
+            this(trainId, carriageId, cell, hs.power(), hs.brake(), hs.reverser(), hs.emergency(),
+                    hs.crh1Notch(), hs.crh2PowerNotch(), hs.crh2BrakeNotch(), hs.crh2ReverserNotch(),
+                    simple, hs.automatic(), controlValues);
         }
 
         public static HandleStateMsg fromCabState(UUID trainId, UUID carriageId, Cell cell,
@@ -194,7 +233,7 @@ public final class CabInteractionProtocol {
             Objects.requireNonNull(cabState, "cabState");
             DrivingConsoleVisualEmitter.HandleState hs =
                     DrivingConsoleVisualEmitter.HandleState.fromCabState(cabState, kind);
-            return new HandleStateMsg(trainId, carriageId, cell, hs, cabState.simple());
+            return new HandleStateMsg(trainId, carriageId, cell, hs, cabState.simple(), cabState.handlePositions());
         }
 
         public boolean hasCabKey() {
@@ -205,6 +244,13 @@ public final class CabInteractionProtocol {
             return new DrivingConsoleVisualEmitter.HandleState(
                     power, brake, reverser, emergency,
                     crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch, automatic);
+        }
+
+        public ControlState toControlState(DrivingConsoleVisualEmitter.ConsoleKind kind) {
+            if (!controlValues.isEmpty()) {
+                return new ControlState(controlValues);
+            }
+            return toHandleState().toControlState(kind);
         }
     }
 
@@ -461,25 +507,53 @@ public final class CabInteractionProtocol {
                 out.writeDouble(msg.crh2ReverserNotch());
                 out.writeBoolean(msg.simple());
                 out.writeBoolean(msg.automatic());
+                Map<String, Integer> controls = msg.controlValues();
+                out.writeInt(controls.size());
+                for (Map.Entry<String, Integer> e : controls.entrySet()) {
+                    writeBoundedString(out, e.getKey(), MAX_ID_LENGTH);
+                    out.writeInt(e.getValue());
+                }
             });
         }
 
         @Override
         public HandleStateMsg decode(byte[] bytes) {
-            return readBytes(bytes, in -> new HandleStateMsg(
-                    readUuid(in),
-                    readUuid(in),
-                    new Cell(in.readInt(), in.readInt(), in.readInt()),
-                    readFiniteDouble(in, "power"),
-                    readFiniteDouble(in, "brake"),
-                    in.readInt(),
-                    in.readBoolean(),
-                    readFiniteDouble(in, "crh1Notch"),
-                    readFiniteDouble(in, "crh2PowerNotch"),
-                    readFiniteDouble(in, "crh2BrakeNotch"),
-                    readFiniteDouble(in, "crh2ReverserNotch"),
-                    in.readBoolean(),
-                    in.readBoolean()));
+            return readBytes(bytes, in -> {
+                UUID trainId = readUuid(in);
+                UUID carriageId = readUuid(in);
+                Cell cell = new Cell(in.readInt(), in.readInt(), in.readInt());
+                double power = readFiniteDouble(in, "power");
+                double brake = readFiniteDouble(in, "brake");
+                int reverser = in.readInt();
+                boolean emergency = in.readBoolean();
+                double crh1Notch = readFiniteDouble(in, "crh1Notch");
+                double crh2PowerNotch = readFiniteDouble(in, "crh2PowerNotch");
+                double crh2BrakeNotch = readFiniteDouble(in, "crh2BrakeNotch");
+                double crh2ReverserNotch = readFiniteDouble(in, "crh2ReverserNotch");
+                boolean simple = in.readBoolean();
+                boolean automatic = in.readBoolean();
+                Map<String, Integer> controls = Map.of();
+                if (in.available() > 0) {
+                    int count = in.readInt();
+                    if (count < 0 || count > ConsoleCellData.MAX_CONTROL_ENTRIES) {
+                        throw new IllegalArgumentException("HandleStateMsg control count out of range: " + count);
+                    }
+                    if (count > 0) {
+                        Map<String, Integer> map = new LinkedHashMap<>(count);
+                        for (int i = 0; i < count; i++) {
+                            String key = readBoundedString(in, MAX_ID_LENGTH);
+                            int val = in.readInt();
+                            map.put(key, val);
+                        }
+                        controls = map;
+                    }
+                }
+                return new HandleStateMsg(
+                        trainId, carriageId, cell,
+                        power, brake, reverser, emergency,
+                        crh1Notch, crh2PowerNotch, crh2BrakeNotch, crh2ReverserNotch,
+                        simple, automatic, controls);
+            });
         }
     };
 

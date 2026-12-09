@@ -258,11 +258,12 @@ public final class EndFaceDeformEmitter {
                 BellowsDeformation def = BellowsDeformation.of(
                         pivot, spec.baseZ(), spec.frontZ(), spec.maxThickness(), bParams, 0.5)
                         .withContactSpan(span);
-                long deformSig = Double.doubleToLongBits(Math.rint(def.deltaAtOrigin() * 500.0)) * 31L
-                        ^ Double.doubleToLongBits(Math.rint(def.slopeX() * 500.0)) * 17L
-                        ^ Double.doubleToLongBits(Math.rint(def.slopeY() * 500.0));
-                long deformRev = revFn.applyAsLong(gid, deformSig);
-                if (deformRev == 1L) deformRev = 2L;
+                // Canonical content-addressed signature (2cm delta / 0.025 slope buckets) so identical
+                // straight or circular-curve couplings share a single immutable CompiledMesh in GPU memory.
+                long deformSig = Double.doubleToLongBits(Math.rint(def.deltaAtOrigin() * 50.0)) * 31L
+                        ^ Double.doubleToLongBits(Math.rint(def.slopeX() * 40.0)) * 17L
+                        ^ Double.doubleToLongBits(Math.rint(def.slopeY() * 40.0));
+                long deformRev = canonicalDeformRev(deformSig);
                 if (emitDeformedBellowsPart(builder, source, gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT,
                         cellFacingPose, spec.modelId(), () -> def, deformRev) && liveChildren != null) {
                     liveChildren.add(gid);
@@ -300,8 +301,7 @@ public final class EndFaceDeformEmitter {
                     : BuiltinCableShapes.CRH2A_TILTED;
             long cGid = endFaceGroupId(carId, "ef_cable:" + cellKey);
             long cSig = cablePoseSignature(partnerInBlockFrame) ^ (horizontal ? 0L : 1L);
-            long cRev = revFn.applyAsLong(cGid, cSig);
-            if (cRev == 1L) cRev = 2L;
+            long cRev = canonicalDeformRev(cSig);
             if (emitDeformedCablePart(builder, source, cGid, bodyGid, cellFacingPose, modelId,
                     () -> solvePartnerCable(rest, partnerInBlockFrame, false), cRev) && liveChildren != null) {
                 liveChildren.add(cGid);
@@ -392,19 +392,32 @@ public final class EndFaceDeformEmitter {
             BellowsDeformation.PartnerMount partner, long sig
     ) {
         long gid = endFaceGroupId(carId, "ef_" + keySuffix + ":" + cellKey);
-        long cRev = revFn.applyAsLong(gid, sig);
-        if (cRev == 1L) cRev = 2L;
+        long cRev = canonicalDeformRev(sig);
         if (emitDeformedCablePart(builder, source, gid, bodyGid, cellFacingPose, modelId,
                 () -> solvePartnerCable(rest, partner, true), cRev) && liveChildren != null) {
             liveChildren.add(gid);
         }
     }
 
+    private record SharedDeformGeometry(List<Vec> vertices, List<Vec> normals) {}
+    private record SharedDeformKey(String modelId, long deformRev) {}
+
     private static final java.util.concurrent.ConcurrentHashMap<Long, DeformedMeshSubmission> DEFORM_SUBMISSION_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<SharedDeformKey, SharedDeformGeometry> SHARED_GEOMETRY_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     public static void clearDeformCache() {
         DEFORM_SUBMISSION_CACHE.clear();
+        SHARED_GEOMETRY_CACHE.clear();
+    }
+
+    private static long canonicalDeformRev(long sig) {
+        long h = sig ^ (sig >>> 33);
+        h *= 0xff51afd7ed558ccdL;
+        h ^= (h >>> 33);
+        h &= 0x7FFF_FFFF_FFFF_FFFFL;
+        return (h <= 1L) ? 2L : h;
     }
 
     private static boolean emitDeformedBellowsPart(
@@ -425,16 +438,25 @@ public final class EndFaceDeformEmitter {
             builder.addDeformedMesh(cached);
             return true;
         }
-        BellowsDeformation def = defSupplier.get();
-        List<Vec> outVerts = new ArrayList<>(n);
-        List<Vec> outNormals = new ArrayList<>(n);
-        for (int i = 0; i < n; i++) {
-            PartTriangleSource.TriangleVertex tv = verts.get(i);
-            Vec p = tv.pos();
-            outVerts.add(def.deformVertex(p));
-            outNormals.add(def.deformNormal(p, tv.normal()));
+        SharedDeformKey sharedKey = new SharedDeformKey(modelId, deformRev);
+        SharedDeformGeometry geom = SHARED_GEOMETRY_CACHE.get(sharedKey);
+        if (geom == null || geom.vertices().size() != n) {
+            BellowsDeformation def = defSupplier.get();
+            List<Vec> outVerts = new ArrayList<>(n);
+            List<Vec> outNormals = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                PartTriangleSource.TriangleVertex tv = verts.get(i);
+                Vec p = tv.pos();
+                outVerts.add(def.deformVertex(p));
+                outNormals.add(def.deformNormal(p, tv.normal()));
+            }
+            geom = new SharedDeformGeometry(List.copyOf(outVerts), List.copyOf(outNormals));
+            if (SHARED_GEOMETRY_CACHE.size() > 512) {
+                SHARED_GEOMETRY_CACHE.clear();
+            }
+            SHARED_GEOMETRY_CACHE.put(sharedKey, geom);
         }
-        DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, outVerts, outNormals);
+        DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, geom.vertices(), geom.normals());
         if (DEFORM_SUBMISSION_CACHE.size() > 4096) {
             DEFORM_SUBMISSION_CACHE.clear();
         }
@@ -460,16 +482,25 @@ public final class EndFaceDeformEmitter {
             builder.addDeformedMesh(cached);
             return true;
         }
-        CableDeformation def = defSupplier.get();
-        List<Vec> outVerts = new ArrayList<>(n);
-        List<Vec> outNormals = new ArrayList<>(n);
-        for (int i = 0; i < n; i++) {
-            PartTriangleSource.TriangleVertex tv = verts.get(i);
-            Vec p = tv.pos();
-            outVerts.add(def.position(p));
-            outNormals.add(def.normal(p, tv.normal()));
+        SharedDeformKey sharedKey = new SharedDeformKey(modelId, deformRev);
+        SharedDeformGeometry geom = SHARED_GEOMETRY_CACHE.get(sharedKey);
+        if (geom == null || geom.vertices().size() != n) {
+            CableDeformation def = defSupplier.get();
+            List<Vec> outVerts = new ArrayList<>(n);
+            List<Vec> outNormals = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                PartTriangleSource.TriangleVertex tv = verts.get(i);
+                Vec p = tv.pos();
+                outVerts.add(def.position(p));
+                outNormals.add(def.normal(p, tv.normal()));
+            }
+            geom = new SharedDeformGeometry(List.copyOf(outVerts), List.copyOf(outNormals));
+            if (SHARED_GEOMETRY_CACHE.size() > 512) {
+                SHARED_GEOMETRY_CACHE.clear();
+            }
+            SHARED_GEOMETRY_CACHE.put(sharedKey, geom);
         }
-        DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, outVerts, outNormals);
+        DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, geom.vertices(), geom.normals());
         if (DEFORM_SUBMISSION_CACHE.size() > 4096) {
             DEFORM_SUBMISSION_CACHE.clear();
         }
@@ -508,13 +539,16 @@ public final class EndFaceDeformEmitter {
     }
 
     public static long cablePoseSignature(BellowsDeformation.PartnerMount p) {
-        long h = Math.round(p.position().x() * 200.0);
-        h = h * 31L + Math.round(p.position().y() * 200.0);
-        h = h * 31L + Math.round(p.position().z() * 200.0);
-        h = h * 31L + Math.round(p.rotation().x() * 500.0);
-        h = h * 31L + Math.round(p.rotation().y() * 500.0);
-        h = h * 31L + Math.round(p.rotation().z() * 500.0);
-        h = h * 31L + Math.round(p.rotation().w() * 500.0);
+        Quat q = p.rotation().normalize();
+        // Canonicalize quaternion double-cover sign (q == -q) to prevent spurious bucket flips.
+        double sign = q.w() < 0.0 ? -1.0 : 1.0;
+        long h = Math.round(p.position().x() * 40.0);
+        h = h * 31L + Math.round(p.position().y() * 40.0);
+        h = h * 31L + Math.round(p.position().z() * 40.0);
+        h = h * 31L + Math.round(q.x() * sign * 40.0);
+        h = h * 31L + Math.round(q.y() * sign * 40.0);
+        h = h * 31L + Math.round(q.z() * sign * 40.0);
+        h = h * 31L + Math.round(q.w() * sign * 40.0);
         return h;
     }
 

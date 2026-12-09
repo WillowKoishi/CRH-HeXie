@@ -131,6 +131,7 @@ public final class ForwardLight {
             -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     private static final Map<Integer, ProgramLayout> PROGRAM_CACHE = new HashMap<>();
     private static final Set<Integer> SANITIZED_INACTIVE = new HashSet<>();
+    private static int hotSanitizedProgram;
     private static int hotProgramId;
     private static ProgramLayout hotProgramMeta;
     private static byte cachedGpuForward = -1; // -1 unknown, 0 false, 1 true
@@ -164,6 +165,23 @@ public final class ForwardLight {
 
     public static boolean needsInactiveSanitize() {
         return !PROGRAM_CACHE.isEmpty() && SANITIZED_INACTIVE.size() < PROGRAM_CACHE.size();
+    }
+
+    /** O(1), zero-GL-query check for callers that already hold the bound GL program ID. */
+    public static boolean isSanitizedInactive(int program) {
+        if (program <= 0) return false;
+        if (program == hotSanitizedProgram) return true;
+        if (SANITIZED_INACTIVE.contains(program)) {
+            hotSanitizedProgram = program;
+            return true;
+        }
+        return false;
+    }
+
+    /** Sanitizes inactive samplers for {@code knownProgram} without stalling the GL driver when already sanitized. */
+    public static void ensureSafeInactiveSamplers(int knownProgram) {
+        if (!supportsGpuForward()) return;
+        bindSafeInactiveSamplers(knownProgram);
     }
 
     public static BoxTree buildBoxTree(List<Box> boxes) {
@@ -256,6 +274,7 @@ public final class ForwardLight {
     public static void invalidatePrograms() {
         PROGRAM_CACHE.clear();
         SANITIZED_INACTIVE.clear();
+        hotSanitizedProgram = 0;
         hotProgramId = 0;
         hotProgramMeta = null;
     }
@@ -282,6 +301,7 @@ public final class ForwardLight {
         active = true;
         publishedFrameSeq++;
         SANITIZED_INACTIVE.clear();
+        hotSanitizedProgram = 0;
         sun = daylight != null ? daylight : Sun.OFF;
         atmosphere = atmo != null ? atmo : Atmosphere.DEFAULT;
         shadowDepthTex = hasSun ? shadowTex : 0;
@@ -406,17 +426,29 @@ public final class ForwardLight {
     }
 
     /** Moves inactive shadow & integer grid samplers off unit 0 so sampler2DShadow/usampler2D never collide with unit 0. */
-    private static void bindSafeInactiveSamplers() {
+    private static void bindSafeInactiveSamplers(int knownProgram) {
         if (ClientRenderState.demo != null
                 && ClientRenderState.engine().route().tier() == RenderSettings.Tier.IRIS
                 && !needsInactiveSanitize()) {
             return;
         }
-        int program = glGetInteger(GL_CURRENT_PROGRAM);
-        if (program == 0 || SANITIZED_INACTIVE.contains(program)) return;
+        if (knownProgram > 0) {
+            if (knownProgram == hotSanitizedProgram) return;
+            if (SANITIZED_INACTIVE.contains(knownProgram)) {
+                hotSanitizedProgram = knownProgram;
+                return;
+            }
+        }
+        int program = knownProgram > 0 ? knownProgram : glGetInteger(GL_CURRENT_PROGRAM);
+        if (program == 0) return;
+        if (program == hotSanitizedProgram || SANITIZED_INACTIVE.contains(program)) {
+            hotSanitizedProgram = program;
+            return;
+        }
         ProgramLayout meta = programMeta(program);
         if (meta == null) {
             SANITIZED_INACTIVE.add(program);
+            hotSanitizedProgram = program;
             return;
         }
         if (meta.shadowMap >= 0) glUniform1i(meta.shadowMap, UNIT_SHADOW_CMP);
@@ -429,6 +461,7 @@ public final class ForwardLight {
         if (meta.hasSsr >= 0) glUniform1i(meta.hasSsr, 0);
         if (meta.enabled >= 0) glUniform1i(meta.enabled, 0);
         SANITIZED_INACTIVE.add(program);
+        hotSanitizedProgram = program;
     }
 
     private static void drawReceiver(int knownProgram, double cx, double cy, double cz, float[] rotation, boolean packedNormal, Runnable original) {
@@ -437,7 +470,7 @@ public final class ForwardLight {
             return;
         }
         if (!active || ClientRenderState.engine().route().tier() != RenderSettings.Tier.FULL) {
-            bindSafeInactiveSamplers();
+            bindSafeInactiveSamplers(knownProgram);
             original.run();
             return;
         }

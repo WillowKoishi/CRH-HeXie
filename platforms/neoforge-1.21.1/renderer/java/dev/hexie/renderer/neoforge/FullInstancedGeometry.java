@@ -508,6 +508,9 @@ final class FullInstancedGeometry {
                 glDeleteBuffers(partSsbo);
                 partSsbo = newBuf;
                 partCap = newCap;
+            } else if (fullRebuild && partCap > 0L) {
+                // Orphan before offset-0 rewrite so in-flight compute shaders never stall
+                glNamedBufferData(partSsbo, partCap, GL_DYNAMIC_DRAW);
             }
 
             if (styled) {
@@ -523,6 +526,8 @@ final class FullInstancedGeometry {
                     glDeleteBuffers(partStyleSsbo);
                     partStyleSsbo = newBuf;
                     partStyleCap = newCap;
+                } else if (fullRebuild && partStyleCap > 0L) {
+                    glNamedBufferData(partStyleSsbo, partStyleCap, GL_DYNAMIC_DRAW);
                 }
             }
 
@@ -598,6 +603,9 @@ final class FullInstancedGeometry {
                 long newCap = Math.max(cmdBytesTotal, Math.max(4096L, cmdTemplateCap * 2L));
                 glNamedBufferData(cmdTemplateSsbo, newCap, GL_DYNAMIC_DRAW);
                 cmdTemplateCap = newCap;
+            } else if (cmdTemplateCap > 0L) {
+                // Orphan before offset-0 rewrite so previous frames' glCopyNamedBufferSubData never stalls
+                glNamedBufferData(cmdTemplateSsbo, cmdTemplateCap, GL_DYNAMIC_DRAW);
             }
             glNamedBufferSubData(cmdTemplateSsbo, 0L, cbuf);
 
@@ -1230,7 +1238,8 @@ final class FullInstancedGeometry {
                     continue;
                 }
                 if (fixedFast && cg.fixedWorld && (!hasDeformed || cg.staticWorld)) {
-                    InstanceStyle gs = styled && !groupStyles.isEmpty() ? groupStyles.get(cg.boxedGroupId) : null;
+                    InstanceStyle gs = (!groupStyles.isEmpty() && (isOpaquePass || styled))
+                            ? groupStyles.get(cg.boxedGroupId) : null;
                     if (!cg.cachedPresent || (isOpaquePass && gs != null && gs.isTranslucentTint())) {
                         arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
                         arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
@@ -1286,7 +1295,8 @@ final class FullInstancedGeometry {
                         }
                         cg.cachedPose = gp;
                     }
-                    InstanceStyle gs = styled && !groupStyles.isEmpty() ? groupStyles.get(cg.boxedGroupId) : null;
+                    InstanceStyle gs = (!groupStyles.isEmpty() && (isOpaquePass || styled))
+                            ? groupStyles.get(cg.boxedGroupId) : null;
                     if (isOpaquePass && gs != null && gs.isTranslucentTint()) {
                         arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
                         arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;

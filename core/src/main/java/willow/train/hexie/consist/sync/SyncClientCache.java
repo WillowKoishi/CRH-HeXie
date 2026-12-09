@@ -211,7 +211,10 @@ public final class SyncClientCache<B> {
         if (current != null && current.contentRevision() >= packet.contentRevision()) return false;
         var member = membership.get(id);
         if (member != null && packet.contentRevision() < member.contentRevision()) return false;
-        var overlay = new CarriageBody<B>(packet.contentRevision(), BodyCells.decode(packet.cells()), Optional.empty());
+        Optional<B> retainedBaked = current != null && current.baked().isPresent()
+                ? current.baked()
+                : Optional.ofNullable(persistentBaked.get(id));
+        var overlay = new CarriageBody<B>(packet.contentRevision(), BodyCells.decode(packet.cells()), retainedBaked);
         sessionOverlays.put(id, overlay);
         pendingOverlayResync.remove(id);
         membership.computeIfPresent(id, (key, m) -> new MemberView(m.trainId(), m.index(),
@@ -238,7 +241,10 @@ public final class SyncClientCache<B> {
             if (change.block().isPresent()) cells.put(change.cell(), change.block().get());
             else cells.remove(change.cell());
         }
-        sessionOverlays.put(id, new CarriageBody<>(patch.newRevision(), cells, Optional.empty()));
+        Optional<B> retainedBaked = current.baked().isPresent()
+                ? current.baked()
+                : Optional.ofNullable(persistentBaked.get(id));
+        sessionOverlays.put(id, new CarriageBody<>(patch.newRevision(), cells, retainedBaked));
         membership.computeIfPresent(id, (key, member) -> new MemberView(member.trainId(), member.index(),
                 member.reversed(), Math.max(member.contentRevision(), patch.newRevision())));
         return Optional.empty();

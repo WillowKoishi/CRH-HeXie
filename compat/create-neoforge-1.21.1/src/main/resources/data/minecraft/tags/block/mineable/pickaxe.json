@@ -4,6 +4,18 @@
     "hexie:create_ballastless_track",
     "hexie:create_tieless_track",
     "hexie:create_hx_semaphore",
-    "hexie:create_adjustable_semaphore"
+    "hexie:create_adjustable_semaphore",
+    {
+      "id": "hexie:railx_create_standard_track",
+      "required": false
+    },
+    {
+      "id": "hexie:railx_create_ballastless_track",
+      "required": false
+    },
+    {
+      "id": "hexie:railx_create_tieless_track",
+      "required": false
+    }
   ]
 }

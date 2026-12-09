@@ -69,14 +69,19 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.compat.create.cee.CeeCompat;
+import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge.CreateEdgeRef;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
+import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
+import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
@@ -152,6 +157,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         final Carriage createCarriage;
         final ShadowCarriageContraption contraption;
         final TrainCargoManager cargo;
+        long managedContentHash;
         ShadowCarriageEntity entity;
 
         ShadowCarriageBinding(
@@ -192,6 +198,20 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         long lastSpeedLimitMetaRev = Long.MIN_VALUE;
         double lastSpeedLimitThrottle = Double.NaN;
         double cachedResolvedLimitKmh = Double.NaN;
+        List<Couple<TrackNode>> cachedNavPathRef;
+        int cachedNavPathSize = -1;
+        Couple<TrackNode> cachedNavPathHead;
+        Couple<TrackNode> cachedNavPathTail;
+        long cachedNavPathTrackGen = Long.MIN_VALUE;
+        List<DirectedEdge> cachedPlannedHexieEdges = List.of();
+        long lastReserveTick = Long.MIN_VALUE;
+        TrackEdge lastReserveLeadEdge;
+        GlobalStation lastReserveDest;
+        long lastPassengerCountTick = Long.MIN_VALUE;
+        Schedule lastDisplaySchedule;
+        int lastDisplayEntry = Integer.MIN_VALUE;
+        String lastDisplayTitle = "";
+        String lastDisplayName = "";
 
         ShadowRecord(UUID trainId, HexieShadowTrain train, List<ShadowCarriageBinding> carriages,
                      int topologyHash, String dimensionId) {
@@ -233,6 +253,22 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         if (trainId == null) return Optional.empty();
         ShadowRecord rec = SHADOWS.get(trainId);
         return rec == null ? Optional.empty() : Optional.of(rec.train);
+    }
+
+    /** Returns the cached CTCS power-fraction speed limit (km/h) for {@code trainId}, avoiding 20 Hz solver loops. */
+    public static double cachedSpeedLimitKmh(
+            UUID trainId, HexieShadowTrain shadow, TrainSimulationWorld sim) {
+        if (shadow == null || sim == null || shadow.effectiveThrottle >= 0.999) {
+            return willow.train.hexie.traincontrol.cab.TrainControl.LINE_SPEED_LIMIT_KMH;
+        }
+        ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
+        if (rec != null && Double.isFinite(rec.cachedResolvedLimitKmh)
+                && Double.compare(rec.lastSpeedLimitThrottle, shadow.effectiveThrottle) == 0) {
+            return rec.cachedResolvedLimitKmh;
+        }
+        return sim.resolvePowerFractionSpeedLimitKmh(
+                trainId, shadow.effectiveThrottle,
+                willow.train.hexie.traincontrol.cab.TrainControl.LINE_SPEED_LIMIT_KMH);
     }
 
     /** Checks whether a Create {@link SignalEdgeGroup} is occupied by any train other than {@code selfTrainId}. */
@@ -335,6 +371,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         if (binding.entity != null && !binding.entity.isRemoved()) {
             if (CreateConsoleTimetableBridge.dispatchMovingInteractor(
                     player, hand, localPos, binding.entity, binding.contraption)) {
+                syncSlidingDoorStatesBackToSpace(binding, space);
                 return true;
             }
         }
@@ -427,7 +464,11 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             train.currentlyBackwards = step.speedMps() < 0.0;
         }
         train.derailed = step.derailState().isDerailed();
-        train.hexiePlayerPassengerCount = countPlayersOnConsist(server, topo);
+        long srvTick = server != null ? server.getTickCount() : Long.MIN_VALUE;
+        if (srvTick == Long.MIN_VALUE || (srvTick - rec.lastPassengerCountTick) >= 10L) {
+            rec.lastPassengerCountTick = srvTick;
+            train.hexiePlayerPassengerCount = countPlayersOnConsist(server, topo);
+        }
 
         // 4. Leave station cleanly once moving away from it.
         if (!StationStopControl.stopped(step.speedMps()) && train.getCurrentStation() != null) {
@@ -687,13 +728,31 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 && (train.automaticCabMode || train.approachingStation || !train.hasEnabledHexieCab)
                 && train.navigation.isActive();
         if (followNavigation) {
-            List<DirectedEdge> planned = extractPlannedHexieEdges(rec.dimensionId, train.navigation);
+            List<DirectedEdge> planned = extractPlannedHexieEdgesCached(rec);
             sim.setPlannedRoute(topo.trainId(), planned);
-            // 7. Braking-distance forward signal block reservation (matching H:\hexie CreateAutomaticRouteData).
-            reserveAheadSignalBlocks(train, Math.abs(topo.speedMps()));
+            // 7. Braking-distance forward signal block reservation (5 Hz or immediately on edge/destination/wait change).
+            long srvTick = server != null ? server.getTickCount() : Long.MIN_VALUE;
+            int navDir = train.navigation.destinationBehindTrain ? -1 : 1;
+            TravellingPoint leadPt = train.carriages.isEmpty() ? null
+                    : (navDir > 0 ? train.carriages.getFirst().getLeadingPoint()
+                            : train.carriages.getLast().getTrailingPoint());
+            TrackEdge leadEdge = leadPt != null ? leadPt.edge : null;
+            boolean mustReserve = srvTick == Long.MIN_VALUE
+                    || (srvTick - rec.lastReserveTick) >= 4L
+                    || leadEdge != rec.lastReserveLeadEdge
+                    || train.navigation.destination != rec.lastReserveDest
+                    || train.navigation.waitingForSignal != null;
+            if (mustReserve) {
+                rec.lastReserveTick = srvTick;
+                rec.lastReserveLeadEdge = leadEdge;
+                rec.lastReserveDest = train.navigation.destination;
+                reserveAheadSignalBlocks(train, Math.abs(topo.speedMps()));
+            }
         } else {
             sim.setPlannedRoute(topo.trainId(), List.of());
             train.reservedSignalBlocks.clear();
+            rec.cachedNavPathRef = null;
+            rec.cachedPlannedHexieEdges = List.of();
         }
 
         // 8. Probe optional CEE / PAW traction power, sync cached DynamicsSolver cruise speed & update PIS.
@@ -716,7 +775,19 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         double resolvedBpt = (resolvedLimitKmh / 3.6) / 20.0;
         double throttleDiv = train.throttle > 0.05 ? train.throttle : 1.0;
         train.resolvedMaxSpeedBpt = resolvedBpt > 0.05 ? (resolvedBpt / throttleDiv) : 0.0;
-        updatePassengerDisplayCache(train);
+        Schedule curSch = train.runtime.getSchedule();
+        String curTitle = train.runtime.currentTitle != null ? train.runtime.currentTitle : "";
+        String curName = train.name != null ? train.name.getString() : "";
+        if (curSch != rec.lastDisplaySchedule
+                || train.runtime.currentEntry != rec.lastDisplayEntry
+                || !curTitle.equals(rec.lastDisplayTitle)
+                || !curName.equals(rec.lastDisplayName)) {
+            rec.lastDisplaySchedule = curSch;
+            rec.lastDisplayEntry = train.runtime.currentEntry;
+            rec.lastDisplayTitle = curTitle;
+            rec.lastDisplayName = curName;
+            updatePassengerDisplayCache(train);
+        }
 
         // 9. Keep ShadowCarriageEntity & cargo synced even while stationary.
         syncShadowEntitiesAndCargo(sim, level, rec);
@@ -972,6 +1043,23 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         Schedule schedule = rec.train.runtime.getSchedule();
         if (schedule == null || !rec.hadLoadedConsoleSchedule) return;
 
+        // Check space fingerprint & runtime progress BEFORE allocating NBT and running GZIP compression!
+        ConsistTopology topo = sim.consists().consist(rec.trainId).orElse(null);
+        long spaceFingerprint = 17L;
+        if (topo != null) {
+            for (UUID cid : topo.orderedCarriages()) {
+                CarriageBlockSpace sp = sim.consists().blockSpace(cid).orElse(null);
+                spaceFingerprint = spaceFingerprint * 31L + (sp != null ? sp.revision() : 0L);
+            }
+            if (spaceFingerprint == rec.lastConsoleSpaceFingerprint && !rec.train.timetableConflict) {
+                rec.lastPersistedEntry = rec.train.runtime.currentEntry;
+                rec.lastPersistedState = rec.train.runtime.state != null ? rec.train.runtime.state.name() : "";
+                rec.lastPersistedTitle = rec.train.runtime.currentTitle != null ? rec.train.runtime.currentTitle : "";
+                rec.lastPersistedThrottle = rec.train.throttle;
+                return;
+            }
+        }
+
         // Preserve top-level Schedule NBT so extracting the ScheduleItem always returns a valid Create schedule,
         // while storing the full ScheduleRuntime NBT (conditionContext, predictionTicks, title, throttle, stop)
         // under CabTimetableExecution across all consist consoles (preserving each console's SharedTimetableCopy flag).
@@ -1007,22 +1095,12 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         rec.lastPersistedTitle = rec.train.runtime.currentTitle != null ? rec.train.runtime.currentTitle : "";
         rec.lastPersistedThrottle = rec.train.throttle;
 
-        ConsistTopology topo = sim.consists().consist(rec.trainId).orElse(null);
         if (topo == null) {
             if (rec.boundConsoleKey != null && !java.util.Arrays.equals(ownerBytes, rec.lastLoadedTimetableBytes)) {
                 rec.lastLoadedTimetableBytes = ownerBytes;
                 NeoForgeCabBridge.persistCarriagePendingTimetable(
                         sim, rec.dimensionId, rec.boundConsoleKey.targetId(), rec.boundConsoleKey.cell(), ownerBytes);
             }
-            return;
-        }
-
-        long spaceFingerprint = 17L;
-        for (UUID cid : topo.orderedCarriages()) {
-            CarriageBlockSpace sp = sim.consists().blockSpace(cid).orElse(null);
-            spaceFingerprint = spaceFingerprint * 31L + (sp != null ? sp.revision() : 0L);
-        }
-        if (spaceFingerprint == rec.lastConsoleSpaceFingerprint && !rec.train.timetableConflict) {
             return;
         }
         rec.lastConsoleSpaceFingerprint = spaceFingerprint;
@@ -1135,10 +1213,61 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                     }
                 }
                 if (st.getValue(SlidingDoorBlock.OPEN) != open) {
-                    b.entity.setBlock(doorPos, new StructureBlockInfo(
-                            doorPos, st.setValue(SlidingDoorBlock.OPEN, open), info.nbt()));
+                    StructureBlockInfo nextInfo = new StructureBlockInfo(
+                            doorPos, st.setValue(SlidingDoorBlock.OPEN, open), info.nbt());
+                    b.contraption.updateBlockAndActor(doorPos, nextInfo);
+                    b.entity.setBlock(doorPos, nextInfo);
                 }
             }
+            if (space != null) {
+                syncSlidingDoorStatesBackToSpace(b, space);
+            }
+        }
+    }
+
+    /**
+     * Mirrors Create {@link SlidingDoorBlock} open/closed state mutations from the shadow contraption
+     * back into V3 {@link CarriageBlockSpace} and broadcasts a {@code CELL_PATCH} so HeXie Z0/Z3
+     * carriage collision rebakes immediately — while refreshing {@code managedContentHash} and
+     * {@code sourceSpaceRevision} so the live {@link ShadowCarriageEntity} and its smooth door
+     * animation are NOT torn down or respawned.
+     */
+    private static void syncSlidingDoorStatesBackToSpace(ShadowCarriageBinding binding, CarriageBlockSpace space) {
+        if (binding == null || space == null) return;
+        List<BlockPos> doors = binding.contraption.slidingDoorPositions();
+        if (doors.isEmpty()) return;
+        long baseRev = space.revision();
+        boolean changed = false;
+        for (BlockPos doorPos : doors) {
+            StructureBlockInfo info = binding.contraption.getBlocks().get(doorPos);
+            if (info == null || !info.state().hasProperty(SlidingDoorBlock.OPEN)) continue;
+            String openStr = Boolean.toString(info.state().getValue(SlidingDoorBlock.OPEN));
+            Cell lowerCell = new Cell(doorPos.getX(), doorPos.getY(), doorPos.getZ());
+            BlockStateData lowerData = space.getBlock(lowerCell);
+            if (lowerData != null && !lowerData.isAir()
+                    && lowerData.properties().containsKey("open")
+                    && !openStr.equals(lowerData.properties().get("open"))) {
+                space.setBlock(lowerCell, lowerData.withProperty("open", openStr));
+                changed = true;
+            }
+            Cell upperCell = new Cell(doorPos.getX(), doorPos.getY() + 1, doorPos.getZ());
+            BlockStateData upperData = space.getBlock(upperCell);
+            if (upperData != null && !upperData.isAir()
+                    && lowerData != null && upperData.blockId().equals(lowerData.blockId())
+                    && "upper".equals(upperData.properties().get("half"))
+                    && upperData.properties().containsKey("open")
+                    && !openStr.equals(upperData.properties().get("open"))) {
+                space.setBlock(upperCell, upperData.withProperty("open", openStr));
+                changed = true;
+            }
+        }
+        if (changed && space.revision() > baseRev) {
+            List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
+            NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
+                    space.spaceId(), baseRev, space.revision(), changes);
+            binding.managedContentHash = ShadowCarriageContraption.computeNonHexieContentHash(space);
+            binding.contraption.markSourceSpaceRevision(space.revision());
+            NeoForgeHexieServerState.markSavedDirty();
         }
     }
 
@@ -1165,9 +1294,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         double[] chainDist = {0.0};
         double[] blockedDist = {Double.MAX_VALUE};
 
+        double maxScoutDist = Math.min(destDist + 20.0, Math.max(scanDist + 256.0, 512.0));
         scout.travel(
                 train.graph,
-                (Math.max(scanDist, destDist) + 20.0) * dir,
+                maxScoutDist * dir,
                 nav.controlSignalScout(),
                 (dist, ev) -> {
                     if (ev.getFirst() == nav.destination) {
@@ -1235,6 +1365,38 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         chain.clear();
     }
 
+    /** Cached variant of {@link #extractPlannedHexieEdges} avoiding per-tick bridge lookups on unchanged paths. */
+    private static List<DirectedEdge> extractPlannedHexieEdgesCached(ShadowRecord rec) {
+        List<Couple<TrackNode>> path = CreateWaypointSupport.currentPath(rec.train.navigation);
+        if (path == null || path.isEmpty()) {
+            rec.cachedNavPathRef = null;
+            rec.cachedNavPathSize = 0;
+            rec.cachedNavPathHead = null;
+            rec.cachedNavPathTail = null;
+            rec.cachedPlannedHexieEdges = List.of();
+            return List.of();
+        }
+        int sz = path.size();
+        Couple<TrackNode> head = path.get(0);
+        Couple<TrackNode> tail = path.get(sz - 1);
+        long trackGen = CreateTrackGraphBridge.syncGeneration();
+        if (path == rec.cachedNavPathRef
+                && sz == rec.cachedNavPathSize
+                && head == rec.cachedNavPathHead
+                && tail == rec.cachedNavPathTail
+                && trackGen == rec.cachedNavPathTrackGen) {
+            return rec.cachedPlannedHexieEdges;
+        }
+        List<DirectedEdge> built = extractPlannedHexieEdges(rec.dimensionId, rec.train.navigation);
+        rec.cachedNavPathRef = path;
+        rec.cachedNavPathSize = sz;
+        rec.cachedNavPathHead = head;
+        rec.cachedNavPathTail = tail;
+        rec.cachedNavPathTrackGen = trackGen;
+        rec.cachedPlannedHexieEdges = built;
+        return built;
+    }
+
     /** Converts Create {@link Navigation#currentPath} into ordered V3 {@link DirectedEdge}s for turnout steering. */
     private static List<DirectedEdge> extractPlannedHexieEdges(String dim, Navigation nav) {
         List<Couple<TrackNode>> path = CreateWaypointSupport.currentPath(nav);
@@ -1253,7 +1415,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             Optional<CreateEdgeRef> refOpt = CreateTrackGraphBridge.lookupEdge(dim, edgeId);
             if (refOpt.isEmpty()) continue;
             CreateEdgeRef ref = refOpt.get();
-            Direction dir = a.equals(ref.from()) ? Direction.FORWARD : Direction.BACKWARD;
+            Direction dir = (ref.from() != null
+                    && java.util.Objects.equals(a.getLocation(), ref.from().getLocation()))
+                    ? Direction.FORWARD
+                    : Direction.BACKWARD;
             out.add(new DirectedEdge(edgeId, dir));
         }
         return out;
@@ -1279,8 +1444,9 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 ? train.navigation.control(front)
                 : front.steer(train.manualSteer, Vec3.ZERO);
 
+        TrackGraph travelGraph = RailxCompat.connected(train.graph);
         front.travel(
-                train.graph,
+                travelGraph,
                 deltaS,
                 selector,
                 (dist, event) -> {
@@ -1326,7 +1492,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 front.ignoreTurns());
 
         back.travel(
-                train.graph,
+                travelGraph,
                 deltaS,
                 back.steer(train.manualSteer, Vec3.ZERO),
                 (dist, event) -> {
@@ -1353,20 +1519,26 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             String dim) {
         TrackNetwork net = NeoForgeHexieServerState.trackNetwork(dim);
         if (net == null) return;
-        Map<UUID, List<ConsistMotionStep.BogeyTrackSample>> byCar = new HashMap<>();
-        for (ConsistMotionStep.BogeyTrackSample bs : step.bogeySamples()) {
-            byCar.computeIfAbsent(bs.carriageId(), k -> new ArrayList<>(2)).add(bs);
+        List<ConsistMotionStep.BogeyTrackSample> allSamples = step.bogeySamples();
+        int carCount = rec.carriages.size();
+        Map<UUID, ConsistMotionStep.BogeyTrackSample[]> byCar = new HashMap<>(carCount * 2 + 2);
+        for (int si = 0, ssz = allSamples.size(); si < ssz; si++) {
+            ConsistMotionStep.BogeyTrackSample bs = allSamples.get(si);
+            ConsistMotionStep.BogeyTrackSample[] pair = byCar.get(bs.carriageId());
+            if (pair == null) {
+                byCar.put(bs.carriageId(), new ConsistMotionStep.BogeyTrackSample[]{bs, bs});
+            } else {
+                if (bs.routeDistanceM() > pair[0].routeDistanceM()) pair[0] = bs;
+                if (bs.routeDistanceM() < pair[1].routeDistanceM()) pair[1] = bs;
+            }
         }
-        Set<UUID> liveOccupiedGroups = new HashSet<>();
-        for (ShadowCarriageBinding binding : rec.carriages) {
-            List<ConsistMotionStep.BogeyTrackSample> samples = byCar.get(binding.carriageId);
-            if (samples == null || samples.isEmpty()) continue;
-            samples.sort(Comparator.comparingDouble(ConsistMotionStep.BogeyTrackSample::routeDistanceM).reversed());
-            ConsistMotionStep.BogeyTrackSample leadSample = samples.get(0);
-            ConsistMotionStep.BogeyTrackSample trailSample = samples.get(samples.size() - 1);
-
-            snapSinglePoint(dim, net, binding.createCarriage.getLeadingPoint(), leadSample, liveOccupiedGroups);
-            snapSinglePoint(dim, net, binding.createCarriage.getTrailingPoint(), trailSample, liveOccupiedGroups);
+        Set<UUID> liveOccupiedGroups = new HashSet<>(carCount * 2 + 2);
+        for (int ci = 0; ci < carCount; ci++) {
+            ShadowCarriageBinding binding = rec.carriages.get(ci);
+            ConsistMotionStep.BogeyTrackSample[] pair = byCar.get(binding.carriageId);
+            if (pair == null) continue;
+            snapSinglePoint(dim, net, binding.createCarriage.getLeadingPoint(), pair[0], liveOccupiedGroups);
+            snapSinglePoint(dim, net, binding.createCarriage.getTrailingPoint(), pair[1], liveOccupiedGroups);
         }
         // Keep Create occupiedSignalBlocks 100% synchronized with live bogey spans (prevents stuck red blocks).
         if (!liveOccupiedGroups.isEmpty()) {
@@ -1375,6 +1547,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 rec.train.occupiedSignalBlocks.putIfAbsent(g, g);
             }
         }
+        RailxCompat.synchronizeGraph(rec.train);
     }
 
     private static void snapSinglePoint(
@@ -1411,6 +1584,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         tp.node2 = n2;
         tp.edge = directed;
         tp.position = Math.clamp(pos, 0.0, createLen);
+        RailxCompat.setDestinationGraph(tp, ref.graph());
 
         if (directed.getEdgeData() != null) {
             UUID groupId = directed.getEdgeData().getGroupAtPosition(ref.graph(), tp.position);
@@ -1436,20 +1610,39 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             CarriageBlockSpace space = sim.consists().blockSpace(binding.carriageId).orElse(null);
             if (space == null) continue;
 
-            // Rebuild selective shadow contraption if V3 carriage cells changed (e.g. door/block edit).
+            // Rebuild selective shadow contraption ONLY if non-HeXie (Create/addon) cells actually changed,
+            // so HeXie door toggles, cab handle drags, and sign edits NEVER discard/respawn ShadowCarriageEntity
+            // or tear down Flywheel visuals!
             if (space.revision() != binding.contraption.sourceSpaceRevision()) {
-                binding.contraption.syncCargoBackToBlockSpace(level, space, binding.cargo, false);
-                binding.contraption.populateFromBlockSpace(level, space, binding.cargo);
+                long nextHash = ShadowCarriageContraption.computeNonHexieContentHash(space);
+                if (binding.managedContentHash != 0L && nextHash == binding.managedContentHash) {
+                    binding.contraption.markSourceSpaceRevision(space.revision());
+                } else if (binding.managedContentHash == 0L && nextHash == 0L && !binding.contraption.hasManagedContent()) {
+                    binding.contraption.markSourceSpaceRevision(space.revision());
+                } else {
+                    binding.contraption.syncCargoBackToBlockSpace(level, space, binding.cargo, false);
+                    binding.contraption.populateFromBlockSpace(level, space, binding.cargo);
+                    binding.managedContentHash = nextHash;
+                    CeeCompat.bindCarriage(binding.contraption, binding.createCarriage);
+                    if (binding.entity != null && !binding.entity.isRemoved()) {
+                        binding.entity.discard();
+                        binding.entity = null;
+                    }
+                }
             }
 
-            // Update Create DimensionalCarriageEntity positionAnchor so Track Map / CRN / sound see exact coords.
+            // Update Create DimensionalCarriageEntity positionAnchor & directional rotationAnchors so
+            // Track Map, CRN, CEE catenary/pantographs, and CEE electric train sounds see exact pose.
             Pose pose = space.worldPose();
             Vec p = pose.position();
             if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
                 Vec3 worldVec = new Vec3(p.x(), p.y(), p.z());
+                Vec fwd = pose.rotation() != null ? pose.rotation().rotate(new Vec(0.0, 0.0, 1.0)) : new Vec(0.0, 0.0, 1.0);
+                Vec3 backVec = new Vec3(p.x() - fwd.x(), p.y() - fwd.y(), p.z() - fwd.z());
                 var dce = binding.createCarriage.getDimensional(level);
                 dce.positionAnchor = worldVec;
-                dce.rotationAnchors = Couple.create(worldVec, worldVec);
+                dce.rotationAnchors = Couple.create(worldVec, backVec);
+                RailxCompat.synchronizePose(dce, extractRollRadians(pose));
 
                 // Maintain a lightweight zero-collision, non-saved ShadowCarriageEntity whenever this
                 // carriage hosts Create-managed blocks/actors OR is the lead carriage (so addons calling
@@ -1582,7 +1775,9 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 contraption.populateFromBlockSpace(level, space, cargo);
             }
             createCarriages.add(carriage);
-            bindings.add(new ShadowCarriageBinding(carId, i, carriage, contraption, cargo));
+            ShadowCarriageBinding createdBinding = new ShadowCarriageBinding(carId, i, carriage, contraption, cargo);
+            createdBinding.managedContentHash = ShadowCarriageContraption.computeNonHexieContentHash(space);
+            bindings.add(createdBinding);
             if (i + 1 < carIds.size()) {
                 var nextDef = topo.definitions().get(carIds.get(i + 1));
                 int gap = 3;
@@ -1613,6 +1808,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         for (Carriage c : shadow.carriages) {
             c.setTrain(shadow);
         }
+        for (ShadowCarriageBinding binding : bindings) {
+            CeeCompat.bindCarriage(binding.contraption, binding.createCarriage);
+        }
+        RailxCompat.synchronizeGraph(shadow);
         if (preservedRuntime != null) {
             shadow.runtime.read(server.registryAccess(), preservedRuntime);
         }
@@ -1768,7 +1967,38 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             forward = true;
         }
         double pos = (forward ? frac : (1.0 - frac)) * edge.getLength();
-        return new TravellingPoint(n1, n2, edge, Math.clamp(pos, 0.0, edge.getLength()), false);
+        return RailxCompat.createPoint(ref.graph(), n1, n2, edge, Math.clamp(pos, 0.0, edge.getLength()), false);
+    }
+
+    private static double extractRollRadians(Pose pose) {
+        if (pose == null || pose.rotation() == null) {
+            return 0.0;
+        }
+        Vec fwd = pose.rotation().rotate(new Vec(0.0, 0.0, 1.0));
+        Vec up = pose.rotation().rotate(new Vec(0.0, 1.0, 0.0));
+        // levelRight = (0, 1, 0) x fwd = (fwd.z, 0, -fwd.x)
+        double rx = fwd.z();
+        double rz = -fwd.x();
+        double rLenSq = rx * rx + rz * rz;
+        if (rLenSq < 1e-8) {
+            return 0.0;
+        }
+        double invR = 1.0 / Math.sqrt(rLenSq);
+        rx *= invR;
+        rz *= invR;
+        // levelUp = fwd x levelRight
+        double ux = fwd.y() * rz;
+        double uy = fwd.z() * rx - fwd.x() * rz;
+        double uz = -fwd.y() * rx;
+        double uLenSq = ux * ux + uy * uy + uz * uz;
+        if (uLenSq < 1e-8) {
+            return 0.0;
+        }
+        double invU = 1.0 / Math.sqrt(uLenSq);
+        double sinRoll = -(up.x() * rx + up.z() * rz);
+        double cosRoll = (up.x() * ux + up.y() * uy + up.z() * uz) * invU;
+        double roll = Math.atan2(sinRoll, cosRoll);
+        return Math.abs(roll) < 1e-4 ? 0.0 : roll;
     }
 
     private static double stationDistanceAlongRoute(HexieShadowTrain train, GlobalStation station) {
@@ -1810,36 +2040,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         return count;
     }
 
-    private static volatile boolean ceePowerMethodProbed = false;
-    private static volatile Method ceePowerMethod = null;
-
     private static boolean probeExternalTractionPower(ShadowRecord rec) {
-        // Check once if optional CEE (Create: Electro Energetics) exposes power state on Carriage.
-        // Avoids per-tick reflection lookup & NoSuchMethodException stack trace construction.
-        if (!ceePowerMethodProbed) {
-            Method found = null;
-            try {
-                found = Carriage.class.getMethod("getElectricPower");
-            } catch (Throwable ignored) {
-            }
-            ceePowerMethod = found;
-            ceePowerMethodProbed = true;
-        }
-        Method m = ceePowerMethod;
-        if (m == null) {
-            return true;
-        }
-        for (ShadowCarriageBinding b : rec.carriages) {
-            if (!b.contraption.hasManagedContent()) continue;
-            try {
-                Object v = m.invoke(b.createCarriage);
-                if (v instanceof Boolean powered && !powered) {
-                    return false;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return true;
+        return rec == null || CeeCompat.hasTractionPower(rec.train);
     }
 
     private static void updatePassengerDisplayCache(HexieShadowTrain train) {
@@ -1912,7 +2114,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         if (!train.navigation.isActive() && !train.stationStop.state().waitingForDeparture()) {
             return Optional.empty();
         }
-        List<DirectedEdge> planned = extractPlannedHexieEdges(rec.dimensionId, train.navigation);
+        List<DirectedEdge> planned = extractPlannedHexieEdgesCached(rec);
         StationDirectoryFeed.DoorSide doors = train.stationStop.state().waitingForDeparture()
                 ? StationDirectoryFeed.DoorSide.BOTH
                 : StationDirectoryFeed.DoorSide.NONE;
@@ -1963,7 +2165,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         return Optional.of((trainId, lookaheadMeters) -> {
             ShadowRecord rec = trainId != null ? SHADOWS.get(trainId) : null;
             if (rec == null || !rec.train.navigation.isActive()) return Optional.empty();
-            List<DirectedEdge> edges = extractPlannedHexieEdges(rec.dimensionId, rec.train.navigation);
+            List<DirectedEdge> edges = extractPlannedHexieEdgesCached(rec);
             String nextStation = rec.train.navigation.destination != null
                     ? rec.train.navigation.destination.name : "";
             double dist = Math.max(0.0, rec.train.navigation.distanceToDestination);

@@ -289,6 +289,11 @@ public final class NeoForgeConsistRuntimeBridge {
         });
     }
 
+    /** O(1) server lookup for an active {@link CarriageRuntimeEntity} by carriage UUID. */
+    public static CarriageRuntimeEntity runtimeEntityForCarriage(UUID carriageId) {
+        return carriageId == null ? null : ENTITIES_BY_CARRIAGE.get(carriageId);
+    }
+
     public static void clearEntities() {
         for (CarriageRuntimeEntity ent : ENTITIES_BY_CARRIAGE.values()) {
             if (ent != null && !ent.isRemoved()) {
@@ -655,7 +660,17 @@ public final class NeoForgeConsistRuntimeBridge {
                         ent.bindIds(topo.trainId(), cid);
                     }
                     if (pose != null) {
-                        ent.setPos(pose.position().x(), pose.position().y(), pose.position().z());
+                        double px = pose.position().x();
+                        double py = pose.position().y();
+                        double pz = pose.position().z();
+                        double dx = px - ent.getX();
+                        double dy = py - ent.getY();
+                        double dz = pz - ent.getZ();
+                        boolean chunkChanged = (((int) Math.floor(px)) >> 4) != (((int) Math.floor(ent.getX())) >> 4)
+                                || (((int) Math.floor(pz)) >> 4) != (((int) Math.floor(ent.getZ())) >> 4);
+                        if (chunkChanged || dx * dx + dy * dy + dz * dz > 1.0) {
+                            ent.setPos(px, py, pz);
+                        }
                     }
                 }
             }

@@ -88,6 +88,7 @@ public final class ClientCarriagePhysicsController {
 
     public static void clear() {
         PRE_POS.clear(); PRE_GROUND.clear();
+        CACHED_ACTIVE_VIEWS.clear();
         RESOLVED_IN_MOVE.clear(); GROUNDED_ON_CARRIAGE.clear();
         MOVE_LANDED_CARRIAGE.clear(); MOVE_CLIMB_CARRIAGE.clear();
         ACTIVE_MOVE_CTX.clear();
@@ -477,9 +478,14 @@ public final class ClientCarriagePhysicsController {
         if (preResult.setOnGround() && preResult.onGroundValue()) {
             GROUNDED_ON_CARRIAGE.add(p.getId());
         }
-        for (ActiveCarriageView car : ENGINE.activeCarriages()) {
-            for (Entity e : mc.level.getEntities((Entity) null, toMcAabb(car.queryWorldAabb()), ClientCarriagePhysicsController::isCandidate)) {
-                PRE_POS.putIfAbsent(e.getId(), toVec(e.position())); PRE_GROUND.putIfAbsent(e.getId(), e.onGround());
+        double px = p.getX(), py = p.getY(), pz = p.getZ();
+        List<net.minecraft.world.phys.AABB> clusters = computeNearbyCarriageClusters(ENGINE.activeCarriages(), px, py, pz);
+        for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
+            for (Entity e : mc.level.getEntities((Entity) null, clusters.get(ci), ClientCarriagePhysicsController::isCandidate)) {
+                if (intersectsAnyActiveCarriageQuery(ENGINE.activeCarriages(), e)) {
+                    PRE_POS.putIfAbsent(e.getId(), toVec(e.position()));
+                    PRE_GROUND.putIfAbsent(e.getId(), e.onGround());
+                }
             }
         }
         if (isCandidate(p)) { PRE_POS.put(p.getId(), toVec(p.position())); PRE_GROUND.put(p.getId(), p.onGround()); }
@@ -596,8 +602,14 @@ public final class ClientCarriagePhysicsController {
             return;
         }
         Map<Integer, Entity> entities = new HashMap<>(PRE_POS.size() + 8);
-        for (ActiveCarriageView car : ENGINE.activeCarriages()) {
-            for (Entity e : level.getEntities((Entity) null, toMcAabb(car.queryWorldAabb()), ClientCarriagePhysicsController::isCandidate)) entities.put(e.getId(), e);
+        double lx = local.getX(), ly = local.getY(), lz = local.getZ();
+        List<net.minecraft.world.phys.AABB> clusters = computeNearbyCarriageClusters(ENGINE.activeCarriages(), lx, ly, lz);
+        for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
+            for (Entity e : level.getEntities((Entity) null, clusters.get(ci), ClientCarriagePhysicsController::isCandidate)) {
+                if (intersectsAnyActiveCarriageQuery(ENGINE.activeCarriages(), e)) {
+                    entities.put(e.getId(), e);
+                }
+            }
         }
         if (isCandidate(local)) entities.put(local.getId(), local);
         for (Entity e : entities.values()) {
@@ -653,14 +665,98 @@ public final class ClientCarriagePhysicsController {
             rp.yRotO = rp.yHeadRotO = p.prevWorldYawDeg(); rp.setYRot(p.currWorldYawDeg()); rp.yHeadRot = p.currWorldYawDeg(); rp.setXRot(p.pitchDeg());
         }
     }
+    /**
+     * Groups nearby carriage query AABBs into tight per-consist clusters (merging only AABBs within
+     * 6 m of each other) so {@code level.getEntities} NEVER scans hundreds of unrelated entities
+     * sitting in the empty space between distant trains!
+     */
+    private static List<net.minecraft.world.phys.AABB> computeNearbyCarriageClusters(
+            java.util.Collection<ActiveCarriageView> carriages, double px, double py, double pz) {
+        if (carriages.isEmpty()) return List.of();
+        List<net.minecraft.world.phys.AABB> clusters = null;
+        final double mergeGap = 6.0;
+        for (ActiveCarriageView car : carriages) {
+            double dx = car.worldCenter().x() - px;
+            double dy = car.worldCenter().y() - py;
+            double dz = car.worldCenter().z() - pz;
+            double maxRange = car.radius() + 48.0;
+            if (dx * dx + dy * dy + dz * dz > maxRange * maxRange) continue;
+            AABB qa = car.queryWorldAabb();
+            double x0 = qa.minX(), y0 = qa.minY(), z0 = qa.minZ();
+            double x1 = qa.maxX(), y1 = qa.maxY(), z1 = qa.maxZ();
+            if (clusters == null) {
+                clusters = new ArrayList<>(4);
+                clusters.add(new net.minecraft.world.phys.AABB(x0, y0, z0, x1, y1, z1));
+                continue;
+            }
+            boolean merged = false;
+            for (int i = 0, n = clusters.size(); i < n; i++) {
+                net.minecraft.world.phys.AABB c = clusters.get(i);
+                if (x1 + mergeGap >= c.minX && x0 - mergeGap <= c.maxX
+                        && y1 + mergeGap >= c.minY && y0 - mergeGap <= c.maxY
+                        && z1 + mergeGap >= c.minZ && z0 - mergeGap <= c.maxZ) {
+                    clusters.set(i, new net.minecraft.world.phys.AABB(
+                            Math.min(c.minX, x0), Math.min(c.minY, y0), Math.min(c.minZ, z0),
+                            Math.max(c.maxX, x1), Math.max(c.maxY, y1), Math.max(c.maxZ, z1)));
+                    merged = true;
+                    break;
+                }
+            }
+            if (!merged) {
+                clusters.add(new net.minecraft.world.phys.AABB(x0, y0, z0, x1, y1, z1));
+            }
+        }
+        return clusters == null ? List.of() : clusters;
+    }
+
+    private static boolean intersectsAnyActiveCarriageQuery(java.util.Collection<ActiveCarriageView> carriages, Entity e) {
+        net.minecraft.world.phys.AABB eb = e.getBoundingBox();
+        for (ActiveCarriageView car : carriages) {
+            AABB qa = car.queryWorldAabb();
+            if (eb.maxX > qa.minX() && eb.minX < qa.maxX()
+                    && eb.maxY > qa.minY() && eb.minY < qa.maxY()
+                    && eb.maxZ > qa.minZ() && eb.minZ < qa.maxZ()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final Map<UUID, ActiveCarriageView> CACHED_ACTIVE_VIEWS = new HashMap<>();
+
     private static List<ActiveCarriageView> collectActiveCarriages() {
         var poses = NeoForgeConsistClientBridge.allCurrentPoses();
-        if (poses.isEmpty()) return List.of();
+        if (poses.isEmpty()) {
+            if (!CACHED_ACTIVE_VIEWS.isEmpty()) CACHED_ACTIVE_VIEWS.clear();
+            return List.of();
+        }
         List<ActiveCarriageView> list = new ArrayList<>(poses.size());
         for (ClientCarriagePose pose : poses) {
-            UUID cid = pose.carriageId(); var vol = NeoForgeConsistClientBridge.collisionVolume(cid); var curr = NeoForgeConsistClientBridge.currentSupportFrame(cid);
-            if (vol.isEmpty() || curr.isEmpty() || vol.get().isEmpty() || vol.get().localEnvelope() == null) continue;
-            list.add(ActiveCarriageView.of(cid, NeoForgeConsistClientBridge.previousSupportFrame(cid).orElse(curr.get()), curr.get(), vol.get(), pose.speedMps()));
+            UUID cid = pose.carriageId();
+            var volOpt = NeoForgeConsistClientBridge.collisionVolume(cid);
+            var currOpt = NeoForgeConsistClientBridge.currentSupportFrame(cid);
+            if (volOpt.isEmpty() || currOpt.isEmpty()) continue;
+            var vol = volOpt.get();
+            if (vol.isEmpty() || vol.localEnvelope() == null) continue;
+            var curr = currOpt.get();
+            var prev = NeoForgeConsistClientBridge.previousSupportFrame(cid).orElse(curr);
+            double spd = pose.speedMps();
+            ActiveCarriageView cached = CACHED_ACTIVE_VIEWS.get(cid);
+            if (cached != null
+                    && cached.prevFrame() == prev
+                    && cached.currFrame() == curr
+                    && cached.volume() == vol
+                    && cached.speedMps() == spd) {
+                list.add(cached);
+            } else {
+                ActiveCarriageView fresh = ActiveCarriageView.of(cid, prev, curr, vol, spd);
+                CACHED_ACTIVE_VIEWS.put(cid, fresh);
+                list.add(fresh);
+            }
+        }
+        if (CACHED_ACTIVE_VIEWS.size() > poses.size() * 2 + 16) {
+            CACHED_ACTIVE_VIEWS.clear();
+            for (ActiveCarriageView v : list) CACHED_ACTIVE_VIEWS.put(v.carriageId(), v);
         }
         return list;
     }

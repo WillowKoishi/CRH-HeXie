@@ -33,11 +33,11 @@ public record GraphTrackGeometry(ArcLengthTable table) implements TrackGeometry.
 
     @Override
     public Sample sampleMetres(double metres, boolean reversed) {
-        var pose = table.pose(metres, reversed ? Direction.BACKWARD : Direction.FORWARD);
+        ArcLengthTable.SampleFrame frame = table.sampleFrame(metres, reversed ? Direction.BACKWARD : Direction.FORWARD);
         return new Sample(
-                vector(pose.position()),
-                vector(pose.rotation().rotate(FORWARD)),
-                vector(pose.rotation().rotate(UP)),
+                vector(frame.position()),
+                vector(frame.tangent()),
+                vector(frame.normal()),
                 0);
     }
 

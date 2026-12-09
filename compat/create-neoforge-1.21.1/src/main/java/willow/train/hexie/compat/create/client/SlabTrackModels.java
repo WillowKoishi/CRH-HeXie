@@ -22,6 +22,7 @@ import willow.train.hexie.compat.create.client.BallastMesh.Quad;
 public final class SlabTrackModels {
     private static final double ASCENDING_HEIGHT = 0.12938972564 + Math.sqrt(2) / 16;
     static final ModelProperty<BlockPos> POSITION = new ModelProperty<>();
+    public static final ModelProperty<Double> FLEXI_PHASE = new ModelProperty<>();
 
     private record Key(Vec3 axis, double phase) {}
 
@@ -38,7 +39,7 @@ public final class SlabTrackModels {
         STRAIGHTS.invalidateAll();
     }
 
-    static void addStraight(List<BakedQuad> result, TrackShape shape, BlockPos pos) {
+    static void addStraight(List<BakedQuad> result, TrackShape shape, BlockPos pos, Double flexiPhase) {
         if (shape == TrackShape.NONE) {
             return;
         }
@@ -46,7 +47,7 @@ public final class SlabTrackModels {
         for (Vec3 axis : shape.getAxes()) {
             Vec3 center = new Vec3(0.5, axis.y == 0 ? 0 : 0.5, 0.5);
             Vec3 start = center.subtract(axis.scale(0.5));
-            double phase = SlabTrackMesh.phase(origin.add(start).dot(axis.normalize()));
+            double phase = flexiPhase != null ? flexiPhase : SlabTrackMesh.phase(origin.add(start).dot(axis.normalize()));
             Key key = new Key(axis, phase);
             result.addAll(STRAIGHTS.asMap().computeIfAbsent(key, ignored -> bakeStraight(key, start)));
         }
