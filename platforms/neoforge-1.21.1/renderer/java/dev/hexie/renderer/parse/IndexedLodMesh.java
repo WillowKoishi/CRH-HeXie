@@ -36,7 +36,7 @@ public final class IndexedLodMesh {
 
     private record ContentKey(long h1, long h2) {}
 
-    // Identity fast-path + strictly append-only MC-wide content-addressed RAM caches (SHA-256 sprite-canonical + legacy 128-bit)
+    // Identity fast-path + append-only content-addressed caches keyed by exact vertex UVs.
     private static final Map<CompiledMesh, Map<Integer, IndexedLodMesh>> SHARED_CACHE =
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final java.util.concurrent.ConcurrentHashMap<dev.hexie.renderer.asset.AssetId, IndexedLodMesh> CANONICAL_CACHE =
@@ -64,6 +64,15 @@ public final class IndexedLodMesh {
         this.centerZ = (minZ + maxZ) * 0.5f;
         float hx = (maxX - minX) * 0.5f, hy = (maxY - minY) * 0.5f, hz = (maxZ - minZ) * 0.5f;
         this.radius = (float) Math.sqrt(hx * hx + hy * hy + hz * hz);
+    }
+
+    /**
+     * Drops resource-scoped identity lookups after a resource reload. Content-addressed caches and
+     * in-flight work remain valid because their keys include the exact UVs stored in vertex buffers.
+     * Workers already holding an old identity map can finish without repopulating this map.
+     */
+    public static void clearRuntimeCaches() {
+        SHARED_CACHE.clear();
     }
 
     /** Asynchronously pre-warms all persisted catalog & legacy {@code .hxm} meshes from disk into RAM once. */
@@ -98,7 +107,7 @@ public final class IndexedLodMesh {
             return built;
         }
         dev.hexie.renderer.asset.AssetId canonId =
-                dev.hexie.renderer.asset.CanonicalAssetCodec.hashMeshRange(compiled.triangles(), start, end);
+                dev.hexie.renderer.asset.CanonicalAssetCodec.hashMeshRangeExactUv(compiled.triangles(), start, end);
         IndexedLodMesh canonHit = CANONICAL_CACHE.get(canonId);
         if (canonHit != null) {
             byStart.put(start, canonHit);
@@ -115,7 +124,7 @@ public final class IndexedLodMesh {
     }
 
     /**
-     * Canonical shared lookup backed by identity fast-path + SHA-256 sprite-canonical CAS +
+     * Canonical shared lookup backed by identity fast-path + SHA-256 exact-UV CAS +
      * ClientAssetCatalog append-only blob store + legacy {@link MeshDiskCache}.
      */
     public static IndexedLodMesh getOrBuild(CompiledMesh compiled, int start, int end) {
@@ -138,7 +147,7 @@ public final class IndexedLodMesh {
         }
 
         dev.hexie.renderer.asset.AssetId canonId =
-                dev.hexie.renderer.asset.CanonicalAssetCodec.hashMeshRange(compiled.triangles(), start, end);
+                dev.hexie.renderer.asset.CanonicalAssetCodec.hashMeshRangeExactUv(compiled.triangles(), start, end);
         IndexedLodMesh canonHit = CANONICAL_CACHE.get(canonId);
         if (canonHit != null) {
             byStart.put(start, canonHit);
@@ -171,7 +180,7 @@ public final class IndexedLodMesh {
             }
         }
         try {
-            // 1. Check append-only ClientAssetCatalog (SHA-256 sprite-canonical key)
+            // 1. Check append-only ClientAssetCatalog (SHA-256 exact-UV key)
             byte[] catBytes = dev.hexie.renderer.asset.ClientAssetCatalog.readBlob(
                     dev.hexie.renderer.asset.ClientAssetCatalog.DOMAIN_MESH, canonId);
             IndexedLodMesh loaded = MeshDiskCache.deserialize(catBytes);

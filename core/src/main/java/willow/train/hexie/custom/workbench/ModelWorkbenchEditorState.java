@@ -41,7 +41,19 @@ public final class ModelWorkbenchEditorState {
 
     public enum ToolMode { MOVE, ROTATE, SCALE }
 
-    public enum DragKind { NONE, ORBIT, PAN, BALL_ORBIT, GIZMO, SCRUB_FIELD, DOOR_SLIDER }
+    public enum DragKind { NONE, ORBIT, PAN, BALL_ORBIT, GIZMO, SCRUB_FIELD, DOOR_SLIDER, SIDEBAR_RESIZE, OUTLINER_DRAG }
+
+    public enum OutlinerDropPlacement { NONE, INTO_GROUP, BEFORE_ROW, AFTER_ROW, TO_ROOT_END }
+
+    public record OutlinerDropTarget(
+            OutlinerDropPlacement placement,
+            String targetParentId,
+            String anchorRowId,
+            int visualRowIndex,
+            int insertIndex,
+            int targetDepth,
+            boolean collisionBoxMove
+    ) {}
 
     public enum FloatingToolAction {
         MOVE("移动工具 (V)"),
@@ -141,10 +153,10 @@ public final class ModelWorkbenchEditorState {
     public static final double ORTHO_LIKE_FOV_DEG = 18.0;
     public static final double ORTHO_DISTANCE_MULTIPLIER = 2.8;
 
-    public static final int DEFAULT_BALL_RADIUS = 26;
+    public static final int DEFAULT_BALL_RADIUS = 22;
     public static final double ORIENTATION_BALL_HIT_MARGIN = 5.0;
-    public static final double ORIENTATION_BALL_AXIS_HIT_RADIUS = 9.0;
-    public static final int ORIENTATION_BALL_ARM_INSET = 7;
+    public static final double ORIENTATION_BALL_AXIS_HIT_RADIUS = 8.0;
+    public static final int ORIENTATION_BALL_ARM_INSET = 6;
 
     public static final float DEFAULT_CAM_YAW_DEG = 225.0f;
     public static final float DEFAULT_CAM_PITCH_DEG = 24.0f;
@@ -158,11 +170,17 @@ public final class ModelWorkbenchEditorState {
     public static final float ORBIT_DEG_PER_PX = 0.45f;
     public static final double PAN_SCALE_PER_DIST = 0.0022;
     public static final double DRAG_THRESHOLD_PX = 3.0;
+    public static final double OUTLINER_DRAG_THRESHOLD_PX = 4.0;
     public static final float MIN_COLLISION_BOX_EDIT_SIZE = 0.0625f;
 
-    public static final int SIDEBAR_MAX_W = 224;
-    public static final int SIDEBAR_MIN_W = 178;
-    public static final int ROW_H = 17;
+    public static final int SIDEBAR_MAX_W = 420;
+    public static final int SIDEBAR_MIN_W = 148;
+    public static final int SIDEBAR_DEFAULT_MIN_W = 154;
+    public static final int SIDEBAR_DEFAULT_MAX_W = 200;
+    public static final float SIDEBAR_DEFAULT_FRACTION = 0.27f;
+    public static final int SIDEBAR_MIN_VIEWPORT_W = 110;
+    public static final int SIDEBAR_RESIZE_HIT_HALF_W = 4;
+    public static final int ROW_H = 15;
 
     // Exact Blockbench Light Theme axis colors (themes/light.bbtheme)
     public static final int BB_AXIS_X = 0xFFE84545;
@@ -268,16 +286,25 @@ public final class ModelWorkbenchEditorState {
     // Layout metrics
     private int screenWidth = 854;
     private int screenHeight = 480;
-    private int sidebarW = 216;
-    private int sidebarX = 854 - 216;
+    private int customSidebarW = -1;
+    private int sidebarW = 184;
+    private int sidebarX = 854 - 184;
     private int outlinerTopY = 0;
-    private int outlinerBottomY = 480 - 48;
-    private int ballCx = 854 - 216 - 36;
-    private int ballCy = 480 - 42;
+    private int outlinerBottomY = 480 - 42;
+    private int ballCx = 854 - 184 - 32;
+    private int ballCy = 480 - 40;
     private int ballRadius = DEFAULT_BALL_RADIUS;
     private int doorSliderX = 0;
     private int doorSliderY = 0;
     private int doorSliderW = 48;
+
+    // Outliner drag & drop state
+    private OutlinerRow draggedOutlinerRow = null;
+    private boolean outlinerDragActive = false;
+    private OutlinerDropTarget outlinerDropTarget = null;
+    private double outlinerDragMouseX = 0.0;
+    private double outlinerDragMouseY = 0.0;
+    private long lastDividerClickMs = 0L;
 
     private List<OutlinerRow> cachedRows = List.of();
     private long cachedRowsDraftRevision = Long.MIN_VALUE;
@@ -378,16 +405,72 @@ public final class ModelWorkbenchEditorState {
         this.statusExpireMs = clockMs.getAsLong() + TOAST_DURATION_MS;
     }
 
-    // ==================== Layout Metrics ====================
+    // ==================== Layout Metrics & Sidebar Resize ====================
+
+    public int customSidebarWidth() {
+        return customSidebarW;
+    }
+
+    public int maxSidebarWidth() {
+        int byViewport = Math.max(SIDEBAR_MIN_W, this.screenWidth - SIDEBAR_MIN_VIEWPORT_W);
+        return Math.min(SIDEBAR_MAX_W, byViewport);
+    }
+
+    public void setCustomSidebarWidth(int widthPx) {
+        if (widthPx <= 0) {
+            this.customSidebarW = -1;
+        } else {
+            int maxW = maxSidebarWidth();
+            int minW = Math.min(SIDEBAR_MIN_W, maxW);
+            this.customSidebarW = Math.max(minW, Math.min(maxW, widthPx));
+        }
+        updateLayoutMetrics(this.screenWidth, this.screenHeight);
+    }
+
+    public void resetSidebarWidth() {
+        setCustomSidebarWidth(-1);
+    }
+
+    public boolean isOnSidebarResizeHandle(double mx, double my) {
+        return Double.isFinite(mx) && Double.isFinite(my)
+                && Math.abs(mx - this.sidebarX) <= SIDEBAR_RESIZE_HIT_HALF_W
+                && my >= 0.0 && my <= this.screenHeight;
+    }
+
+    public boolean isOutlinerDragActive() {
+        return dragKind == DragKind.OUTLINER_DRAG && outlinerDragActive && draggedOutlinerRow != null;
+    }
+
+    public OutlinerRow draggedOutlinerRow() {
+        return draggedOutlinerRow;
+    }
+
+    public OutlinerDropTarget outlinerDropTarget() {
+        return outlinerDropTarget;
+    }
+
+    public double outlinerDragMouseX() {
+        return outlinerDragMouseX;
+    }
+
+    public double outlinerDragMouseY() {
+        return outlinerDragMouseY;
+    }
 
     public LayoutMetrics updateLayoutMetrics(int screenW, int screenH) {
         this.screenWidth = Math.max(1, screenW);
         this.screenHeight = Math.max(1, screenH);
-        this.sidebarW = Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, Math.round(this.screenWidth * 0.38f)));
+        int maxW = maxSidebarWidth();
+        int minW = Math.min(SIDEBAR_MIN_W, maxW);
+        int targetW = (this.customSidebarW > 0)
+                ? this.customSidebarW
+                : Math.min(SIDEBAR_DEFAULT_MAX_W, Math.max(SIDEBAR_DEFAULT_MIN_W,
+                        Math.round(this.screenWidth * SIDEBAR_DEFAULT_FRACTION)));
+        this.sidebarW = Math.min(maxW, Math.max(minW, targetW));
         this.sidebarX = this.screenWidth - this.sidebarW;
-        this.ballCx = this.sidebarX - 36;
-        this.ballCy = this.screenHeight - 42;
         this.ballRadius = DEFAULT_BALL_RADIUS;
+        this.ballCx = this.sidebarX - (this.ballRadius + 10);
+        this.ballCy = this.screenHeight - (this.ballRadius + 18);
         return layoutMetrics();
     }
 
@@ -685,6 +768,22 @@ public final class ModelWorkbenchEditorState {
         this.dragKind = DragKind.SCRUB_FIELD;
     }
 
+    public void beginSidebarResizeDrag(double mx, double my) {
+        beginPointerAt(mx, my);
+        this.dragKind = DragKind.SIDEBAR_RESIZE;
+    }
+
+    public void beginOutlinerDrag(OutlinerRow row, double mx, double my) {
+        if (row == null) return;
+        beginPointerAt(mx, my);
+        this.draggedOutlinerRow = row;
+        this.outlinerDragActive = false;
+        this.outlinerDropTarget = null;
+        this.outlinerDragMouseX = mx;
+        this.outlinerDragMouseY = my;
+        this.dragKind = DragKind.OUTLINER_DRAG;
+    }
+
     public boolean handleMouseDragged(double mx, double my, boolean shiftDown,
                                       ModelWorkbenchGizmoEngine gizmoEngine,
                                       int vpX, int vpY, int vpW, int vpH, boolean worldCoords) {
@@ -723,6 +822,21 @@ public final class ModelWorkbenchEditorState {
                 updateDoorSliderFromMouse(mx);
                 yield true;
             }
+            case SIDEBAR_RESIZE -> {
+                setCustomSidebarWidth((int) Math.round(screenWidth - mx));
+                yield true;
+            }
+            case OUTLINER_DRAG -> {
+                outlinerDragMouseX = mx;
+                outlinerDragMouseY = my;
+                if (!outlinerDragActive && Math.hypot(mx - dragStartX, my - dragStartY) > OUTLINER_DRAG_THRESHOLD_PX) {
+                    outlinerDragActive = true;
+                }
+                if (outlinerDragActive) {
+                    outlinerDropTarget = computeOutlinerDropTarget(mx, my);
+                }
+                yield true;
+            }
             case NONE -> false;
         };
     }
@@ -746,6 +860,23 @@ public final class ModelWorkbenchEditorState {
             }
             scrubFieldId = -1;
             dragStartDraft = null;
+        } else if (dragKind == DragKind.SIDEBAR_RESIZE) {
+            if (!draggedEnough) {
+                long now = clockMs.getAsLong();
+                if (now - lastDividerClickMs < DOUBLE_CLICK_RENAME_MS) {
+                    resetSidebarWidth();
+                    lastDividerClickMs = 0L;
+                } else {
+                    lastDividerClickMs = now;
+                }
+            }
+        } else if (dragKind == DragKind.OUTLINER_DRAG) {
+            if (outlinerDragActive && outlinerDropTarget != null && draggedOutlinerRow != null) {
+                commitOutlinerDrop(draggedOutlinerRow, outlinerDropTarget);
+            }
+            draggedOutlinerRow = null;
+            outlinerDragActive = false;
+            outlinerDropTarget = null;
         } else if (dragKind == DragKind.ORBIT && !draggedEnough && button == 0 && mx < sidebarX && gizmoEngine != null) {
             double[][] ray = worldCoords
                     ? gizmoEngine.screenRay(mx, my, vpW, vpH)
@@ -982,6 +1113,278 @@ public final class ModelWorkbenchEditorState {
             return true;
         }
         return false;
+    }
+
+    /** Refreshes the active outliner drop target (e.g. after auto-scrolling while dragging). */
+    public void refreshOutlinerDropTarget() {
+        if (isOutlinerDragActive()) {
+            this.outlinerDropTarget = computeOutlinerDropTarget(this.outlinerDragMouseX, this.outlinerDragMouseY);
+        }
+    }
+
+    /** Computes the live outliner drop target for {@link #draggedOutlinerRow} at UI cursor {@code (mx, my)}. */
+    public OutlinerDropTarget computeOutlinerDropTarget(double mx, double my) {
+        OutlinerRow dragged = this.draggedOutlinerRow;
+        if (dragged == null || !Double.isFinite(mx) || !Double.isFinite(my)) return null;
+        if (mx < this.sidebarX - 24.0 || mx > this.screenWidth + 24.0) return null;
+        if (my < this.outlinerTopY - 22.0 || my > this.outlinerBottomY + 12.0) return null;
+
+        List<OutlinerRow> rows = outlinerRows();
+        int rowH = ROW_H;
+
+        // Collision box drag: allow reassigning to another top-level root
+        if (dragged.isCollisionBox()) {
+            if (my < this.outlinerTopY || rows.isEmpty()) return null;
+            int rowIdx = this.outlinerScroll + (int) Math.floor((my - this.outlinerTopY) / rowH);
+            if (rowIdx < 0 || rowIdx >= rows.size()) return null;
+            OutlinerRow hover = rows.get(rowIdx);
+            String targetRootId = hover.ownerRootId();
+            if (targetRootId == null || targetRootId.equals(dragged.ownerRootId())) return null;
+            int visualIdx = rowIdx;
+            for (int i = 0; i < rows.size(); i++) {
+                if (rows.get(i).isTopLevel() && rows.get(i).id().equals(targetRootId)) {
+                    visualIdx = i;
+                    break;
+                }
+            }
+            return new OutlinerDropTarget(
+                    OutlinerDropPlacement.INTO_GROUP, targetRootId, targetRootId, visualIdx, -1, 0, true);
+        }
+
+        // Node drag (model, cube, or folder/group)
+        Node draggedNode = findNode(dragged.id());
+        if (draggedNode == null) return null;
+
+        // Dragged onto the "大纲" header bar -> move out to top-level index 0
+        if (my < this.outlinerTopY) {
+            String firstId = rows.isEmpty() ? null : rows.get(0).id();
+            OutlinerDropTarget cand = new OutlinerDropTarget(
+                    OutlinerDropPlacement.BEFORE_ROW, null, firstId, 0, 0, 0, false);
+            return validateNodeDropTarget(draggedNode, cand);
+        }
+
+        int rowIdx = this.outlinerScroll + (int) Math.floor((my - this.outlinerTopY) / rowH);
+        // Dragged into empty area below last row -> move out to top-level end
+        if (rows.isEmpty() || rowIdx >= rows.size()) {
+            OutlinerDropTarget cand = new OutlinerDropTarget(
+                    OutlinerDropPlacement.TO_ROOT_END, null, null, rows.size(), draft.roots().size(), 0, false);
+            return validateNodeDropTarget(draggedNode, cand);
+        }
+        if (rowIdx < 0) rowIdx = 0;
+
+        OutlinerRow hover = rows.get(rowIdx);
+        double rowTop = this.outlinerTopY + (rowIdx - this.outlinerScroll) * (double) rowH;
+        double frac = Math.max(0.0, Math.min(1.0, (my - rowTop) / rowH));
+
+        if (hover.isGroup()) {
+            String hoverParentId = findParentId(hover.id());
+            int hoverSibIdx = siblingIndex(hoverParentId, hover.id());
+            boolean expandedWithKids = hover.hasChildren() && !isGroupCollapsed(hover.id());
+            if (frac < 0.22) {
+                OutlinerDropTarget cand = new OutlinerDropTarget(
+                        OutlinerDropPlacement.BEFORE_ROW, hoverParentId, hover.id(),
+                        rowIdx, Math.max(0, hoverSibIdx), hover.depth(), false);
+                return validateNodeDropTarget(draggedNode, cand);
+            }
+            if (frac > 0.78 && !expandedWithKids) {
+                OutlinerDropTarget cand = new OutlinerDropTarget(
+                        OutlinerDropPlacement.AFTER_ROW, hoverParentId, hover.id(),
+                        rowIdx, Math.max(0, hoverSibIdx + 1), hover.depth(), false);
+                return validateNodeDropTarget(draggedNode, cand);
+            }
+            Node grp = findNode(hover.id());
+            int childCount = grp != null ? grp.children().size() : 0;
+            OutlinerDropTarget cand = new OutlinerDropTarget(
+                    OutlinerDropPlacement.INTO_GROUP, hover.id(), hover.id(),
+                    rowIdx, childCount, hover.depth() + 1, false);
+            return validateNodeDropTarget(draggedNode, cand);
+        }
+
+        if (hover.isCollisionBox()) {
+            Node owner = findNode(hover.ownerRootId());
+            if (owner != null && owner.group() && frac < 0.65) {
+                int ownerVisualIdx = rowIdx;
+                for (int i = 0; i < rows.size(); i++) {
+                    if (rows.get(i).isTopLevel() && rows.get(i).id().equals(owner.id())) {
+                        ownerVisualIdx = i;
+                        break;
+                    }
+                }
+                OutlinerDropTarget cand = new OutlinerDropTarget(
+                        OutlinerDropPlacement.INTO_GROUP, owner.id(), owner.id(),
+                        ownerVisualIdx, owner.children().size(), 1, false);
+                return validateNodeDropTarget(draggedNode, cand);
+            }
+            int rootIdx = siblingIndex(null, hover.ownerRootId());
+            OutlinerDropTarget cand = new OutlinerDropTarget(
+                    OutlinerDropPlacement.AFTER_ROW, null, hover.id(),
+                    rowIdx, rootIdx >= 0 ? rootIdx + 1 : draft.roots().size(), 0, false);
+            return validateNodeDropTarget(draggedNode, cand);
+        }
+
+        // Regular non-group node (model or cube)
+        String hoverParentId = findParentId(hover.id());
+        int hoverSibIdx = siblingIndex(hoverParentId, hover.id());
+        if (frac < 0.5) {
+            OutlinerDropTarget cand = new OutlinerDropTarget(
+                    OutlinerDropPlacement.BEFORE_ROW, hoverParentId, hover.id(),
+                    rowIdx, Math.max(0, hoverSibIdx), hover.depth(), false);
+            return validateNodeDropTarget(draggedNode, cand);
+        }
+        // Smart outdent: dragging left at the bottom of a folder's last visible child pops out to parent's level
+        if (hoverParentId != null && mx < this.sidebarX + 24.0 && isLastVisibleChildOfParent(rows, rowIdx, hover.depth())) {
+            String grandParentId = findParentId(hoverParentId);
+            int parentSibIdx = siblingIndex(grandParentId, hoverParentId);
+            int outDepth = Math.max(0, hover.depth() - 1);
+            OutlinerDropTarget outdent = new OutlinerDropTarget(
+                    OutlinerDropPlacement.AFTER_ROW, grandParentId, hover.id(),
+                    rowIdx, parentSibIdx >= 0 ? parentSibIdx + 1 : draft.roots().size(), outDepth, false);
+            OutlinerDropTarget valid = validateNodeDropTarget(draggedNode, outdent);
+            if (valid != null) return valid;
+        }
+        OutlinerDropTarget cand = new OutlinerDropTarget(
+                OutlinerDropPlacement.AFTER_ROW, hoverParentId, hover.id(),
+                rowIdx, Math.max(0, hoverSibIdx + 1), hover.depth(), false);
+        return validateNodeDropTarget(draggedNode, cand);
+    }
+
+    private OutlinerDropTarget validateNodeDropTarget(Node draggedNode, OutlinerDropTarget cand) {
+        if (draggedNode == null || cand == null || cand.placement() == OutlinerDropPlacement.NONE) return null;
+        String draggedId = draggedNode.id();
+        String targetParentId = cand.targetParentId();
+
+        if (targetParentId != null) {
+            if (targetParentId.equals(draggedId) || isDescendantOf(targetParentId, draggedId)) {
+                return null;
+            }
+            Node targetParent = findNode(targetParentId);
+            if (targetParent == null || !targetParent.group()) {
+                return null;
+            }
+            int parentDepth = nodeDepth(targetParentId);
+            if (parentDepth < 0 || parentDepth + 1 + draggedNode.subtreeDepth() > Node.MAX_DEPTH) {
+                return null;
+            }
+            String curParent = findParentId(draggedId);
+            if (!Objects.equals(curParent, targetParentId) && targetParent.children().size() >= Node.MAX_CHILDREN) {
+                return null;
+            }
+        } else {
+            if (!isTopRoot(draggedId) && draft.roots().size() >= SceneConfig.MAX_ROOTS) {
+                return null;
+            }
+        }
+
+        String currentParentId = findParentId(draggedId);
+        if (Objects.equals(currentParentId, targetParentId)) {
+            if (cand.placement() == OutlinerDropPlacement.INTO_GROUP) {
+                return null;
+            }
+            int oldIdx = siblingIndex(currentParentId, draggedId);
+            int rawIdx = cand.insertIndex();
+            int adjustedIdx = (oldIdx >= 0 && rawIdx > oldIdx) ? rawIdx - 1 : rawIdx;
+            if (oldIdx >= 0 && adjustedIdx == oldIdx) {
+                return null;
+            }
+        }
+        return cand;
+    }
+
+    private boolean commitOutlinerDrop(OutlinerRow dragged, OutlinerDropTarget target) {
+        if (dragged == null || target == null || target.placement() == OutlinerDropPlacement.NONE) return false;
+        if (target.collisionBoxMove()) {
+            return moveCollisionBoxToRoot(dragged.ownerRootId(), dragged.id(), target.targetParentId());
+        }
+        return moveNodeToParent(dragged.id(), target.targetParentId(), target.insertIndex());
+    }
+
+    /** Moves a node into {@code targetParentId} (or top-level when {@code null}) at {@code rawInsertIndex}. */
+    public boolean moveNodeToParent(String nodeId, String targetParentId, int rawInsertIndex) {
+        Node dragged = findNode(nodeId);
+        if (dragged == null) return false;
+        if (targetParentId != null) {
+            if (targetParentId.equals(nodeId) || isDescendantOf(targetParentId, nodeId)) {
+                return false;
+            }
+            Node targetParent = findNode(targetParentId);
+            if (targetParent == null || !targetParent.group()) return false;
+            int parentDepth = nodeDepth(targetParentId);
+            if (parentDepth < 0 || parentDepth + 1 + dragged.subtreeDepth() > Node.MAX_DEPTH) {
+                showToast("层级过深，无法移入该文件夹");
+                return false;
+            }
+        }
+
+        String oldParentId = findParentId(nodeId);
+        int oldIdx = siblingIndex(oldParentId, nodeId);
+        int adjustedIdx = (Objects.equals(oldParentId, targetParentId) && oldIdx >= 0 && rawInsertIndex > oldIdx)
+                ? rawInsertIndex - 1 : rawInsertIndex;
+        if (Objects.equals(oldParentId, targetParentId) && oldIdx >= 0 && adjustedIdx == oldIdx) {
+            return false;
+        }
+
+        pushUndoSnapshot(draft);
+        List<Node> without = removeNodeFromList(draft.roots(), nodeId);
+        if (targetParentId == null) {
+            List<Node> nextRoots = new ArrayList<>(without);
+            int clamped = Math.max(0, Math.min(nextRoots.size(), adjustedIdx));
+            nextRoots.add(clamped, dragged);
+            setDraft(draft.withRoots(nextRoots));
+        } else {
+            List<Node> updated = insertChildAt(without, targetParentId, adjustedIdx, dragged);
+            setDraft(draft.withRoots(updated));
+            uncollapseGroup(targetParentId);
+        }
+
+        this.selectedNodeId = dragged.id();
+        this.selectedCollisionBoxId = null;
+        this.selectedCollisionOwnerRootId = null;
+        if (targetParentId != null) {
+            this.selectedKeyframeIndex = -1;
+        }
+
+        if (!Objects.equals(oldParentId, targetParentId)) {
+            if (targetParentId == null) {
+                showToast("已移出到顶层: " + dragged.name());
+            } else {
+                Node grp = findNode(targetParentId);
+                showToast("已移入文件夹: " + (grp != null ? grp.name() : ""));
+            }
+        }
+        return true;
+    }
+
+    /** Moves a collision box from one top-level root to another. */
+    public boolean moveCollisionBoxToRoot(String fromRootId, String boxId, String toRootId) {
+        if (fromRootId == null || boxId == null || toRootId == null || fromRootId.equals(toRootId)) return false;
+        Node src = findNode(fromRootId);
+        Node dst = findNode(toRootId);
+        if (src == null || dst == null || !isTopRoot(fromRootId) || !isTopRoot(toRootId)) return false;
+        CollisionBox cb = findCollisionBox(fromRootId, boxId);
+        if (cb == null || dst.collisionBoxes().size() >= Node.MAX_COLLISION_BOXES) return false;
+
+        pushUndoSnapshot(draft);
+        List<CollisionBox> nextSrc = new ArrayList<>(src.collisionBoxes());
+        nextSrc.removeIf(b -> b.id().equals(boxId));
+        List<CollisionBox> nextDst = new ArrayList<>(dst.collisionBoxes());
+        nextDst.add(cb);
+
+        List<Node> nextRoots = new ArrayList<>(draft.roots().size());
+        for (Node r : draft.roots()) {
+            if (r.id().equals(fromRootId)) nextRoots.add(r.withCollisionBoxes(nextSrc));
+            else if (r.id().equals(toRootId)) nextRoots.add(r.withCollisionBoxes(nextDst));
+            else nextRoots.add(r);
+        }
+        setDraft(draft.withRoots(nextRoots));
+        uncollapseGroup(toRootId);
+        selectCollisionBox(toRootId, cb.id());
+        showToast("已移动碰撞箱到: " + dst.name());
+        return true;
+    }
+
+    private static boolean isLastVisibleChildOfParent(List<OutlinerRow> rows, int rowIdx, int depth) {
+        if (rowIdx + 1 >= rows.size()) return true;
+        return rows.get(rowIdx + 1).depth() < depth;
     }
 
     public boolean duplicateSelected() {
@@ -1640,6 +2043,64 @@ public final class ModelWorkbenchEditorState {
         return false;
     }
 
+    /** Returns the immediate parent node ID of {@code nodeId}, or {@code null} if top-level or not found. */
+    public String findParentId(String nodeId) {
+        if (nodeId == null) return null;
+        return findParentIdInList(draft.roots(), null, nodeId);
+    }
+
+    private static String findParentIdInList(List<Node> list, String parentId, String targetId) {
+        for (Node n : list) {
+            if (n.id().equals(targetId)) return parentId;
+            if (!n.children().isEmpty()) {
+                String hit = findParentIdInList(n.children(), n.id(), targetId);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    /** Returns {@code true} if {@code candidateId} is strictly inside the subtree of {@code ancestorId}. */
+    public boolean isDescendantOf(String candidateId, String ancestorId) {
+        if (candidateId == null || ancestorId == null || candidateId.equals(ancestorId)) return false;
+        Node ancestor = findNode(ancestorId);
+        return ancestor != null && findNodeInList(ancestor.children(), candidateId) != null;
+    }
+
+    /** Returns depth of {@code nodeId} (0 for top-level roots, -1 if not found). */
+    public int nodeDepth(String nodeId) {
+        if (nodeId == null) return -1;
+        return nodeDepthInList(draft.roots(), nodeId, 0);
+    }
+
+    private static int nodeDepthInList(List<Node> list, String targetId, int depth) {
+        for (Node n : list) {
+            if (n.id().equals(targetId)) return depth;
+            if (!n.children().isEmpty()) {
+                int hit = nodeDepthInList(n.children(), targetId, depth + 1);
+                if (hit >= 0) return hit;
+            }
+        }
+        return -1;
+    }
+
+    /** Returns the index of {@code nodeId} inside {@code parentId}'s children (or {@code draft.roots()} if null). */
+    public int siblingIndex(String parentId, String nodeId) {
+        if (nodeId == null) return -1;
+        List<Node> list;
+        if (parentId == null) {
+            list = draft.roots();
+        } else {
+            Node p = findNode(parentId);
+            if (p == null) return -1;
+            list = p.children();
+        }
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id().equals(nodeId)) return i;
+        }
+        return -1;
+    }
+
     public CollisionBox findCollisionBox(String rootId, String boxId) {
         if (rootId == null || boxId == null) return null;
         Node r = findNode(rootId);
@@ -1853,6 +2314,23 @@ public final class ModelWorkbenchEditorState {
         for (Node n : list) {
             out.add(n.children().isEmpty() ? n : n.withChildren(insertSibling(n.children(), afterId, dup)));
             if (n.id().equals(afterId)) out.add(dup);
+        }
+        return out;
+    }
+
+    private static List<Node> insertChildAt(List<Node> list, String parentId, int index, Node child) {
+        List<Node> out = new ArrayList<>(list.size());
+        for (Node n : list) {
+            if (n.id().equals(parentId)) {
+                List<Node> kids = new ArrayList<>(n.children());
+                int clamped = Math.max(0, Math.min(kids.size(), index));
+                kids.add(clamped, child);
+                out.add(n.withChildren(kids));
+            } else if (!n.children().isEmpty()) {
+                out.add(n.withChildren(insertChildAt(n.children(), parentId, index, child)));
+            } else {
+                out.add(n);
+            }
         }
         return out;
     }
