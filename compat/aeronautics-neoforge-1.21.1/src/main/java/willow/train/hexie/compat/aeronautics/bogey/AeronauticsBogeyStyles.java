@@ -125,9 +125,6 @@ public final class AeronauticsBogeyStyles {
     }
 
     private static Supplier<Supplier<? extends BogeyStyle.SizeRenderer>> renderer(String bogeyModelKey) {
-        return () -> () -> {
-            CoreBackedCreateBogeyRenderer r = new CoreBackedCreateBogeyRenderer(bogeyModelKey);
-            return new BogeyStyle.SizeRenderer(r, r::createVisual);
-        };
+        return () -> () -> AeronauticsBogeyClientRenderers.create(bogeyModelKey);
     }
 }

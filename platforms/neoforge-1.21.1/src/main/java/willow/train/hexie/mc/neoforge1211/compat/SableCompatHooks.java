@@ -2,7 +2,6 @@ package willow.train.hexie.mc.neoforge1211.compat;
 
 import java.util.List;
 import java.util.function.BiConsumer;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
@@ -39,7 +38,7 @@ public final class SableCompatHooks {
         Vec3 logicalWorld(Level level, Vec3 position);
         Vec3 renderEye(Entity viewer, float partialTick);
         /** Visits every client plot whose global bounds intersect the inflated world-space ray. */
-        void collectIntersectingPlots(ClientLevel level, Vec3 worldFrom, Vec3 worldTo, double halo, float partialTick,
+        void collectIntersectingPlots(Level level, Vec3 worldFrom, Vec3 worldTo, double halo, float partialTick,
                                       BiConsumer<Frame, BlockPos[]> visitor);
     }
 
@@ -58,7 +57,7 @@ public final class SableCompatHooks {
     /** Client plot enumeration bridge so {@code NeoForgeWorldRenderBridge} renders HeXie blocks on Sable ships. */
     @FunctionalInterface
     public interface ClientPlotProvider {
-        void collectActivePlots(ClientLevel level, float partialTick, List<ClientPlotSnapshot> out);
+        void collectActivePlots(Level level, float partialTick, List<ClientPlotSnapshot> out);
     }
 
     private static final CoordinateProvider NOOP_COORDS = new CoordinateProvider() {
@@ -68,7 +67,7 @@ public final class SableCompatHooks {
         @Override public Frame render(Level level, BlockPos owner, float partialTick) { return WORLD_FRAME; }
         @Override public Vec3 logicalWorld(Level level, Vec3 position) { return position; }
         @Override public Vec3 renderEye(Entity viewer, float partialTick) { return viewer.getEyePosition(partialTick); }
-        @Override public void collectIntersectingPlots(ClientLevel level, Vec3 worldFrom, Vec3 worldTo, double halo,
+        @Override public void collectIntersectingPlots(Level level, Vec3 worldFrom, Vec3 worldTo, double halo,
                                                        float partialTick, BiConsumer<Frame, BlockPos[]> visitor) {}
     };
 
@@ -115,14 +114,14 @@ public final class SableCompatHooks {
         return logicalWorld(level, eye).distanceToSqr(logical(level, owner).toWorld(storageHit));
     }
 
-    public static void collectIntersectingPlots(ClientLevel level, Vec3 worldFrom, Vec3 worldTo, double halo,
+    public static void collectIntersectingPlots(Level level, Vec3 worldFrom, Vec3 worldTo, double halo,
                                                 float partialTick, BiConsumer<Frame, BlockPos[]> visitor) {
         if (level != null && visitor != null) {
             coordinateProvider.collectIntersectingPlots(level, worldFrom, worldTo, halo, partialTick, visitor);
         }
     }
 
-    public static void collectActiveClientPlots(ClientLevel level, float partialTick, List<ClientPlotSnapshot> out) {
+    public static void collectActiveClientPlots(Level level, float partialTick, List<ClientPlotSnapshot> out) {
         ClientPlotProvider provider = clientPlotProvider;
         if (provider != null && level != null && out != null) {
             provider.collectActivePlots(level, partialTick, out);
