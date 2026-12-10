@@ -189,9 +189,10 @@ final class GpuShadowMap {
         0,1,0, 0,1,1, 1,1,1,  0,1,0, 1,1,1, 1,1,0
     };
 
-    // 2x2 subdivided unit cube (144 vertices) for non-linear distorted sun shadow pass:
-    // cuts non-linear chord-bowing error by 4-16x along greedy-merged walls/floors/roofs at minimal vertex cost!
-    private static final int SUN_CUBE_SUBDIV = 2;
+    // 3x3 subdivided unit cube with strictly outward-CCW winding for non-linear distorted sun shadow pass:
+    // eliminates non-linear chord-bowing self-shadow stripes on 16x16 greedy-merged flat ground boxes while
+    // keeping GL_BACK backface culling active (50% fewer rasterized triangles; static shadow map renders once).
+    private static final int SUN_CUBE_SUBDIV = 3;
     private static final float[] SUN_UNIT_CUBE = buildSubdividedUnitCube(SUN_CUBE_SUBDIV);
     private static final int SUN_UNIT_CUBE_VERTS = SUN_UNIT_CUBE.length / 3;
 
@@ -214,12 +215,12 @@ final class GpuShadowMap {
     private static int pushCubeSubQuad(float[] out, int o, int face, float u0, float v0, float u1, float v1) {
         float ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz;
         switch (face) {
-            case 0 -> { ax = u0; ay = v0; az = 0f; bx = u1; by = v0; bz = 0f; cx = u1; cy = v1; cz = 0f; dx = u0; dy = v1; dz = 0f; } // -Z
-            case 1 -> { ax = u0; ay = v0; az = 1f; bx = u1; by = v0; bz = 1f; cx = u1; cy = v1; cz = 1f; dx = u0; dy = v1; dz = 1f; } // +Z
-            case 2 -> { ax = 0f; ay = v0; az = u0; bx = 0f; by = v0; bz = u1; cx = 0f; cy = v1; cz = u1; dx = 0f; dy = v1; dz = u0; } // -X
-            case 3 -> { ax = 1f; ay = v0; az = u0; bx = 1f; by = v0; bz = u1; cx = 1f; cy = v1; cz = u1; dx = 1f; dy = v1; dz = u0; } // +X
-            case 4 -> { ax = u0; ay = 0f; az = v0; bx = u1; by = 0f; bz = v0; cx = u1; cy = 0f; cz = v1; dx = u0; dy = 0f; dz = v1; } // -Y
-            default -> { ax = u0; ay = 1f; az = v0; bx = u1; by = 1f; bz = v0; cx = u1; cy = 1f; cz = v1; dx = u0; dy = 1f; dz = v1; } // +Y
+            case 0 -> { ax = u0; ay = v0; az = 0f; bx = u0; by = v1; bz = 0f; cx = u1; cy = v1; cz = 0f; dx = u1; dy = v0; dz = 0f; } // -Z (CCW outward)
+            case 1 -> { ax = u0; ay = v0; az = 1f; bx = u1; by = v0; bz = 1f; cx = u1; cy = v1; cz = 1f; dx = u0; dy = v1; dz = 1f; } // +Z (CCW outward)
+            case 2 -> { ax = 0f; ay = v0; az = u0; bx = 0f; by = v0; bz = u1; cx = 0f; cy = v1; cz = u1; dx = 0f; dy = v1; dz = u0; } // -X (CCW outward)
+            case 3 -> { ax = 1f; ay = v0; az = u0; bx = 1f; by = v1; bz = u0; cx = 1f; cy = v1; cz = u1; dx = 1f; dy = v0; dz = u1; } // +X (CCW outward)
+            case 4 -> { ax = u0; ay = 0f; az = v0; bx = u1; by = 0f; bz = v0; cx = u1; cy = 0f; cz = v1; dx = u0; dy = 0f; dz = v1; } // -Y (CCW outward)
+            default -> { ax = u0; ay = 1f; az = v0; bx = u0; by = 1f; bz = v1; cx = u1; cy = 1f; cz = v1; dx = u1; dy = 1f; dz = v0; } // +Y (CCW outward)
         }
         out[o++] = ax; out[o++] = ay; out[o++] = az;
         out[o++] = bx; out[o++] = by; out[o++] = bz;
@@ -274,6 +275,9 @@ final class GpuShadowMap {
     private int sunRes = 2048;
     private float sunRadius = 160.0f;
     private int pointTileSize = 128;
+    private int activePointCols = 16;
+    private int activePointRows = 12;
+    private int activePointMaxSlots = 32;
 
     private int boxProg, boxVao, sunBoxVao, unitCubeVbo, sunUnitCubeVbo, boxInstanceVbo, boxInstanceCap, boxCount;
     private int boxLocSunMat, boxLocCamOrigin;
@@ -473,11 +477,13 @@ final class GpuShadowMap {
         multiCountsBuf.clear();
     }
 
+    private int publishedSunDepthTex;
+
     GpuShadowMap() {
         for (int i = 0; i < MAX_POINT_LAMPS; i++) pointSlots[i] = new PointSlot();
     }
 
-    int depthTexture() { return depthTex; }
+    int depthTexture() { return publishedSunDepthTex != 0 ? publishedSunDepthTex : depthTex; }
     int compareSampler() { return compareSampler; }
     int rawSampler() { return rawSampler; }
     int pointAtlasTexture() { return pointAtlasTex; }
@@ -493,6 +499,9 @@ final class GpuShadowMap {
     int publishedPointLampCount() { return publishedPointLamps.size(); }
     int boxCount() { return boxCount; }
     int staticTriCount() { return (staticOpaqueTriVerts + staticCutoutTriVerts) / 3; }
+    int pointAtlasCols() { return activePointCols; }
+    int pointAtlasRows() { return activePointRows; }
+    int pointTileSize() { return pointTileSize; }
 
     void render(Vec focus, RenderSettings settings, ForwardLight.Sun sun,
                 List<ForwardLight.Box> terrainBoxes, List<GeometryRange> terrainBoxRanges, long boxSig,
@@ -508,8 +517,20 @@ final class GpuShadowMap {
         }
         int desiredCsmRes = Math.clamp(settings.get(RenderSettings.Field.CSM_RES), 0, Math.min(2048, ClientRenderState.maxTextureSize));
         int allocSunRes = desiredCsmRes > 0 ? Math.max(512, desiredCsmRes) : Math.max(512, sunRes);
-        int desiredTileSize = ClientRenderState.maxTextureSize >= POINT_COLS * 128 ? 128 : 64;
-        if (!ensureResources(allocSunRes, desiredTileSize)) {
+        int maxLampsCfg = Math.min(MAX_POINT_LAMPS, Math.max(0, settings.get(RenderSettings.Field.ACTIVE_LIGHTS)));
+        // Dynamic active point-shadow tile pool (1.1 MB LOW / 9.4 MB MED / 37.7 MB HIGH instead of 201 MB full 512-lamp atlas!)
+        int wantCols, wantRows;
+        if (maxLampsCfg <= 16) { wantCols = 12; wantRows = 8; }          // 96 tiles  = 16 lamps x 6 faces
+        else if (maxLampsCfg <= 32) { wantCols = 16; wantRows = 12; }   // 192 tiles = 32 lamps x 6 faces
+        else if (maxLampsCfg <= 128) { wantCols = 32; wantRows = 24; }  // 768 tiles = 128 lamps x 6 faces
+        else { wantCols = POINT_COLS; wantRows = POINT_ROWS; }          // 3072 tiles = 512 lamps x 6 faces
+        int presetTile = settings.get(RenderSettings.Field.OWN_MIN_RES) <= 64 ? 64 : 128;
+        int desiredTileSize = (presetTile >= 128 && ClientRenderState.maxTextureSize >= wantCols * 128) ? 128 : 64;
+        boolean wantPointAtlas = settings.get(RenderSettings.Field.POINT_LIGHTS) != 0
+                && maxLampsCfg > 0
+                && settings.get(RenderSettings.Field.MAP_FACES) > 0
+                && sortedLamps != null && !sortedLamps.isEmpty();
+        if (!ensureResources(allocSunRes, desiredTileSize, wantCols, wantRows, wantPointAtlas)) {
             sunValid = false;
             pointValid = false;
             publishedPointLamps = List.of();
@@ -717,16 +738,15 @@ final class GpuShadowMap {
 
         int pointFacesBudget = Math.max(0, mapFacesBudget - (wantSun ? 1 : 0));
         boolean allowPoints = settings.get(RenderSettings.Field.POINT_LIGHTS) != 0 && mapFacesBudget > 0;
-        int maxLampsAllowed = Math.min(MAX_POINT_LAMPS, Math.max(0, settings.get(RenderSettings.Field.ACTIVE_LIGHTS)));
+        int maxLampsAllowed = Math.min(activePointMaxSlots, Math.max(0, settings.get(RenderSettings.Field.ACTIVE_LIGHTS)));
 
-        // Assign cubemap shadow slots to up to 512 active lamps (within 136 blocks of camera) with slot hysteresis
-        // and strict MAP_FACES per-frame budgeting (12 LOW / 30 MEDIUM / 60 HIGH)!
+        // Assign cubemap shadow slots strictly within the active dynamic tile pool (16 / 32 / 128 / 512 slots)!
         selectedLamps.clear();
         faceJobs.clear();
 
         if (allowPoints && maxLampsAllowed > 0 && sortedLamps != null && !sortedLamps.isEmpty()) {
             occupiedByLampId.clear();
-            for (int s = 0; s < MAX_POINT_LAMPS; s++) {
+            for (int s = 0; s < activePointMaxSlots; s++) {
                 if (pointSlots[s].occupied && pointSlots[s].rendered) {
                     occupiedByLampId.put(pointSlots[s].lampId, s);
                 }
@@ -769,7 +789,7 @@ final class GpuShadowMap {
                     matchedSlotArr[i] = existing;
                     continue;
                 }
-                for (int s = 0; s < MAX_POINT_LAMPS; s++) {
+                for (int s = 0; s < activePointMaxSlots; s++) {
                     if (!assignedSlots[s] && pointSlots[s].occupied && pointSlots[s].lampId == id) {
                         assignedSlots[s] = true;
                         matchedSlotArr[i] = s;
@@ -783,7 +803,7 @@ final class GpuShadowMap {
                 if (matchedSlotArr[i] >= 0) continue;
                 int best = -1;
                 long oldest = Long.MAX_VALUE;
-                for (int s = 0; s < MAX_POINT_LAMPS; s++) {
+                for (int s = 0; s < activePointMaxSlots; s++) {
                     if (assignedSlots[s]) continue;
                     if (!pointSlots[s].occupied) {
                         best = s;
@@ -882,22 +902,24 @@ final class GpuShadowMap {
             }
 
             int remainingFaces = pointFacesBudget;
+            int urgentCap = Math.min(remainingFaces, 18);
             Arrays.fill(willCompleteSlots, false);
-            for (int i = 0, us = urgentSlots.size(); i < us && remainingFaces > 0; i++) {
+            for (int i = 0, us = urgentSlots.size(); i < us && urgentCap > 0 && remainingFaces > 0; i++) {
                 int s = urgentSlots.get(i);
                 PointSlot slot = pointSlots[s];
                 int missing = (~slot.renderedFaceMask) & 0x3F;
-                int maskToRender = takeFaceBits(missing, remainingFaces);
+                int maskToRender = takeFaceBits(missing, Math.min(urgentCap, remainingFaces));
                 int countBits = Integer.bitCount(maskToRender);
                 if (countBits > 0) {
                     faceJobs.add(new FaceJob(s, maskToRender, true));
+                    urgentCap -= countBits;
                     remainingFaces -= countBits;
                     if ((slot.renderedFaceMask | maskToRender) == 0x3F) {
                         willCompleteSlots[s] = true;
                     }
                 }
             }
-            int nearBudget = Math.min(remainingFaces, 16);
+            int nearBudget = Math.min(remainingFaces, 12);
             for (int i = 0, ns = nearRefreshSlots.size(); i < ns && nearBudget > 0; i++) {
                 int s = nearRefreshSlots.get(i);
                 PointSlot slot = pointSlots[s];
@@ -958,9 +980,10 @@ final class GpuShadowMap {
             staticSunSig = staticSunSig * 31L + (long) ox;
             staticSunSig = staticSunSig * 31L + (long) oy;
             staticSunSig = staticSunSig * 31L + (long) oz;
-            staticSunSig = staticSunSig * 31L + Math.round(sun.direction().x() * 512.0);
-            staticSunSig = staticSunSig * 31L + Math.round(sun.direction().y() * 512.0);
-            staticSunSig = staticSunSig * 31L + Math.round(sun.direction().z() * 512.0);
+            // Quantize sun direction to 1/128 (~0.45 deg): cuts static sun shadow rebuild frequency by 4x during daylight cycle!
+            staticSunSig = staticSunSig * 31L + Math.round(sun.direction().x() * 128.0);
+            staticSunSig = staticSunSig * 31L + Math.round(sun.direction().y() * 128.0);
+            staticSunSig = staticSunSig * 31L + Math.round(sun.direction().z() * 128.0);
             staticSunSig = staticSunSig * 31L + sunRes;
             staticSunSig = staticSunSig * 31L + Float.floatToIntBits(sunRadius);
             staticSunSig = staticSunSig * 31L + boxSig;
@@ -1001,6 +1024,8 @@ final class GpuShadowMap {
             // 1. Sun/Moon Distorted Shadow Map (Static/Dynamic split: static 377k tris render ONCE into staticSunDepthTex;
             //    frames where only trains/doors move do a 0.02ms GPU DMA copy + draw ONLY moving dynamic meshes!)
             if (needSunRender) {
+                GpuPassProfiler.begin(GpuPassProfiler.PASS_SHADOW_SUN);
+                try {
                 if (needStaticSunRender) {
                     Vector3f sunDir = new Vector3f((float) sun.direction().x(), (float) sun.direction().y(), (float) sun.direction().z()).normalize();
                     Vector3f up = Math.abs(sunDir.y) > 0.96f ? new Vector3f(0f, 0f, 1f) : new Vector3f(0f, 1f, 0f);
@@ -1023,11 +1048,27 @@ final class GpuShadowMap {
                     glClear(GL_DEPTH_BUFFER_BIT);
 
                     if (boxCount > 0) {
+                        // Solid axis-aligned closed cubes -> enable backface culling (cuts box rasterization by 50%!)
+                        // and spatially cull to sunRadius (CSM_DISTANCE) so 64m/96m shadows don't rasterize 272m!
+                        RenderSystem.enableCull();
+                        glCullFace(GL_BACK);
                         GlStateManager._glUseProgram(boxProg);
                         GlStateManager._glBindVertexArray(sunBoxVao);
                         glUniformMatrix4fv(boxLocSunMat, false, sunMatrixArr);
                         glUniform3f(boxLocCamOrigin, (float) ox, (float) oy, (float) oz);
-                        glDrawArraysInstanced(GL_TRIANGLES, 0, SUN_UNIT_CUBE_VERTS, boxCount);
+                        if (!boxRanges.isEmpty()) {
+                            float sMinX = (float) ox - sunRadius - 16f, sMaxX = (float) ox + sunRadius + 16f;
+                            float sMinZ = (float) oz - sunRadius - 16f, sMaxZ = (float) oz + sunRadius + 16f;
+                            for (int i = 0, bs = boxRanges.size(); i < bs; i++) {
+                                var gr = boxRanges.get(i);
+                                if (gr.maxX >= sMinX && gr.minX <= sMaxX && gr.maxZ >= sMinZ && gr.minZ <= sMaxZ) {
+                                    glDrawArraysInstancedBaseInstance(GL_TRIANGLES, 0, SUN_UNIT_CUBE_VERTS, gr.count, gr.first);
+                                }
+                            }
+                        } else {
+                            glDrawArraysInstanced(GL_TRIANGLES, 0, SUN_UNIT_CUBE_VERTS, boxCount);
+                        }
+                        RenderSystem.disableCull();
                     }
                     if (staticOpaqueTriVerts > 0 && staticOpaqueTriVbo != 0) {
                         GlStateManager._glUseProgram(triOpaqueProg);
@@ -1036,7 +1077,28 @@ final class GpuShadowMap {
                         glUniform1i(triOpLocModelMat, -1);
                         GlStateManager._glBindVertexArray(triVao);
                         glVertexArrayVertexBuffer(triVao, 0, staticOpaqueTriVbo, 0L, TRI_STRIDE_BYTES);
-                        glDrawArrays(GL_TRIANGLES, 0, staticOpaqueTriVerts);
+                        if (!opaqueTriRanges.isEmpty()) {
+                            int os = opaqueTriRanges.size();
+                            ensureMultiDrawCap(os);
+                            int drawCount = 0;
+                            float sMinX = (float) ox - sunRadius - 16f, sMaxX = (float) ox + sunRadius + 16f;
+                            float sMinZ = (float) oz - sunRadius - 16f, sMaxZ = (float) oz + sunRadius + 16f;
+                            for (int i = 0; i < os; i++) {
+                                var gr = opaqueTriRanges.get(i);
+                                if (gr.maxX >= sMinX && gr.minX <= sMaxX && gr.maxZ >= sMinZ && gr.minZ <= sMaxZ) {
+                                    multiFirstsBuf.put(drawCount, gr.first);
+                                    multiCountsBuf.put(drawCount, gr.count);
+                                    drawCount++;
+                                }
+                            }
+                            if (drawCount > 0) {
+                                multiFirstsBuf.position(0).limit(drawCount);
+                                multiCountsBuf.position(0).limit(drawCount);
+                                glMultiDrawArrays(GL_TRIANGLES, multiFirstsBuf, multiCountsBuf);
+                            }
+                        } else {
+                            glDrawArrays(GL_TRIANGLES, 0, staticOpaqueTriVerts);
+                        }
                     }
                     if (staticCutoutTriVerts > 0 && staticCutoutTriVbo != 0) {
                         GlStateManager._glUseProgram(triProg);
@@ -1045,7 +1107,28 @@ final class GpuShadowMap {
                         glUniform1i(triLocModelMat, -1);
                         GlStateManager._glBindVertexArray(triVao);
                         glVertexArrayVertexBuffer(triVao, 0, staticCutoutTriVbo, 0L, TRI_STRIDE_BYTES);
-                        glDrawArrays(GL_TRIANGLES, 0, staticCutoutTriVerts);
+                        if (!cutoutTriRanges.isEmpty()) {
+                            int cs = cutoutTriRanges.size();
+                            ensureMultiDrawCap(cs);
+                            int drawCount = 0;
+                            float sMinX = (float) ox - sunRadius - 16f, sMaxX = (float) ox + sunRadius + 16f;
+                            float sMinZ = (float) oz - sunRadius - 16f, sMaxZ = (float) oz + sunRadius + 16f;
+                            for (int i = 0; i < cs; i++) {
+                                var gr = cutoutTriRanges.get(i);
+                                if (gr.maxX >= sMinX && gr.minX <= sMaxX && gr.maxZ >= sMinZ && gr.minZ <= sMaxZ) {
+                                    multiFirstsBuf.put(drawCount, gr.first);
+                                    multiCountsBuf.put(drawCount, gr.count);
+                                    drawCount++;
+                                }
+                            }
+                            if (drawCount > 0) {
+                                multiFirstsBuf.position(0).limit(drawCount);
+                                multiCountsBuf.position(0).limit(drawCount);
+                                glMultiDrawArrays(GL_TRIANGLES, multiFirstsBuf, multiCountsBuf);
+                            }
+                        } else {
+                            glDrawArrays(GL_TRIANGLES, 0, staticCutoutTriVerts);
+                        }
                     }
                     // Bake stationary dynamic meshes (parked depot carriages/doors/bogeys) via hardware instancing!
                     if (stationaryDynCount > 0) {
@@ -1062,11 +1145,10 @@ final class GpuShadowMap {
                     lastStaticSunSig = staticSunSig;
                 }
 
-                // Instant GPU-to-GPU static depth copy (terrain + parked depot trains!) -> overlay ONLY actively moving meshes!
-                glCopyImageSubData(staticSunDepthTex, GL_TEXTURE_2D, 0, 0, 0, 0,
-                        depthTex, GL_TEXTURE_2D, 0, 0, 0, 0, sunRes, sunRes, 1);
-
                 if (movingDynCount > 0) {
+                    // Instant GPU-to-GPU static depth copy -> overlay ONLY actively moving meshes!
+                    glCopyImageSubData(staticSunDepthTex, GL_TEXTURE_2D, 0, 0, 0, 0,
+                            depthTex, GL_TEXTURE_2D, 0, 0, 0, 0, sunRes, sunRes, 1);
                     sortDynIndicesByVbo(movingDynIdx, movingDynCount);
                     GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, fbo);
                     GlStateManager._viewport(0, 0, sunRes, sunRes);
@@ -1080,15 +1162,25 @@ final class GpuShadowMap {
                     drawInstancedDynRuns(triProg, triLocSunMat, triLocCamOrigin, triLocModelMat,
                             sunMatrixArr, (float) ox, (float) oy, (float) oz,
                             movingDynIdx, movingDynCount, true);
+                    publishedSunDepthTex = depthTex;
+                } else {
+                    // Zero-copy direct publish of staticSunDepthTex when no moving dynamic casters exist!
+                    publishedSunDepthTex = staticSunDepthTex;
                 }
                 sunValid = true;
                 lastSunSig = sunSig;
+                } finally {
+                    GpuPassProfiler.end(GpuPassProfiler.PASS_SHADOW_SUN);
+                }
             } else if (!wantSun) {
                 sunValid = false;
+                publishedSunDepthTex = 0;
             }
 
             // 2. Dirty Point-Light Exact-Geometry Cubemap Faces (spatially + half-space culled to [L-R, L+R], batched with glMultiDrawArrays!)
-            if (!faceJobs.isEmpty()) {
+            if (!faceJobs.isEmpty() && pointFbo != 0) {
+                GpuPassProfiler.begin(GpuPassProfiler.PASS_SHADOW_POINT);
+                try {
                 GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, pointFbo);
                 GlStateManager._enableScissorTest();
                 glDisable(GL_DEPTH_CLAMP); // clip geometry closer than POINT_NEAR=0.14 (avoids lamp self-occlusion!)
@@ -1099,7 +1191,7 @@ final class GpuShadowMap {
                 long pointStartNs = System.nanoTime();
                 for (int ji = 0, js = faceJobs.size(); ji < js; ji++) {
                     var job = faceJobs.get(ji);
-                    if (!job.highPriority && ji > 0 && (System.nanoTime() - pointStartNs) > 1_200_000L) {
+                    if (!job.highPriority && ji > 0 && (System.nanoTime() - pointStartNs) > 750_000L) {
                         break;
                     }
                     int slotIdx = job.slotIdx;
@@ -1153,8 +1245,8 @@ final class GpuShadowMap {
                     for (int face = 0; face < 6; face++) {
                         if ((job.faceMask & (1 << face)) == 0) continue;
                         int tile = slotIdx * 6 + face;
-                        int tx = (tile % POINT_COLS) * pointTileSize;
-                        int ty = (tile / POINT_COLS) * pointTileSize;
+                        int tx = (tile % activePointCols) * pointTileSize;
+                        int ty = (tile / activePointCols) * pointTileSize;
                         GlStateManager._viewport(tx, ty, pointTileSize, pointTileSize);
                         GlStateManager._scissorBox(tx, ty, pointTileSize, pointTileSize);
                         glClear(GL_DEPTH_BUFFER_BIT);
@@ -1168,6 +1260,8 @@ final class GpuShadowMap {
                                 var gr = localBoxes.get(i);
                                 if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX, gr.minY, gr.minZ, gr.maxX, gr.maxY, gr.maxZ)) continue;
                                 if (!boundBox) {
+                                    RenderSystem.enableCull();
+                                    glCullFace(GL_BACK);
                                     GlStateManager._glUseProgram(pointBoxProg);
                                     GlStateManager._glBindVertexArray(boxVao);
                                     glUniformMatrix4fv(pBoxLocFaceMat, false, faceVpArr);
@@ -1176,12 +1270,18 @@ final class GpuShadowMap {
                                 }
                                 glDrawArraysInstancedBaseInstance(GL_TRIANGLES, 0, 36, gr.count, gr.first);
                             }
+                            if (boundBox) {
+                                RenderSystem.disableCull();
+                            }
                         } else if (boxRanges.isEmpty() && boxCount > 0) {
+                            RenderSystem.enableCull();
+                            glCullFace(GL_BACK);
                             GlStateManager._glUseProgram(pointBoxProg);
                             GlStateManager._glBindVertexArray(boxVao);
                             glUniformMatrix4fv(pBoxLocFaceMat, false, faceVpArr);
                             glUniform3f(pBoxLocOrigin, lx, ly, lz);
                             glDrawArraysInstanced(GL_TRIANGLES, 0, 36, boxCount);
+                            RenderSystem.disableCull();
                         }
 
                         if (!localOpaqueTris.isEmpty() && staticOpaqueTriVbo != 0) {
@@ -1288,6 +1388,9 @@ final class GpuShadowMap {
                         slot.lastTriSig = staticTriSig;
                         slot.lastDynSig = dynSig;
                     }
+                }
+                } finally {
+                    GpuPassProfiler.end(GpuPassProfiler.PASS_SHADOW_POINT);
                 }
             }
         } finally {
@@ -1721,8 +1824,51 @@ final class GpuShadowMap {
         }
     }
 
-    private boolean ensureResources(int targetSunRes, int targetTileSize) {
-        if (fbo != 0 && staticSunFbo != 0 && pointFbo != 0 && lampDataTex != 0 && lightGridTex != 0
+    private boolean ensurePointAtlas(int targetTileSize, int targetCols, int targetRows) {
+        if (pointFbo != 0 && pointAtlasTex != 0
+                && pointTileSize == targetTileSize
+                && activePointCols == targetCols
+                && activePointRows == targetRows) {
+            return true;
+        }
+        if (pointAtlasTex != 0) {
+            glDeleteTextures(pointAtlasTex);
+            pointAtlasTex = 0;
+        }
+        pointTileSize = targetTileSize;
+        activePointCols = targetCols;
+        activePointRows = targetRows;
+        activePointMaxSlots = Math.min(MAX_POINT_LAMPS, (targetCols * targetRows) / 6);
+        int atlasW = pointTileSize * activePointCols;
+        int atlasH = pointTileSize * activePointRows;
+        pointAtlasTex = glCreateTextures(GL_TEXTURE_2D);
+        glTextureStorage2D(pointAtlasTex, 1, GL_DEPTH_COMPONENT24, atlasW, atlasH);
+        glTextureParameteri(pointAtlasTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTextureParameteri(pointAtlasTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (pointFbo == 0) {
+            pointFbo = glCreateFramebuffers();
+            glNamedFramebufferDrawBuffer(pointFbo, GL_NONE);
+            glNamedFramebufferReadBuffer(pointFbo, GL_NONE);
+        }
+        glNamedFramebufferTexture(pointFbo, GL_DEPTH_ATTACHMENT, pointAtlasTex, 0);
+        if (glCheckNamedFramebufferStatus(pointFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            dispose();
+            return false;
+        }
+        for (var s : pointSlots) {
+            s.occupied = false;
+            s.rendered = false;
+            s.renderedFaceMask = 0;
+            s.dirtyFaceMask = 0x3F;
+        }
+        lastUploadSig = Long.MIN_VALUE;
+        return true;
+    }
+
+    private boolean ensureResources(int targetSunRes, int targetTileSize, int targetCols, int targetRows, boolean wantPointAtlas) {
+        if (fbo != 0 && staticSunFbo != 0 && lampDataTex != 0 && lightGridTex != 0
                 && boxProg != 0 && triOpaqueProg != 0 && triProg != 0 && pointBoxProg != 0 && pointTriOpaqueProg != 0 && pointTriProg != 0) {
             if (sunRes != targetSunRes) {
                 if (depthTex != 0) glDeleteTextures(depthTex);
@@ -1745,29 +1891,16 @@ final class GpuShadowMap {
                 staticSunValid = false;
                 lastStaticSunSig = Long.MIN_VALUE;
             }
-            if (pointTileSize != targetTileSize) {
-                if (pointAtlasTex != 0) glDeleteTextures(pointAtlasTex);
-                pointTileSize = targetTileSize;
-                int atlasW = pointTileSize * POINT_COLS;
-                int atlasH = pointTileSize * POINT_ROWS;
-                pointAtlasTex = glCreateTextures(GL_TEXTURE_2D);
-                glTextureStorage2D(pointAtlasTex, 1, GL_DEPTH_COMPONENT24, atlasW, atlasH);
-                glTextureParameteri(pointAtlasTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTextureParameteri(pointAtlasTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                glNamedFramebufferTexture(pointFbo, GL_DEPTH_ATTACHMENT, pointAtlasTex, 0);
-                for (var s : pointSlots) {
-                    s.rendered = false;
-                    s.renderedFaceMask = 0;
-                    s.dirtyFaceMask = 0x3F;
-                }
-                lastUploadSig = Long.MIN_VALUE;
+            if (wantPointAtlas) {
+                return ensurePointAtlas(targetTileSize, targetCols, targetRows);
             }
             return true;
         }
         sunRes = targetSunRes;
         pointTileSize = targetTileSize;
+        activePointCols = targetCols;
+        activePointRows = targetRows;
+        activePointMaxSlots = Math.min(MAX_POINT_LAMPS, (targetCols * targetRows) / 6);
         boxProg = linkProgram("shadow_box", BOX_VS, DEPTH_FS);
         triOpaqueProg = linkProgram("shadow_tri_opaque", TRI_OPAQUE_VS, DEPTH_FS);
         triProg = linkProgram("shadow_tri_cutout", TRI_VS, TRI_DEPTH_FS);
@@ -1848,16 +1981,6 @@ final class GpuShadowMap {
             return false;
         }
 
-        // Point-light cubemap shadow atlas (64x48 = 3072 tiles = 512 lamps x 6 faces @ 64..128px, 24-bit depth!)
-        int atlasW = pointTileSize * POINT_COLS;
-        int atlasH = pointTileSize * POINT_ROWS;
-        pointAtlasTex = glCreateTextures(GL_TEXTURE_2D);
-        glTextureStorage2D(pointAtlasTex, 1, GL_DEPTH_COMPONENT24, atlasW, atlasH);
-        glTextureParameteri(pointAtlasTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTextureParameteri(pointAtlasTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTextureParameteri(pointAtlasTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
         pointCompareSampler = glCreateSamplers();
         glSamplerParameteri(pointCompareSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glSamplerParameteri(pointCompareSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -1866,12 +1989,8 @@ final class GpuShadowMap {
         glSamplerParameteri(pointCompareSampler, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
         glSamplerParameteri(pointCompareSampler, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
 
-        pointFbo = glCreateFramebuffers();
-        glNamedFramebufferTexture(pointFbo, GL_DEPTH_ATTACHMENT, pointAtlasTex, 0);
-        glNamedFramebufferDrawBuffer(pointFbo, GL_NONE);
-        glNamedFramebufferReadBuffer(pointFbo, GL_NONE);
-        if (glCheckNamedFramebufferStatus(pointFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            dispose();
+        // Lazily allocate the dynamic active point-shadow pool ONLY when active point lights exist!
+        if (wantPointAtlas && !ensurePointAtlas(targetTileSize, targetCols, targetRows)) {
             return false;
         }
 
@@ -1959,6 +2078,7 @@ final class GpuShadowMap {
         if (depthTex != 0) glDeleteTextures(depthTex);
         if (staticSunFbo != 0) glDeleteFramebuffers(staticSunFbo);
         if (staticSunDepthTex != 0) glDeleteTextures(staticSunDepthTex);
+        publishedSunDepthTex = 0;
         if (compareSampler != 0) glDeleteSamplers(compareSampler);
         if (rawSampler != 0) glDeleteSamplers(rawSampler);
         if (pointFbo != 0) glDeleteFramebuffers(pointFbo);

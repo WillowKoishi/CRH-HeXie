@@ -87,7 +87,7 @@ final class HexiePostProcess {
         }
         """;
 
-    // Full-res 1:1 Opaque Snapshot + Baked Physical Sky & Volumetric Clouds for Crisp Complete Water/Glass Reflections
+    // Half-res (1/2 x 1/2 = 4x faster & higher L2 SSR cache hit rate!) Opaque Snapshot + Baked Sky/Clouds for Water/Glass SSR
     private static final String OPAQUE_SNAP_FS = """
         #version 450 core
         in vec2 v_Uv;
@@ -107,7 +107,7 @@ final class HexiePostProcess {
         """ + PHYSICAL_SKY_GLSL + """
         void main() {
             ivec2 fullSz = textureSize(u_Depth, 0);
-            ivec2 px = clamp(ivec2(gl_FragCoord.xy), ivec2(0), fullSz - ivec2(1));
+            ivec2 px = clamp(ivec2(gl_FragCoord.xy) * 2, ivec2(0), fullSz - ivec2(1));
             float d = texelFetch(u_Depth, px, 0).r;
             outDepth = d;
             if (d >= 0.99996 && u_SkyEnabled != 0 && u_SkipAerial == 0) {
@@ -120,14 +120,16 @@ final class HexiePostProcess {
                 }
                 vec3 excess = max(skyCol - vec3(0.72), vec3(0.0));
                 vec3 comp = min(skyCol, vec3(0.72)) + excess * (0.28 / (excess + vec3(0.28)));
-                outColor = vec4(pow(clamp(comp, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+                vec3 x = clamp(comp, 0.0, 1.0);
+                vec3 s1 = sqrt(x); vec3 s2 = sqrt(s1); vec3 s3 = sqrt(s2);
+                outColor = vec4(max(vec3(0.0), 0.585122381 * s1 + 0.783140355 * s2 - 0.368262736 * s3), 1.0);
             } else {
-                outColor = vec4(texelFetch(u_Color, px, 0).rgb, 1.0);
+                outColor = vec4(textureLod(u_Color, v_Uv, 0.0).rgb, 1.0);
             }
         }
         """;
 
-    // Half-res world-locked Procedural Volumetric Cumulus & High-Altitude Cirrus Clouds (hardware bilinear noise texture!)
+    // Quarter-res (1/4 x 1/4 = 4x fewer pixels!) world-locked Procedural Volumetric Cumulus & Cirrus Clouds
     private static final String CLOUD_FS = """
         #version 450 core
         in vec2 v_Uv;
@@ -187,21 +189,19 @@ final class HexiePostProcess {
             return v * (1.0 / 0.75);
         }
 
-        // Crisp multi-scale fair-weather cumulus puffs with finely sculpted billow edges
+        // Crisp multi-scale fair-weather cumulus puffs (5 noise fetches instead of 9 -> ~2x faster per step!)
         float cumulusDensity(vec2 xz, float h, float coverage, float time) {
             vec2 wind = vec2(time * 0.0065, time * 0.0022);
             vec2 p = xz * 0.00285 + wind;
-            float macro = fbm4(p);
-            float detail = fbm3(p * 4.2 - wind * 1.8);
-            float fine = fbm2(p * 11.5 + wind * 2.4);
-            float billow = macro - (1.0 - detail) * 0.36 - (1.0 - fine) * 0.08;
-            // Flat cloud base, finely sculpted billowing cumulus tops
+            float macro = fbm3(p);
+            float detail = fbm2(p * 4.2 - wind * 1.8);
+            float billow = macro - (1.0 - detail) * 0.36;
             float hShape = smoothstep(0.0, 0.14, h) * smoothstep(1.0, 0.22, h);
             float thresh = mix(0.50, 0.26, coverage);
             return smoothstep(thresh, thresh + 0.12, billow * (0.82 + 0.36 * hShape)) * hShape;
         }
 
-        // Fast 2-octave self-shadow optical depth lookup (keeps crisp sunlit tops at 1/3 ALU cost)
+        // Fast 2-octave self-shadow optical depth lookup
         float cumulusShadowDensity(vec2 xz, float h, float coverage, float time) {
             vec2 wind = vec2(time * 0.0065, time * 0.0022);
             vec2 p = xz * 0.00225 + wind;
@@ -213,17 +213,18 @@ final class HexiePostProcess {
 
         float hgPhase(float cosTheta, float g) {
             float g2 = g * g;
-            return (1.0 - g2) / (4.0 * 3.14159265 * pow(max(0.05, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
+            float base = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
+            return (1.0 - g2) / (4.0 * 3.14159265 * base * sqrt(base));
         }
 
         void main() {
             ivec2 fullSz = textureSize(u_Depth, 0);
-            ivec2 px = clamp(ivec2(gl_FragCoord.xy) * 2, ivec2(0), fullSz - ivec2(1));
-            // Sample 2x2 neighborhood max depth so sky silhouettes around thin objects never bleed black halos
+            ivec2 px = clamp(ivec2(gl_FragCoord.xy) * 4, ivec2(0), fullSz - ivec2(1));
+            // Sample 4x4 neighborhood corners max depth so sky silhouettes around thin objects never bleed black halos
             float d0 = texelFetch(u_Depth, px, 0).r;
-            float d1 = texelFetch(u_Depth, min(px + ivec2(1, 0), fullSz - 1), 0).r;
-            float d2 = texelFetch(u_Depth, min(px + ivec2(0, 1), fullSz - 1), 0).r;
-            float d3 = texelFetch(u_Depth, min(px + ivec2(1, 1), fullSz - 1), 0).r;
+            float d1 = texelFetch(u_Depth, min(px + ivec2(3, 0), fullSz - 1), 0).r;
+            float d2 = texelFetch(u_Depth, min(px + ivec2(0, 3), fullSz - 1), 0).r;
+            float d3 = texelFetch(u_Depth, min(px + ivec2(3, 3), fullSz - 1), 0).r;
             if (max(max(d0, d1), max(d2, d3)) < 0.99990) {
                 fragColor = vec4(0.0, 0.0, 0.0, 1.0);
                 return;
@@ -278,22 +279,20 @@ final class HexiePostProcess {
             float t1 = min(TOP_H * invY, 3200.0);
 
             if (u_CloudMode >= 2 && t1 > t0) {
-                const int STEPS = 16;
+                const int STEPS = 8;
                 float dt = (t1 - t0) / float(STEPS);
                 float jitter = ign(gl_FragCoord.xy);
                 vec3 sunStepDir = activeDir / max(abs(activeDir.y), 0.25);
 
                 for (int i = 0; i < STEPS; i++) {
-                    if (trans < 0.03) break;
+                    if (trans < 0.04) break;
                     float t = t0 + (float(i) + jitter) * dt;
                     vec3 pos = u_CamPos + viewDir * t;
                     float h = clamp((viewDir.y * t - BASE_H) / (TOP_H - BASE_H), 0.0, 1.0);
                     float dens = cumulusDensity(pos.xz, h, coverage, u_Time);
-                    if (dens > 0.004) {
-                        vec2 sPos1 = pos.xz + sunStepDir.xz * 28.0;
-                        vec2 sPos2 = pos.xz + sunStepDir.xz * 74.0;
-                        float dSun = cumulusShadowDensity(sPos1, min(1.0, h + 0.22), coverage, u_Time) * 0.65
-                                   + cumulusShadowDensity(sPos2, min(1.0, h + 0.55), coverage, u_Time) * 0.85;
+                    if (dens > 0.008) {
+                        vec2 sPos1 = pos.xz + sunStepDir.xz * 48.0;
+                        float dSun = cumulusShadowDensity(sPos1, min(1.0, h + 0.35), coverage, u_Time) * 1.35;
                         float beer = exp(-dSun * 2.1);
                         float powder = 1.0 - 0.38 * exp(-dens * 6.0);
                         vec3 directLit = directRad * (beer * powder);
@@ -323,7 +322,7 @@ final class HexiePostProcess {
             if (trans > 0.05) {
                 vec2 cXz = u_CamPos.xz + viewDir.xz * (560.0 * invY);
                 vec2 cUv = cXz * vec2(0.00070, 0.00145) + vec2(u_Time * 0.003, -u_Time * 0.0012);
-                float cNoise = fbm4(cUv + vec2(fbm2(cUv * 1.9) * 0.65));
+                float cNoise = fbm3(cUv);
                 float cirrus = smoothstep(0.55, 0.82, cNoise) * 0.34 * (1.0 - rain * 0.5);
                 if (cirrus > 0.004) {
                     vec3 cirrusCol = directRad * 0.58 + skyAmbTop * 0.64;
@@ -568,9 +567,9 @@ final class HexiePostProcess {
                     lin += bloom * u_PostParams.y;
                 }
                 lin *= u_PostParams.z; // user exposure
-                // Purkinje human night-vision shift: softly desaturates cool dark moonlit surfaces while keeping warm torches vivid!
+                // Purkinje human night-vision shift: Overworld moonlit night only (never Nether/End where u_SkipAerial != 0)!
                 float nightAmt = 1.0 - u_Weather.w;
-                if (nightAmt > 0.02 && !isSky) {
+                if (u_SkipAerial == 0 && nightAmt > 0.02 && !isSky) {
                     float pxLum = dot(lin, vec3(0.2126, 0.7152, 0.0722));
                     float warmth = clamp((lin.r - lin.b) * 4.0, 0.0, 1.0);
                     float purkinje = nightAmt * (1.0 - smoothstep(0.06, 0.28, pxLum)) * (1.0 - warmth * 0.85) * 0.48;
@@ -662,13 +661,21 @@ final class HexiePostProcess {
         int mainColor = mainTarget.getColorTextureId();
         int mainDepth = mainTarget.getDepthTextureId();
         if (w <= 0 || h <= 0 || mainColor == 0 || mainDepth == 0) return;
-        if (!ensureResources(w, h)) return;
+
+        Camera cam = camera != null ? camera : (mc.gameRenderer != null ? mc.gameRenderer.getMainCamera() : null);
+        boolean skyEnabled = settings != null && settings.get(RenderSettings.Field.SKY_ENABLED) != 0;
+        boolean skipAerial = cam != null && cam.getFluidInCamera() != FogType.NONE;
+        if (mc.level != null && !mc.level.dimensionType().hasSkyLight()) {
+            skipAerial = true;
+        }
+        int cloudMode = (skyEnabled && !skipAerial && settings != null)
+                ? Math.clamp(settings.get(RenderSettings.Field.CLOUDS), 0, 2) : 0;
+        if (!ensureResources(w, h, true, cloudMode > 0, false, false)) return;
 
         SCRATCH_VP.set(projection).mul(modelView);
         SCRATCH_VP.get(SCRATCH_MAT);
         SCRATCH_INV_VP.set(SCRATCH_VP).invert();
         SCRATCH_INV_VP.get(SCRATCH_INV_MAT);
-        Camera cam = camera != null ? camera : (mc.gameRenderer != null ? mc.gameRenderer.getMainCamera() : null);
         double camX = cam != null ? cam.getPosition().x : 0.0;
         double camY = cam != null ? cam.getPosition().y : 64.0;
         double camZ = cam != null ? cam.getPosition().z : 0.0;
@@ -678,17 +685,11 @@ final class HexiePostProcess {
 
         ForwardLight.Sun sun = ForwardLight.currentSun();
         ForwardLight.Atmosphere atmo = ForwardLight.currentAtmosphere();
-        boolean skyEnabled = settings != null && settings.get(RenderSettings.Field.SKY_ENABLED) != 0;
-        boolean skipAerial = cam != null && cam.getFluidInCamera() != FogType.NONE;
-        if (mc.level != null && !mc.level.dimensionType().hasSkyLight()) {
-            skipAerial = true;
-        }
-        int cloudMode = (skyEnabled && !skipAerial && settings != null)
-                ? Math.clamp(settings.get(RenderSettings.Field.CLOUDS), 0, 2) : 0;
         Vec realSun = atmo.realSunDir(), sc = sun.color();
         Vec sz = atmo.skyZenith(), sh = atmo.skyHorizon();
 
         // Zero-glGet* state setup via GlStateManager/RenderSystem (keeps MC's FBO, viewport, VAO, program & texture caches 100% in sync!)
+        GpuPassProfiler.begin(GpuPassProfiler.PASS_POST_OPAQUE);
         try {
             BufferUploader.reset();
             RenderSystem.disableDepthTest();
@@ -725,6 +726,7 @@ final class HexiePostProcess {
             glUniform1i(locSnapHasClouds, cloudMode > 0 ? 1 : 0);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         } finally {
+            GpuPassProfiler.end(GpuPassProfiler.PASS_POST_OPAQUE);
             restoreMainRenderState(mainTarget);
         }
 
@@ -749,11 +751,6 @@ final class HexiePostProcess {
         int mainColor = mainTarget.getColorTextureId();
         int mainDepth = mainTarget.getDepthTextureId();
         if (w <= 0 || h <= 0 || mainFbo == 0 || mainColor == 0 || mainDepth == 0) return;
-        if (!ensureResources(w, h)) return;
-
-        SCRATCH_VP.set(projection).mul(modelView);
-        SCRATCH_INV_VP.set(SCRATCH_VP).invert();
-        SCRATCH_INV_VP.get(SCRATCH_MAT);
 
         ForwardLight.Sun sun = ForwardLight.currentSun();
         ForwardLight.Atmosphere atmo = ForwardLight.currentAtmosphere();
@@ -765,6 +762,11 @@ final class HexiePostProcess {
         float fogDensity = Math.clamp(settings.get(RenderSettings.Field.FOG_DENSITY), 0, 200) / 100.0f;
         float bloomUser = Math.clamp(settings.get(RenderSettings.Field.BLOOM_STRENGTH), 0, 200) / 100.0f;
         float bloomStrength = postEnabled ? (0.16f - 0.05f * atmo.dayFactor()) * bloomUser : 0f;
+        if (!ensureResources(w, h, false, cloudMode > 0, true, bloomStrength > 1e-4f)) return;
+
+        SCRATCH_VP.set(projection).mul(modelView);
+        SCRATCH_INV_VP.set(SCRATCH_VP).invert();
+        SCRATCH_INV_VP.get(SCRATCH_MAT);
         float exposure = Math.clamp(settings.get(RenderSettings.Field.EXPOSURE), 50, 160) / 100.0f;
         float vibrance = Math.clamp(settings.get(RenderSettings.Field.VIBRANCE), 50, 150) / 100.0f;
         float fogFar = mc.options != null ? Math.max(96.0f, mc.options.getEffectiveRenderDistance() * 16.0f) : 192.0f;
@@ -779,6 +781,7 @@ final class HexiePostProcess {
         Vec sz = atmo.skyZenith(), sh = atmo.skyHorizon();
 
         // Zero-glGet* state setup via GlStateManager/RenderSystem (keeps MC's FBO, viewport, VAO, program & texture caches 100% in sync!)
+        GpuPassProfiler.begin(GpuPassProfiler.PASS_POST_FINAL);
         try {
             BufferUploader.reset();
             RenderSystem.disableDepthTest();
@@ -862,11 +865,14 @@ final class HexiePostProcess {
             // Pass 5: Blit color back to main RenderTarget (leaves main depth buffer 100% intact for hand/HUD!)
             glBlitNamedFramebuffer(postFbo, mainFbo, 0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
         } finally {
+            GpuPassProfiler.end(GpuPassProfiler.PASS_POST_FINAL);
             restoreMainRenderState(mainTarget);
         }
     }
 
-    private static boolean ensureResources(int targetW, int targetH) {
+    private static boolean ensureResources(int targetW, int targetH,
+                                           boolean needOpaque, boolean needClouds,
+                                           boolean needPost, boolean needBloom) {
         if (!GL.getCapabilities().OpenGL45) {
             initFailed = true;
             return false;
@@ -934,63 +940,70 @@ final class HexiePostProcess {
             locCompHasClouds = glGetUniformLocation(compositeProg, "u_HasClouds");
             locCompPostEnabled = glGetUniformLocation(compositeProg, "u_PostEnabled");
         }
-        if (width == targetW && height == targetH && opaqueFbo != 0 && cloudFbo != 0 && postFbo != 0 && bloomFbo[0] != 0) {
-            return true;
-        }
-        disposeRenderTargets();
-        width = targetW;
-        height = targetH;
-
-        // 1. Full-res 1:1 Opaque + Sky/Cloud Snapshot FBO (RGBA8 color + R32F depth -> crisp thin pillars, catenary & distant trains!)
-        opaqueW = targetW;
-        opaqueH = targetH;
-        opaqueColorTex = createTex2D(GL_RGBA8, opaqueW, opaqueH, GL_LINEAR);
-        opaqueDepthTex = createTex2D(GL_R32F, opaqueW, opaqueH, GL_NEAREST);
-        opaqueFbo = glCreateFramebuffers();
-        glNamedFramebufferTexture(opaqueFbo, GL_COLOR_ATTACHMENT0, opaqueColorTex, 0);
-        glNamedFramebufferTexture(opaqueFbo, GL_COLOR_ATTACHMENT1, opaqueDepthTex, 0);
-        glNamedFramebufferDrawBuffers(opaqueFbo, new int[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1});
-        if (glCheckNamedFramebufferStatus(opaqueFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        if (width != targetW || height != targetH) {
             disposeRenderTargets();
-            return false;
+            width = targetW;
+            height = targetH;
         }
 
-        // 2. Half-res Volumetric Cloud FBO (RGBA16F: linear rgb + transmittance a; crisp smoothstepped clouds!)
-        cloudW = Math.max(1, targetW / 2);
-        cloudH = Math.max(1, targetH / 2);
-        cloudTex = createTex2D(GL_RGBA16F, cloudW, cloudH, GL_LINEAR);
-        cloudFbo = glCreateFramebuffers();
-        glNamedFramebufferTexture(cloudFbo, GL_COLOR_ATTACHMENT0, cloudTex, 0);
-        glNamedFramebufferDrawBuffer(cloudFbo, GL_COLOR_ATTACHMENT0);
-        if (glCheckNamedFramebufferStatus(cloudFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            disposeRenderTargets();
-            return false;
+        // 1. Half-res (1/2 x 1/2) Opaque + Sky/Cloud Snapshot FBO (allocated lazily only when REFLECTION_QUALITY >= 2!)
+        if (needOpaque && opaqueFbo == 0) {
+            opaqueW = Math.max(1, targetW / 2);
+            opaqueH = Math.max(1, targetH / 2);
+            opaqueColorTex = createTex2D(GL_RGBA8, opaqueW, opaqueH, GL_LINEAR);
+            opaqueDepthTex = createTex2D(GL_R32F, opaqueW, opaqueH, GL_NEAREST);
+            opaqueFbo = glCreateFramebuffers();
+            glNamedFramebufferTexture(opaqueFbo, GL_COLOR_ATTACHMENT0, opaqueColorTex, 0);
+            glNamedFramebufferTexture(opaqueFbo, GL_COLOR_ATTACHMENT1, opaqueDepthTex, 0);
+            glNamedFramebufferDrawBuffers(opaqueFbo, new int[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1});
+            if (glCheckNamedFramebufferStatus(opaqueFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                disposeRenderTargets();
+                return false;
+            }
+        }
+
+        // 2. Quarter-res (1/4 x 1/4) Volumetric Cloud FBO (allocated lazily only when clouds are active!)
+        if (needClouds && cloudFbo == 0) {
+            cloudW = Math.max(1, targetW / 4);
+            cloudH = Math.max(1, targetH / 4);
+            cloudTex = createTex2D(GL_RGBA16F, cloudW, cloudH, GL_LINEAR);
+            cloudFbo = glCreateFramebuffers();
+            glNamedFramebufferTexture(cloudFbo, GL_COLOR_ATTACHMENT0, cloudTex, 0);
+            glNamedFramebufferDrawBuffer(cloudFbo, GL_COLOR_ATTACHMENT0);
+            if (glCheckNamedFramebufferStatus(cloudFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                disposeRenderTargets();
+                return false;
+            }
         }
 
         // 3. Full-res Final Composite FBO (RGBA8 color-only)
-        postColorTex = createTex2D(GL_RGBA8, targetW, targetH, GL_NEAREST);
-        postFbo = glCreateFramebuffers();
-        glNamedFramebufferTexture(postFbo, GL_COLOR_ATTACHMENT0, postColorTex, 0);
-        glNamedFramebufferDrawBuffer(postFbo, GL_COLOR_ATTACHMENT0);
-        if (glCheckNamedFramebufferStatus(postFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            disposeRenderTargets();
-            return false;
-        }
-
-        // 4. 5-level HDR Bloom Pyramid (RGBA16F)
-        int bw = targetW, bh = targetH;
-        for (int i = 0; i < BLOOM_LEVELS; i++) {
-            bw = Math.max(1, bw / 2);
-            bh = Math.max(1, bh / 2);
-            bloomW[i] = bw;
-            bloomH[i] = bh;
-            bloomTex[i] = createTex2D(GL_RGBA16F, bw, bh, GL_LINEAR);
-            bloomFbo[i] = glCreateFramebuffers();
-            glNamedFramebufferTexture(bloomFbo[i], GL_COLOR_ATTACHMENT0, bloomTex[i], 0);
-            glNamedFramebufferDrawBuffer(bloomFbo[i], GL_COLOR_ATTACHMENT0);
-            if (glCheckNamedFramebufferStatus(bloomFbo[i], GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        if (needPost && postFbo == 0) {
+            postColorTex = createTex2D(GL_RGBA8, targetW, targetH, GL_NEAREST);
+            postFbo = glCreateFramebuffers();
+            glNamedFramebufferTexture(postFbo, GL_COLOR_ATTACHMENT0, postColorTex, 0);
+            glNamedFramebufferDrawBuffer(postFbo, GL_COLOR_ATTACHMENT0);
+            if (glCheckNamedFramebufferStatus(postFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
                 disposeRenderTargets();
                 return false;
+            }
+        }
+
+        // 4. 5-level HDR Bloom Pyramid (RGBA16F, allocated lazily only when bloom > 0!)
+        if (needBloom && bloomFbo[0] == 0) {
+            int bw = targetW, bh = targetH;
+            for (int i = 0; i < BLOOM_LEVELS; i++) {
+                bw = Math.max(1, bw / 2);
+                bh = Math.max(1, bh / 2);
+                bloomW[i] = bw;
+                bloomH[i] = bh;
+                bloomTex[i] = createTex2D(GL_RGBA16F, bw, bh, GL_LINEAR);
+                bloomFbo[i] = glCreateFramebuffers();
+                glNamedFramebufferTexture(bloomFbo[i], GL_COLOR_ATTACHMENT0, bloomTex[i], 0);
+                glNamedFramebufferDrawBuffer(bloomFbo[i], GL_COLOR_ATTACHMENT0);
+                if (glCheckNamedFramebufferStatus(bloomFbo[i], GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                    disposeRenderTargets();
+                    return false;
+                }
             }
         }
         return true;

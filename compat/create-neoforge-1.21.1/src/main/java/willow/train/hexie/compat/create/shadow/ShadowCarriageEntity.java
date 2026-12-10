@@ -59,6 +59,13 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         this.noPhysics = true;
         this.validForRender = true;
         this.firstPositionUpdate = false;
+        this.setInitialOrientation(net.minecraft.core.Direction.NORTH);
+    }
+
+    @Override
+    public net.minecraft.core.Direction getInitialOrientation() {
+        net.minecraft.core.Direction d = super.getInitialOrientation();
+        return (d == null || d.getAxis().isVertical()) ? net.minecraft.core.Direction.NORTH : d;
     }
 
     public static ShadowCarriageEntity create(
@@ -71,6 +78,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
             ShadowCarriageContraption contraption) {
         ShadowCarriageEntity entity = new ShadowCarriageEntity(type, level);
         entity.setContraption(contraption);
+        entity.setInitialOrientation(net.minecraft.core.Direction.NORTH);
         entity.trainId = trainId;
         entity.carriageIndex = carriageIndex;
         entity.setHexieCarriageId(carriageId);

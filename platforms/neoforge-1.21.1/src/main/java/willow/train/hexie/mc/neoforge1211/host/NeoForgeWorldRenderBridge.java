@@ -165,6 +165,8 @@ public final class NeoForgeWorldRenderBridge {
 
     private final AtomicLong nextWorldDecalGroupId = new AtomicLong(GROUP_WORLD_DECAL_PREFIX + 1L);
     private final Map<Long, CachedWorldDecalChunk> worldDecalChunks = new HashMap<>();
+    private final WorldVisualIndex visualIndex = new WorldVisualIndex();
+    private final ModelCaptureQueue captureQueue = new ModelCaptureQueue();
     private boolean worldDecalsSubmitted = false;
     private long lastWorldDecalsSubmissionSig = Long.MIN_VALUE;
     private long lastStickerPreviewSig = Long.MIN_VALUE;
@@ -324,6 +326,9 @@ public final class NeoForgeWorldRenderBridge {
             CachedWorldChunk prev = chunkScanCache.remove(key);
             populatedChunkKeys.remove(key);
             if (prev != null && !prev.isEmpty()) {
+                for (WorldCell wc : prev.cells()) {
+                    visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
+                }
                 dirtyChunkKeys.add(key);
             }
         }
@@ -357,6 +362,8 @@ public final class NeoForgeWorldRenderBridge {
     }
 
     public void onResourceReload() {
+        visualIndex.clear();
+        captureQueue.clear();
         lastDraftMeshRev = Long.MIN_VALUE;
         chunkScanCache.clear();
         populatedChunkKeys.clear();
@@ -370,12 +377,16 @@ public final class NeoForgeWorldRenderBridge {
         if (worldEmitter != null) {
             worldEmitter.onResourceReload();
         }
+        PassengerPanelGlassOverlay.onResourceReload();
     }
 
     public void clearState() {
         if (worldEmitter != null) {
             worldEmitter.clear();
         }
+        visualIndex.clear();
+        captureQueue.clear();
+        willow.train.hexie.render.scene.SceneTxnQueue.clearAll();
         CrhPanelStorage.clearSessionUploads();
         chunkScanCache.clear();
         populatedChunkKeys.clear();
@@ -426,11 +437,15 @@ public final class NeoForgeWorldRenderBridge {
         return null;
     }
 
+    public WorldVisualIndex worldVisualIndex() { return visualIndex; }
+    public ModelCaptureQueue modelCaptureQueue() { return captureQueue; }
+
     private void onClientTick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null || mc.player == null || worldEmitter == null) return;
         tickCounter++;
+        captureQueue.pumpOnMcThread();
 
         long curAssetGen = CustomClientAssetCache.generation();
         if (lastAssetGenForCutout >= 0L && curAssetGen != lastAssetGenForCutout
@@ -494,7 +509,7 @@ public final class NeoForgeWorldRenderBridge {
                 }
             }
 
-            // 2. Full window scan ONLY on initial load / asset reload; on chunk-window crossing scan ONLY newly entered chunks!
+            // 2. Full window scan ONLY on initial load / asset reload; on chunk-window crossing scan ONLY newly entered or dirty chunks!
             if (fullInteriorRefresh || chunkWindowMoved) {
                 for (int dx = -radius; dx <= radius; dx++) {
                     int cx = cx0 + dx;
@@ -502,7 +517,7 @@ public final class NeoForgeWorldRenderBridge {
                         int cz = cz0 + dz;
                         long key = ChunkPos.asLong(cx, cz);
                         CachedWorldChunk prev = chunkScanCache.get(key);
-                        if (!fullInteriorRefresh && prev != null) {
+                        if (!fullInteriorRefresh && prev != null && !dirtyChunkKeys.contains(key)) {
                             continue;
                         }
                         if (rescanSingleWorldChunk(level, cx, cz, key, prev)) {
@@ -512,10 +527,13 @@ public final class NeoForgeWorldRenderBridge {
                 }
                 dirtyChunkKeys.clear();
             } else {
-                // 3. Event-driven dirty chunk refresh (block edits, door toggles, chunk loads on ALL tiers with 0-tick lag).
+                // 3. Bounded event-driven dirty chunk refresh (max 12/tick so bursts never stall a frame).
                 if (hasDirtyChunks) {
-                    for (Long keyObj : dirtyChunkKeys) {
-                        long key = keyObj;
+                    int dirtyDone = 0;
+                    var dit = dirtyChunkKeys.iterator();
+                    while (dit.hasNext() && dirtyDone < 12) {
+                        long key = dit.next();
+                        dit.remove();
                         int cx = ChunkPos.getX(key);
                         int cz = ChunkPos.getZ(key);
                         if (cx < minCx || cx > maxCx || cz < minCz || cz > maxCz) {
@@ -524,18 +542,16 @@ public final class NeoForgeWorldRenderBridge {
                         if (rescanSingleWorldChunk(level, cx, cz, key, chunkScanCache.get(key))) {
                             anyNonEmptyChunkChanged = true;
                         }
+                        dirtyDone++;
                     }
-                    dirtyChunkKeys.clear();
                 }
 
-                // 4. Bounded silent-BE-NBT trickle (max 4 already-populated HeXie chunks/tick; ZERO empty chunks!).
-                //    Catches ClientboundBlockEntityDataPacket updates (e.g. bench gizmo / signage NBT) that don't
-                //    trigger a section mesh rebuild, without ever scanning 1,089 empty chunks.
-                if (!populatedChunkKeys.isEmpty()) {
+                // 4. Bounded silent-BE-NBT trickle (every 2 ticks, max 2 already-populated HeXie chunks; ZERO empty chunks!).
+                if ((tickCounter & 1L) == 0L && !populatedChunkKeys.isEmpty()) {
                     populatedSweepScratch.clear();
                     populatedSweepScratch.addAll(populatedChunkKeys);
                     int total = populatedSweepScratch.size();
-                    int budget = Math.min(POPULATED_CHUNKS_BUDGET_PER_TICK, total);
+                    int budget = Math.min(2, total);
                     if (populatedSweepCursor >= total) populatedSweepCursor = 0;
                     for (int i = 0; i < budget; i++) {
                         long key = populatedSweepScratch.get(populatedSweepCursor);
@@ -652,9 +668,17 @@ public final class NeoForgeWorldRenderBridge {
         }
         CachedWorldChunk scanned = scanWorldChunk(level, chunk, tickCounter);
         chunkScanCache.put(key, scanned);
+        if (prev != null && !prev.cells().isEmpty()) {
+            for (WorldCell wc : prev.cells()) {
+                visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
+            }
+        }
         if (scanned.isEmpty()) {
             populatedChunkKeys.remove(key);
             return prev != null && !prev.isEmpty();
+        }
+        for (WorldCell wc : scanned.cells()) {
+            visualIndex.registerNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()), List.of());
         }
         populatedChunkKeys.add(key);
         return prev == null || !scanned.sameContent(prev);

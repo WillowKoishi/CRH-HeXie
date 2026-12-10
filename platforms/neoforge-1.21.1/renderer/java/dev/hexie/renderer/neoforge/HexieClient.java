@@ -70,7 +70,7 @@ public final class HexieClient {
      * </ul>
      */
     public static void precompileShaders() {
-        StickerModifiedModelCache.prewarmFromDiskAsync();
+        dev.hexie.renderer.asset.WarmSession.startAsync();
         Runnable glPrewarm = () -> {
             if (!ShaderBinaryCache.isBinaryCacheSupported()) return;
             StandardGeometry.prewarmForwardProgram();
@@ -92,10 +92,28 @@ public final class HexieClient {
         Path cacheRoot = FMLPaths.GAMEDIR.get().resolve("hexie_cache");
         ShaderBinaryCache.setCacheDir(cacheRoot.resolve("shaders"));
         MeshDiskCache.setCacheDir(cacheRoot.resolve("models"));
+        dev.hexie.renderer.asset.ClientAssetCatalog.setRootDir(cacheRoot.resolve("catalog"));
+        BlockAtlasSpriteCanonicalizer.install();
 
         config = FMLPaths.CONFIGDIR.get().resolve("hexie-render.json");
         demo = new DemoSceneController(backend);
         engine().settings(RenderSettings.load(config));
+        engine().setOnShaderModeToggle(() -> {
+            var mc = Minecraft.getInstance();
+            if (mc == null) return;
+            PipelineSet.requestModeSwitch(() -> {
+                ForwardLight.invalidatePrograms();
+                if (mc.gameRenderer instanceof dev.hexie.renderer.neoforge.mixin.GameRendererShaderReloader reloader
+                        && mc.getResourceManager() != null) {
+                    reloader.hexie$reloadShaders(mc.getResourceManager());
+                }
+                // Only rebuild chunk renderers when Sodium is present (Sodium recompiles terrain shaders inside allChanged();
+                // Vanilla reloads shaders cleanly via GameRendererShaderReloader with zero chunk-mesh rebuild freeze!).
+                if (sodium && mc.levelRenderer != null) {
+                    mc.levelRenderer.allChanged();
+                }
+            });
+        });
         OpeningCutoutHost.install(cutoutController);
         ClientRenderState.registerHostProvider(VECTOR_SURFACE_PROVIDER_ID,
                 (frameId, partialTick, poses, deforms, lights) -> {
@@ -121,6 +139,8 @@ public final class HexieClient {
     private void reload(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener(SignFontProfiles.INSTANCE);
         event.registerReloadListener((ResourceManagerReloadListener) manager -> {
+            BlockAtlasSpriteCanonicalizer.invalidate();
+            dev.hexie.renderer.parse.IndexedLodMesh.clearRuntimeCaches();
             backend.reload();
             StandardGeometry.dispose();
             HexiePostProcess.dispose();
@@ -161,6 +181,9 @@ public final class HexieClient {
         if (level != null) {
             backend.reload();
             HexiePostProcess.dispose();
+            GpuPassProfiler.dispose();
+            PipelineSet.dispose();
+            GpuBellowsBuffer.clearHost();
             level = null;
         }
     }
@@ -189,17 +212,20 @@ public final class HexieClient {
                 HexiePostProcess.dispose();
             } else {
                 demo.clearDemoOnly();
+                dev.hexie.renderer.asset.WarmSession.ensureWarmOnWorldJoin();
             }
             level = mc.level;
         }
         HexiePostProcess.beginFrame();
-        boolean full = sodium && GL.getCapabilities().OpenGL45 && !Minecraft.ON_OSX;
+        PipelineSet.pumpFrameBoundary();
+        boolean full = GL.getCapabilities().OpenGL45 && !Minecraft.ON_OSX;
         var tier = engine().route().begin(++frame, () -> iris && IrisFrames.sample(), full);
+        GpuPassProfiler.beginFrame(frame);
         reason = switch (tier) {
             case BASIC -> Minecraft.ON_OSX ? "macOS OpenGL 4.1 basic tier"
-                    : (sodium ? "OpenGL 4.5 unavailable" : "vanilla terrain");
+                    : "OpenGL 4.5 unavailable";
             case IRIS -> "shader pack owns direct light";
-            case FULL -> "multi-light full tier";
+            case FULL -> sodium ? "multi-light full tier (Sodium)" : "multi-light full tier (Vanilla)";
         };
         terrainBatches = shipBatches = wrapperMismatches = 0;
         long presStart = System.nanoTime();
@@ -213,6 +239,28 @@ public final class HexieClient {
     }
 
     private record View(Object renderer, Camera camera, net.minecraft.world.phys.Vec3 origin, Matrix4f matrix, Matrix4f projection) {}
+    private final Matrix4f stageMvScratch = new Matrix4f();
+    private final Matrix4f stageProjScratch = new Matrix4f();
+    private View cachedStageView;
+    private Object cachedStageRenderer;
+    private Camera cachedStageCamera;
+    private net.minecraft.world.phys.Vec3 cachedStageOrigin;
+
+    private View reuseStageView(RenderLevelStageEvent event) {
+        Object renderer = event.getLevelRenderer();
+        Camera cam = event.getCamera();
+        var origin = cam.getPosition();
+        stageMvScratch.set(event.getModelViewMatrix());
+        stageProjScratch.set(event.getProjectionMatrix());
+        if (cachedStageView == null || cachedStageRenderer != renderer
+                || cachedStageCamera != cam || !origin.equals(cachedStageOrigin)) {
+            cachedStageRenderer = renderer;
+            cachedStageCamera = cam;
+            cachedStageOrigin = origin;
+            cachedStageView = new View(renderer, cam, origin, stageMvScratch, stageProjScratch);
+        }
+        return cachedStageView;
+    }
 
     private void stage(RenderLevelStageEvent event) {
         if (level == null || (iris && IrisFrames.inShadow())) return;
@@ -235,9 +283,7 @@ public final class HexieClient {
         boolean hasSections = engine().snapshot() != null && !engine().snapshot().sections().isEmpty();
         if (s == RenderLevelStageEvent.Stage.AFTER_SKY) {
             if (hasSections) {
-                var view = new View(event.getLevelRenderer(), event.getCamera(), event.getCamera().getPosition(),
-                        new Matrix4f(event.getModelViewMatrix()), new Matrix4f(event.getProjectionMatrix()));
-                StandardGeometry.expect(view, false, true);
+                StandardGeometry.expect(reuseStageView(event), false, true);
             }
             return;
         }
@@ -248,9 +294,8 @@ public final class HexieClient {
         else return;
 
         if (hasSections) {
-            var view = new View(event.getLevelRenderer(), event.getCamera(), event.getCamera().getPosition(),
-                    new Matrix4f(event.getModelViewMatrix()), new Matrix4f(event.getProjectionMatrix()));
-            draw(view, pass, event.getCamera(), view.matrix(), view.projection());
+            var view = reuseStageView(event);
+            draw(view, pass, event.getCamera(), stageMvScratch, stageProjScratch);
         }
         if (pass == Pass.TRANSLUCENT) {
             var overlays = engine().gizmoOverlays();

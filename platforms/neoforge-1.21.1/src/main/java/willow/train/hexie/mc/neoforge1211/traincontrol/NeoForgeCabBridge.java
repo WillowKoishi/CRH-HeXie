@@ -849,10 +849,12 @@ public final class NeoForgeCabBridge {
         for (UUID carriageId : topo.orderedCarriages()) {
             CarriageBlockSpace space = sim.consists().blockSpace(carriageId).orElse(null);
             if (space == null) continue;
-            SeedStamp stamp = new SeedStamp(trainId, topoRev, space.revision());
-            if (stamp.equals(LAST_SEEDED_CARRIAGES.get(carriageId))) {
+            long spaceRev = space.revision();
+            SeedStamp prev = LAST_SEEDED_CARRIAGES.get(carriageId);
+            if (prev != null && prev.topoRevision() == topoRev && prev.spaceRevision() == spaceRev && prev.trainId().equals(trainId)) {
                 continue;
             }
+            SeedStamp stamp = new SeedStamp(trainId, topoRev, spaceRev);
             long token = carriageInstanceToken(space);
             for (var entry : space.cells().entrySet()) {
                 if (CabServerSessionManager.isDrivingConsoleBlock(entry.getValue())) {

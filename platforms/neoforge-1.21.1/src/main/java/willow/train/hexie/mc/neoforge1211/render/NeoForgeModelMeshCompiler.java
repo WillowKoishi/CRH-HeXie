@@ -1211,6 +1211,22 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         }
     }
 
+    /** Compiles a pre-baked list of {@link BakedQuad}s into a canonical {@link CompiledMesh} for unified MDI rendering. */
+    public static CompiledMesh compileBakedQuads(List<BakedQuad> quads, String materialId, boolean translucent) {
+        if (quads == null || quads.isEmpty()) return CompiledMesh.EMPTY;
+        List<CompiledMesh.Tri> tris = new ArrayList<>(quads.size() * 2);
+        int faceId = 0;
+        for (int i = 0, n = quads.size(); i < n; i++) {
+            BakedQuad q = quads.get(i);
+            if (q == null) continue;
+            faceId = unpackQuad(q, 0.0, 0.0, 0.0, materialId, translucent, 0, false, 0xFFFFFFFF, faceId, tris);
+        }
+        if (tris.isEmpty()) return CompiledMesh.EMPTY;
+        CompiledMesh mesh = CompiledMesh.of(tris).canonicalize();
+        IndexedLodMesh.prewarmAsync(mesh);
+        return mesh;
+    }
+
     public CompiledMesh compileBlockStateModel(BakedModel model, BlockState state, ModelData modelData) {
         return compileBlockStateModelInternal(model, state, modelData, null, null, modelData == null || modelData == ModelData.EMPTY);
     }
@@ -1619,6 +1635,19 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         Vec[] ps = new Vec[4];
         float[] us = new float[4], vts = new float[4];
         Vec[] ns = new Vec[4];
+        int vc0 = vd[3], vc1 = vd[11], vc2 = vd[19], vc3 = vd[27];
+        if ((vc0 & vc1 & vc2 & vc3) != -1 && (vc0 | vc1 | vc2 | vc3) != 0) {
+            // Preserve baked per-vertex ABGR color (e.g. OBJ .mtl Kd / custom baked quad tint).
+            int r = ((vc0 & 0xFF) + (vc1 & 0xFF) + (vc2 & 0xFF) + (vc3 & 0xFF) + 2) >> 2;
+            int g = (((vc0 >> 8) & 0xFF) + ((vc1 >> 8) & 0xFF) + ((vc2 >> 8) & 0xFF) + ((vc3 >> 8) & 0xFF) + 2) >> 2;
+            int b = (((vc0 >> 16) & 0xFF) + ((vc1 >> 16) & 0xFF) + ((vc2 >> 16) & 0xFF) + ((vc3 >> 16) & 0xFF) + 2) >> 2;
+            int a = (((vc0 >>> 24) & 0xFF) + ((vc1 >>> 24) & 0xFF) + ((vc2 >>> 24) & 0xFF) + ((vc3 >>> 24) & 0xFF) + 2) >> 2;
+            int ma = (((argb >>> 24) & 0xFF) * a + 127) / 255;
+            int mr = (((argb >>> 16) & 0xFF) * r + 127) / 255;
+            int mg = (((argb >>> 8) & 0xFF) * g + 127) / 255;
+            int mb = ((argb & 0xFF) * b + 127) / 255;
+            argb = (ma << 24) | (mr << 16) | (mg << 8) | mb;
+        }
         for (int i = 0; i < 4; i++) {
             int o = i * 8;
             ps[i] = new Vec(
@@ -1642,6 +1671,9 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             vs[i] = new CompiledMesh.Vertex(ps[i], ns[i] != null ? ns[i] : fallbackN, us[i], vts[i]);
         }
 
+        if (q.getSprite() != null) {
+            dev.hexie.renderer.neoforge.BlockAtlasSpriteCanonicalizer.observeSprite(q.getSprite());
+        }
         if (alphaThreshold > 0 && q.getSprite() != null) {
             int pruned = tryEmitAlphaPrunedCutout(q.getSprite(), vs, materialId, translucent, shadowOnly, argb, alphaThreshold, nextFaceId, out);
             if (pruned >= 0) return pruned;

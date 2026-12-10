@@ -70,11 +70,11 @@ final class WorldCasters {
     private static final int SECTION_RADIUS_XZ = 8; // 17x17 chunks = 272x272 blocks (matches 128-block sun shadow + 256x96x256 light grid!)
     private static final int SECTION_RADIUS_Y = 3;  // 7 sections = 112 blocks tall
     private static final int MAX_NEW_SECTIONS_PER_FRAME = 20;
-    private static final int MAX_NEW_SECTIONS_FAST_MOVE = 64;
+    private static final int MAX_NEW_SECTIONS_FAST_MOVE = 24;
     private static final long MAX_SCAN_BUDGET_NS = 1_500_000L;      // Smooth 1.5ms/frame when stationary
-    private static final long MAX_SCAN_BUDGET_FAST_NS = 2_500_000L; // Faster 2.5ms/frame catch-up at 200-350 km/h
+    private static final long MAX_SCAN_BUDGET_FAST_NS = 1_200_000L; // Bounded 1.2ms/frame budget even at 200-350 km/h
     private static final long REPACK_THROTTLE_NS = 90_000_000L;
-    private static final long REPACK_THROTTLE_FAST_NS = 30_000_000L;
+    private static final long REPACK_THROTTLE_FAST_NS = 60_000_000L;
     private static final Direction[] DIRECTIONS = Direction.values();
     private static final float[] EMPTY_FLOATS = new float[0];
 
@@ -540,9 +540,11 @@ final class WorldCasters {
         }
         lastSectionRevision = ClientRenderState.sectionRevision;
 
-        // Re-scan dirty sections with content-hash diff: ignore lighting/translucent-sort republishes with identical geometry!
+        // Re-scan dirty sections with strict per-frame count & time budgets (never stalls a frame on bursts!)
         if (!pendingDirtySections.isEmpty()) {
+            int nearRescanned = 0;
             int distantRescanned = 0;
+            long dirtyStartNs = System.nanoTime();
             var it = pendingDirtySections.iterator();
             while (it.hasNext()) {
                 long key = it.next();
@@ -557,7 +559,9 @@ final class WorldCasters {
                     continue;
                 }
                 boolean isNear = Math.abs(sx - centerSecX) <= 2 && Math.abs(sz - centerSecZ) <= 2 && Math.abs(sy - centerSecY) <= 2;
+                if (isNear && nearRescanned >= 8) continue;
                 if (!isNear && distantRescanned >= 4) continue;
+                if ((nearRescanned + distantRescanned) > 0 && (System.nanoTime() - dirtyStartNs) > 800_000L) break;
                 it.remove();
                 CachedSection old = sectionCache.get(key);
                 if (old == null) continue; // will be scanned by normal missing-section pass below
@@ -566,7 +570,8 @@ final class WorldCasters {
                 int idx = level.getSectionIndexFromSectionY(sy);
                 LevelChunkSection sec = (idx >= 0 && idx < sections.length) ? sections[idx] : null;
                 CachedSection rebuilt = scanSection(level, sec, sx, sy, sz, blockModelCache, exactBlockShapes);
-                if (!isNear) distantRescanned++;
+                if (isNear) nearRescanned++;
+                else distantRescanned++;
                 if (rebuilt.contentHash != old.contentHash) {
                     sectionCache.put(key, rebuilt);
                     pendingRepack = true;
@@ -1190,6 +1195,7 @@ final class WorldCasters {
 
         // 2. Publish GPU shadow textures, atmosphere & 3D spatial light grid to all 4 forward receivers (Sodium, StandardGeometry, Flywheel, Sable)
         boolean pointValid = shadowMap.isPointValid();
+        ForwardLight.setPointAtlasLayout(shadowMap.pointAtlasCols(), shadowMap.pointAtlasRows(), shadowMap.pointTileSize());
         ForwardLight.publishGpuLighting(
                 sun, atmo,
                 shadowMap.isSunValid() ? shadowMap.depthTexture() : 0,
@@ -1307,17 +1313,17 @@ final class WorldCasters {
                     for (int x = 0; x < 16; x++) {
                         if (!occ[(y * 16 + z) * 16 + x]) continue;
                         int wx = 1;
-                        while (x + wx < 16 && wx < 4 && occ[(y * 16 + z) * 16 + x + wx]) wx++;
+                        while (x + wx < 16 && wx < 8 && occ[(y * 16 + z) * 16 + x + wx]) wx++;
                         int wz = 1;
                         outerZ:
-                        while (z + wz < 16 && wz < 4) {
+                        while (z + wz < 16 && wz < 8) {
                             int r = (y * 16 + z + wz) * 16 + x;
                             for (int dx = 0; dx < wx; dx++) if (!occ[r + dx]) break outerZ;
                             wz++;
                         }
                         int wy = 1;
                         outerY:
-                        while (y + wy < 16 && wy < 4) {
+                        while (y + wy < 16 && wy < 8) {
                             for (int dz = 0; dz < wz; dz++) {
                                 int r = ((y + wy) * 16 + z + dz) * 16 + x;
                                 for (int dx = 0; dx < wx; dx++) if (!occ[r + dx]) break outerY;

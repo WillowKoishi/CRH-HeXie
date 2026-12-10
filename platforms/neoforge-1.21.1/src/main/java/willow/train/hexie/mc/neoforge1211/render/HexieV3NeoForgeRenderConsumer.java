@@ -127,6 +127,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     // Render-thread reusable scratch collections (zero per-frame heap allocation / zero Long boxing)
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet frameLiveGroups =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet(128);
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Pose> framePoseOverrides =
+            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>(64);
+    private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap batchIndexScratch =
+            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(64);
+    { batchIndexScratch.defaultReturnValue(-1); }
     private final Map<Long, Integer> frameBasicLightByGroup = new HashMap<>(32);
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet frameLitOwnerGroups =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet(32);
@@ -138,6 +143,20 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     private final List<CeilingLampEntry> frameCeilingLightsScratch = new ArrayList<>(32);
     private final IdentityHashMap<LightSubmission, CachedLightConv> cachedLightConvs = new IdentityHashMap<>(128);
     private final Object ceilingLightLock = new Object();
+    // Per-source immutable submission fast-path cache: unchanged sources (e.g. world/decals/preview while trains run at 350 km/h)
+    // bypass ActionGroupFrame re-walking, contentSig hashing, style conversion & LightSubmission translation completely!
+    private final Map<String, CachedSourceOutput> cachedSourceOutputs = new HashMap<>(8);
+
+    private static final class CachedSourceOutput {
+        RenderSubmission lastSub;
+        long lastClearGen;
+        long lastModelGen;
+        boolean lastSkipLights;
+        long[] groupIds = new long[0];
+        final ArrayList<GroupPose> poses = new ArrayList<>(32);
+        final ArrayList<LightState> lights = new ArrayList<>(16);
+        final ArrayList<CeilingLampEntry> ceilingLights = new ArrayList<>(16);
+    }
 
     private record DynamicTextureEntry(DynamicTextureSpec spec, boolean uploadedToEngine) {}
 
@@ -179,8 +198,10 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     private static final class SpecImageSource implements ImageSource {
         private final AtomicReference<AcquireResult> current = new AtomicReference<>(Status.PENDING);
         private volatile long registeredClearGen = Long.MIN_VALUE;
+        private volatile int publishCount = 0;
 
         long publish(DynamicTextureSpec spec) {
+            publishCount++;
             RowOrder rows = spec.rowOrder() == DynamicTextureSpec.RowOrder.BOTTOM_UP
                     ? RowOrder.BOTTOM_UP : RowOrder.TOP_DOWN;
             ByteBuffer ro = spec.asReadOnlyByteBuffer();
@@ -191,6 +212,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                         rows, Format.SRGB8_ALPHA8, ro, NOOP);
             });
             return revisionOf(updated);
+        }
+
+        @Override
+        public boolean isDynamicSurface() {
+            return publishCount > 1;
         }
 
         void removeNext() {
@@ -582,6 +608,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         dynamicTextures.remove(textureId);
         dirtyPaintTextures.remove(textureId);
         if (textureId.startsWith("paint:")) {
+            BakedPaintTextureCache.evict(BakedPaintTextureCache.extractPaintId(textureId));
             return;
         }
         String imgId = textureId.startsWith("decal:") ? textureId.substring("decal:".length()) : textureId;
@@ -819,10 +846,13 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                                   List<ProceduralDeform> outDeforms,
                                   List<LightState> outLights) {
         if (ClientRenderState.demo == null) return;
+        HexieRenderEngine engine = ClientRenderState.engine();
+        RenderSettings.Tier activeTier = engine.route().tier();
+        willow.train.hexie.animation.coupler.EndFaceDeformEmitter.setGpuBellowsEnabled(
+                activeTier == RenderSettings.Tier.FULL);
         for (int i = 0, n = frameCollectors.size(); i < n; i++) {
             frameCollectors.get(i).onRenderFrame(frameId, partialTick);
         }
-        HexieRenderEngine engine = ClientRenderState.engine();
         long clearGen = engine.clearGeneration();
         if (clearGen != lastEngineClearGen) {
             lastEngineClearGen = clearGen;
@@ -835,6 +865,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             sharedDeformedMeshes.clear();
             sharedDeformModelGen = Long.MIN_VALUE;
             cachedLightConvs.clear();
+            cachedSourceOutputs.clear();
             dirtyPaintTextures.addAll(dynamicTextures.keySet());
             for (SpecImageSource src : registeredDynamicImages.values()) {
                 src.registeredClearGen = Long.MIN_VALUE;
@@ -856,9 +887,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         synchronized (ceilingLightLock) {
             pendingCeilingLights.clear();
         }
-        RenderSettings.Tier activeTier = engine.route().tier();
         boolean vanillaBasicTier = activeTier == RenderSettings.Tier.BASIC;
         boolean irisTier = activeTier == RenderSettings.Tier.IRIS;
+        boolean skipLights = irisTier || (!vanillaBasicTier && engine.settings().isDisabled());
+        drainSceneTransactions(engine, outLights);
+        long curModelGen = compiler.modelGeneration() ^ (resourceReloadGeneration * 0x9E3779B97F4A7C15L);
         ClientLevel basicLevel = vanillaBasicTier ? Minecraft.getInstance().level : null;
         long basicGameTick = basicLevel != null ? basicLevel.getGameTime() : 0L;
 
@@ -884,7 +917,54 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             }
             for (RenderSubmission sub : submissionsBySource.values()) {
                 if (sub == null) continue;
-                boolean isPreviewSource = RenderSubmission.SOURCE_PREVIEW.equals(sub.sourceId());
+                String sourceId = sub.sourceId();
+                willow.train.hexie.render.scene.PoseBatch poseBatch =
+                        willow.train.hexie.render.scene.SceneTxnQueue.poseBatchFor(sourceId);
+                boolean hasPoseBatch = poseBatch != null && poseBatch.count() > 0;
+                boolean isPreviewSource = RenderSubmission.SOURCE_PREVIEW.equals(sourceId);
+                boolean canCacheSource = !vanillaBasicTier && !isPreviewSource && sub.deformedMeshes().isEmpty();
+                if (canCacheSource) {
+                    CachedSourceOutput cso = cachedSourceOutputs.get(sourceId);
+                    if (cso != null && cso.lastSub == sub && cso.lastClearGen == clearGen
+                            && cso.lastModelGen == curModelGen && cso.lastSkipLights == skipLights) {
+                        for (long gid : cso.groupIds) {
+                            if (frameLiveGroups.add(gid) && uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
+                                matchedExistingUploaded++;
+                            }
+                        }
+                        if (!cso.poses.isEmpty()) {
+                            if (!hasPoseBatch) {
+                                outPoses.addAll(cso.poses);
+                            } else {
+                                emitCachedPosesWithBatchOverride(cso.poses, poseBatch, outPoses);
+                            }
+                        }
+                        if (!skipLights) {
+                            if (!cso.lights.isEmpty()) outLights.addAll(cso.lights);
+                            if (!cso.ceilingLights.isEmpty()) {
+                                synchronized (ceilingLightLock) {
+                                    pendingCeilingLights.addAll(cso.ceilingLights);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if (hasPoseBatch) {
+                    framePoseOverrides.clear();
+                    long[] bIds = poseBatch.nodeIds();
+                    for (int bi = 0, bn = poseBatch.count(); bi < bn; bi++) {
+                        framePoseOverrides.put(bIds[bi], poseFromBatch(poseBatch, bi));
+                    }
+                }
+                int poseStartIdx = outPoses.size();
+                int lightStartIdx = outLights.size();
+                int liveBeforeSize = frameLiveGroups.size();
+                long[] capturedIds = null;
+                int capturedCount = 0;
+                if (canCacheSource) {
+                    capturedIds = new long[Math.max(4, sub.groups().size() * 2)];
+                }
 
                 List<OpeningCutoutSubmission> subOpenings = sub.openings();
                 boolean hasGroupOpenings = false;
@@ -930,6 +1010,10 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     ActionGroupFrame group = groups.get(i);
                     long gid = group.groupId();
                     if (!frameLiveGroups.add(gid)) continue;
+                    if (capturedIds != null) {
+                        if (capturedCount == capturedIds.length) capturedIds = java.util.Arrays.copyOf(capturedIds, capturedIds.length * 2);
+                        capturedIds[capturedCount++] = gid;
+                    }
                     if (uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
                         matchedExistingUploaded++;
                     }
@@ -946,7 +1030,8 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     ensureGroupUploaded(engine, group, groupOpenings, groupDeform, bakeFixedWorldPose, clearGen);
 
                     long parentId = group.isRoot() ? GroupPose.ROOT : group.parentGroupId();
-                    InstanceStyle runtimeGroupStyle = toStyle(group.groupParams());
+                    Pose batchOverridePose = hasPoseBatch ? framePoseOverrides.get(gid) : null;
+                    InstanceStyle runtimeGroupStyle = toStyle(gid, group.groupParams());
                     if (basicLevel != null
                             && group.kind() != ActionGroupFrame.GroupKind.STATIC_WORLD
                             && !runtimeGroupStyle.isEmissive()
@@ -956,23 +1041,37 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                         if (inherited != null) {
                             packedBs = inherited;
                         } else {
-                            var tr = group.currentPose().translation();
+                            double lx, ly, lz;
+                            if (batchOverridePose != null) {
+                                Vec bt = batchOverridePose.translation();
+                                lx = bt.x(); ly = bt.y(); lz = bt.z();
+                            } else {
+                                var tr = group.currentPose().translation();
+                                lx = tr.x(); ly = tr.y(); lz = tr.z();
+                            }
                             boolean hasInteriorLamp = frameLitOwnerGroups.contains(gid)
                                     || (!group.isRoot() && frameLitOwnerGroups.contains(group.parentGroupId()));
                             packedBs = sampleThrottledBasicLight(
-                                    basicLevel, gid, tr.x(), tr.y(), tr.z(), hasInteriorLamp, basicGameTick);
+                                    basicLevel, gid, lx, ly, lz, hasInteriorLamp, basicGameTick);
                         }
                         frameBasicLightByGroup.put(gid, packedBs);
                         runtimeGroupStyle = runtimeGroupStyle.withLightOverrides(packedBs & 0xF, (packedBs >>> 4) & 0xF);
                     }
 
-                    GroupPose gp = resolveCachedGroupPose(gid, parentId, group, bakeFixedWorldPose, runtimeGroupStyle);
+                    GroupPose gp = batchOverridePose != null
+                            ? new GroupPose(gid, parentId, bakeFixedWorldPose ? Pose.IDENTITY : batchOverridePose,
+                                    Optional.empty(), runtimeGroupStyle)
+                            : resolveCachedGroupPose(gid, parentId, group, bakeFixedWorldPose, runtimeGroupStyle);
                     outPoses.add(gp);
 
                     // Emit companion cut-cell child group for stickered/decaled CARRIAGE_BODY (preserving
                     // zero-copy SharedInstance GPU instancing on all uncut high-poly carriage parts).
                     Long cutChildGid = carriageBodyCutChildren.get(gid);
                     if (cutChildGid != null && frameLiveGroups.add(cutChildGid.longValue())) {
+                        if (capturedIds != null) {
+                            if (capturedCount == capturedIds.length) capturedIds = java.util.Arrays.copyOf(capturedIds, capturedIds.length * 2);
+                            capturedIds[capturedCount++] = cutChildGid.longValue();
+                        }
                         if (uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(cutChildGid)) {
                             matchedExistingUploaded++;
                         }
@@ -980,14 +1079,14 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     }
                 }
 
-                // Skip ForwardLight allocations on IRIS tier (ForwardLight is inactive under Iris shaders).
-                if (!irisTier) {
+                frameCeilingLightsScratch.clear();
+                // Skip ForwardLight allocations on IRIS tier AND on FULL Preset.OFF (when dynamic lighting is disabled).
+                if (!skipLights) {
                     List<LightSubmission> lights = sub.lights();
                     if (!lights.isEmpty()) {
                         if (cachedLightConvs.size() > 2048) {
                             cachedLightConvs.clear();
                         }
-                        frameCeilingLightsScratch.clear();
                         for (int i = 0, n = lights.size(); i < n; i++) {
                             LightSubmission ls = lights.get(i);
                             CachedLightConv conv = cachedLightConvs.get(ls);
@@ -1012,6 +1111,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                             }
                             if (conv.ceilingEntry != null) {
                                 frameCeilingLightsScratch.add(conv.ceilingEntry);
+                                if (vanillaBasicTier) {
+                                    outLights.add(conv.state);
+                                }
                             } else {
                                 outLights.add(conv.state);
                             }
@@ -1023,11 +1125,51 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                         }
                     }
                 }
+
+                if (canCacheSource) {
+                    CachedSourceOutput cso = cachedSourceOutputs.computeIfAbsent(sourceId, k -> new CachedSourceOutput());
+                    cso.lastSub = sub;
+                    cso.lastClearGen = clearGen;
+                    cso.lastModelGen = curModelGen;
+                    cso.lastSkipLights = skipLights;
+                    cso.groupIds = capturedCount == 0 ? new long[0]
+                            : (capturedCount == capturedIds.length ? capturedIds : java.util.Arrays.copyOf(capturedIds, capturedCount));
+                    cso.poses.clear();
+                    for (int pi = poseStartIdx, pe = outPoses.size(); pi < pe; pi++) {
+                        cso.poses.add(outPoses.get(pi));
+                    }
+                    cso.lights.clear();
+                    for (int li = lightStartIdx, le = outLights.size(); li < le; li++) {
+                        cso.lights.add(outLights.get(li));
+                    }
+                    cso.ceilingLights.clear();
+                    if (!frameCeilingLightsScratch.isEmpty()) {
+                        cso.ceilingLights.addAll(frameCeilingLightsScratch);
+                    }
+                }
             }
         }
 
+        // Emit any standalone PoseBatches whose sourceId is not backed by submissionsBySource
+        final int[] standaloneMatched = {0};
+        willow.train.hexie.render.scene.SceneTxnQueue.forEachPoseBatch(batch -> {
+            if (submissionsBySource.containsKey(batch.sourceId())) return;
+            long[] ids = batch.nodeIds();
+            long[] parents = batch.parentIds();
+            for (int i = 0, n = batch.count(); i < n; i++) {
+                long gid = ids[i];
+                long pid = parents[i] == ActionGroupFrame.ROOT_PARENT ? GroupPose.ROOT : parents[i];
+                if (frameLiveGroups.add(gid) && uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
+                    standaloneMatched[0]++;
+                }
+                outPoses.add(new GroupPose(gid, pid, poseFromBatch(batch, i), Optional.empty(), InstanceStyle.DEFAULT));
+            }
+        });
+        matchedExistingUploaded += standaloneMatched[0];
+
         // Evict only groups absent from ALL active sources (O(1) skip when every previously uploaded group is still live!)
         if (uploadedBeforeCount > 0 && matchedExistingUploaded < uploadedBeforeCount) {
+            boolean anyEvicted = false;
             var it = uploadedContentSigs.keySet().iterator();
             while (it.hasNext()) {
                 long gid = it.next();
@@ -1041,7 +1183,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     uploadedCarriageSpecialModelKeys.remove(gid);
                     carriageBodyCutChildren.remove(gid);
                     engine.removeGroup(gid);
+                    anyEvicted = true;
                 }
+            }
+            if (anyEvicted) {
+                cachedSourceOutputs.clear();
             }
         }
 
@@ -1990,7 +2136,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         int bx = (int) Math.floor(wx);
         int by = (int) Math.floor(wy);
         int bz = (int) Math.floor(wz);
-        int bestBlock = hasInteriorLamp ? 12 : 0;
+        int bestBlock = 0;
         int bestSky = 0;
         boolean anyOpen = false;
         for (int i = 0; i < BASIC_LIGHT_OFFSETS.length; i++) {
@@ -2035,7 +2181,93 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         return new Pose(new Vec(t.x(), t.y(), t.z()), q.x(), q.y(), q.z(), q.w(), s.x(), s.y(), s.z());
     }
 
+    private void drainSceneTransactions(HexieRenderEngine engine, List<LightState> outLights) {
+        willow.train.hexie.render.scene.SceneTxnQueue.drainTransactions(txn -> {
+            for (var op : txn.operations()) {
+                if (op instanceof willow.train.hexie.render.scene.SceneTxn.SetBellowsDeform bd) {
+                    dev.hexie.renderer.neoforge.GpuBellowsBuffer.upsert(
+                            bd.nodeId(), bd.baseZ(), bd.frontZ(), bd.maxThickness(), bd.deltaAtOrigin(),
+                            bd.slopeX(), bd.slopeY(), bd.lowerY(), bd.upperY());
+                } else if (op instanceof willow.train.hexie.render.scene.SceneTxn.RemoveNode rm) {
+                    engine.removeGroup(rm.nodeId());
+                } else if (op instanceof willow.train.hexie.render.scene.SceneTxn.PatchLight pl && pl.light() != null) {
+                    LightSubmission ls = pl.light();
+                    long attachId = ls.attachmentId() == ActionGroupFrame.ROOT_PARENT ? GroupPose.ROOT : ls.attachmentId();
+                    outLights.add(new LightState(
+                            ls.lightId(), ls.ownerGroupId(), attachId,
+                            toVec(ls.localPosition()), toVec(ls.linearRgb()),
+                            ls.intensity(), ls.radius(), ls.enabled(),
+                            ls.kind() == LightSubmission.LightKind.SPOT ? LightState.LightKind.SPOT : LightState.LightKind.POINT,
+                            ls.innerConeRad(), ls.outerConeRad()));
+                }
+            }
+        });
+    }
+
+    /**
+     * Zero-allocation O(N) PoseBatch overlay onto a cached resident source's {@link GroupPose} list.
+     * Matches in lockstep order (preserving cut-child groups and pre-resolved {@link InstanceStyle}s)
+     * with automatic fallback to {@link #batchIndexScratch} if group order ever diverges.
+     */
+    private void emitCachedPosesWithBatchOverride(List<GroupPose> cachedPoses,
+                                                  willow.train.hexie.render.scene.PoseBatch batch,
+                                                  List<GroupPose> outPoses) {
+        long[] bIds = batch.nodeIds();
+        int bn = batch.count();
+        int bi = 0;
+        boolean fallbackIndexed = false;
+        for (int pi = 0, pn = cachedPoses.size(); pi < pn; pi++) {
+            GroupPose gp = cachedPoses.get(pi);
+            long gid = gp.groupId();
+            int matchIdx = -1;
+            if (bi < bn && bIds[bi] == gid) {
+                matchIdx = bi++;
+            } else {
+                if (!fallbackIndexed) {
+                    batchIndexScratch.clear();
+                    for (int k = 0; k < bn; k++) {
+                        batchIndexScratch.put(bIds[k], k);
+                    }
+                    fallbackIndexed = true;
+                }
+                matchIdx = batchIndexScratch.get(gid);
+            }
+            if (matchIdx >= 0) {
+                Pose updated = poseFromBatch(batch, matchIdx);
+                outPoses.add(new GroupPose(gid, gp.attachParentId(), updated, Optional.empty(), gp.style()));
+            } else {
+                outPoses.add(gp);
+            }
+        }
+    }
+
+    private static Pose poseFromBatch(willow.train.hexie.render.scene.PoseBatch batch, int idx) {
+        byte f = batch.flags()[idx];
+        if ((f & willow.train.hexie.render.scene.PoseBatch.FLAG_IDENTITY) != 0) {
+            return Pose.IDENTITY;
+        }
+        double[] tr = batch.currTrans();
+        int to = idx * willow.train.hexie.render.scene.PoseBatch.TRANS_DOUBLES;
+        Vec translation = new Vec(tr[to], tr[to + 1], tr[to + 2]);
+        if ((f & willow.train.hexie.render.scene.PoseBatch.FLAG_HAS_SHEAR) != 0) {
+            float[] sh = batch.shearLinear();
+            int so = idx * willow.train.hexie.render.scene.PoseBatch.SHEAR_FLOATS;
+            Pose.Matrix3 lin = new Pose.Matrix3(
+                    sh[so],     sh[so + 1], sh[so + 2],
+                    sh[so + 3], sh[so + 4], sh[so + 5],
+                    sh[so + 6], sh[so + 7], sh[so + 8]);
+            return new Pose(translation, 0, 0, 0, 1, 1, 1, 1, lin);
+        }
+        float[] rs = batch.currRotScale();
+        int ro = idx * willow.train.hexie.render.scene.PoseBatch.ROT_SCALE_FLOATS;
+        return new Pose(translation, rs[ro], rs[ro + 1], rs[ro + 2], rs[ro + 3], rs[ro + 4], rs[ro + 5], rs[ro + 6]);
+    }
+
     public static InstanceStyle toStyle(InstanceParams p) {
+        return toStyle(0L, p);
+    }
+
+    public static InstanceStyle toStyle(long groupId, InstanceParams p) {
         if (p == null || p == InstanceParams.DEFAULT) return InstanceStyle.DEFAULT;
         float emissive = p.emissive() ? 1.0f : 0.0f;
         // Preserve InstanceStyle's -1.0f "no override" sentinel when cutoutAlphaThreshold equals core default (0.5f)
@@ -2045,6 +2277,27 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
         Map<String, Float> params = p.shaderParams();
         if (!params.isEmpty()) {
+            if (params.containsKey("bellows_gpu") && groupId != 0L) {
+                int slot1 = dev.hexie.renderer.neoforge.GpuBellowsBuffer.slotFor(groupId);
+                if (slot1 > 0) {
+                    s3 = 100.0f + (slot1 - 1);
+                }
+            } else {
+                Float bBaseZ = params.get("bellows_base_z");
+                if (bBaseZ != null && groupId != 0L) {
+                    int slot1 = dev.hexie.renderer.neoforge.GpuBellowsBuffer.upsert(
+                            groupId,
+                            bBaseZ,
+                            params.getOrDefault("bellows_front_z", -0.3125f),
+                            params.getOrDefault("bellows_max_thick", 0.3125f),
+                            params.getOrDefault("bellows_delta", 0.0f),
+                            params.getOrDefault("bellows_slope_x", 0.0f),
+                            params.getOrDefault("bellows_slope_y", 0.0f),
+                            params.getOrDefault("bellows_lower_y", 0.0f),
+                            params.getOrDefault("bellows_upper_y", -1.0f));
+                    s3 = 100.0f + (slot1 - 1);
+                }
+            }
             for (var e : params.entrySet()) {
                 float val = e.getValue();
                 switch (e.getKey()) {

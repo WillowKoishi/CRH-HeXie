@@ -103,7 +103,8 @@ public final class ContentAddressedBlobStore {
         }
         try {
             Path file = directory.resolve(hash + extension).normalize();
-            if (!file.startsWith(directory)) {
+            if (!file.startsWith(directory) || !Files.isRegularFile(file)) {
+                memory.remove(hash);
                 return null;
             }
             BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);

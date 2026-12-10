@@ -90,6 +90,15 @@ public final class CompiledMesh {
     private final List<Submesh> submeshes;
     private final Set<Integer> seamVertices;
     private final boolean canonical;
+    // Lazy immutable prefix hash states (exact bit-for-bit match with StickerModifiedModelCache.Hasher128)
+    // so RAM cache lookups are O(ops) instead of O(triangles) on every hot hit.
+    private volatile long[] cachedWorldHashPrefix;
+    private volatile long[] cachedStructureHashPrefix;
+
+    public long[] cachedWorldHashPrefix() { return cachedWorldHashPrefix; }
+    public void setCachedWorldHashPrefix(long h1, long h2) { this.cachedWorldHashPrefix = new long[]{h1, h2}; }
+    public long[] cachedStructureHashPrefix() { return cachedStructureHashPrefix; }
+    public void setCachedStructureHashPrefix(long h1, long h2) { this.cachedStructureHashPrefix = new long[]{h1, h2}; }
 
     public CompiledMesh(List<Tri> triangles, List<Submesh> submeshes, Set<Integer> seamVertices) {
         this(triangles, submeshes, seamVertices, false);

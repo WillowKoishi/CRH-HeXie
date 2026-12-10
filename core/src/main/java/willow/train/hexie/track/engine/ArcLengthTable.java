@@ -270,16 +270,16 @@ public final class ArcLengthTable {
             this.capacity = capacity;
         }
 
-        public int capacity() {
+        public synchronized int capacity() {
             return capacity;
         }
 
-        public int size() {
+        public synchronized int size() {
             return tables.size();
         }
 
         /** Raises this cache's high-water capacity to at least {@code minCapacity} without evicting existing entries. */
-        public void ensureCapacity(int minCapacity) {
+        public synchronized void ensureCapacity(int minCapacity) {
             if (minCapacity < 1) throw new IllegalArgumentException("Capacity must be >= 1");
             if (minCapacity > capacity) {
                 capacity = minCapacity;
@@ -288,14 +288,23 @@ public final class ArcLengthTable {
 
         public ArcLengthTable get(EdgeGeometry edge) {
             var key = new Key(edge.edgeId(), edge.geometryRevision());
-            var table = tables.computeIfAbsent(key, ignored -> new ArcLengthTable(edge));
-            while (tables.size() > capacity) {
-                var it = tables.entrySet().iterator();
-                if (!it.hasNext()) break;
-                it.next();
-                it.remove();
+            synchronized (this) {
+                ArcLengthTable existing = tables.get(key);
+                if (existing != null) return existing;
             }
-            return table;
+            ArcLengthTable created = new ArcLengthTable(edge);
+            synchronized (this) {
+                ArcLengthTable existing = tables.get(key);
+                if (existing != null) return existing;
+                tables.put(key, created);
+                while (tables.size() > capacity) {
+                    var it = tables.entrySet().iterator();
+                    if (!it.hasNext()) break;
+                    it.next();
+                    it.remove();
+                }
+                return created;
+            }
         }
     }
 }

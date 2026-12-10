@@ -167,6 +167,13 @@ public final class StickerModifiedModelCache {
      * when {@code persistToCache == false}, computes strictly in memory without populating the
      * persistent RAM cache or writing {@code .hxsm} files to disk.
      */
+    private static final ConcurrentHashMap<CacheKey, java.util.concurrent.CompletableFuture<WorldCutResult>> IN_FLIGHT_WORLD =
+            new ConcurrentHashMap<>(64);
+    private static final ConcurrentHashMap<CacheKey, java.util.concurrent.CompletableFuture<CompiledMesh>> IN_FLIGHT_STRUCTURE =
+            new ConcurrentHashMap<>(64);
+    private static final java.util.concurrent.atomic.AtomicBoolean PREWARM_RUNNING = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile Path lastPrewarmedDir;
+
     public static WorldCutResult getOrCutWorldBlock(CompiledMesh host, List<WindowOp> ops, boolean persistToCache) {
         if (host == null || host.isEmpty() || ops == null || ops.isEmpty()) {
             CompiledMesh clean = stripBackProbesAndCanonicalize(host);
@@ -184,21 +191,42 @@ public final class StickerModifiedModelCache {
             return computeWorldBlockCut(host, ops);
         }
 
-        WorldCutResult diskHit = loadWorldFromDisk(key);
-        if (diskHit != null) {
-            WorldCutResult prev = WORLD_CACHE.putIfAbsent(key, diskHit);
-            return prev != null ? prev : diskHit;
+        // Single-producer in-flight deduplication (never holds CHM bucket lock during disk I/O or CSG).
+        var own = new java.util.concurrent.CompletableFuture<WorldCutResult>();
+        var existing = IN_FLIGHT_WORLD.putIfAbsent(key, own);
+        if (existing != null) {
+            try {
+                return existing.join();
+            } catch (Exception ignored) {
+                WorldCutResult retry = WORLD_CACHE.get(key);
+                return retry != null ? retry : computeWorldBlockCut(host, ops);
+            }
         }
-
-        WorldCutResult built = computeWorldBlockCut(host, ops);
-        WorldCutResult prev = WORLD_CACHE.putIfAbsent(key, built);
-        WorldCutResult result = prev != null ? prev : built;
-        if (prev == null && result.modified()) {
-            final CacheKey saveKey = key;
-            final WorldCutResult saveVal = result;
-            IO_POOL.execute(() -> saveWorldToDisk(saveKey, saveVal));
+        try {
+            WorldCutResult diskHit = loadWorldFromDisk(key);
+            if (diskHit != null) {
+                WorldCutResult prev = WORLD_CACHE.putIfAbsent(key, diskHit);
+                WorldCutResult res = prev != null ? prev : diskHit;
+                own.complete(res);
+                return res;
+            }
+            WorldCutResult built = computeWorldBlockCut(host, ops);
+            dev.hexie.renderer.mc.ClientRenderState.timings.csgBuilds.incrementAndGet();
+            WorldCutResult prev = WORLD_CACHE.putIfAbsent(key, built);
+            WorldCutResult result = prev != null ? prev : built;
+            if (prev == null && result.modified()) {
+                final CacheKey saveKey = key;
+                final WorldCutResult saveVal = result;
+                dev.hexie.renderer.asset.AssetScheduler.submitIo(() -> saveWorldToDisk(saveKey, saveVal));
+            }
+            own.complete(result);
+            return result;
+        } catch (Throwable t) {
+            own.completeExceptionally(t);
+            throw t;
+        } finally {
+            IN_FLIGHT_WORLD.remove(key, own);
         }
-        return result;
     }
 
     /**
@@ -235,31 +263,91 @@ public final class StickerModifiedModelCache {
             return computeStructureWithOpenings(host, openings);
         }
 
-        CompiledMesh diskHit = loadStructureFromDisk(key);
-        if (diskHit != null) {
-            CompiledMesh prev = STRUCTURE_CACHE.putIfAbsent(key, diskHit);
-            return prev != null ? prev : diskHit;
+        var own = new java.util.concurrent.CompletableFuture<CompiledMesh>();
+        var existing = IN_FLIGHT_STRUCTURE.putIfAbsent(key, own);
+        if (existing != null) {
+            try {
+                return existing.join();
+            } catch (Exception ignored) {
+                CompiledMesh retry = STRUCTURE_CACHE.get(key);
+                return retry != null ? retry : computeStructureWithOpenings(host, openings);
+            }
         }
+        try {
+            CompiledMesh diskHit = loadStructureFromDisk(key);
+            if (diskHit != null) {
+                CompiledMesh prev = STRUCTURE_CACHE.putIfAbsent(key, diskHit);
+                CompiledMesh res = prev != null ? prev : diskHit;
+                own.complete(res);
+                return res;
+            }
+            CompiledMesh built = computeStructureWithOpenings(host, openings);
+            dev.hexie.renderer.mc.ClientRenderState.timings.csgBuilds.incrementAndGet();
+            CompiledMesh prev = STRUCTURE_CACHE.putIfAbsent(key, built);
+            CompiledMesh result = prev != null ? prev : built;
+            if (prev == null && !result.isEmpty()) {
+                final CacheKey saveKey = key;
+                final CompiledMesh saveVal = result;
+                dev.hexie.renderer.asset.AssetScheduler.submitIo(() -> saveStructureToDisk(saveKey, saveVal));
+            }
+            own.complete(result);
+            return result;
+        } catch (Throwable t) {
+            own.completeExceptionally(t);
+            throw t;
+        } finally {
+            IN_FLIGHT_STRUCTURE.remove(key, own);
+        }
+    }
 
-        CompiledMesh built = computeStructureWithOpenings(host, openings);
-        CompiledMesh prev = STRUCTURE_CACHE.putIfAbsent(key, built);
-        CompiledMesh result = prev != null ? prev : built;
-        if (prev == null && !result.isEmpty()) {
-            final CacheKey saveKey = key;
-            final CompiledMesh saveVal = result;
-            IO_POOL.execute(() -> saveStructureToDisk(saveKey, saveVal));
+    /**
+     * Non-blocking world cutout probe: returns RAM-cached result immediately or schedules async CSG + disk load
+     * on {@link dev.hexie.renderer.asset.AssetScheduler} (never blocks the GL render thread).
+     */
+    public static WorldCutResult tryGetOrScheduleWorldCutAsync(CompiledMesh host, List<WindowOp> ops,
+                                                               int priority, Runnable onReady) {
+        if (host == null || host.isEmpty() || ops == null || ops.isEmpty()) {
+            return new WorldCutResult(stripBackProbesAndCanonicalize(host), CompiledMesh.EMPTY, CompiledMesh.EMPTY, false);
         }
-        return result;
+        CacheKey key = hashWorldBlock(host, ops);
+        WorldCutResult ramHit = WORLD_CACHE.get(key);
+        if (ramHit != null) return ramHit;
+        var inFlight = IN_FLIGHT_WORLD.get(key);
+        if (inFlight != null && inFlight.isDone() && !inFlight.isCompletedExceptionally()) {
+            return inFlight.getNow(null);
+        }
+        dev.hexie.renderer.asset.AssetScheduler.submitCompute(priority, () -> {
+            getOrCutWorldBlock(host, ops, true);
+            if (onReady != null) onReady.run();
+        });
+        return null;
+    }
+
+    /** Isolated latest-wins transient drag lane: computes in memory without touching persistent RAM/disk caches. */
+    public static void submitTransientWorldCut(Object laneKey, CompiledMesh host, List<WindowOp> ops,
+                                               java.util.function.Consumer<WorldCutResult> onLatestReady) {
+        dev.hexie.renderer.asset.AssetScheduler.submitTransient(
+                laneKey,
+                () -> computeWorldBlockCut(host, ops),
+                onLatestReady);
     }
 
     /**
      * Asynchronously pre-warms all existing {@code .hxsm} files from {@link #cacheDir()} into the
-     * append-only RAM maps and queues {@link IndexedLodMesh#prewarmAsync(CompiledMesh)} for large meshes.
+     * append-only RAM maps (deduplicated so duplicate triggers never scan disk twice).
      */
     public static void prewarmFromDiskAsync() {
         final Path dir = cacheDir();
         if (dir == null) return;
-        IO_POOL.execute(() -> prewarmFromDisk(dir));
+        if (dir.equals(lastPrewarmedDir) || !PREWARM_RUNNING.compareAndSet(false, true)) return;
+        dev.hexie.renderer.asset.AssetScheduler.submitIo(() -> {
+            try {
+                prewarmFromDisk(dir);
+                lastPrewarmedDir = dir;
+            } finally {
+                PREWARM_RUNNING.set(false);
+            }
+        });
     }
 
     /** Number of confirmed structure/carriage cutout meshes currently resident in the append-only RAM cache. */
@@ -555,7 +643,14 @@ public final class StickerModifiedModelCache {
 
     private static CacheKey hashWorldBlock(CompiledMesh host, List<WindowOp> ops) {
         Hasher128 h = new Hasher128(KIND_WORLD_BLOCK);
-        h.mixMesh(host);
+        long[] prefix = host.cachedWorldHashPrefix();
+        if (prefix != null) {
+            h.h1 = prefix[0];
+            h.h2 = prefix[1];
+        } else {
+            h.mixMesh(host);
+            host.setCachedWorldHashPrefix(h.h1, h.h2);
+        }
         h.mixInt(ops.size());
         for (int i = 0; i < ops.size(); i++) {
             WindowOp op = ops.get(i);
@@ -581,7 +676,14 @@ public final class StickerModifiedModelCache {
 
     private static CacheKey hashStructureOpenings(CompiledMesh host, List<StructureRevision.OpeningRequest> openings) {
         Hasher128 h = new Hasher128(KIND_STRUCTURE);
-        h.mixMesh(host);
+        long[] prefix = host.cachedStructureHashPrefix();
+        if (prefix != null) {
+            h.h1 = prefix[0];
+            h.h2 = prefix[1];
+        } else {
+            h.mixMesh(host);
+            host.setCachedStructureHashPrefix(h.h1, h.h2);
+        }
         h.mixInt(openings.size());
         for (int i = 0; i < openings.size(); i++) {
             StructureRevision.OpeningRequest req = openings.get(i);

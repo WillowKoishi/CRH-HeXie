@@ -8,7 +8,6 @@
     "SectionMixin",
     "TerrainMixin",
     "TerrainSourceMixin",
-    "EntityLightMixin",
     "SodiumBlockRendererCutMixin",
     "SodiumMeshingTaskCutMixin",
     "SodiumBlockOcclusionCutMixin",

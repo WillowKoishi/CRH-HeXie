@@ -36,6 +36,7 @@ final class PooledMeshArena {
     int strideBytes() { return strideBytes; }
     int generation() { return generation; }
     int capacityVerts() { return capacityVerts; }
+    long allocatedBytes() { return (long) capacityVerts * strideBytes; }
 
     int allocate(int vertexCount) {
         if (vertexCount <= 0) return -1;
@@ -132,6 +133,7 @@ final class PooledMeshArena {
                 glBufferSubData(GL_ARRAY_BUFFER, offset, src);
                 glBindBuffer(GL_ARRAY_BUFFER, prev);
             }
+            dev.hexie.renderer.mc.ClientRenderState.timings.gpuUploadBytes.addAndGet(byteLen);
         } finally {
             src.limit(prevLimit);
             src.position(prevPos);
@@ -220,11 +222,12 @@ final class PooledMeshArena {
         return staging;
     }
 
-    /** 6-deep per-frame streaming GPU buffer ring (zero stalls across 3-4 frames-in-flight drivers & passes). */
+    /** 6-deep fence-synchronized per-frame streaming GPU buffer ring (zero stalls across 3-4 frames-in-flight drivers & passes). */
     static final class StreamingRingBuffer {
         private final boolean dsa;
         private final int[] buffers = new int[6];
         private final int[] capacities = new int[6];
+        private final long[] fences = new long[6];
         private int ring;
         private int cursorBytes;
         private long lastFrame = Long.MIN_VALUE;
@@ -248,7 +251,32 @@ final class PooledMeshArena {
             if (byteLen <= 0) return 0;
             if (lastFrame != frameId) {
                 lastFrame = frameId;
-                ring = (ring + 1) % buffers.length;
+                int chosen = -1;
+                for (int step = 1; step <= buffers.length; step++) {
+                    int candidate = (ring + step) % buffers.length;
+                    long f = fences[candidate];
+                    if (f == 0L) {
+                        chosen = candidate;
+                        break;
+                    }
+                    int status = glClientWaitSync(f, 0, 0L);
+                    if (status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED) {
+                        glDeleteSync(f);
+                        fences[candidate] = 0L;
+                        chosen = candidate;
+                        break;
+                    }
+                }
+                if (chosen < 0) {
+                    chosen = (ring + 1) % buffers.length;
+                    long f = fences[chosen];
+                    if (f != 0L) {
+                        glClientWaitSync(f, GL_SYNC_FLUSH_COMMANDS_BIT, 1_000_000_000L);
+                        glDeleteSync(f);
+                        fences[chosen] = 0L;
+                    }
+                }
+                ring = chosen;
                 cursorBytes = 0;
             }
             int aligned = alignBytes > 1 ? ((cursorBytes + alignBytes - 1) / alignBytes) * alignBytes : cursorBytes;
@@ -288,10 +316,23 @@ final class PooledMeshArena {
             return aligned;
         }
 
+        /** Places a GPU completion fence on the current ring slot after draw submission. */
+        void markConsumed() {
+            if (buffers[ring] == 0) return;
+            if (fences[ring] != 0L) {
+                glDeleteSync(fences[ring]);
+            }
+            fences[ring] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        }
+
         int currentBuffer() { return buffers[ring]; }
 
         void dispose() {
             for (int i = 0; i < buffers.length; i++) {
+                if (fences[i] != 0L) {
+                    glDeleteSync(fences[i]);
+                    fences[i] = 0L;
+                }
                 if (buffers[i] != 0) {
                     glDeleteBuffers(buffers[i]);
                     buffers[i] = 0;
@@ -358,6 +399,273 @@ final class PooledMeshArena {
             }
             capacityQuads = 0;
             generation++;
+        }
+    }
+
+    /**
+     * Append-only paged GPU mesh arena (each immutable page holds a paired VBO + IBO).
+     * Expanding beyond the current page appends a brand-new page with ZERO {@code glCopyNamedBufferSubData}
+     * relocation stalls — existing pages keep stable GL handles and vertex/index offsets forever.
+     */
+    static final class PagedMeshArena {
+        static final class Allocation {
+            final int pageIdx;
+            final int vboFirst, vboCap;
+            final int iboFirst, iboCap;
+
+            Allocation(int pageIdx, int vboFirst, int vboCap, int iboFirst, int iboCap) {
+                this.pageIdx = pageIdx;
+                this.vboFirst = vboFirst;
+                this.vboCap = vboCap;
+                this.iboFirst = iboFirst;
+                this.iboCap = iboCap;
+            }
+        }
+
+        private static final class Page {
+            final int vbo, ibo;
+            final int vboCap, iboCap;
+            final int vboStride;
+            int[] vFreeStart = new int[32];
+            int[] vFreeLen = new int[32];
+            int vFreeCount;
+            int[] iFreeStart = new int[32];
+            int[] iFreeLen = new int[32];
+            int iFreeCount;
+
+            Page(int vboStride, int vboCap, int iboCap) {
+                this.vboStride = vboStride;
+                this.vboCap = vboCap;
+                this.iboCap = iboCap;
+                this.vbo = glCreateBuffers();
+                glNamedBufferData(this.vbo, (long) vboCap * vboStride, GL_STATIC_DRAW);
+                this.ibo = glCreateBuffers();
+                glNamedBufferData(this.ibo, (long) iboCap * Integer.BYTES, GL_STATIC_DRAW);
+                vFreeStart[0] = 0; vFreeLen[0] = vboCap; vFreeCount = 1;
+                iFreeStart[0] = 0; iFreeLen[0] = iboCap; iFreeCount = 1;
+            }
+
+            long bytes() {
+                return (long) vboCap * vboStride + (long) iboCap * Integer.BYTES;
+            }
+
+            int findV(int n) {
+                for (int i = 0; i < vFreeCount; i++) if (vFreeLen[i] >= n) return i;
+                return -1;
+            }
+
+            int findI(int n) {
+                for (int i = 0; i < iFreeCount; i++) if (iFreeLen[i] >= n) return i;
+                return -1;
+            }
+
+            int takeV(int idx, int n) {
+                int start = vFreeStart[idx];
+                if (vFreeLen[idx] == n) {
+                    int tail = vFreeCount - idx - 1;
+                    if (tail > 0) {
+                        System.arraycopy(vFreeStart, idx + 1, vFreeStart, idx, tail);
+                        System.arraycopy(vFreeLen, idx + 1, vFreeLen, idx, tail);
+                    }
+                    vFreeCount--;
+                } else {
+                    vFreeStart[idx] = start + n;
+                    vFreeLen[idx] -= n;
+                }
+                return start;
+            }
+
+            int takeI(int idx, int n) {
+                int start = iFreeStart[idx];
+                if (iFreeLen[idx] == n) {
+                    int tail = iFreeCount - idx - 1;
+                    if (tail > 0) {
+                        System.arraycopy(iFreeStart, idx + 1, iFreeStart, idx, tail);
+                        System.arraycopy(iFreeLen, idx + 1, iFreeLen, idx, tail);
+                    }
+                    iFreeCount--;
+                } else {
+                    iFreeStart[idx] = start + n;
+                    iFreeLen[idx] -= n;
+                }
+                return start;
+            }
+
+            void freeV(int first, int len) {
+                if (first < 0 || len <= 0) return;
+                int lo = 0, hi = vFreeCount;
+                while (lo < hi) {
+                    int mid = (lo + hi) >>> 1;
+                    if (vFreeStart[mid] < first) lo = mid + 1;
+                    else hi = mid;
+                }
+                int idx = lo;
+                boolean mergePrev = idx > 0 && vFreeStart[idx - 1] + vFreeLen[idx - 1] == first;
+                boolean mergeNext = idx < vFreeCount && first + len == vFreeStart[idx];
+                if (mergePrev && mergeNext) {
+                    vFreeLen[idx - 1] += len + vFreeLen[idx];
+                    int tail = vFreeCount - idx - 1;
+                    if (tail > 0) {
+                        System.arraycopy(vFreeStart, idx + 1, vFreeStart, idx, tail);
+                        System.arraycopy(vFreeLen, idx + 1, vFreeLen, idx, tail);
+                    }
+                    vFreeCount--;
+                } else if (mergePrev) {
+                    vFreeLen[idx - 1] += len;
+                } else if (mergeNext) {
+                    vFreeStart[idx] = first;
+                    vFreeLen[idx] += len;
+                } else {
+                    if (vFreeCount == vFreeStart.length) {
+                        int next = vFreeStart.length * 2;
+                        vFreeStart = Arrays.copyOf(vFreeStart, next);
+                        vFreeLen = Arrays.copyOf(vFreeLen, next);
+                    }
+                    if (idx < vFreeCount) {
+                        System.arraycopy(vFreeStart, idx, vFreeStart, idx + 1, vFreeCount - idx);
+                        System.arraycopy(vFreeLen, idx, vFreeLen, idx + 1, vFreeCount - idx);
+                    }
+                    vFreeStart[idx] = first;
+                    vFreeLen[idx] = len;
+                    vFreeCount++;
+                }
+            }
+
+            void freeI(int first, int len) {
+                if (first < 0 || len <= 0) return;
+                int lo = 0, hi = iFreeCount;
+                while (lo < hi) {
+                    int mid = (lo + hi) >>> 1;
+                    if (iFreeStart[mid] < first) lo = mid + 1;
+                    else hi = mid;
+                }
+                int idx = lo;
+                boolean mergePrev = idx > 0 && iFreeStart[idx - 1] + iFreeLen[idx - 1] == first;
+                boolean mergeNext = idx < iFreeCount && first + len == iFreeStart[idx];
+                if (mergePrev && mergeNext) {
+                    iFreeLen[idx - 1] += len + iFreeLen[idx];
+                    int tail = iFreeCount - idx - 1;
+                    if (tail > 0) {
+                        System.arraycopy(iFreeStart, idx + 1, iFreeStart, idx, tail);
+                        System.arraycopy(iFreeLen, idx + 1, iFreeLen, idx, tail);
+                    }
+                    iFreeCount--;
+                } else if (mergePrev) {
+                    iFreeLen[idx - 1] += len;
+                } else if (mergeNext) {
+                    iFreeStart[idx] = first;
+                    iFreeLen[idx] += len;
+                } else {
+                    if (iFreeCount == iFreeStart.length) {
+                        int next = iFreeStart.length * 2;
+                        iFreeStart = Arrays.copyOf(iFreeStart, next);
+                        iFreeLen = Arrays.copyOf(iFreeLen, next);
+                    }
+                    if (idx < iFreeCount) {
+                        System.arraycopy(iFreeStart, idx, iFreeStart, idx + 1, iFreeCount - idx);
+                        System.arraycopy(iFreeLen, idx, iFreeLen, idx + 1, iFreeCount - idx);
+                    }
+                    iFreeStart[idx] = first;
+                    iFreeLen[idx] = len;
+                    iFreeCount++;
+                }
+            }
+
+            void dispose() {
+                glDeleteBuffers(vbo);
+                glDeleteBuffers(ibo);
+            }
+        }
+
+        private final int vertexStrideBytes;
+        private final int pageVerts;
+        private final int pageIndices;
+        private final java.util.ArrayList<Page> pages = new java.util.ArrayList<>(4);
+        private long totalAllocatedBytes;
+        private ByteBuffer staging;
+
+        PagedMeshArena(int vertexStrideBytes, int pageVerts, int pageIndices) {
+            this.vertexStrideBytes = vertexStrideBytes;
+            this.pageVerts = pageVerts;
+            this.pageIndices = pageIndices;
+        }
+
+        long allocatedBytes() { return totalAllocatedBytes; }
+        int pageCount() { return pages.size(); }
+
+        Allocation allocate(int vertCount, int indexCount) {
+            if (vertCount <= 0 || indexCount <= 0) return new Allocation(0, -1, 0, -1, 0);
+            for (int p = 0, n = pages.size(); p < n; p++) {
+                Page pg = pages.get(p);
+                int vi = pg.findV(vertCount);
+                if (vi < 0) continue;
+                int ii = pg.findI(indexCount);
+                if (ii < 0) continue;
+                return new Allocation(p, pg.takeV(vi, vertCount), vertCount, pg.takeI(ii, indexCount), indexCount);
+            }
+            int vCap = Math.max(pageVerts, vertCount);
+            int iCap = Math.max(pageIndices, indexCount);
+            Page created = new Page(vertexStrideBytes, vCap, iCap);
+            int pIdx = pages.size();
+            pages.add(created);
+            totalAllocatedBytes += created.bytes();
+            return new Allocation(pIdx, created.takeV(0, vertCount), vertCount, created.takeI(0, indexCount), indexCount);
+        }
+
+        void free(int pageIdx, int vboFirst, int vboCap, int iboFirst, int iboCap) {
+            if (pageIdx < 0 || pageIdx >= pages.size()) return;
+            Page pg = pages.get(pageIdx);
+            pg.freeV(vboFirst, vboCap);
+            pg.freeI(iboFirst, iboCap);
+        }
+
+        void uploadVertices(int pageIdx, int vboFirst, float[] src, int floatCount) {
+            if (pageIdx < 0 || pageIdx >= pages.size() || vboFirst < 0 || floatCount <= 0) return;
+            int bytes = floatCount * Float.BYTES;
+            ByteBuffer buf = ensureStaging(bytes);
+            buf.clear();
+            buf.asFloatBuffer().put(src, 0, floatCount);
+            buf.position(0).limit(bytes);
+            glNamedBufferSubData(pages.get(pageIdx).vbo, (long) vboFirst * vertexStrideBytes, buf);
+            dev.hexie.renderer.mc.ClientRenderState.timings.gpuUploadBytes.addAndGet(bytes);
+        }
+
+        void uploadIndices(int pageIdx, int iboFirst, int[] src, int intCount) {
+            if (pageIdx < 0 || pageIdx >= pages.size() || iboFirst < 0 || intCount <= 0) return;
+            int bytes = intCount * Integer.BYTES;
+            ByteBuffer buf = ensureStaging(bytes);
+            buf.clear();
+            buf.asIntBuffer().put(src, 0, intCount);
+            buf.position(0).limit(bytes);
+            glNamedBufferSubData(pages.get(pageIdx).ibo, (long) iboFirst * Integer.BYTES, buf);
+            dev.hexie.renderer.mc.ClientRenderState.timings.gpuUploadBytes.addAndGet(bytes);
+        }
+
+        void bindPage(int vao, int pageIdx) {
+            if (pageIdx < 0 || pageIdx >= pages.size()) return;
+            Page pg = pages.get(pageIdx);
+            glVertexArrayVertexBuffer(vao, 0, pg.vbo, 0L, vertexStrideBytes);
+            glVertexArrayElementBuffer(vao, pg.ibo);
+        }
+
+        void dispose() {
+            for (int i = 0; i < pages.size(); i++) {
+                pages.get(i).dispose();
+            }
+            pages.clear();
+            totalAllocatedBytes = 0L;
+            if (staging != null) {
+                MemoryUtil.memFree(staging);
+                staging = null;
+            }
+        }
+
+        private ByteBuffer ensureStaging(int bytes) {
+            if (staging == null || staging.capacity() < bytes) {
+                int nextCap = Math.max(bytes, staging == null ? 65536 : staging.capacity() * 2);
+                staging = staging == null ? MemoryUtil.memAlloc(nextCap) : MemoryUtil.memRealloc(staging, nextCap);
+            }
+            return staging;
         }
     }
 }

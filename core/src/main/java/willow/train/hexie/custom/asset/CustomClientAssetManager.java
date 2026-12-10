@@ -146,6 +146,9 @@ public final class CustomClientAssetManager {
     private final Set<String> indexedPaintHashes = ConcurrentHashMap.newKeySet();
     // Tracks hashes whose on-disk files failed SHA-256/size/IO checks so server re-fetch never livelocks under Dir #3
     private final Set<String> unusableDiskHashes = ConcurrentHashMap.newKeySet();
+    // O(1) RAM presence/absence mirrors so Render Thread hasCachedBlob()/rawBlob() NEVER hit NTFS every frame!
+    private final Set<String> knownPresentDiskHashes = ConcurrentHashMap.newKeySet();
+    private final Set<String> knownMissingDiskHashes = ConcurrentHashMap.newKeySet();
 
     // ---- Bounded in-memory LRU caches (persistent immutable SHA-256 content) ----
     private final Object blobCacheLock = new Object();
@@ -280,6 +283,8 @@ public final class CustomClientAssetManager {
                     StickerImageValidation::isValid);
             this.indexedPaintHashes.clear();
             this.unusableDiskHashes.clear();
+            this.knownPresentDiskHashes.clear();
+            this.knownMissingDiskHashes.clear();
             this.paintIndexLoaded = false;
         }
     }
@@ -365,6 +370,8 @@ public final class CustomClientAssetManager {
         }
         negativeImageHashes.clear();
         negativeMeshHashes.clear();
+        knownPresentDiskHashes.clear();
+        knownMissingDiskHashes.clear();
         generation.incrementAndGet();
     }
 
@@ -409,6 +416,10 @@ public final class CustomClientAssetManager {
             rawBlobCache.put(key, copy);
         }
         unusableDiskHashes.remove(key);
+        knownMissingDiskHashes.remove(key);
+        if (persistToDisk) {
+            knownPresentDiskHashes.add(key);
+        }
         synchronized (decodedImageLock) {
             decodedImages.remove(key);
         }
@@ -435,18 +446,28 @@ public final class CustomClientAssetManager {
                 return true;
             }
         }
+        if (knownPresentDiskHashes.contains(key)) {
+            return true;
+        }
+        if (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key)) {
+            return false;
+        }
         ContentAddressedBlobStore ps = paintDiskStore;
         if (ps != null && ps.hasVerified(key)) {
+            knownPresentDiskHashes.add(key);
             return true;
         }
         ContentAddressedBlobStore ss = stickerDiskStore;
         if (ss != null && ss.hasVerified(key)) {
+            knownPresentDiskHashes.add(key);
             return true;
         }
-        if (unusableDiskHashes.contains(key)) {
-            return false;
+        if (existsOnDiskNonImageCategory(key)) {
+            knownPresentDiskHashes.add(key);
+            return true;
         }
-        return existsOnDiskNonImageCategory(key);
+        knownMissingDiskHashes.add(key);
+        return false;
     }
 
     /** Returns verified local paint PNG bytes (SHA-256 + PaintImageCodec), or {@code null}. */
@@ -1432,11 +1453,15 @@ public final class CustomClientAssetManager {
     }
 
     private byte[] readDiskVerified(String key) {
+        if (knownMissingDiskHashes.contains(key)) {
+            return null;
+        }
         ContentAddressedBlobStore ps = paintDiskStore;
         if (ps != null) {
             byte[] hit = ps.getVerified(key);
             if (hit != null) {
                 unusableDiskHashes.remove(key);
+                knownPresentDiskHashes.add(key);
                 indexedPaintHashes.add(key);
                 return hit;
             }
@@ -1448,6 +1473,7 @@ public final class CustomClientAssetManager {
             byte[] hit = ss.getVerified(key);
             if (hit != null) {
                 unusableDiskHashes.remove(key);
+                knownPresentDiskHashes.add(key);
                 return hit;
             }
         }
@@ -1464,6 +1490,7 @@ public final class CustomClientAssetManager {
             byte[] hit = readAndVerifyFile(wbPath, key, CustomAssetLifecyclePolicy.MAX_WORKBENCH_BLOB_BYTES);
             if (hit != null) {
                 unusableDiskHashes.remove(key);
+                knownPresentDiskHashes.add(key);
                 return hit;
             }
         }
@@ -1474,12 +1501,16 @@ public final class CustomClientAssetManager {
             byte[] hit = readAndVerifyFile(legacyPath, key, CustomAssetLifecyclePolicy.MAX_WORKBENCH_BLOB_BYTES);
             if (hit != null) {
                 unusableDiskHashes.remove(key);
+                knownPresentDiskHashes.add(key);
                 return hit;
             }
         }
 
         if (sawDiskFile) {
             unusableDiskHashes.add(key);
+            knownPresentDiskHashes.remove(key);
+        } else {
+            knownMissingDiskHashes.add(key);
         }
         return null;
     }

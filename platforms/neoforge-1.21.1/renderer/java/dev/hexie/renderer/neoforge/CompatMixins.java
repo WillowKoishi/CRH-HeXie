@@ -23,10 +23,10 @@ public final class CompatMixins implements IMixinConfigPlugin {
             return true;
         }
         if (mixin.contains(".flywheel.mixin.")) {
-            return !MAC_OS && hasSodium && mods.getModFileById("flywheel") != null;
+            return !MAC_OS && mods.getModFileById("flywheel") != null;
         }
         if (mixin.contains(".sable.mixin.")) {
-            return !MAC_OS && hasSodium && mods.getModFileById("sable") != null;
+            return !MAC_OS && mods.getModFileById("sable") != null;
         }
         if (mixin.endsWith(".IrisInstancedMixin") || mixin.endsWith(".IrisFallbackInstancedMixin")) {
             return !MAC_OS && mods.getModFileById("iris") != null;

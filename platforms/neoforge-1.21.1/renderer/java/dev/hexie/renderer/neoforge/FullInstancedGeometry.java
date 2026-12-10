@@ -37,7 +37,10 @@ import static org.lwjgl.opengl.GL45C.*;
  */
 final class FullInstancedGeometry {
     private static final int INSTANCE_BYTES = 48;                  // 3 x vec4 (mat3 linear + vec3 camRelOffset)
-    private static final int GROUP_POSE_BYTES = 48;                // 3 x vec4 (mat3 linear + vec3 camRelOffset)
+    private static final int GROUP_POSE_FLOATS = 16;               // 4 x vec4 (mat3 + cellLocalT + cellXYZ + activeFlag)
+    private static final int GROUP_POSE_BYTES = 64;                // GroupLinearPose(48B) + GroupCell(16B)
+    private static final double CELL_SIZE = 256.0;
+    private static final double INV_CELL_SIZE = 1.0 / CELL_SIZE;
     private static final int PART_BYTES = 80;                      // 4 x vec4 + 1 x uvec4 (std430)
     private static final int STYLE_BYTES = InstanceStyle.STD430_BYTES; // 64B: 4 x vec4 (std430), styled buckets ONLY
     private static final int STYLE_FLOATS = InstanceStyle.STD430_FLOATS; // 16 floats
@@ -57,9 +60,10 @@ final class FullInstancedGeometry {
             };
 
             struct GroupPoseData {
-                vec4 g0;     // group linear col0, camRelTx (all 0 => absent/culled/deformed group)
-                vec4 g1;     // group linear col1, camRelTy
-                vec4 g2;     // group linear col2, camRelTz
+                vec4 g0;     // group linear col0, cellLocalTx
+                vec4 g1;     // group linear col1, cellLocalTy
+                vec4 g2;     // group linear col2, cellLocalTz
+                vec4 g3;     // cellX, cellY, cellZ, activeFlag (0 => absent/group-culled)
             };
 
             struct DrawCmd {
@@ -93,6 +97,9 @@ final class FullInstancedGeometry {
             uniform int  u_HasFrustum;
             uniform int  u_WindingSign;
             uniform vec4 u_Planes[6];
+            uniform vec3 u_EyeCell;
+            uniform vec3 u_EyeLocal;
+            uniform float u_ProjScalePixels;
 
             void main() {
                 uint idx = gl_GlobalInvocationID.x;
@@ -100,15 +107,14 @@ final class FullInstancedGeometry {
 
                 PartRecord p = parts[idx];
                 GroupPoseData g = groups[p.meta.x];
-                float gNorm2 = dot(g.g0.xyz, g.g0.xyz) + dot(g.g1.xyz, g.g1.xyz) + dot(g.g2.xyz, g.g2.xyz);
-                if (gNorm2 < 1e-10) return;
+                if (g.g3.w == 0.0) return;
 
                 mat3 G = mat3(g.g0.xyz, g.g1.xyz, g.g2.xyz);
                 if (u_WindingSign != 0) {
                     float gDet = dot(G[0], cross(G[1], G[2]));
                     if ((u_WindingSign > 0) ? (gDet < 0.0) : (gDet >= 0.0)) return;
                 }
-                vec3 gt = vec3(g.g0.w, g.g1.w, g.g2.w);
+                vec3 gt = (g.g3.xyz - u_EyeCell) * 256.0 + (vec3(g.g0.w, g.g1.w, g.g2.w) - u_EyeLocal);
                 mat3 L = mat3(p.l0.xyz, p.l1.xyz, p.l2.xyz);
                 vec3 lt = vec3(p.l0.w, p.l1.w, p.l2.w);
 
@@ -138,10 +144,10 @@ final class FullInstancedGeometry {
                 uint lod = 0u;
                 uint lodCount = p.meta.z;
                 if (lodCount > 1u) {
-                    float dist = max(1.0, length(center));
-                    float proj = radius / dist;
-                    if (lodCount >= 3u && proj < 0.04) lod = 2u;
-                    else if (proj < 0.10) lod = 1u;
+                    float viewDepth = max(1.0, length(center) - radius);
+                    float projPx = (radius * u_ProjScalePixels) / viewDepth;
+                    if (lodCount >= 3u && projPx < 18.0) lod = 2u;
+                    else if (projPx < 52.0) lod = 1u;
                 }
 
                 uint cmdIdx = p.meta.y + lod;
@@ -168,6 +174,7 @@ final class FullInstancedGeometry {
                 vec4 g0;
                 vec4 g1;
                 vec4 g2;
+                vec4 g3;
             };
 
             struct DrawCmd {
@@ -217,6 +224,9 @@ final class FullInstancedGeometry {
             uniform int  u_HasFrustum;
             uniform int  u_WindingSign;
             uniform vec4 u_Planes[6];
+            uniform vec3 u_EyeCell;
+            uniform vec3 u_EyeLocal;
+            uniform float u_ProjScalePixels;
 
             void main() {
                 uint idx = gl_GlobalInvocationID.x;
@@ -225,15 +235,14 @@ final class FullInstancedGeometry {
                 PartRecord p = parts[idx];
                 uint groupIdx = p.meta.x;
                 GroupPoseData g = groups[groupIdx];
-                float gNorm2 = dot(g.g0.xyz, g.g0.xyz) + dot(g.g1.xyz, g.g1.xyz) + dot(g.g2.xyz, g.g2.xyz);
-                if (gNorm2 < 1e-10) return;
+                if (g.g3.w == 0.0) return;
 
                 mat3 G = mat3(g.g0.xyz, g.g1.xyz, g.g2.xyz);
                 if (u_WindingSign != 0) {
                     float gDet = dot(G[0], cross(G[1], G[2]));
                     if ((u_WindingSign > 0) ? (gDet < 0.0) : (gDet >= 0.0)) return;
                 }
-                vec3 gt = vec3(g.g0.w, g.g1.w, g.g2.w);
+                vec3 gt = (g.g3.xyz - u_EyeCell) * 256.0 + (vec3(g.g0.w, g.g1.w, g.g2.w) - u_EyeLocal);
                 mat3 L = mat3(p.l0.xyz, p.l1.xyz, p.l2.xyz);
                 vec3 lt = vec3(p.l0.w, p.l1.w, p.l2.w);
 
@@ -263,10 +272,10 @@ final class FullInstancedGeometry {
                 uint lod = 0u;
                 uint lodCount = p.meta.z;
                 if (lodCount > 1u) {
-                    float dist = max(1.0, length(center));
-                    float proj = radius / dist;
-                    if (lodCount >= 3u && proj < 0.04) lod = 2u;
-                    else if (proj < 0.10) lod = 1u;
+                    float viewDepth = max(1.0, length(center) - radius);
+                    float projPx = (radius * u_ProjScalePixels) / viewDepth;
+                    if (lodCount >= 3u && projPx < 18.0) lod = 2u;
+                    else if (projPx < 52.0) lod = 1u;
                 }
 
                 InstanceStyleData gs = groupStyles[groupIdx];
@@ -299,7 +308,7 @@ final class FullInstancedGeometry {
             }
             """;
 
-    private record BucketKey(ResourceLocation texLoc, boolean mirrored, boolean styled) {}
+    private record BucketKey(ResourceLocation texLoc, boolean mirrored, boolean styled, int pageIdx, boolean fixedBucket) {}
 
     private static final class CompiledPart {
         final StandardGeometry.SharedGpuMesh mesh;
@@ -313,7 +322,7 @@ final class FullInstancedGeometry {
         }
     }
 
-    private static boolean isFixedWorldGroup(long groupId) {
+    static boolean isFixedWorldGroup(long groupId) {
         int prefix = (int) (groupId >>> 32);
         return prefix == 0x48585300   // StaticShellSections (Pose.IDENTITY)
                 || prefix == 0x48584F80 // DoorGroups settled world chunks (Pose.IDENTITY)
@@ -322,7 +331,8 @@ final class FullInstancedGeometry {
                 || prefix == 0x4858434E // ConsoleGroups world chunks (Pose.IDENTITY)
                 || prefix == 0x48584400 // DecalGroups world decals
                 || prefix == 0x48584300 // CutGroups world cuts
-                || prefix == 0x48584600;// FreePlaceGroups world items
+                || prefix == 0x48584600 // FreePlaceGroups world items
+                || prefix == 0x48585047;// PassengerPanelGlassOverlay static glass
     }
 
     private static final class CompiledGroup {
@@ -340,6 +350,10 @@ final class FullInstancedGeometry {
         float r0 = 1f, r1, r2, r3, r4 = 1f, r5, r6, r7, r8 = 1f;
         boolean cachedFlipsWinding;
         double px, py, pz;
+        float cellX, cellY, cellZ;
+        float localTx, localTy, localTz;
+        final float boundCx, boundCy, boundCz, boundRadius;
+        float cachedMaxScale = 1.0f;
 
         CompiledGroup(Long boxedGroupId, boolean staticWorld, boolean fixedWorldPose, CompiledPart[] parts) {
             this.groupId = boxedGroupId.longValue();
@@ -347,6 +361,31 @@ final class FullInstancedGeometry {
             this.staticWorld = staticWorld;
             this.fixedWorld = fixedWorldPose || (staticWorld && isFixedWorldGroup(this.groupId));
             this.parts = parts;
+            // Precompute conservative local bounding sphere across all parts for 2-level group frustum pre-culling!
+            float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+            float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+            for (int i = 0; i < parts.length; i++) {
+                CompiledPart cp = parts[i];
+                StandardGeometry.SharedGpuMesh sm = cp.mesh;
+                Vec c = cp.localPose == Pose.IDENTITY
+                        ? new Vec(sm.centerX, sm.centerY, sm.centerZ)
+                        : cp.localPose.apply(new Vec(sm.centerX, sm.centerY, sm.centerZ));
+                float r = (float) (sm.radius * (cp.localPose == Pose.IDENTITY ? 1.0 : Math.max(1.0, cp.localPose.maxAbsScale())));
+                float cx = (float) c.x(), cy = (float) c.y(), cz = (float) c.z();
+                if (cx - r < minX) minX = cx - r; if (cx + r > maxX) maxX = cx + r;
+                if (cy - r < minY) minY = cy - r; if (cy + r > maxY) maxY = cy + r;
+                if (cz - r < minZ) minZ = cz - r; if (cz + r > maxZ) maxZ = cz + r;
+            }
+            if (minX <= maxX) {
+                this.boundCx = (minX + maxX) * 0.5f;
+                this.boundCy = (minY + maxY) * 0.5f;
+                this.boundCz = (minZ + maxZ) * 0.5f;
+                float hx = (maxX - minX) * 0.5f, hy = (maxY - minY) * 0.5f, hz = (maxZ - minZ) * 0.5f;
+                this.boundRadius = (float) Math.sqrt(hx * hx + hy * hy + hz * hz) + 0.5f;
+            } else {
+                this.boundCx = this.boundCy = this.boundCz = 0f;
+                this.boundRadius = 0f;
+            }
         }
     }
 
@@ -367,10 +406,13 @@ final class FullInstancedGeometry {
         final ResourceLocation texLoc;
         final boolean mirrored;
         final boolean styled;
+        final int pageIdx;
+        final boolean fixedBucket;
         final ArrayList<CompiledGroup> groups = new ArrayList<>();
         final Map<StandardGeometry.SharedGpuMesh, CmdModelInfo> models = new IdentityHashMap<>();
         final ArrayList<CmdModelInfo> orderedModels = new ArrayList<>();
         int liveGroupCount;
+        int fixedGroupCount;
         int tombstoneCount;
         int livePartCount;
         long compactEpoch = 1L;
@@ -398,23 +440,33 @@ final class FullInstancedGeometry {
         int syncedGroupCount;
         long syncedWorldSecVer = Long.MIN_VALUE;
         int syncedWorldSize = -1;
+        // Static-world zero-upload GPU pose cache (camera movement NEVER invalidates GroupCell poses!)
+        int staticPoseSlot = -1;
+        long staticPoseSecVer = Long.MIN_VALUE;
+        int staticPoseWorldSize = -1;
+        boolean staticHasNormal;
+        boolean staticHasFlipped;
         int uploadedPartCount;
         int totalCmdCount;
         int totalInstSlots;
         int cachedTexId;
 
-        TexBucket(ResourceLocation texLoc, boolean mirrored, boolean styled) {
+        TexBucket(ResourceLocation texLoc, boolean mirrored, boolean styled, int pageIdx, boolean fixedBucket) {
             this.texLoc = texLoc;
             this.mirrored = mirrored;
             this.styled = styled;
+            this.pageIdx = pageIdx;
+            this.fixedBucket = fixedBucket;
         }
 
         void addGroup(CompiledGroup cg) {
             cg.bucketSlot = groups.size();
             groups.add(cg);
             liveGroupCount++;
+            if (cg.fixedWorld) fixedGroupCount++;
             livePartCount += cg.parts.length;
             syncedWorldSecVer = Long.MIN_VALUE;
+            staticPoseSlot = -1;
         }
 
         void removeGroup(CompiledGroup cg) {
@@ -423,9 +475,11 @@ final class FullInstancedGeometry {
                 groups.set(slot, null);
                 cg.bucketSlot = -1;
                 liveGroupCount--;
+                if (cg.fixedWorld) fixedGroupCount--;
                 tombstoneCount++;
                 livePartCount -= cg.parts.length;
                 syncedWorldSecVer = Long.MIN_VALUE;
+                staticPoseSlot = -1;
             }
         }
 
@@ -450,6 +504,7 @@ final class FullInstancedGeometry {
             tombstoneCount = 0;
             compactEpoch++;
             syncedWorldSecVer = Long.MIN_VALUE;
+            staticPoseSlot = -1;
         }
 
         void syncGpu() {
@@ -669,7 +724,10 @@ final class FullInstancedGeometry {
             groups.clear();
             models.clear();
             orderedModels.clear();
-            liveGroupCount = tombstoneCount = livePartCount = 0;
+            liveGroupCount = fixedGroupCount = tombstoneCount = livePartCount = 0;
+            staticPoseSlot = -1;
+            staticPoseSecVer = Long.MIN_VALUE;
+            staticPoseWorldSize = -1;
             uploadedPartCount = totalCmdCount = totalInstSlots = 0;
             cachedTexId = 0;
             syncedCompactEpoch = Long.MIN_VALUE;
@@ -727,13 +785,56 @@ final class FullInstancedGeometry {
             new LayerCache(), new LayerCache(), new LayerCache()
     };
 
+    private static final Pass[] ALL_PASSES = { Pass.SOLID, Pass.CUTOUT, Pass.TRANSLUCENT };
+
+    private static final class PreparedLayerState {
+        TexBucket[] buckets = new TexBucket[0];
+        int[] activeBucketIdx = new int[16];
+        int[] activeRingSlots = new int[16];
+        int[] activeTexIds = new int[16];
+        boolean[] activeMirrored = new boolean[16];
+        int activeCount;
+        int totalMdiCmds;
+        int totalSharedEntries;
+        boolean supported = true;
+        final List<StandardGeometry.PassEntry> fallbackEntries = new ArrayList<>(16);
+
+        void ensureCapacity(int n) {
+            if (activeBucketIdx.length < n) {
+                int next = Math.max(n, activeBucketIdx.length * 2);
+                activeBucketIdx = Arrays.copyOf(activeBucketIdx, next);
+                activeRingSlots = Arrays.copyOf(activeRingSlots, next);
+                activeTexIds = Arrays.copyOf(activeTexIds, next);
+                activeMirrored = Arrays.copyOf(activeMirrored, next);
+            }
+        }
+
+        void reset() {
+            buckets = new TexBucket[0];
+            activeCount = 0;
+            totalMdiCmds = 0;
+            totalSharedEntries = 0;
+            supported = true;
+            fallbackEntries.clear();
+        }
+    }
+
+    private static final PreparedLayerState[] PREPARED_LAYERS = {
+            new PreparedLayerState(), new PreparedLayerState(), new PreparedLayerState()
+    };
+    private static long preparedFrameId = Long.MIN_VALUE;
+    private static Object preparedView;
+    private static RendererBackend.Snapshot preparedScene;
+
     private static int cullProgram;
     private static boolean cullCompileFailed;
     private static int locCullPartCount = -1, locCullHasFrustum = -1, locCullWindingSign = -1, locCullPlanes = -1;
+    private static int locCullEyeCell = -1, locCullEyeLocal = -1, locCullProjScale = -1;
 
     private static int styledCullProgram;
     private static boolean styledCullCompileFailed;
     private static int locStyledPartCount = -1, locStyledHasFrustum = -1, locStyledWindingSign = -1, locStyledPlanes = -1;
+    private static int locStyledEyeCell = -1, locStyledEyeLocal = -1, locStyledProjScale = -1;
 
     private static int configuredStyleVao;
 
@@ -779,6 +880,9 @@ final class FullInstancedGeometry {
         locCullHasFrustum = glGetUniformLocation(p, "u_HasFrustum");
         locCullWindingSign = glGetUniformLocation(p, "u_WindingSign");
         locCullPlanes = glGetUniformLocation(p, "u_Planes");
+        locCullEyeCell = glGetUniformLocation(p, "u_EyeCell");
+        locCullEyeLocal = glGetUniformLocation(p, "u_EyeLocal");
+        locCullProjScale = glGetUniformLocation(p, "u_ProjScalePixels");
         return true;
     }
 
@@ -795,6 +899,9 @@ final class FullInstancedGeometry {
         locStyledHasFrustum = glGetUniformLocation(p, "u_HasFrustum");
         locStyledWindingSign = glGetUniformLocation(p, "u_WindingSign");
         locStyledPlanes = glGetUniformLocation(p, "u_Planes");
+        locStyledEyeCell = glGetUniformLocation(p, "u_EyeCell");
+        locStyledEyeLocal = glGetUniformLocation(p, "u_EyeLocal");
+        locStyledProjScale = glGetUniformLocation(p, "u_ProjScalePixels");
         return true;
     }
 
@@ -984,10 +1091,10 @@ final class FullInstancedGeometry {
                     TexBucket oldBucket = cache.bucketMap.get(oldKey);
                     if (oldBucket != null) oldBucket.removeGroup(cg);
 
-                    BucketKey newKey = new BucketKey(oldKey.texLoc(), oldKey.mirrored(), true);
+                    BucketKey newKey = new BucketKey(oldKey.texLoc(), oldKey.mirrored(), true, oldKey.pageIdx(), oldKey.fixedBucket());
                     TexBucket newBucket = cache.bucketMap.get(newKey);
                     if (newBucket == null) {
-                        newBucket = new TexBucket(newKey.texLoc(), newKey.mirrored(), true);
+                        newBucket = new TexBucket(newKey.texLoc(), newKey.mirrored(), true, newKey.pageIdx(), newKey.fixedBucket());
                         cache.bucketMap.put(newKey, newBucket);
                         cache.bucketsDirty = true;
                     }
@@ -1029,6 +1136,15 @@ final class FullInstancedGeometry {
         }
         if (cache.bucketsDirty) {
             cache.buckets = cache.bucketMap.values().toArray(TexBucket[]::new);
+            if (cache == LAYER_CACHES[2] && cache.buckets.length > 1) {
+                // Guarantee translucent LED/VectorSurface buckets draw strictly BEFORE BLOCK_ATLAS cover glass
+                // (depth-test ON, depth-write OFF) so recessed passenger display LEDs are never occluded by glass!
+                Arrays.sort(cache.buckets, (a, b) -> {
+                    boolean aAtlas = net.minecraft.world.inventory.InventoryMenu.BLOCK_ATLAS.equals(a.texLoc);
+                    boolean bAtlas = net.minecraft.world.inventory.InventoryMenu.BLOCK_ATLAS.equals(b.texLoc);
+                    return Boolean.compare(aAtlas, bAtlas);
+                });
+            }
             cache.bucketsDirty = false;
         }
     }
@@ -1050,6 +1166,9 @@ final class FullInstancedGeometry {
         ArrayList<StandardGeometry.PassEntry> nonShared = null;
         int sharedCount = 0;
         boolean hasUnstyled = false;
+        boolean isStaticWorld = section.revision().host() instanceof dev.hexie.renderer.StructureRevision.SurfaceHostId.World;
+        boolean fixedWorldPose = section.revision().fixedWorldPose();
+        boolean fixedBucket = fixedWorldPose || (isStaticWorld && isFixedWorldGroup(boxedGid.longValue()));
         for (int i = 0; i < entries.length; i++) {
             StandardGeometry.PassEntry pe = entries[i];
             if (pe.sharedCompiled() == null) {
@@ -1065,7 +1184,7 @@ final class FullInstancedGeometry {
             InstanceStyle partStyle = resolvePartStyle(pe);
             boolean partStyled = groupHasStyle || !partStyle.isDefault();
             if (!partStyled) hasUnstyled = true;
-            BucketKey bk = new BucketKey(texLoc, localMirrored, partStyled);
+            BucketKey bk = new BucketKey(texLoc, localMirrored, partStyled, sm.pageIdx, fixedBucket);
             if (byBucketTmp == null) byBucketTmp = new LinkedHashMap<>(4);
             byBucketTmp.computeIfAbsent(bk, k -> new ArrayList<>(4)).add(new CompiledPart(sm, lp, partStyle));
             sharedCount++;
@@ -1074,8 +1193,6 @@ final class FullInstancedGeometry {
         if (byBucketTmp == null) {
             byBucket = new LinkedHashMap<>(0);
         } else {
-            boolean isStaticWorld = section.revision().host() instanceof dev.hexie.renderer.StructureRevision.SurfaceHostId.World;
-            boolean fixedWorldPose = section.revision().fixedWorldPose();
             byBucket = new LinkedHashMap<>(byBucketTmp.size() * 2);
             for (var te : byBucketTmp.entrySet()) {
                 byBucket.put(te.getKey(), new CompiledGroup(
@@ -1095,7 +1212,7 @@ final class FullInstancedGeometry {
             BucketKey bk = e.getKey();
             TexBucket b = cache.bucketMap.get(bk);
             if (b == null) {
-                b = new TexBucket(bk.texLoc(), bk.mirrored(), bk.styled());
+                b = new TexBucket(bk.texLoc(), bk.mirrored(), bk.styled(), bk.pageIdx(), bk.fixedBucket());
                 cache.bucketMap.put(bk, b);
                 cache.bucketsDirty = true;
             }
@@ -1113,346 +1230,457 @@ final class FullInstancedGeometry {
     }
 
     /**
-     * Renders ALL non-deformed shared parts for the given {@link Pass} using GL 4.5 Compute Culling + True Instanced MDI.
-     * Collects any non-shared or currently deformed {@link StandardGeometry.PassEntry}s into {@code outFallback}
-     * (typically 0-4 entries) so the caller can draw them through the legacy {@code StaticBatch} path.
-     *
-     * @return number of shared entries submitted to ownership accounting, or {@code -1} on fallback.
+     * Unified single-barrier frame compute preparation across SOLID, CUTOUT, and TRANSLUCENT layers.
+     * Dispatches all active texture buckets back-to-back and emits ONE {@code glMemoryBarrier} per frame
+     * instead of 3 separate pass barriers.
      */
-    static int drawPass(Pass pass, RendererBackend.Snapshot scene, Vec eye, float defaultSky,
-                        boolean hasFrustum, float[] frustumPlanes,
-                        int volumeId, WorldLightVolume.Grid grid, Runnable enableLightmap,
-                        float[] modelView, float[] projection,
-                        float fogStart, float fogEnd, float[] fogColor,
-                        List<StandardGeometry.PassEntry> outFallback) {
-        if (!isSupported()) return -1;
-        LayerCache cache = LAYER_CACHES[layerIndex(pass)];
-        syncLayerCache(cache, pass, scene, defaultSky);
-        Map<Long, InstanceStyle> groupStyles = scene.groupStyles();
-        promoteDynamicStyledGroups(cache, groupStyles);
+    private static void prepareAllLayers(Object view, RendererBackend.Snapshot scene, Vec eye, float defaultSky,
+                                         boolean hasFrustum, float[] frustumPlanes, float projScalePixels) {
+        long curFrame = ClientRenderState.engine().route().frameId();
+        if (preparedFrameId == curFrame && preparedView == view && preparedScene == scene) {
+            return;
+        }
+        preparedFrameId = curFrame;
+        preparedView = view;
+        preparedScene = scene;
+        GpuPassProfiler.begin(GpuPassProfiler.PASS_CULL);
 
         var worldPoses = scene.world();
         var deformed = scene.deformed();
-        final boolean isOpaquePass = pass != Pass.TRANSLUCENT;
-
-        // Collect rare non-shared entries + deformed groups for fallback StaticBatch rendering
-        if (!cache.nonSharedMap.isEmpty()) {
-            for (var e : cache.nonSharedMap.entrySet()) {
-                Long gid = e.getKey();
-                if (worldPoses.containsKey(gid)
-                        && (!isOpaquePass || groupStyles.isEmpty() || !scene.groupStyle(gid).isTranslucentTint())) {
-                    Collections.addAll(outFallback, e.getValue());
-                }
-            }
-        }
-        if (!deformed.isEmpty()) {
-            int layerIdx = layerIndex(pass);
-            var groupMap = StandardGeometry.groupBucketsView(scene);
-            for (Long gid : deformed.keySet()) {
-                if (cache.nonSharedMap.containsKey(gid)) continue;
-                if (!worldPoses.containsKey(gid)) continue;
-                if (isOpaquePass && !groupStyles.isEmpty() && scene.groupStyle(gid).isTranslucentTint()) continue;
-                StandardGeometry.GroupBucketCache gc = groupMap.get(gid);
-                if (gc != null) {
-                    StandardGeometry.PassEntry[] arr = gc.entriesForLayer(layerIdx);
-                    for (int i = 0; i < arr.length; i++) outFallback.add(arr[i]);
-                }
-            }
-        }
-        if (!isOpaquePass && !groupStyles.isEmpty()) {
-            var groupMap = StandardGeometry.groupBucketsView(scene);
-            for (var e : groupStyles.entrySet()) {
-                InstanceStyle st = e.getValue();
-                if (st == null || !st.isTranslucentTint()) continue;
-                Long gid = e.getKey();
-                if (!worldPoses.containsKey(gid)) continue;
-                StandardGeometry.GroupBucketCache gc = groupMap.get(gid);
-                if (gc != null) {
-                    StandardGeometry.PassEntry[] solid = gc.entriesForLayer(0);
-                    for (int i = 0; i < solid.length; i++) outFallback.add(solid[i]);
-                    StandardGeometry.PassEntry[] cutout = gc.entriesForLayer(1);
-                    for (int i = 0; i < cutout.length; i++) outFallback.add(cutout[i]);
-                }
-            }
-        }
-
-        TexBucket[] buckets = cache.buckets;
-        if (buckets.length == 0) return 0;
-
-        // 1. Sync persistent SSBOs & run GPU Compute Culling for every active texture bucket
-        int activeCount = 0;
-        ensureActiveScratch(buckets.length);
+        Map<Long, InstanceStyle> groupStyles = scene.groupStyles();
         var texManager = Minecraft.getInstance().getTextureManager();
-        int totalMdiCmds = 0;
         final double eyeX = eye.x(), eyeY = eye.y(), eyeZ = eye.z();
+        final float eyeCellX = (float) Math.floor(eyeX * INV_CELL_SIZE);
+        final float eyeCellY = (float) Math.floor(eyeY * INV_CELL_SIZE);
+        final float eyeCellZ = (float) Math.floor(eyeZ * INV_CELL_SIZE);
+        final float eyeLocalX = (float) (eyeX - eyeCellX * CELL_SIZE);
+        final float eyeLocalY = (float) (eyeY - eyeCellY * CELL_SIZE);
+        final float eyeLocalZ = (float) (eyeZ - eyeCellZ * CELL_SIZE);
         final boolean hasDeformed = !deformed.isEmpty();
-        final long secVer = cache.sectionsVersion;
         final int worldSize = worldPoses.size();
 
         int boundCullProg = 0;
         boolean unstyledUniformsSet = false;
         boolean styledUniformsSet = false;
         boolean anyStyledDispatched = false;
+        boolean anyActiveDispatched = false;
 
-        for (int bi = 0; bi < buckets.length; bi++) {
-            TexBucket b = buckets[bi];
-            if (b.livePartCount <= 0) continue;
-            b.syncGpu();
-            if (b.uploadedPartCount <= 0 || b.totalCmdCount <= 0) continue;
+        for (int layerIdx = 0; layerIdx < ALL_PASSES.length; layerIdx++) {
+            Pass pass = ALL_PASSES[layerIdx];
+            LayerCache cache = LAYER_CACHES[layerIdx];
+            PreparedLayerState state = PREPARED_LAYERS[layerIdx];
+            state.reset();
 
-            final boolean styled = b.styled;
-            if (styled && !ensureStyledCullShader()) {
-                if (boundCullProg != 0) {
-                    unbindComputeSsbos(anyStyledDispatched);
-                    GlStateManager._glUseProgram(0);
+            syncLayerCache(cache, pass, scene, defaultSky);
+            promoteDynamicStyledGroups(cache, groupStyles);
+            final boolean isOpaquePass = pass != Pass.TRANSLUCENT;
+
+            if (!cache.nonSharedMap.isEmpty()) {
+                for (var e : cache.nonSharedMap.entrySet()) {
+                    Long gid = e.getKey();
+                    if (worldPoses.containsKey(gid)
+                            && (!isOpaquePass || groupStyles.isEmpty() || !scene.groupStyle(gid).isTranslucentTint())) {
+                        Collections.addAll(state.fallbackEntries, e.getValue());
+                    }
                 }
-                return -1;
+            }
+            if (hasDeformed) {
+                var groupMap = StandardGeometry.groupBucketsView(scene);
+                for (Long gid : deformed.keySet()) {
+                    if (cache.nonSharedMap.containsKey(gid)) continue;
+                    if (!worldPoses.containsKey(gid)) continue;
+                    if (isOpaquePass && !groupStyles.isEmpty() && scene.groupStyle(gid).isTranslucentTint()) continue;
+                    StandardGeometry.GroupBucketCache gc = groupMap.get(gid);
+                    if (gc != null) {
+                        StandardGeometry.PassEntry[] arr = gc.entriesForLayer(layerIdx);
+                        for (int i = 0; i < arr.length; i++) state.fallbackEntries.add(arr[i]);
+                    }
+                }
+            }
+            if (!isOpaquePass && !groupStyles.isEmpty()) {
+                var groupMap = StandardGeometry.groupBucketsView(scene);
+                for (var e : groupStyles.entrySet()) {
+                    InstanceStyle st = e.getValue();
+                    if (st == null || !st.isTranslucentTint()) continue;
+                    Long gid = e.getKey();
+                    if (!worldPoses.containsKey(gid)) continue;
+                    StandardGeometry.GroupBucketCache gc = groupMap.get(gid);
+                    if (gc != null) {
+                        StandardGeometry.PassEntry[] solid = gc.entriesForLayer(0);
+                        for (int i = 0; i < solid.length; i++) state.fallbackEntries.add(solid[i]);
+                        StandardGeometry.PassEntry[] cutout = gc.entriesForLayer(1);
+                        for (int i = 0; i < cutout.length; i++) state.fallbackEntries.add(cutout[i]);
+                    }
+                }
             }
 
-            int gCount = b.groups.size();
-            int groupPoseFloats = gCount * 12;
-            int groupPoseBytes = gCount * GROUP_POSE_BYTES;
-            int groupStyleFloats = styled ? gCount * STYLE_FLOATS : 0;
-            int groupStyleBytes = styled ? gCount * STYLE_BYTES : 0;
-            long cmdBytes = (long) b.totalCmdCount * CMD_BYTES;
-            long outInstBytes = (long) b.totalInstSlots * INSTANCE_BYTES;
-            long outStyleBytes = styled ? (long) b.totalInstSlots * STYLE_BYTES : 0L;
+            TexBucket[] buckets = cache.buckets;
+            state.buckets = buckets;
+            state.totalSharedEntries = cache.totalSharedEntries;
+            if (buckets.length == 0) continue;
 
-            // Pack O(groups) poses into aligned float[] + single bulk memcpy (unstyled static world runs 100% fixedFast!)
-            final boolean fixedFast = b.syncedWorldSecVer == secVer && b.syncedWorldSize == worldSize;
-            float[] arr = ensureGroupPoseScratch(groupPoseFloats);
-            float[] styleArr = styled ? ensureGroupStyleScratch(groupStyleFloats) : null;
-            int liveVisibleGroups = 0;
-            boolean hasNormalGroup = false;
-            boolean hasFlippedGroup = false;
-            int off = 0;
-            int styleOff = 0;
-            for (int g = 0; g < gCount; g++) {
-                CompiledGroup cg = b.groups.get(g);
-                if (cg == null) {
-                    arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
-                    arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
-                    arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
-                    off += 12;
-                    styleOff += STYLE_FLOATS;
-                    continue;
+            state.ensureCapacity(buckets.length);
+            int activeCount = 0;
+            int totalMdiCmds = 0;
+            final long secVer = cache.sectionsVersion;
+
+            for (int bi = 0; bi < buckets.length; bi++) {
+                TexBucket b = buckets[bi];
+                if (b.livePartCount <= 0) continue;
+                b.syncGpu();
+                if (b.uploadedPartCount <= 0 || b.totalCmdCount <= 0) continue;
+
+                final boolean styled = b.styled;
+                if (styled && !ensureStyledCullShader()) {
+                    state.supported = false;
+                    activeCount = 0;
+                    totalMdiCmds = 0;
+                    break;
                 }
-                if (fixedFast && cg.fixedWorld && (!hasDeformed || cg.staticWorld)) {
-                    InstanceStyle gs = (!groupStyles.isEmpty() && (isOpaquePass || styled))
-                            ? groupStyles.get(cg.boxedGroupId) : null;
-                    if (!cg.cachedPresent || (isOpaquePass && gs != null && gs.isTranslucentTint())) {
-                        arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
-                        arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
-                        arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
-                    } else {
-                        liveVisibleGroups++;
-                        if (cg.cachedFlipsWinding) hasFlippedGroup = true;
-                        else hasNormalGroup = true;
-                        arr[off]     = cg.r0; arr[off + 1] = cg.r1; arr[off + 2]  = cg.r2; arr[off + 3]  = (float) (cg.px - eyeX);
-                        arr[off + 4] = cg.r3; arr[off + 5] = cg.r4; arr[off + 6]  = cg.r5; arr[off + 7]  = (float) (cg.py - eyeY);
-                        arr[off + 8] = cg.r6; arr[off + 9] = cg.r7; arr[off + 10] = cg.r8; arr[off + 11] = (float) (cg.pz - eyeZ);
-                        if (styled) {
-                            (gs != null ? gs : InstanceStyle.DEFAULT).writeFloats(styleArr, styleOff);
-                        }
-                    }
-                    off += 12;
-                    styleOff += STYLE_FLOATS;
-                    continue;
-                }
-                Pose gp = (hasDeformed && !cg.staticWorld && deformed.containsKey(cg.boxedGroupId))
-                        ? null : worldPoses.get(cg.boxedGroupId);
-                if (gp == null) {
-                    cg.cachedPresent = false;
-                    arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
-                    arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
-                    arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
+
+                int gCount = b.groups.size();
+                int groupPoseFloats = gCount * GROUP_POSE_FLOATS;
+                int groupPoseBytes = gCount * GROUP_POSE_BYTES;
+                int groupStyleFloats = styled ? gCount * STYLE_FLOATS : 0;
+                int groupStyleBytes = styled ? gCount * STYLE_BYTES : 0;
+                long cmdBytes = (long) b.totalCmdCount * CMD_BYTES;
+                long outInstBytes = (long) b.totalInstSlots * INSTANCE_BYTES;
+                long outStyleBytes = styled ? (long) b.totalInstSlots * STYLE_BYTES : 0L;
+
+                final boolean fixedFast = b.syncedWorldSecVer == secVer && b.syncedWorldSize == worldSize;
+                final boolean allFixed = b.fixedBucket && b.fixedGroupCount == b.liveGroupCount;
+                // Unstyled fixed-world buckets are guaranteed free of groupStyles (promoteDynamicStyledGroups
+                // moves any styled group into a styled bucket) and free of deformed meshes!
+                final boolean reuseStaticGpuPoses = fixedFast && allFixed && !styled
+                        && b.staticPoseSlot >= 0
+                        && b.staticPoseSecVer == secVer
+                        && b.staticPoseWorldSize == worldSize;
+
+                int poseBufId;
+                int slotA;
+                boolean hasNormalGroup;
+                boolean hasFlippedGroup;
+
+                if (reuseStaticGpuPoses) {
+                    // ZERO CPU loop, ZERO float[] packing, ZERO glNamedBufferSubData upload even at 350 km/h!
+                    hasNormalGroup = b.staticHasNormal;
+                    hasFlippedGroup = b.staticHasFlipped;
+                    if (!hasNormalGroup && !hasFlippedGroup) continue;
+                    slotA = b.ensureRingSlot(0L, 0L, cmdBytes, outInstBytes, 0L);
+                    poseBufId = b.groupPoseSsbo[b.staticPoseSlot];
                 } else {
-                    cg.cachedPresent = true;
-                    if (gp != cg.cachedPose) {
-                        Vec t = gp.translation();
-                        cg.px = t.x(); cg.py = t.y(); cg.pz = t.z();
-                        double gx = gp.x(), gy = gp.y(), gz = gp.z(), gw = gp.w();
-                        double gsx = gp.sx(), gsy = gp.sy(), gsz = gp.sz();
-                        Pose.Matrix3 cl = gp.customLinear();
-                        if (gx != cg.qx || gy != cg.qy || gz != cg.qz || gw != cg.qw
-                                || gsx != cg.sx || gsy != cg.sy || gsz != cg.sz
-                                || !Objects.equals(cl, cg.cachedCustomLinear)) {
-                            if (gp == Pose.IDENTITY || gp.isLinearIdentity()) {
-                                cg.r0 = 1f; cg.r1 = 0f; cg.r2 = 0f;
-                                cg.r3 = 0f; cg.r4 = 1f; cg.r5 = 0f;
-                                cg.r6 = 0f; cg.r7 = 0f; cg.r8 = 1f;
-                                cg.cachedFlipsWinding = false;
+                    float[] arr = ensureGroupPoseScratch(groupPoseFloats);
+                    float[] styleArr = styled ? ensureGroupStyleScratch(groupStyleFloats) : null;
+                    int liveVisibleGroups = 0;
+                    hasNormalGroup = false;
+                    hasFlippedGroup = false;
+                    int off = 0;
+                    int styleOff = 0;
+                    for (int g = 0; g < gCount; g++) {
+                        CompiledGroup cg = b.groups.get(g);
+                        if (cg == null) {
+                            arr[off + 15] = 0f;
+                            off += GROUP_POSE_FLOATS;
+                            styleOff += STYLE_FLOATS;
+                            continue;
+                        }
+                        if (fixedFast && cg.fixedWorld && (!hasDeformed || cg.staticWorld)) {
+                            InstanceStyle gs = (!groupStyles.isEmpty() && (isOpaquePass || styled))
+                                    ? groupStyles.get(cg.boxedGroupId) : null;
+                            if (!cg.cachedPresent || (isOpaquePass && gs != null && gs.isTranslucentTint())) {
+                                arr[off + 15] = 0f;
                             } else {
-                                gp.writeLinear3x3(GROUP_ROT);
-                                cg.r0 = GROUP_ROT[0]; cg.r1 = GROUP_ROT[1]; cg.r2 = GROUP_ROT[2];
-                                cg.r3 = GROUP_ROT[3]; cg.r4 = GROUP_ROT[4]; cg.r5 = GROUP_ROT[5];
-                                cg.r6 = GROUP_ROT[6]; cg.r7 = GROUP_ROT[7]; cg.r8 = GROUP_ROT[8];
-                                cg.cachedFlipsWinding = gp.flipsWinding();
+                                liveVisibleGroups++;
+                                if (cg.cachedFlipsWinding) hasFlippedGroup = true;
+                                else hasNormalGroup = true;
+                                arr[off]      = cg.r0; arr[off + 1] = cg.r1; arr[off + 2]  = cg.r2; arr[off + 3]  = cg.localTx;
+                                arr[off + 4]  = cg.r3; arr[off + 5] = cg.r4; arr[off + 6]  = cg.r5; arr[off + 7]  = cg.localTy;
+                                arr[off + 8]  = cg.r6; arr[off + 9] = cg.r7; arr[off + 10] = cg.r8; arr[off + 11] = cg.localTz;
+                                arr[off + 12] = cg.cellX; arr[off + 13] = cg.cellY; arr[off + 14] = cg.cellZ; arr[off + 15] = 1f;
+                                if (styled) {
+                                    (gs != null ? gs : InstanceStyle.DEFAULT).writeFloats(styleArr, styleOff);
+                                }
                             }
-                            cg.qx = gx; cg.qy = gy; cg.qz = gz; cg.qw = gw;
-                            cg.sx = gsx; cg.sy = gsy; cg.sz = gsz;
-                            cg.cachedCustomLinear = cl;
+                            off += GROUP_POSE_FLOATS;
+                            styleOff += STYLE_FLOATS;
+                            continue;
                         }
-                        cg.cachedPose = gp;
+                        Pose gp = (hasDeformed && !cg.staticWorld && deformed.containsKey(cg.boxedGroupId))
+                                ? null : worldPoses.get(cg.boxedGroupId);
+                        if (gp == null) {
+                            cg.cachedPresent = false;
+                            arr[off + 15] = 0f;
+                        } else {
+                            cg.cachedPresent = true;
+                            if (gp != cg.cachedPose) {
+                                Vec t = gp.translation();
+                                cg.px = t.x(); cg.py = t.y(); cg.pz = t.z();
+                                cg.cellX = (float) Math.floor(cg.px * INV_CELL_SIZE);
+                                cg.cellY = (float) Math.floor(cg.py * INV_CELL_SIZE);
+                                cg.cellZ = (float) Math.floor(cg.pz * INV_CELL_SIZE);
+                                cg.localTx = (float) (cg.px - cg.cellX * CELL_SIZE);
+                                cg.localTy = (float) (cg.py - cg.cellY * CELL_SIZE);
+                                cg.localTz = (float) (cg.pz - cg.cellZ * CELL_SIZE);
+                                double gx = gp.x(), gy = gp.y(), gz = gp.z(), gw = gp.w();
+                                double gsx = gp.sx(), gsy = gp.sy(), gsz = gp.sz();
+                                Pose.Matrix3 cl = gp.customLinear();
+                                if (gx != cg.qx || gy != cg.qy || gz != cg.qz || gw != cg.qw
+                                        || gsx != cg.sx || gsy != cg.sy || gsz != cg.sz
+                                        || !Objects.equals(cl, cg.cachedCustomLinear)) {
+                                    if (gp == Pose.IDENTITY || gp.isLinearIdentity()) {
+                                        cg.r0 = 1f; cg.r1 = 0f; cg.r2 = 0f;
+                                        cg.r3 = 0f; cg.r4 = 1f; cg.r5 = 0f;
+                                        cg.r6 = 0f; cg.r7 = 0f; cg.r8 = 1f;
+                                        cg.cachedFlipsWinding = false;
+                                        cg.cachedMaxScale = 1.0f;
+                                    } else {
+                                        gp.writeLinear3x3(GROUP_ROT);
+                                        cg.r0 = GROUP_ROT[0]; cg.r1 = GROUP_ROT[1]; cg.r2 = GROUP_ROT[2];
+                                        cg.r3 = GROUP_ROT[3]; cg.r4 = GROUP_ROT[4]; cg.r5 = GROUP_ROT[5];
+                                        cg.r6 = GROUP_ROT[6]; cg.r7 = GROUP_ROT[7]; cg.r8 = GROUP_ROT[8];
+                                        cg.cachedFlipsWinding = gp.flipsWinding();
+                                        cg.cachedMaxScale = (float) Math.max(1.0, gp.maxAbsScale());
+                                    }
+                                    cg.qx = gx; cg.qy = gy; cg.qz = gz; cg.qw = gw;
+                                    cg.sx = gsx; cg.sy = gsy; cg.sz = gsz;
+                                    cg.cachedCustomLinear = cl;
+                                }
+                                cg.cachedPose = gp;
+                            }
+                            InstanceStyle gs = (!groupStyles.isEmpty() && (isOpaquePass || styled))
+                                    ? groupStyles.get(cg.boxedGroupId) : null;
+                            if (isOpaquePass && gs != null && gs.isTranslucentTint()) {
+                                arr[off + 15] = 0f;
+                            } else {
+                                // Level-1 Group Frustum Pre-Cull for dynamic groups (skips entire off-screen carriages on GPU!)
+                                boolean groupVisible = true;
+                                if (hasFrustum && !cg.fixedWorld && cg.boundRadius > 0f) {
+                                    float wcx = (float) ((cg.r0 * cg.boundCx + cg.r3 * cg.boundCy + cg.r6 * cg.boundCz + cg.px) - eyeX);
+                                    float wcy = (float) ((cg.r1 * cg.boundCx + cg.r4 * cg.boundCy + cg.r7 * cg.boundCz + cg.py) - eyeY);
+                                    float wcz = (float) ((cg.r2 * cg.boundCx + cg.r5 * cg.boundCy + cg.r8 * cg.boundCz + cg.pz) - eyeZ);
+                                    float cullR = cg.boundRadius * cg.cachedMaxScale + 3.0f;
+                                    for (int pi = 0; pi < 24; pi += 4) {
+                                        if (frustumPlanes[pi] * wcx + frustumPlanes[pi + 1] * wcy
+                                                + frustumPlanes[pi + 2] * wcz + frustumPlanes[pi + 3] < -cullR) {
+                                            groupVisible = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (!groupVisible) {
+                                    arr[off + 15] = 0f;
+                                } else {
+                                    liveVisibleGroups++;
+                                    if (cg.cachedFlipsWinding) hasFlippedGroup = true;
+                                    else hasNormalGroup = true;
+                                    arr[off]      = cg.r0; arr[off + 1] = cg.r1; arr[off + 2]  = cg.r2; arr[off + 3]  = cg.localTx;
+                                    arr[off + 4]  = cg.r3; arr[off + 5] = cg.r4; arr[off + 6]  = cg.r5; arr[off + 7]  = cg.localTy;
+                                    arr[off + 8]  = cg.r6; arr[off + 9] = cg.r7; arr[off + 10] = cg.r8; arr[off + 11] = cg.localTz;
+                                    arr[off + 12] = cg.cellX; arr[off + 13] = cg.cellY; arr[off + 14] = cg.cellZ; arr[off + 15] = 1f;
+                                    if (styled) {
+                                        (gs != null ? gs : InstanceStyle.DEFAULT).writeFloats(styleArr, styleOff);
+                                    }
+                                }
+                            }
+                        }
+                        off += GROUP_POSE_FLOATS;
+                        styleOff += STYLE_FLOATS;
                     }
-                    InstanceStyle gs = (!groupStyles.isEmpty() && (isOpaquePass || styled))
-                            ? groupStyles.get(cg.boxedGroupId) : null;
-                    if (isOpaquePass && gs != null && gs.isTranslucentTint()) {
-                        arr[off] = 0f; arr[off + 1] = 0f; arr[off + 2] = 0f; arr[off + 3] = 0f;
-                        arr[off + 4] = 0f; arr[off + 5] = 0f; arr[off + 6] = 0f; arr[off + 7] = 0f;
-                        arr[off + 8] = 0f; arr[off + 9] = 0f; arr[off + 10] = 0f; arr[off + 11] = 0f;
+                    if (!fixedFast) {
+                        b.syncedWorldSecVer = secVer;
+                        b.syncedWorldSize = worldSize;
+                    }
+                    if (liveVisibleGroups == 0) continue;
+
+                    slotA = b.ensureRingSlot(groupPoseBytes, groupStyleBytes, cmdBytes, outInstBytes, outStyleBytes);
+                    ByteBuffer gpBuf = ensureGroupPoseBuf(groupPoseBytes);
+                    groupPoseFloatView.clear();
+                    groupPoseFloatView.put(arr, 0, groupPoseFloats);
+                    gpBuf.position(0).limit(groupPoseBytes);
+                    if (!allFixed && b.groupPoseCap[slotA] > 0L) {
+                        // Orphan dynamic ring slot before upload so NVIDIA/AMD driver never stalls on in-flight frames
+                        glNamedBufferData(b.groupPoseSsbo[slotA], b.groupPoseCap[slotA], GL_STREAM_DRAW);
+                    }
+                    glNamedBufferSubData(b.groupPoseSsbo[slotA], 0L, gpBuf);
+                    poseBufId = b.groupPoseSsbo[slotA];
+
+                    if (allFixed && !styled) {
+                        b.staticPoseSlot = slotA;
+                        b.staticPoseSecVer = secVer;
+                        b.staticPoseWorldSize = worldSize;
+                        b.staticHasNormal = hasNormalGroup;
+                        b.staticHasFlipped = hasFlippedGroup;
+                    }
+
+                    if (styled) {
+                        ByteBuffer gsBuf = ensureGroupStyleBuf(groupStyleBytes);
+                        groupStyleFloatView.clear();
+                        groupStyleFloatView.put(styleArr, 0, groupStyleFloats);
+                        gsBuf.position(0).limit(groupStyleBytes);
+                        if (b.groupStyleCap[slotA] > 0L) {
+                            glNamedBufferData(b.groupStyleSsbo[slotA], b.groupStyleCap[slotA], GL_STREAM_DRAW);
+                        }
+                        glNamedBufferSubData(b.groupStyleSsbo[slotA], 0L, gsBuf);
+                        anyStyledDispatched = true;
+                    }
+                }
+
+                int wantProg = styled ? styledCullProgram : cullProgram;
+                if (boundCullProg != wantProg) {
+                    GlStateManager._glUseProgram(wantProg);
+                    boundCullProg = wantProg;
+                    if (styled) {
+                        if (!styledUniformsSet) {
+                            glUniform1i(locStyledHasFrustum, hasFrustum ? 1 : 0);
+                            if (hasFrustum) glUniform4fv(locStyledPlanes, frustumPlanes);
+                            if (locStyledEyeCell >= 0) glUniform3f(locStyledEyeCell, eyeCellX, eyeCellY, eyeCellZ);
+                            if (locStyledEyeLocal >= 0) glUniform3f(locStyledEyeLocal, eyeLocalX, eyeLocalY, eyeLocalZ);
+                            if (locStyledProjScale >= 0) glUniform1f(locStyledProjScale, projScalePixels);
+                            styledUniformsSet = true;
+                        }
                     } else {
-                        liveVisibleGroups++;
-                        if (cg.cachedFlipsWinding) hasFlippedGroup = true;
-                        else hasNormalGroup = true;
-                        arr[off]     = cg.r0; arr[off + 1] = cg.r1; arr[off + 2]  = cg.r2; arr[off + 3]  = (float) (cg.px - eyeX);
-                        arr[off + 4] = cg.r3; arr[off + 5] = cg.r4; arr[off + 6]  = cg.r5; arr[off + 7]  = (float) (cg.py - eyeY);
-                        arr[off + 8] = cg.r6; arr[off + 9] = cg.r7; arr[off + 10] = cg.r8; arr[off + 11] = (float) (cg.pz - eyeZ);
-                        if (styled) {
-                            (gs != null ? gs : InstanceStyle.DEFAULT).writeFloats(styleArr, styleOff);
+                        if (!unstyledUniformsSet) {
+                            glUniform1i(locCullHasFrustum, hasFrustum ? 1 : 0);
+                            if (hasFrustum) glUniform4fv(locCullPlanes, frustumPlanes);
+                            if (locCullEyeCell >= 0) glUniform3f(locCullEyeCell, eyeCellX, eyeCellY, eyeCellZ);
+                            if (locCullEyeLocal >= 0) glUniform3f(locCullEyeLocal, eyeLocalX, eyeLocalY, eyeLocalZ);
+                            if (locCullProjScale >= 0) glUniform1f(locCullProjScale, projScalePixels);
+                            unstyledUniformsSet = true;
                         }
                     }
                 }
-                off += 12;
-                styleOff += STYLE_FLOATS;
-            }
-            if (!fixedFast) {
-                b.syncedWorldSecVer = secVer;
-                b.syncedWorldSize = worldSize;
-            }
-            if (liveVisibleGroups == 0) continue;
 
-            int slotA = b.ensureRingSlot(groupPoseBytes, groupStyleBytes, cmdBytes, outInstBytes, outStyleBytes);
-            ByteBuffer gpBuf = ensureGroupPoseBuf(groupPoseBytes);
-            groupPoseFloatView.clear();
-            groupPoseFloatView.put(arr, 0, groupPoseFloats);
-            gpBuf.position(0).limit(groupPoseBytes);
-            glNamedBufferSubData(b.groupPoseSsbo[slotA], 0L, gpBuf);
+                int locPartCount = styled ? locStyledPartCount : locCullPartCount;
+                int locWinding = styled ? locStyledWindingSign : locCullWindingSign;
+                int workGroups = (b.uploadedPartCount + 63) / 64;
+                int texId = b.cachedTexId;
+                if (texId <= 0) {
+                    texId = texManager.getTexture(b.texLoc).getId();
+                    b.cachedTexId = texId;
+                }
 
-            if (styled) {
-                ByteBuffer gsBuf = ensureGroupStyleBuf(groupStyleBytes);
-                groupStyleFloatView.clear();
-                groupStyleFloatView.put(styleArr, 0, groupStyleFloats);
-                gsBuf.position(0).limit(groupStyleBytes);
-                glNamedBufferSubData(b.groupStyleSsbo[slotA], 0L, gsBuf);
-                anyStyledDispatched = true;
-            }
-
-            int wantProg = styled ? styledCullProgram : cullProgram;
-            if (boundCullProg != wantProg) {
-                GlStateManager._glUseProgram(wantProg);
-                boundCullProg = wantProg;
-                if (styled) {
-                    if (!styledUniformsSet) {
-                        glUniform1i(locStyledHasFrustum, hasFrustum ? 1 : 0);
-                        if (hasFrustum) glUniform4fv(locStyledPlanes, frustumPlanes);
-                        styledUniformsSet = true;
+                if (hasNormalGroup && hasFlippedGroup) {
+                    glCopyNamedBufferSubData(b.cmdTemplateSsbo, b.cmdBuf[slotA], 0L, 0L, cmdBytes);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, b.partSsbo);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, poseBufId);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, b.cmdBuf[slotA]);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, b.outInstBuf[slotA]);
+                    if (styled) {
+                        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, b.partStyleSsbo);
+                        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, b.groupStyleSsbo[slotA]);
+                        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, b.outStyleBuf[slotA]);
                     }
+                    glUniform1ui(locPartCount, b.uploadedPartCount);
+                    if (locWinding >= 0) glUniform1i(locWinding, 1);
+                    glDispatchCompute(workGroups, 1, 1);
+
+                    state.ensureCapacity(activeCount + 2);
+                    state.activeBucketIdx[activeCount] = bi;
+                    state.activeRingSlots[activeCount] = slotA;
+                    state.activeTexIds[activeCount] = texId;
+                    state.activeMirrored[activeCount] = b.mirrored;
+                    totalMdiCmds += b.totalCmdCount;
+                    activeCount++;
+
+                    int slotB = b.ensureRingSlot(0L, 0L, cmdBytes, outInstBytes, outStyleBytes);
+                    glCopyNamedBufferSubData(b.cmdTemplateSsbo, b.cmdBuf[slotB], 0L, 0L, cmdBytes);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, b.cmdBuf[slotB]);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, b.outInstBuf[slotB]);
+                    if (styled) {
+                        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, b.outStyleBuf[slotB]);
+                    }
+                    if (locWinding >= 0) glUniform1i(locWinding, -1);
+                    glDispatchCompute(workGroups, 1, 1);
+
+                    state.activeBucketIdx[activeCount] = bi;
+                    state.activeRingSlots[activeCount] = slotB;
+                    state.activeTexIds[activeCount] = texId;
+                    state.activeMirrored[activeCount] = !b.mirrored;
+                    totalMdiCmds += b.totalCmdCount;
+                    activeCount++;
                 } else {
-                    if (!unstyledUniformsSet) {
-                        glUniform1i(locCullHasFrustum, hasFrustum ? 1 : 0);
-                        if (hasFrustum) glUniform4fv(locCullPlanes, frustumPlanes);
-                        unstyledUniformsSet = true;
+                    glCopyNamedBufferSubData(b.cmdTemplateSsbo, b.cmdBuf[slotA], 0L, 0L, cmdBytes);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, b.partSsbo);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, poseBufId);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, b.cmdBuf[slotA]);
+                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, b.outInstBuf[slotA]);
+                    if (styled) {
+                        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, b.partStyleSsbo);
+                        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, b.groupStyleSsbo[slotA]);
+                        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, b.outStyleBuf[slotA]);
                     }
+                    glUniform1ui(locPartCount, b.uploadedPartCount);
+                    if (locWinding >= 0) glUniform1i(locWinding, 0);
+                    glDispatchCompute(workGroups, 1, 1);
+
+                    state.ensureCapacity(activeCount + 1);
+                    state.activeBucketIdx[activeCount] = bi;
+                    state.activeRingSlots[activeCount] = slotA;
+                    state.activeTexIds[activeCount] = texId;
+                    state.activeMirrored[activeCount] = hasFlippedGroup ? !b.mirrored : b.mirrored;
+                    totalMdiCmds += b.totalCmdCount;
+                    activeCount++;
                 }
             }
-
-            int locPartCount = styled ? locStyledPartCount : locCullPartCount;
-            int locWinding = styled ? locStyledWindingSign : locCullWindingSign;
-            int workGroups = (b.uploadedPartCount + 63) / 64;
-            int texId = b.cachedTexId;
-            if (texId <= 0) {
-                texId = texManager.getTexture(b.texLoc).getId();
-                b.cachedTexId = texId;
-            }
-
-            if (hasNormalGroup && hasFlippedGroup) {
-                // Rare mixed bucket: 1 pose/style upload, 2 winding-filtered dispatches so GL_CW/GL_CCW stays exact!
-                glCopyNamedBufferSubData(b.cmdTemplateSsbo, b.cmdBuf[slotA], 0L, 0L, cmdBytes);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, b.partSsbo);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, b.groupPoseSsbo[slotA]);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, b.cmdBuf[slotA]);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, b.outInstBuf[slotA]);
-                if (styled) {
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, b.partStyleSsbo);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, b.groupStyleSsbo[slotA]);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, b.outStyleBuf[slotA]);
-                }
-                glUniform1ui(locPartCount, b.uploadedPartCount);
-                if (locWinding >= 0) glUniform1i(locWinding, 1);
-                glDispatchCompute(workGroups, 1, 1);
-
-                ensureActiveScratch(activeCount + 2);
-                activeBucketIdxScratch[activeCount] = bi;
-                activeRingSlotsScratch[activeCount] = slotA;
-                activeTexIdsScratch[activeCount] = texId;
-                activeMirroredScratch[activeCount] = b.mirrored;
-                totalMdiCmds += b.totalCmdCount;
-                activeCount++;
-
-                int slotB = b.ensureRingSlot(0L, 0L, cmdBytes, outInstBytes, outStyleBytes);
-                glCopyNamedBufferSubData(b.cmdTemplateSsbo, b.cmdBuf[slotB], 0L, 0L, cmdBytes);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, b.cmdBuf[slotB]);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, b.outInstBuf[slotB]);
-                if (styled) {
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, b.outStyleBuf[slotB]);
-                }
-                if (locWinding >= 0) glUniform1i(locWinding, -1);
-                glDispatchCompute(workGroups, 1, 1);
-
-                activeBucketIdxScratch[activeCount] = bi;
-                activeRingSlotsScratch[activeCount] = slotB;
-                activeTexIdsScratch[activeCount] = texId;
-                activeMirroredScratch[activeCount] = !b.mirrored;
-                totalMdiCmds += b.totalCmdCount;
-                activeCount++;
-            } else {
-                glCopyNamedBufferSubData(b.cmdTemplateSsbo, b.cmdBuf[slotA], 0L, 0L, cmdBytes);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, b.partSsbo);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, b.groupPoseSsbo[slotA]);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, b.cmdBuf[slotA]);
-                glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, b.outInstBuf[slotA]);
-                if (styled) {
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, b.partStyleSsbo);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, b.groupStyleSsbo[slotA]);
-                    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, b.outStyleBuf[slotA]);
-                }
-                glUniform1ui(locPartCount, b.uploadedPartCount);
-                if (locWinding >= 0) glUniform1i(locWinding, 0);
-                glDispatchCompute(workGroups, 1, 1);
-
-                ensureActiveScratch(activeCount + 1);
-                activeBucketIdxScratch[activeCount] = bi;
-                activeRingSlotsScratch[activeCount] = slotA;
-                activeTexIdsScratch[activeCount] = texId;
-                activeMirroredScratch[activeCount] = hasFlippedGroup ? !b.mirrored : b.mirrored;
-                totalMdiCmds += b.totalCmdCount;
-                activeCount++;
-            }
+            state.activeCount = activeCount;
+            state.totalMdiCmds = totalMdiCmds;
+            if (activeCount > 0) anyActiveDispatched = true;
         }
 
-        // Unbind compute SSBO slots cleanly
         if (boundCullProg != 0) {
             unbindComputeSsbos(anyStyledDispatched);
+            GlStateManager._glUseProgram(0);
+        }
+        if (anyActiveDispatched) {
+            // ONE SINGLE barrier covers ALL compute dispatches across SOLID, CUTOUT, and TRANSLUCENT!
+            glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+        }
+        GpuPassProfiler.end(GpuPassProfiler.PASS_CULL);
+    }
+
+    /**
+     * Renders ALL non-deformed shared parts for the given {@link Pass} using GL 4.5 Compute Culling + True Instanced MDI.
+     * Collects any non-shared or currently deformed {@link StandardGeometry.PassEntry}s into {@code outFallback}
+     * (typically 0-4 entries) so the caller can draw them through the legacy {@code StaticBatch} path.
+     *
+     * @return number of shared entries submitted to ownership accounting, or {@code -1} on fallback.
+     */
+    static int drawPass(Object view, Pass pass, RendererBackend.Snapshot scene, Vec eye, float defaultSky,
+                        boolean hasFrustum, float[] frustumPlanes, float projScalePixels,
+                        int volumeId, WorldLightVolume.Grid grid, Runnable enableLightmap,
+                        float[] modelView, float[] projection,
+                        float fogStart, float fogEnd, float[] fogColor,
+                        List<StandardGeometry.PassEntry> outFallback) {
+        if (!isSupported()) return -1;
+        prepareAllLayers(view, scene, eye, defaultSky, hasFrustum, frustumPlanes, projScalePixels);
+
+        PreparedLayerState state = PREPARED_LAYERS[layerIndex(pass)];
+        if (!state.supported) return -1;
+        if (!state.fallbackEntries.isEmpty()) {
+            outFallback.addAll(state.fallbackEntries);
+        }
+        if (state.activeCount == 0) {
+            return state.totalSharedEntries;
         }
 
-        if (activeCount == 0) {
-            if (boundCullProg != 0) GlStateManager._glUseProgram(0);
-            return cache.totalSharedEntries;
-        }
+        ClientRenderState.timings.mdiCommands += state.totalMdiCmds;
+        ClientRenderState.timings.mdiBuckets += state.activeCount;
 
-        // Single barrier covers ALL compute dispatches across all buckets in this pass!
-        glMemoryBarrier(GL_COMMAND_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
-
-        ClientRenderState.timings.mdiCommands += totalMdiCmds;
-        ClientRenderState.timings.mdiBuckets += activeCount;
-
-        final int finalActiveCount = activeCount;
+        final TexBucket[] buckets = state.buckets;
+        final int finalActiveCount = state.activeCount;
         final boolean isTransPass = pass == Pass.TRANSLUCENT;
-        final int[] activeBucketIdx = activeBucketIdxScratch;
-        final int[] activeRingSlots = activeRingSlotsScratch;
-        final int[] activeTexIds = activeTexIdsScratch;
-        final boolean[] activeMirrored = activeMirroredScratch;
+        final int[] activeBucketIdx = state.activeBucketIdx;
+        final int[] activeRingSlots = state.activeRingSlots;
+        final int[] activeTexIds = state.activeTexIds;
+        final boolean[] activeMirrored = state.activeMirrored;
+        final int profPass = switch (pass) {
+            case SOLID -> GpuPassProfiler.PASS_SOLID;
+            case CUTOUT -> GpuPassProfiler.PASS_CUTOUT;
+            case TRANSLUCENT -> GpuPassProfiler.PASS_TRANSLUCENT;
+            default -> GpuPassProfiler.PASS_SOLID;
+        };
+        GpuPassProfiler.begin(profPass);
+        try {
         StandardGeometry.executeFullPassDraw(pass, eye, volumeId, grid, enableLightmap,
                 modelView, projection, fogStart, fogEnd, fogColor, () -> {
                     int vao = StandardGeometry.fullVaoId();
@@ -1464,6 +1692,7 @@ final class FullInstancedGeometry {
                     try {
                         for (int a = 0; a < finalActiveCount; a++) {
                             TexBucket b = buckets[activeBucketIdx[a]];
+                            StandardGeometry.bindFullArenaPage(vao, b.pageIdx);
                             int slot = activeRingSlots[a];
                             boolean mirrored = activeMirrored[a];
                             if (mirrored != lastMirrored) {
@@ -1504,8 +1733,11 @@ final class FullInstancedGeometry {
                         }
                     }
                 });
+        } finally {
+            GpuPassProfiler.end(profPass);
+        }
 
-        return cache.totalSharedEntries;
+        return state.totalSharedEntries;
     }
 
     private static void unbindComputeSsbos(boolean includeStyled) {
@@ -1522,6 +1754,10 @@ final class FullInstancedGeometry {
 
     static void dispose() {
         for (var c : LAYER_CACHES) c.dispose();
+        for (var p : PREPARED_LAYERS) p.reset();
+        preparedFrameId = Long.MIN_VALUE;
+        preparedView = null;
+        preparedScene = null;
         if (cullProgram != 0) {
             glDeleteProgram(cullProgram);
             cullProgram = 0;

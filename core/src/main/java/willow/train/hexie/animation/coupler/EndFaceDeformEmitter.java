@@ -407,6 +407,16 @@ public final class EndFaceDeformEmitter {
     private static final java.util.concurrent.ConcurrentHashMap<SharedDeformKey, SharedDeformGeometry> SHARED_GEOMETRY_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
+    private static volatile boolean gpuBellowsEnabled = false;
+
+    public static void setGpuBellowsEnabled(boolean enabled) {
+        gpuBellowsEnabled = enabled;
+    }
+
+    public static boolean isGpuBellowsEnabled() {
+        return gpuBellowsEnabled;
+    }
+
     public static void clearDeformCache() {
         DEFORM_SUBMISSION_CACHE.clear();
         SHARED_GEOMETRY_CACHE.clear();
@@ -420,12 +430,45 @@ public final class EndFaceDeformEmitter {
         return (h <= 1L) ? 2L : h;
     }
 
+    private static final InstanceParams BELLOWS_GPU_PARAMS =
+            InstanceParams.DEFAULT.withShaderParams(java.util.Map.of("bellows_gpu", 1.0f));
+
     private static boolean emitDeformedBellowsPart(
             RenderSubmission.Builder builder, PartTriangleSource source,
             long gid, long parentGid, ActionGroupFrame.GroupKind kind,
             RenderPose groupPose, String modelId,
             java.util.function.Supplier<BellowsDeformation> defSupplier, long deformRev
     ) {
+        if (gpuBellowsEnabled) {
+            // Analytic GPU vertex-shader bellows path: streams 8 floats directly via SceneTxn.SetBellowsDeform
+            // with ZERO Map.of allocation, ZERO CPU vertex loop, ZERO StaticBatch upload, 100% GPU MDI!
+            BellowsDeformation def = defSupplier.get();
+            BellowsDeformation.ContactSpan span = def.contactSpan();
+            float lowerY = span != null ? (float) span.lowerY() : 0.0f;
+            float upperY = span != null ? (float) span.upperY() : -1.0f;
+            willow.train.hexie.render.scene.SceneTxnQueue.submitTransaction(
+                    new willow.train.hexie.render.scene.SceneTxn(
+                            0L,
+                            "bellows",
+                            deformRev,
+                            0L,
+                            0L,
+                            List.of(new willow.train.hexie.render.scene.SceneTxn.SetBellowsDeform(
+                                    gid,
+                                    (float) def.baseZ(),
+                                    (float) def.frontZ(),
+                                    (float) def.maxThickness(),
+                                    (float) def.deltaAtOrigin(),
+                                    (float) def.slopeX(),
+                                    (float) def.slopeY(),
+                                    lowerY,
+                                    upperY))));
+            builder.addGroup(new ActionGroupFrame(
+                    gid, parentGid, kind, 1L, groupPose, Optional.empty(),
+                    List.of(ModelPartRef.of(modelId, "cutout")),
+                    BELLOWS_GPU_PARAMS));
+            return true;
+        }
         List<PartTriangleSource.TriangleVertex> verts = source.trianglesFor(modelId, "cutout");
         if (verts == null || verts.isEmpty() || verts.size() % 3 != 0) return false;
         builder.addGroup(new ActionGroupFrame(

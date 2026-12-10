@@ -27,6 +27,7 @@ import net.neoforged.neoforge.client.model.data.ModelData;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
+import willow.train.hexie.compat.create.track.TrackRailSurface;
 
 /**
  * Fits both ends of HeXie's textured rail segment partial to shared curve cross-sections,

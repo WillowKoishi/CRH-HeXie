@@ -34,18 +34,21 @@ import static org.lwjgl.opengl.GL45C.*;
  * and updates dirty sections incrementally via direct DataLayer array indexing (~0.02 ms/section).
  */
 final class WorldLightVolume {
-    private static final int VOL_XZ = 192; // 12 chunks wide (±96m + velocity look-ahead up to 144m ahead, 3.4 MB L2-friendly!)
-    private static final int VOL_Y  = 48;  // 3 sections tall (±24m)
-    private static final int MAX_SECTIONS_PER_FRAME = 24;
+    private static final int VOL_XZ = 192; // 12 chunks wide (±96m + velocity look-ahead up to 144m ahead)
+    private static final int VOL_Y  = 80;  // 5 sections tall (±40m — prevents skylight fade on high canopies & walls)
+    private static final int SEC_XZ = VOL_XZ >> 4;
+    private static final int SEC_Y  = VOL_Y >> 4;
+    private static final int TOTAL_SEC_SLOTS = SEC_XZ * SEC_Y * SEC_XZ;
+    private static final int MAX_SECTIONS_PER_FRAME = 32;
     private static final int MAX_SECTIONS_FAST_MOVE = 64;
-    private static final int PROBE_STRIDE = 512;
+    private static final int PROBE_STRIDE = 2048;
 
-    record Grid(int x, int y, int z, int width, int height, int depth) {
+    record Grid(int x, int y, int z, int width, int height, int depth, int[] validWords) {
         int ringOffX() { return Math.floorMod(x, width); }
         int ringOffY() { return Math.floorMod(y, height); }
         int ringOffZ() { return Math.floorMod(z, depth); }
 
-        static Grid around(Vec focus, double leadX, double leadY, double leadZ) {
+        static Grid around(Vec focus, double leadX, double leadY, double leadZ, int[] validWords) {
             double fx = (focus != null ? focus.x() : 0.0) + leadX;
             double fy = (focus != null ? focus.y() : 64.0) + leadY;
             double fz = (focus != null ? focus.z() : 0.0) + leadZ;
@@ -53,7 +56,7 @@ final class WorldLightVolume {
             int gx = (((int) Math.floor(fx) - VOL_XZ / 2 + 8) >> 4) << 4;
             int gy = (((int) Math.floor(fy) - VOL_Y / 2 + 8) >> 4) << 4;
             int gz = (((int) Math.floor(fz) - VOL_XZ / 2 + 8) >> 4) << 4;
-            return new Grid(gx, gy, gz, VOL_XZ, VOL_Y, VOL_XZ);
+            return new Grid(gx, gy, gz, VOL_XZ, VOL_Y, VOL_XZ, validWords);
         }
 
         boolean needsShift(Vec focus, double leadX, double leadY, double leadZ) {
@@ -111,6 +114,12 @@ final class WorldLightVolume {
     private final Set<Long> dirtySectionScratch = new HashSet<>();
     private final ArrayDeque<Long> pendingSections = new ArrayDeque<>();
     private final Set<Long> pendingSectionSet = new HashSet<>();
+    private final int[] slotTagX = new int[TOTAL_SEC_SLOTS];
+    private final int[] slotTagY = new int[TOTAL_SEC_SLOTS];
+    private final int[] slotTagZ = new int[TOTAL_SEC_SLOTS];
+    private final boolean[] slotValid = new boolean[TOTAL_SEC_SLOTS];
+    private final int[] validBitWords = new int[23]; // 720 bits (12x5x12) for GPU u_VolumeValid[23]
+    private final ArrayList<Long> newlyExposedScratch = new ArrayList<>(128);
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
     private final float[] scratchRot = new float[9];
     private long lastUpdatedFrameId = Long.MIN_VALUE;
@@ -337,7 +346,7 @@ final class WorldLightVolume {
 
         long tick = world.getGameTime();
         if (levelChanged) {
-            Grid next = Grid.around(focus, leadX, leadY, leadZ);
+            Grid next = Grid.around(focus, leadX, leadY, leadZ, validBitWords);
             ensureTextureStorage(next);
             grid = next;
             level = world;
@@ -356,20 +365,18 @@ final class WorldLightVolume {
         }
 
         // 1. Toroidal ring shift when velocity-biased focus moves > 20m:
-        //    overlapping sections stay at their exact toroidal texel coords (ZERO RAM copy, ~92% less PCIe upload!)
+        //    overlapping sections stay at their exact toroidal texel coords (ZERO RAM copy, budgeted streaming!)
         if (grid.needsShift(focus, leadX, leadY, leadZ)) {
             Grid prev = grid;
-            Grid next = Grid.around(focus, leadX, leadY, leadZ);
+            Grid next = Grid.around(focus, leadX, leadY, leadZ, validBitWords);
             if (!next.equals(prev)) {
-                shiftVolumeToroidal(world, prev, next);
+                shiftVolumeToroidal(world, prev, next, focus.x() + leadX, focus.y() + leadY, focus.z() + leadZ);
                 grid = next;
                 trackBounds(next);
                 revision = ClientRenderState.sectionRevision;
                 contentRevision++;
                 lastProbe = tick;
-                lastUpdatedFrameId = curFrame;
-                updateDebug(world, next, focus);
-                return texture;
+                // Fall through into budgeted section pump below so newly exposed edge sections stream cleanly!
             }
         }
 
@@ -383,8 +390,8 @@ final class WorldLightVolume {
             revision = ClientRenderState.sectionRevision;
         }
 
-        // 3. Lightweight rotating probe: catches any lighting change even without block dirty hooks (faster cadence at high speed)
-        long probeCadence = camSpeedBps > 12.0 ? 4L : 8L;
+        // 3. Lightweight rotating probe (safety net only; MixinClientLightUpdate pushes exact light updates immediately)
+        long probeCadence = camSpeedBps > 12.0 ? 10L : 16L;
         if (Math.abs(tick - lastProbe) >= probeCadence) {
             lastProbe = tick;
             int total = grid.width * grid.height * grid.depth;
@@ -395,6 +402,8 @@ final class WorldLightVolume {
                 int wx = grid.x + lx;
                 int wy = grid.y + ly;
                 int wz = grid.z + lz;
+                int slot = sectionSlotIndex(wx >> 4, wy >> 4, wz >> 4);
+                if (!slotValid[slot]) continue;
                 int tx = Math.floorMod(wx, grid.width);
                 int ty = Math.floorMod(wy, grid.height);
                 int tz = Math.floorMod(wz, grid.depth);
@@ -507,12 +516,21 @@ final class WorldLightVolume {
         if (samples == null || samples.capacity() < bytes) samples = BufferUtils.createByteBuffer(bytes);
     }
 
+    private static int sectionSlotIndex(int sx, int sy, int sz) {
+        int rx = Math.floorMod(sx, SEC_XZ);
+        int ry = Math.floorMod(sy, SEC_Y);
+        int rz = Math.floorMod(sz, SEC_XZ);
+        return (rz * SEC_Y + ry) * SEC_XZ + rx;
+    }
+
     /**
      * Toroidal ring shift: overlapping chunk sections already sit at their exact modulo texel coordinates
-     * in both {@link #samples} and GPU 3D texture, so ONLY newly exposed edge sections are sampled and uploaded
-     * (~288 KB per 1-chunk move instead of copying + uploading the full 3.54 MB volume).
+     * in both {@link #samples} and GPU 3D texture, so ONLY newly exposed edge sections are sampled and uploaded.
+     * Departing toroidal slots are immediately invalidated and newly exposed sections are prioritized closest
+     * to the camera look-ahead point so high-speed 350 km/h trains always stream forward lighting first.
      */
-    private void shiftVolumeToroidal(ClientLevel world, Grid prev, Grid next) {
+    private void shiftVolumeToroidal(ClientLevel world, Grid prev, Grid next,
+                                     double prioX, double prioY, double prioZ) {
         int sx0 = next.x >> 4, sy0 = next.y >> 4, sz0 = next.z >> 4;
         int sxCount = next.width >> 4, syCount = next.height >> 4, szCount = next.depth >> 4;
         int psx0 = prev.x >> 4, psy0 = prev.y >> 4, psz0 = prev.z >> 4;
@@ -533,31 +551,50 @@ final class WorldLightVolume {
             return;
         }
 
-        int prevTex3d = GL.getCapabilities().OpenGL45 ? 0 : glGetInteger(GL_TEXTURE_BINDING_3D);
-        try {
-            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            applyTightUnpackState();
-            if (!GL.getCapabilities().OpenGL45) glBindTexture(GL_TEXTURE_3D, texture);
-            for (int iz = 0; iz < szCount; iz++) {
-                int wsz = sz0 + iz;
-                boolean inPrevZ = wsz >= psz0 && wsz < psz1;
-                for (int iy = 0; iy < syCount; iy++) {
-                    int wsy = sy0 + iy;
-                    boolean inPrevYZ = inPrevZ && wsy >= psy0 && wsy < psy1;
-                    for (int ix = 0; ix < sxCount; ix++) {
-                        int wsx = sx0 + ix;
-                        if (inPrevYZ && wsx >= psx0 && wsx < psx1) continue;
-                        updateOneSection(world, next, wsx, wsy, wsz, true, true);
-                    }
+        // Fill newly exposed toroidal slots immediately (DataLayer ~0.02 ms/section) so distant canopies
+        // and station interiors never drop to tileValid=0 (full outdoor skylight) during camera motion.
+        newlyExposedScratch.clear();
+        for (int iz = 0; iz < szCount; iz++) {
+            int wsz = sz0 + iz;
+            boolean inPrevZ = wsz >= psz0 && wsz < psz1;
+            for (int iy = 0; iy < syCount; iy++) {
+                int wsy = sy0 + iy;
+                boolean inPrevYZ = inPrevZ && wsy >= psy0 && wsy < psy1;
+                for (int ix = 0; ix < sxCount; ix++) {
+                    int wsx = sx0 + ix;
+                    if (inPrevYZ && wsx >= psx0 && wsx < psx1) continue;
+                    int slot = sectionSlotIndex(wsx, wsy, wsz);
+                    slotValid[slot] = false;
+                    validBitWords[slot >>> 5] &= ~(1 << (slot & 31));
+                    newlyExposedScratch.add(ClientRenderState.packSectionKey(wsx, wsy, wsz));
                 }
             }
-        } finally {
-            if (!GL.getCapabilities().OpenGL45) glBindTexture(GL_TEXTURE_3D, prevTex3d);
-            restoreDefaultUnpackState();
+        }
+        if (!newlyExposedScratch.isEmpty()) {
+            int prevTex3d = GL.getCapabilities().OpenGL45 ? 0 : glGetInteger(GL_TEXTURE_BINDING_3D);
+            try {
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+                applyTightUnpackState();
+                if (!GL.getCapabilities().OpenGL45) glBindTexture(GL_TEXTURE_3D, texture);
+                for (int i = 0, n = newlyExposedScratch.size(); i < n; i++) {
+                    long key = newlyExposedScratch.get(i);
+                    pendingSectionSet.remove(key);
+                    updateOneSection(world, next,
+                            ClientRenderState.unpackSectionX(key),
+                            ClientRenderState.unpackSectionY(key),
+                            ClientRenderState.unpackSectionZ(key),
+                            true, true);
+                }
+            } finally {
+                if (!GL.getCapabilities().OpenGL45) glBindTexture(GL_TEXTURE_3D, prevTex3d);
+                restoreDefaultUnpackState();
+            }
         }
     }
 
     private void fillAllSections(ClientLevel world, Grid g) {
+        java.util.Arrays.fill(slotValid, false);
+        java.util.Arrays.fill(validBitWords, 0);
         int sx0 = g.x >> 4, sy0 = g.y >> 4, sz0 = g.z >> 4;
         int sxCount = g.width >> 4, syCount = g.height >> 4, szCount = g.depth >> 4;
         for (int iz = 0; iz < szCount; iz++) {
@@ -625,6 +662,12 @@ final class WorldLightVolume {
                 }
             }
         }
+        int slot = sectionSlotIndex(sx, sy, sz);
+        slotTagX[slot] = sx;
+        slotTagY[slot] = sy;
+        slotTagZ[slot] = sz;
+        slotValid[slot] = true;
+        validBitWords[slot >>> 5] |= (1 << (slot & 31));
         if (uploadGpu) {
             subSamples.flip();
             if (unpackPrepared) {

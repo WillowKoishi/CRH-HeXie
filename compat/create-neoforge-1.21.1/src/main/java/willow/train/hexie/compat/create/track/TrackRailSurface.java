@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.world.phys.Vec3;
+import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.track.graph.TrackGeometry.Sample;
@@ -87,6 +88,9 @@ public final class TrackRailSurface {
             Double custom = CUSTOM_SURFACE_HEIGHTS.get(material);
             if (custom != null) {
                 return custom;
+            }
+            if (CreateTrackRegistries.supports(material)) {
+                return CreateTrackRegistries.surfaceHeight(material);
             }
             if (material.id != null && "hexie".equals(material.id.getNamespace())) {
                 return HEXIE_STANDARD_SURFACE_HEIGHT;

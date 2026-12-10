@@ -56,14 +56,17 @@ public final class MeshDiskCache {
             h2 = mix2(h2, t.translucent() ? 1L : 0L);
             for (int c = 0; c < 3; c++) {
                 CompiledMesh.Vertex v = c == 0 ? t.a() : (c == 1 ? t.b() : t.c());
-                long px = Float.floatToRawIntBits((float) v.pos().x()) & 0xFFFFFFFFL;
-                long py = Float.floatToRawIntBits((float) v.pos().y()) & 0xFFFFFFFFL;
-                long pz = Float.floatToRawIntBits((float) v.pos().z()) & 0xFFFFFFFFL;
-                long nx = Float.floatToRawIntBits((float) v.normal().x()) & 0xFFFFFFFFL;
-                long ny = Float.floatToRawIntBits((float) v.normal().y()) & 0xFFFFFFFFL;
-                long nz = Float.floatToRawIntBits((float) v.normal().z()) & 0xFFFFFFFFL;
-                long u = Float.floatToRawIntBits((float) v.u()) & 0xFFFFFFFFL;
-                long vv = Float.floatToRawIntBits((float) v.v()) & 0xFFFFFFFFL;
+                float pxf = (float) v.pos().x(), pyf = (float) v.pos().y(), pzf = (float) v.pos().z();
+                float nxf = (float) v.normal().x(), nyf = (float) v.normal().y(), nzf = (float) v.normal().z();
+                float uf = (float) v.u(), vvf = (float) v.v();
+                long px = Float.floatToRawIntBits(pxf == 0f ? 0f : pxf) & 0xFFFFFFFFL;
+                long py = Float.floatToRawIntBits(pyf == 0f ? 0f : pyf) & 0xFFFFFFFFL;
+                long pz = Float.floatToRawIntBits(pzf == 0f ? 0f : pzf) & 0xFFFFFFFFL;
+                long nx = Float.floatToRawIntBits(nxf == 0f ? 0f : nxf) & 0xFFFFFFFFL;
+                long ny = Float.floatToRawIntBits(nyf == 0f ? 0f : nyf) & 0xFFFFFFFFL;
+                long nz = Float.floatToRawIntBits(nzf == 0f ? 0f : nzf) & 0xFFFFFFFFL;
+                long u = Float.floatToRawIntBits(uf == 0f ? 0f : uf) & 0xFFFFFFFFL;
+                long vv = Float.floatToRawIntBits(vvf == 0f ? 0f : vvf) & 0xFFFFFFFFL;
                 h1 = mix(h1, (px << 32) | py);
                 h2 = mix2(h2, (pz << 32) | u);
                 h1 = mix(h1, (nx << 32) | ny);
@@ -73,14 +76,9 @@ public final class MeshDiskCache {
         return new long[]{h1, h2};
     }
 
-    static IndexedLodMesh load(long h1, long h2) {
-        Path file = fileFor(h1, h2);
-        if (file == null || !Files.isRegularFile(file)) return null;
+    static IndexedLodMesh deserialize(byte[] raw) {
+        if (raw == null || raw.length < HEADER_BYTES || raw.length > MAX_FILE_BYTES) return null;
         try {
-            long fileSize = Files.size(file);
-            if (fileSize < HEADER_BYTES || fileSize > MAX_FILE_BYTES) return null;
-            byte[] raw = Files.readAllBytes(file);
-            if (raw.length < HEADER_BYTES) return null;
             ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
             if (buf.getInt() != MAGIC || buf.getInt() != FORMAT_VERSION) return null;
             int vertexCount = buf.getInt();
@@ -117,6 +115,50 @@ public final class MeshDiskCache {
             }
             return new IndexedLodMesh(verts, vertexCount, inds, lodCount, lodOff, lodCnt,
                     minX, minY, minZ, maxX, maxY, maxZ);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static byte[] serialize(IndexedLodMesh mesh) {
+        if (mesh == null || mesh.vertexCount <= 0 || mesh.vertexCount > MAX_VERTICES
+                || mesh.vertices == null || mesh.vertices.length != mesh.vertexCount * IndexedLodMesh.FLOATS_PER_VERTEX
+                || mesh.indices == null || mesh.indices.length == 0 || mesh.indices.length > MAX_INDICES
+                || mesh.lodCount <= 0 || mesh.lodCount > MAX_LODS
+                || mesh.lodIndexOffset == null || mesh.lodIndexCount == null
+                || mesh.lodIndexOffset.length < mesh.lodCount || mesh.lodIndexCount.length < mesh.lodCount) {
+            return null;
+        }
+        long totalBytesLong = HEADER_BYTES + (long) mesh.lodCount * 8L
+                + (long) mesh.vertices.length * Float.BYTES
+                + (long) mesh.indices.length * Integer.BYTES;
+        if (totalBytesLong <= HEADER_BYTES || totalBytesLong > MAX_FILE_BYTES) return null;
+        byte[] out = new byte[(int) totalBytesLong];
+        ByteBuffer buf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
+        buf.putInt(MAGIC);
+        buf.putInt(FORMAT_VERSION);
+        buf.putInt(mesh.vertexCount);
+        buf.putInt(mesh.indices.length);
+        buf.putInt(mesh.lodCount);
+        buf.putFloat(mesh.minX).putFloat(mesh.minY).putFloat(mesh.minZ);
+        buf.putFloat(mesh.maxX).putFloat(mesh.maxY).putFloat(mesh.maxZ);
+        for (int i = 0; i < mesh.lodCount; i++) {
+            buf.putInt(mesh.lodIndexOffset[i]);
+            buf.putInt(mesh.lodIndexCount[i]);
+        }
+        buf.asFloatBuffer().put(mesh.vertices);
+        buf.position(buf.position() + mesh.vertices.length * Float.BYTES);
+        buf.asIntBuffer().put(mesh.indices);
+        return out;
+    }
+
+    static IndexedLodMesh load(long h1, long h2) {
+        Path file = fileFor(h1, h2);
+        if (file == null || !Files.isRegularFile(file)) return null;
+        try {
+            long fileSize = Files.size(file);
+            if (fileSize < HEADER_BYTES || fileSize > MAX_FILE_BYTES) return null;
+            return deserialize(Files.readAllBytes(file));
         } catch (Exception ignored) {
             return null;
         }
@@ -193,6 +235,38 @@ public final class MeshDiskCache {
             }
         } catch (Exception ignored) {
             // Disk cache is best-effort; never fail rendering on read-only directories.
+        }
+    }
+
+    @FunctionalInterface
+    interface PrewarmSink {
+        void accept(long h1, long h2, IndexedLodMesh mesh);
+    }
+
+    /** Scans the append-only {@code hexie_cache/models/} directory and loads all valid {@code .hxm} meshes into RAM. */
+    static void prewarmAllIntoRam(PrewarmSink sink) {
+        Path dir = resolveCacheDir();
+        if (dir == null || !Files.isDirectory(dir)) return;
+        try (var files = Files.list(dir)) {
+            files.forEach(file -> {
+                if (!Files.isRegularFile(file)) return;
+                String name = file.getFileName().toString();
+                if (!name.endsWith(".hxm")) return;
+                int sep = name.indexOf('_');
+                if (sep <= 0) return;
+                try {
+                    long h1 = Long.parseUnsignedLong(name.substring(0, sep), 16);
+                    long h2 = Long.parseUnsignedLong(name.substring(sep + 1, name.length() - 4), 16);
+                    IndexedLodMesh loaded = load(h1, h2);
+                    if (loaded != null) {
+                        sink.accept(h1, h2, loaded);
+                    }
+                } catch (Exception ignored) {
+                    // Ignore malformed filenames cleanly.
+                }
+            });
+        } catch (Exception ignored) {
+            // Best-effort startup prewarm.
         }
     }
 

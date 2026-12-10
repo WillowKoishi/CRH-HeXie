@@ -2,6 +2,7 @@ package dev.hexie.renderer.mc;
 
 import dev.hexie.renderer.*;
 import dev.hexie.renderer.parse.*;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -582,7 +583,13 @@ public final class HexieRenderEngine implements RenderBridge {
         Pose lastLocal;
         Pose composed;
     }
-    private final Map<Long, CachedWorldPoseEntry> persistentWorldPoseEntries = new HashMap<>(256);
+    private final Long2ObjectOpenHashMap<CachedWorldPoseEntry> persistentWorldPoseEntries = new Long2ObjectOpenHashMap<>(256);
+    // Double-buffered primitive world-pose maps: eliminates per-frame HashMap<Long, Pose> + Long boxing GC churn
+    // while keeping the previous snapshot's map intact across frame swap.
+    private final Long2ObjectOpenHashMap<Pose> worldPoseBufA = new Long2ObjectOpenHashMap<>(256);
+    private final Long2ObjectOpenHashMap<Pose> worldPoseBufB = new Long2ObjectOpenHashMap<>(256);
+    private final List<GroupPose> attachedScratch = new ArrayList<>(128);
+    private boolean useWorldPoseBufB;
 
     private Map<Long, Pose> resolveWorldPosesIncremental(PresentationFrame frame) {
         List<GroupPose> poses = frame.poses();
@@ -592,9 +599,10 @@ public final class HexieRenderEngine implements RenderBridge {
             return Map.of();
         }
         float pt = frame.partialTick();
-        int cap = Math.max(16, (int) (n / 0.75f) + 1);
-        Map<Long, Pose> world = new HashMap<>(cap);
-        List<GroupPose> attached = null;
+        Long2ObjectOpenHashMap<Pose> world = useWorldPoseBufB ? worldPoseBufB : worldPoseBufA;
+        useWorldPoseBufB = !useWorldPoseBufB;
+        world.clear();
+        attachedScratch.clear();
         for (int i = 0; i < n; i++) {
             GroupPose p = poses.get(i);
             long gid = p.groupId();
@@ -604,16 +612,16 @@ public final class HexieRenderEngine implements RenderBridge {
                     throw new IllegalArgumentException("invalid group");
                 }
             } else {
-                if (attached == null) attached = new ArrayList<>();
-                attached.add(p);
+                attachedScratch.add(p);
             }
         }
-        if (attached == null) {
-            return Collections.unmodifiableMap(world);
+        int attachedSz = attachedScratch.size();
+        if (attachedSz == 0) {
+            return world;
         }
-        List<GroupPose> deep = null;
-        for (int i = 0, sz = attached.size(); i < sz; i++) {
-            GroupPose p = attached.get(i);
+        boolean hasDeep = false;
+        for (int i = 0; i < attachedSz; i++) {
+            GroupPose p = attachedScratch.get(i);
             Pose parentPose = world.get(p.attachParentId());
             if (parentPose != null) {
                 Pose local = p.localAt(pt);
@@ -621,15 +629,15 @@ public final class HexieRenderEngine implements RenderBridge {
                 if (local == Pose.IDENTITY) {
                     composed = parentPose;
                 } else {
-                    Long boxedGid = p.groupId();
-                    CachedWorldPoseEntry entry = persistentWorldPoseEntries.get(boxedGid);
+                    long gid = p.groupId();
+                    CachedWorldPoseEntry entry = persistentWorldPoseEntries.get(gid);
                     if (entry != null && entry.lastParent == parentPose && entry.lastLocal == local) {
                         composed = entry.composed;
                     } else {
                         composed = parentPose.compose(local);
                         if (entry == null) {
                             entry = new CachedWorldPoseEntry();
-                            persistentWorldPoseEntries.put(boxedGid, entry);
+                            persistentWorldPoseEntries.put(gid, entry);
                         }
                         entry.lastParent = parentPose;
                         entry.lastLocal = local;
@@ -640,49 +648,56 @@ public final class HexieRenderEngine implements RenderBridge {
                     throw new IllegalArgumentException("invalid group");
                 }
             } else {
-                if (deep == null) deep = new ArrayList<>();
-                deep.add(p);
+                hasDeep = true;
             }
         }
-        if (deep != null) {
+        if (hasDeep) {
             return frame.worldPoses();
         }
-        if (persistentWorldPoseEntries.size() > attached.size() * 2 + 128) {
-            persistentWorldPoseEntries.keySet().retainAll(world.keySet());
+        if (persistentWorldPoseEntries.size() > attachedSz * 2 + 128) {
+            var it = persistentWorldPoseEntries.long2ObjectEntrySet().fastIterator();
+            while (it.hasNext()) {
+                if (!world.containsKey(it.next().getLongKey())) {
+                    it.remove();
+                }
+            }
         }
-        return Collections.unmodifiableMap(world);
+        return world;
     }
 
     private static Map<Long, InstanceStyle> resolveGroupStyles(List<GroupPose> poses) {
         int n = poses.size();
         if (n == 0) return Map.of();
-        Map<Long, InstanceStyle> rootStyled = null;
-        List<GroupPose> attached = null;
         boolean anyStyled = false;
+        boolean anyAttached = false;
+        for (int i = 0; i < n; i++) {
+            GroupPose p = poses.get(i);
+            if (!p.style().isDefault()) anyStyled = true;
+            if (p.attachParentId() != GroupPose.ROOT) anyAttached = true;
+        }
+        if (!anyStyled) return Map.of();
+
+        Long2ObjectOpenHashMap<InstanceStyle> rootStyled = null;
+        List<GroupPose> attached = anyAttached ? new ArrayList<>(Math.min(n, 64)) : null;
         for (int i = 0; i < n; i++) {
             GroupPose p = poses.get(i);
             InstanceStyle st = p.style();
-            boolean styled = !st.isDefault();
-            if (styled) anyStyled = true;
             if (p.attachParentId() == GroupPose.ROOT) {
-                if (styled) {
-                    if (rootStyled == null) rootStyled = new HashMap<>(16);
+                if (!st.isDefault()) {
+                    if (rootStyled == null) rootStyled = new Long2ObjectOpenHashMap<>(16);
                     rootStyled.put(p.groupId(), st);
                 }
             } else {
-                if (attached == null) attached = new ArrayList<>();
                 attached.add(p);
             }
         }
-        if (!anyStyled) return Map.of();
         if (attached == null) {
-            return Collections.unmodifiableMap(rootStyled);
+            return rootStyled;
         }
 
         // Fast path: rootStyled holds ONLY non-default roots (typically 0..5 entries instead of 1000+!).
-        // Depth-1 attached groups whose parent is absent from rootStyled inherit InstanceStyle.DEFAULT.
-        Map<Long, InstanceStyle> nonDefault = rootStyled != null ? new HashMap<>(rootStyled) : new HashMap<>(16);
-        List<GroupPose> deep = null;
+        Long2ObjectOpenHashMap<InstanceStyle> nonDefault = rootStyled != null
+                ? new Long2ObjectOpenHashMap<>(rootStyled) : new Long2ObjectOpenHashMap<>(16);
         for (int i = 0, sz = attached.size(); i < sz; i++) {
             GroupPose p = attached.get(i);
             long parentId = p.attachParentId();
@@ -693,22 +708,21 @@ public final class HexieRenderEngine implements RenderBridge {
                     nonDefault.put(p.groupId(), combined);
                 }
             } else if (!p.style().isDefault()) {
-                // Might have a depth >= 2 styled parent; check if parent is itself an attached group.
-                if (nonDefault.containsKey(parentId)) {
-                    InstanceStyle combined = nonDefault.get(parentId).compose(p.style());
+                InstanceStyle attParent = nonDefault.get(parentId);
+                if (attParent != null) {
+                    InstanceStyle combined = attParent.compose(p.style());
                     if (!combined.isDefault()) nonDefault.put(p.groupId(), combined);
                 } else {
                     nonDefault.put(p.groupId(), p.style());
                 }
-            } else if (nonDefault.containsKey(parentId)) {
-                nonDefault.put(p.groupId(), nonDefault.get(parentId));
-            } else if (deep == null && rootStyled != null && !rootStyled.isEmpty()) {
-                // Depth >= 2 check only if needed; rare in practice (carriage children are depth 1).
-                deep = new ArrayList<>(4);
-                deep.add(p);
+            } else {
+                InstanceStyle attParent = nonDefault.get(parentId);
+                if (attParent != null) {
+                    nonDefault.put(p.groupId(), attParent);
+                }
             }
         }
-        return nonDefault.isEmpty() ? Map.of() : Collections.unmodifiableMap(nonDefault);
+        return nonDefault.isEmpty() ? Map.of() : nonDefault;
     }
 
     private static InstanceStyle resolveStyleChain(GroupPose p, Map<Long, GroupPose> byId,
@@ -820,7 +834,21 @@ public final class HexieRenderEngine implements RenderBridge {
     public RendererBackend.Lighting lighting() { return lighting; }
     public ViewPassOwnership ownership() { return ownership; }
     public FrameRoute route() { return route; }
+    private volatile Runnable onShaderModeToggle;
+
+    public void setOnShaderModeToggle(Runnable callback) {
+        this.onShaderModeToggle = callback;
+    }
+
     public RenderSettings settings() { return settings; }
     public int effective(RenderSettings.Field field) { return backend.effective(settings, field, route.tier()); }
-    public void settings(RenderSettings value) { settings = Objects.requireNonNull(value); }
+    public void settings(RenderSettings value) {
+        RenderSettings next = Objects.requireNonNull(value);
+        RenderSettings prev = this.settings;
+        this.settings = next;
+        if (prev != null && prev.isDisabled() != next.isDisabled()) {
+            Runnable cb = this.onShaderModeToggle;
+            if (cb != null) cb.run();
+        }
+    }
 }

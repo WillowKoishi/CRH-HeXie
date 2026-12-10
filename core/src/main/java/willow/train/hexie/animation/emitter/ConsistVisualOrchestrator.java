@@ -118,6 +118,16 @@ public final class ConsistVisualOrchestrator {
     private final Map<UUID, HuntingFrame> scratchHunting = new HashMap<>(16);
     private final Map<UUID, CarriageBody<?>> scratchBodies = new HashMap<>(16);
 
+    // Steady-state PoseBatch streaming state (zero RenderSubmission rebuilds on 350 km/h cruise frames)
+    private final RenderSubmission.Builder streamingBuilder =
+            RenderSubmission.builder(RenderSubmission.SOURCE_CONSIST, 0L, 0.0f);
+    private final willow.train.hexie.render.scene.PoseBatch consistPoseBatch =
+            new willow.train.hexie.render.scene.PoseBatch(0L, RenderSubmission.SOURCE_CONSIST, 0L, 64);
+    private boolean lastStructureValid;
+    private boolean lastEmitLights;
+    private long lastStructuralSig;
+    private int lastGroupCount;
+
     public ConsistVisualOrchestrator(SyncClientCache<?> cache, BlockLightInspector inspector,
                                      RainProbe rain, HandleLookup handles, AssetAvailability assets,
                                      MountedDisplayLayoutLookup layouts, PartTriangleSource triangles) {
@@ -298,6 +308,42 @@ public final class ConsistVisualOrchestrator {
         return RenderPose.rigid(lerp(a.translation(), b.translation(), t), a.rotation().slerp(b.rotation(), t));
     }
 
+    /**
+     * Streams steady-structure motion frames directly into {@link willow.train.hexie.render.scene.SceneTxnQueue}
+     * via double-precision {@link willow.train.hexie.render.scene.PoseBatch} (returning {@code Optional.empty()}
+     * with ZERO {@link RenderSubmission} allocation), and emits a full structural {@link RenderSubmission}
+     * ONLY when group topology, structure revisions, lights, textures, or CPU deformed meshes change.
+     */
+    public Optional<RenderSubmission> emitStreamingFrame(long frameId, float partialTick, Vec camera, boolean emitLights) {
+        streamingBuilder.reset(frameId, partialTick);
+        populateConsistBuilder(streamingBuilder, partialTick, camera, emitLights);
+
+        List<ActionGroupFrame> groups = streamingBuilder.groups();
+        int gCount = groups.size();
+        boolean canPoseStream = lastStructureValid
+                && lastEmitLights == emitLights
+                && gCount > 0
+                && gCount == lastGroupCount
+                && streamingBuilder.deformedMeshes().isEmpty();
+        long sig = computeStructuralSignature(streamingBuilder);
+        if (canPoseStream && sig == lastStructuralSig) {
+            consistPoseBatch.reset(frameId, gameTick);
+            for (int i = 0; i < gCount; i++) {
+                ActionGroupFrame g = groups.get(i);
+                consistPoseBatch.addPose(g.groupId(), g.parentGroupId(), g.currentPose());
+            }
+            willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(consistPoseBatch);
+            return Optional.empty();
+        }
+
+        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
+        lastStructureValid = true;
+        lastEmitLights = emitLights;
+        lastStructuralSig = sig;
+        lastGroupCount = gCount;
+        return Optional.of(streamingBuilder.build());
+    }
+
     /** A complete replacement of the single consist stream, including when the last train disappears. */
     public RenderSubmission emitFrame(long frameId, float partialTick, Vec camera) {
         return emitFrame(frameId, partialTick, camera, true);
@@ -306,6 +352,11 @@ public final class ConsistVisualOrchestrator {
     /** Emits a frame with optional point-light collection (pass {@code false} on IRIS tier). */
     public RenderSubmission emitFrame(long frameId, float partialTick, Vec camera, boolean emitLights) {
         var out = RenderSubmission.builder(RenderSubmission.SOURCE_CONSIST, frameId, partialTick);
+        populateConsistBuilder(out, partialTick, camera, emitLights);
+        return out.build();
+    }
+
+    private void populateConsistBuilder(RenderSubmission.Builder out, float partialTick, Vec camera, boolean emitLights) {
         List<CarriageLightingEmitter.CarriageLightInput> lamps = null;
         if (emitLights) {
             scratchLamps.clear();
@@ -325,7 +376,61 @@ public final class ConsistVisualOrchestrator {
         if (lamps != null) {
             lamps.clear();
         }
-        return out.build();
+    }
+
+    private static long computeStructuralSignature(RenderSubmission.Builder b) {
+        List<ActionGroupFrame> groups = b.groups();
+        long h = 0x9E3779B97F4A7C15L ^ groups.size();
+        for (int i = 0, n = groups.size(); i < n; i++) {
+            ActionGroupFrame g = groups.get(i);
+            h = h * 31L + g.groupId();
+            h = h * 31L + g.parentGroupId();
+            h = h * 31L + g.kind().ordinal();
+            h = h * 31L + g.structureRevision();
+            h = h * 31L + g.parts().size();
+            h = h * 31L + g.groupParams().hashCode();
+        }
+        List<LightSubmission> lights = b.lights();
+        h = h * 31L + lights.size();
+        for (int i = 0, n = lights.size(); i < n; i++) {
+            h = h * 31L + lights.get(i).hashCode();
+        }
+        List<DynamicTextureSpec> texs = b.dynamicTextures();
+        h = h * 31L + texs.size();
+        for (int i = 0, n = texs.size(); i < n; i++) {
+            DynamicTextureSpec t = texs.get(i);
+            h = h * 31L + t.textureId().hashCode();
+            h = h * 31L + t.revision();
+        }
+        List<VectorTextSurface> surfaces = b.vectorTextSurfaces();
+        h = h * 31L + surfaces.size();
+        for (int i = 0, n = surfaces.size(); i < n; i++) {
+            h = h * 31L + surfaces.get(i).hashCode();
+        }
+        List<OpeningCutoutSubmission> openings = b.openings();
+        h = h * 31L + openings.size();
+        for (int i = 0, n = openings.size(); i < n; i++) {
+            h = h * 31L + openings.get(i).hashCode();
+        }
+        List<ProceduralMeshSpec> proc = b.proceduralMeshes();
+        h = h * 31L + proc.size();
+        for (int i = 0, n = proc.size(); i < n; i++) {
+            ProceduralMeshSpec p = proc.get(i);
+            h = h * 31L + p.geometryId().hashCode();
+            h = h * 31L + p.revision();
+        }
+        List<GizmoOverlaySubmission> gizmos = b.gizmoOverlays();
+        h = h * 31L + gizmos.size();
+        for (int i = 0, n = gizmos.size(); i < n; i++) {
+            h = h * 31L + gizmos.get(i).hashCode();
+        }
+        List<Viewport3DRequest> vps = b.viewport3DRequests();
+        h = h * 31L + vps.size();
+        for (int i = 0, n = vps.size(); i < n; i++) {
+            h = h * 31L + vps.get(i).hashCode();
+        }
+        h = h * 31L + b.removedGroupIds().size();
+        return h;
     }
 
     private void emitConsist(TrainComposition train, float partial, Vec camera,
@@ -653,6 +758,7 @@ public final class ConsistVisualOrchestrator {
         }
         lighting.invalidateCarriage(id);
         dynamics.removeCarriage(id, null);
+        lastStructureValid = false;
     }
 
     public void removeConsist(UUID train) {
@@ -660,6 +766,7 @@ public final class ConsistVisualOrchestrator {
         for (UUID id : List.copyOf(cars.keySet())) {
             if (train.equals(cars.get(id).train)) removeCarriage(id);
         }
+        lastStructureValid = false;
     }
 
     public void clear() {
@@ -668,5 +775,8 @@ public final class ConsistVisualOrchestrator {
         timelines.clear();
         dynamics.clear();
         lighting.clear();
+        lastStructureValid = false;
+        lastGroupCount = 0;
+        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
     }
 }

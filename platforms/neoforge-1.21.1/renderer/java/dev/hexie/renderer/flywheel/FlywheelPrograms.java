@@ -54,11 +54,19 @@ public final class FlywheelPrograms {
                             ? (gl_FrontFacing ? flw_vertexNormal : -flw_vertexNormal) * inversesqrt(hexieNLen2)
                             : vec3(0.0, 1.0, 0.0);
                     vec3 hexieRelPos = flw_vertexPos.xyz - flw_cameraPos;
-                    float hexieLocal = smoothstep(124.0, 108.0, length(hexieRelPos));
+                    float hexieLocal = (u_HexieHasPointAtlas != 0 && hexieLight.x < 0.92) ? smoothstep(124.0, 108.0, length(hexieRelPos)) : 0.0;
                     vec2 hexieUv = (vec2(hexieLight.x * mix(1.0, 0.0, hexieLocal), hexieLight.y) * 15.0 + 0.5) / 16.0;
                     lightColor = texture(flw_lightTex, hexieUv);
-                    color.rgb = hexieShadeSurface(hexieRelPos, hexieAlb, hexieNrm, lightColor.rgb, hexieLight.y, 0.26);
-                    color.a *= lightColor.a;
+                    if (color.a < 0.96) {
+                        color = hexieShadeGlass(hexieRelPos, hexieAlb, color.a * lightColor.a, hexieNrm, lightColor.rgb, hexieLight.y);
+                    } else if (hexieLight.x >= 0.92) {
+                        vec3 hexieLit = hexieShadeSurface(hexieRelPos, hexieAlb, hexieNrm, lightColor.rgb, hexieLight.y, 0.22);
+                        color.rgb = mix(hexieLit, hexieAlb, 0.55);
+                        color.a *= lightColor.a;
+                    } else {
+                        color.rgb = hexieShadeSurface(hexieRelPos, hexieAlb, hexieNrm, lightColor.rgb, hexieLight.y, 0.22);
+                        color.a *= lightColor.a;
+                    }
                 } else {
                     lightColor = texture(flw_lightTex, clamp(flw_fragLight, 0.5 / 16.0, 15.5 / 16.0));
                     color *= lightColor;

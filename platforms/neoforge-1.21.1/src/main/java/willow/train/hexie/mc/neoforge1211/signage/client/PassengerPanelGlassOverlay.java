@@ -1,43 +1,47 @@
 package willow.train.hexie.mc.neoforge1211.signage.client;
 
-import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
-import com.mojang.blaze3d.vertex.VertexFormat;
+import dev.hexie.renderer.GroupPose;
+import dev.hexie.renderer.InstanceStyle;
+import dev.hexie.renderer.LightState;
+import dev.hexie.renderer.Pose;
+import dev.hexie.renderer.ProceduralDeform;
+import dev.hexie.renderer.StructureRevision;
+import dev.hexie.renderer.Vec;
+import dev.hexie.renderer.mc.ClientRenderState;
+import dev.hexie.renderer.mc.HexieRenderEngine;
+import dev.hexie.renderer.parse.CompiledMesh;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.LevelRenderer;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.RenderStateShard;
-import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
-import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.block.state.properties.BlockStateProperties;
-import net.minecraft.world.phys.Vec3;
-import net.neoforged.bus.api.EventPriority;
-import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
-import net.neoforged.neoforge.common.NeoForge;
-import org.joml.Quaternionf;
-import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.spatial.model.Cell;
-import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
+import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
 import willow.train.hexie.render.RenderPose;
 
 /**
- * Renders deferred electronic passenger display cover glass strictly AFTER {@code HexieClient}'s
- * {@code AFTER_TRANSLUCENT_BLOCKS} pass ({@link EventPriority#LOW}) with {@code COLOR_WRITE} so
- * the recessed LED text ({@code z = -0.0210}) is never depth-occluded by the cover glass
- * ({@code z = -0.01125}) in either static world chunks or moving carriages.
+ * Unified GPU-MDI renderer for electronic passenger display cover glass (static world blocks and
+ * moving carriages). Registers one shared {@link CompiledMesh} per unique {@link BlockState} and
+ * submits {@link StructureRevision.ModelRef}s directly into {@link HexieRenderEngine}'s translucent
+ * MDI pass, where {@code BLOCK_ATLAS} cover glass buckets are deterministically ordered strictly
+ * AFTER LED {@code VectorSurface} buckets (depth-test ON, depth-write OFF) — eliminating the legacy
+ * Vanilla {@code AFTER_TRANSLUCENT_BLOCKS} {@code VertexConsumer} / {@code putBulkData} pass completely.
  */
 public final class PassengerPanelGlassOverlay {
-    private static final double MAX_DIST_SQ = 48.0 * 48.0;
+    private static final String HOST_PROVIDER_ID = "hexie:panel_glass_mdi";
+    private static final String MATERIAL_TRANSLUCENT = "atlas:blocks:translucent";
+    private static final long GROUP_STATIC_GLASS = 0x48585047_00000001L;
+    private static final long GROUP_MOVING_PREFIX = 0x48585048_00000000L;
 
     public record StaticEntry(BlockPos pos, BlockState state) {}
 
@@ -45,39 +49,52 @@ public final class PassengerPanelGlassOverlay {
 
     public record MovingCarriage(UUID carriageId, RenderPose bodyPose, List<MovingCell> cells) {}
 
+    private static final class CachedGlassModel {
+        final String modelKey;
+        final CompiledMesh mesh;
+        long registeredClearGen = Long.MIN_VALUE;
+
+        CachedGlassModel(String modelKey, CompiledMesh mesh) {
+            this.modelKey = modelKey;
+            this.mesh = mesh;
+        }
+    }
+
     private static volatile List<StaticEntry> staticEntries = List.of();
     private static volatile Function<Float, List<MovingCarriage>> movingSupplier = pt -> List.of();
     private static volatile boolean registered;
 
-    private static final class GlassRenderType extends RenderType {
-        private static final RenderType INSTANCE = create(
-                "hexie_passenger_display_glass",
-                DefaultVertexFormat.BLOCK,
-                VertexFormat.Mode.QUADS,
-                1536,
-                false,
-                true,
-                CompositeState.builder()
-                        .setShaderState(RENDERTYPE_TRANSLUCENT_MOVING_BLOCK_SHADER)
-                        .setTextureState(BLOCK_SHEET_MIPPED)
-                        .setLightmapState(LIGHTMAP)
-                        .setTransparencyState(TRANSLUCENT_TRANSPARENCY)
-                        .setWriteMaskState(COLOR_WRITE)
-                        .setOutputState(RenderStateShard.TRANSLUCENT_TARGET)
-                        .createCompositeState(true));
+    // Shared compiled glass mesh per BlockState (compiled ONCE per unique state across world + all trains).
+    private static final Map<BlockState, CachedGlassModel> GLASS_MESH_CACHE = new ConcurrentHashMap<>(64);
+    private static long lastEngineClearGen = Long.MIN_VALUE;
 
-        private GlassRenderType() {
-            super("hexie_passenger_display_glass", DefaultVertexFormat.BLOCK, VertexFormat.Mode.QUADS,
-                    1536, false, true, () -> {}, () -> {});
+    // Uploaded static world glass group tracking (zero per-frame rebuild when staticEntries unchanged).
+    private static List<StaticEntry> uploadedStaticRef;
+    private static boolean staticGroupUploaded;
+    private static long staticRevCounter = 1L;
+    private static final GroupPose STATIC_IDENTITY_POSE = new GroupPose(
+            GROUP_STATIC_GLASS, GroupPose.ROOT, Pose.IDENTITY, Optional.empty(), InstanceStyle.DEFAULT);
+
+    // Uploaded moving carriage glass groups keyed by carriage UUID (rebuilt ONLY when cell list ref changes).
+    private static final class UploadedCarGlass {
+        final long groupId;
+        List<MovingCell> lastCellsRef;
+        long rev = 1L;
+
+        UploadedCarGlass(long groupId) {
+            this.groupId = groupId;
         }
     }
+
+    private static final Map<UUID, UploadedCarGlass> MOVING_GROUPS = new HashMap<>(32);
+    private static final Set<UUID> SEEN_MOVING_SCRATCH = new HashSet<>(32);
 
     private PassengerPanelGlassOverlay() {}
 
     public static synchronized void register() {
         if (registered) return;
         registered = true;
-        NeoForge.EVENT_BUS.addListener(EventPriority.LOW, PassengerPanelGlassOverlay::onRenderLevelStage);
+        ClientRenderState.registerHostProvider(HOST_PROVIDER_ID, PassengerPanelGlassOverlay::collectHostFrame);
     }
 
     public static void updateStaticEntries(List<StaticEntry> entries) {
@@ -88,115 +105,173 @@ public final class PassengerPanelGlassOverlay {
         movingSupplier = supplier == null ? pt -> List.of() : supplier;
     }
 
-    public static void clear() {
-        staticEntries = List.of();
+    public static void onResourceReload() {
+        GLASS_MESH_CACHE.clear();
+        uploadedStaticRef = null;
+        for (UploadedCarGlass u : MOVING_GROUPS.values()) {
+            u.lastCellsRef = null;
+        }
     }
 
-    private static void onRenderLevelStage(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) return;
-        Minecraft mc = Minecraft.getInstance();
-        ClientLevel level = mc != null ? mc.level : null;
-        if (level == null) return;
-
-        List<StaticEntry> statics = staticEntries;
-        float partialTick = event.getPartialTick().getGameTimeDeltaPartialTick(false);
-        List<MovingCarriage> movings = movingSupplier.apply(partialTick);
-        if (statics.isEmpty() && (movings == null || movings.isEmpty())) return;
-
-        Vec3 cam = event.getCamera().getPosition();
-        PoseStack pose = null;
-        MultiBufferSource.BufferSource buffers = mc.renderBuffers().bufferSource();
-        VertexConsumer out = null;
-
-        for (int i = 0, n = statics.size(); i < n; i++) {
-            StaticEntry e = statics.get(i);
-            BlockPos pos = e.pos();
-            double dx = pos.getX() + 0.5 - cam.x;
-            double dy = pos.getY() + 1.0 - cam.y;
-            double dz = pos.getZ() + 0.5 - cam.z;
-            if (dx * dx + dy * dy + dz * dz > MAX_DIST_SQ) continue;
-
-            List<BakedQuad> quads = PassengerPanelModels.glass(e.state());
-            if (quads.isEmpty()) continue;
-
-            if (out == null) {
-                out = buffers.getBuffer(GlassRenderType.INSTANCE);
-                pose = new PoseStack();
+    public static void clear() {
+        staticEntries = List.of();
+        GLASS_MESH_CACHE.clear();
+        HexieRenderEngine eng = ClientRenderState.demo != null ? ClientRenderState.engine() : null;
+        if (eng != null) {
+            if (staticGroupUploaded) {
+                eng.removeGroup(GROUP_STATIC_GLASS);
             }
-            int light = sampleExteriorLight(level, pos, e.state());
-            pose.pushPose();
-            pose.translate(pos.getX() - cam.x, pos.getY() - cam.y, pos.getZ() - cam.z);
-            for (int q = 0, qn = quads.size(); q < qn; q++) {
-                out.putBulkData(pose.last(), quads.get(q), 1f, 1f, 1f, 1f, light, OverlayTexture.NO_OVERLAY);
+            for (UploadedCarGlass u : MOVING_GROUPS.values()) {
+                eng.removeGroup(u.groupId);
             }
-            pose.popPose();
+        }
+        uploadedStaticRef = null;
+        staticGroupUploaded = false;
+        MOVING_GROUPS.clear();
+    }
+
+    private static String ensureGlassModelRegistered(HexieRenderEngine engine, long clearGen, BlockState state) {
+        if (state == null) return null;
+        CachedGlassModel cached = GLASS_MESH_CACHE.get(state);
+        if (cached == null) {
+            List<BakedQuad> quads = PassengerPanelModels.glass(state);
+            CompiledMesh built = quads.isEmpty()
+                    ? CompiledMesh.EMPTY
+                    : NeoForgeModelMeshCompiler.compileBakedQuads(quads, MATERIAL_TRANSLUCENT, true);
+            String key = "hexie:panel_glass:" + Block.getId(state);
+            cached = new CachedGlassModel(key, built);
+            GLASS_MESH_CACHE.put(state, cached);
+        }
+        if (cached.mesh.isEmpty()) return null;
+        if (cached.registeredClearGen != clearGen) {
+            engine.registerCompiledModel(cached.modelKey, cached.mesh);
+            cached.registeredClearGen = clearGen;
+        }
+        return cached.modelKey;
+    }
+
+    private static long movingGroupId(UUID carId) {
+        long h = carId.getMostSignificantBits() ^ Long.rotateLeft(carId.getLeastSignificantBits(), 17);
+        return GROUP_MOVING_PREFIX | (h & 0x0000_0000_FFFF_FFFFL);
+    }
+
+    private static void collectHostFrame(long frameId, float partialTick,
+                                         List<GroupPose> outPoses,
+                                         List<ProceduralDeform> outDeforms,
+                                         List<LightState> outLights) {
+        if (ClientRenderState.demo == null) return;
+        HexieRenderEngine engine = ClientRenderState.engine();
+        if (engine == null) return;
+
+        long clearGen = engine.clearGeneration();
+        if (clearGen != lastEngineClearGen) {
+            lastEngineClearGen = clearGen;
+            uploadedStaticRef = null;
+            staticGroupUploaded = false;
+            for (UploadedCarGlass u : MOVING_GROUPS.values()) {
+                u.lastCellsRef = null;
+            }
         }
 
-        if (movings != null && !movings.isEmpty()) {
-            // Coarse carriage-level distance cull (MAX_DIST=48m + 24m max carriage half-length = 72m)
-            final double coarseCarDistSq = 72.0 * 72.0;
-            for (int c = 0, cn = movings.size(); c < cn; c++) {
-                MovingCarriage car = movings.get(c);
-                List<MovingCell> cells = car.cells();
-                if (cells.isEmpty()) continue;
-                RenderPose bp = car.bodyPose();
-                Vec t = bp.translation();
-                double cdx = t.x() - cam.x, cdy = t.y() - cam.y, cdz = t.z() - cam.z;
-                if (cdx * cdx + cdy * cdy + cdz * cdz > coarseCarDistSq) continue;
-                Quat r = bp.rotation();
-                Quaternionf jomlQ = new Quaternionf((float) r.x(), (float) r.y(), (float) r.z(), (float) r.w());
-
-                for (int i = 0, n = cells.size(); i < n; i++) {
-                    MovingCell mcCell = cells.get(i);
-                    List<BakedQuad> quads = PassengerPanelModels.glass(mcCell.state());
-                    if (quads.isEmpty()) continue;
-
-                    Cell cell = mcCell.cell();
-                    Vec worldCenter = bp.transformPoint(new Vec(cell.x() + 0.5, cell.y() + 1.0, cell.z() + 0.5));
-                    double dx = worldCenter.x() - cam.x;
-                    double dy = worldCenter.y() - cam.y;
-                    double dz = worldCenter.z() - cam.z;
-                    if (dx * dx + dy * dy + dz * dz > MAX_DIST_SQ) continue;
-
-                    if (out == null) {
-                        out = buffers.getBuffer(GlassRenderType.INSTANCE);
-                        pose = new PoseStack();
+        // 1. Static world display cover glass (uploaded ONCE per staticEntries change; zero per-frame work!)
+        List<StaticEntry> statics = staticEntries;
+        if (statics != uploadedStaticRef) {
+            uploadedStaticRef = statics;
+            if (statics.isEmpty()) {
+                if (staticGroupUploaded) {
+                    engine.removeGroup(GROUP_STATIC_GLASS);
+                    staticGroupUploaded = false;
+                }
+            } else {
+                List<StructureRevision.ModelRef> refs = new ArrayList<>(statics.size());
+                for (int i = 0, n = statics.size(); i < n; i++) {
+                    StaticEntry e = statics.get(i);
+                    String modelKey = ensureGlassModelRegistered(engine, clearGen, e.state());
+                    if (modelKey == null) continue;
+                    BlockPos p = e.pos();
+                    refs.add(new StructureRevision.ModelRef(
+                            modelKey,
+                            MATERIAL_TRANSLUCENT,
+                            new Pose(new Vec(p.getX(), p.getY(), p.getZ()), 0, 0, 0, 1),
+                            InstanceStyle.DEFAULT));
+                }
+                if (refs.isEmpty()) {
+                    if (staticGroupUploaded) {
+                        engine.removeGroup(GROUP_STATIC_GLASS);
+                        staticGroupUploaded = false;
                     }
-                    BlockPos samplePos = BlockPos.containing(worldCenter.x(), worldCenter.y(), worldCenter.z());
-                    int light = LevelRenderer.getLightColor(level, samplePos);
-                    pose.pushPose();
-                    pose.translate(t.x() - cam.x, t.y() - cam.y, t.z() - cam.z);
-                    pose.mulPose(jomlQ);
-                    pose.translate(cell.x(), cell.y(), cell.z());
-                    for (int q = 0, qn = quads.size(); q < qn; q++) {
-                        out.putBulkData(pose.last(), quads.get(q), 1f, 1f, 1f, 1f, light, OverlayTexture.NO_OVERLAY);
-                    }
-                    pose.popPose();
+                } else {
+                    var rev = new StructureRevision(
+                            GROUP_STATIC_GLASS,
+                            ++staticRevCounter,
+                            new StructureRevision.SurfaceHostId.World(
+                                    "minecraft:overworld", new StructureRevision.Cell(0, 0, 0)),
+                            refs,
+                            List.of(),
+                            true);
+                    engine.structure(rev);
+                    staticGroupUploaded = true;
                 }
             }
         }
+        if (staticGroupUploaded) {
+            outPoses.add(STATIC_IDENTITY_POSE);
+        }
 
-        if (out != null) {
-            var mvStack = RenderSystem.getModelViewStack();
-            mvStack.pushMatrix().set(event.getModelViewMatrix());
-            RenderSystem.applyModelViewMatrix();
-            try {
-                buffers.endBatch(GlassRenderType.INSTANCE);
-            } finally {
-                mvStack.popMatrix();
-                RenderSystem.applyModelViewMatrix();
+        // 2. Moving carriage display cover glass (structure uploaded ONCE per carriage contentRevision; 1 GroupPose/carriage/frame!)
+        List<MovingCarriage> movings = movingSupplier.apply(partialTick);
+        SEEN_MOVING_SCRATCH.clear();
+        if (movings != null && !movings.isEmpty()) {
+            for (int c = 0, cn = movings.size(); c < cn; c++) {
+                MovingCarriage car = movings.get(c);
+                List<MovingCell> cells = car.cells();
+                if (cells == null || cells.isEmpty()) continue;
+                UUID carId = car.carriageId();
+                SEEN_MOVING_SCRATCH.add(carId);
+                UploadedCarGlass ug = MOVING_GROUPS.get(carId);
+                if (ug == null) {
+                    ug = new UploadedCarGlass(movingGroupId(carId));
+                    MOVING_GROUPS.put(carId, ug);
+                }
+                if (ug.lastCellsRef != cells) {
+                    List<StructureRevision.ModelRef> refs = new ArrayList<>(cells.size());
+                    for (int i = 0, n = cells.size(); i < n; i++) {
+                        MovingCell mc = cells.get(i);
+                        String modelKey = ensureGlassModelRegistered(engine, clearGen, mc.state());
+                        if (modelKey == null) continue;
+                        Cell cell = mc.cell();
+                        refs.add(new StructureRevision.ModelRef(
+                                modelKey,
+                                MATERIAL_TRANSLUCENT,
+                                new Pose(new Vec(cell.x(), cell.y(), cell.z()), 0, 0, 0, 1),
+                                InstanceStyle.DEFAULT));
+                    }
+                    ug.lastCellsRef = cells;
+                    if (!refs.isEmpty()) {
+                        var rev = new StructureRevision(
+                                ug.groupId,
+                                ++ug.rev,
+                                new StructureRevision.SurfaceHostId.Carriage(
+                                        carId, new StructureRevision.Cell(0, 0, 0)),
+                                refs,
+                                List.of(),
+                                false);
+                        engine.structure(rev);
+                    }
+                }
+                Pose bodyPose = HexieV3NeoForgeRenderConsumer.toPose(car.bodyPose());
+                outPoses.add(new GroupPose(ug.groupId, GroupPose.ROOT, bodyPose, Optional.empty(), InstanceStyle.DEFAULT));
             }
         }
-    }
-
-    private static int sampleExteriorLight(ClientLevel level, BlockPos pos, BlockState state) {
-        if (state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
-            Direction outDir = state.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite();
-            BlockPos front = pos.above().relative(outDir);
-            if (!level.getBlockState(front).isSolidRender(level, front)) {
-                return LevelRenderer.getLightColor(level, front);
+        if (!MOVING_GROUPS.isEmpty() && SEEN_MOVING_SCRATCH.size() < MOVING_GROUPS.size()) {
+            var it = MOVING_GROUPS.entrySet().iterator();
+            while (it.hasNext()) {
+                var e = it.next();
+                if (!SEEN_MOVING_SCRATCH.contains(e.getKey())) {
+                    engine.removeGroup(e.getValue().groupId);
+                    it.remove();
+                }
             }
         }
-        return LevelRenderer.getLightColor(level, pos.above());
     }
 }

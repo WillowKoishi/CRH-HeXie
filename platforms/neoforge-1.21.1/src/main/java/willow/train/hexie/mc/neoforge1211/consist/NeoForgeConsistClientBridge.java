@@ -1627,13 +1627,18 @@ public final class NeoForgeConsistClientBridge {
         float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
         var rc = HexieNeoForgeClientInit.renderConsumer();
         boolean emitLights = rc == null || rc.needsPointLights();
-        RenderSubmission submission;
+        Optional<RenderSubmission> submission;
         synchronized (ORCHESTRATOR_LOCK) {
             frameCounter++;
-            submission = orchestrator().emitFrame(frameCounter, pt, cameraVec(), emitLights);
+            submission = orchestrator().emitStreamingFrame(frameCounter, pt, cameraVec(), emitLights);
         }
-        HexieCore.renderer().submit(submission);
-        hadActiveConsist = !submission.groups().isEmpty() || !CURR_POSES.isEmpty();
+        if (submission.isPresent()) {
+            RenderSubmission sub = submission.get();
+            HexieCore.renderer().submit(sub);
+            hadActiveConsist = !sub.groups().isEmpty() || !CURR_POSES.isEmpty();
+        } else {
+            hadActiveConsist = true;
+        }
     }
 
     private static Vec cameraVec() {

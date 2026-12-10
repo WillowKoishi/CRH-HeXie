@@ -712,12 +712,13 @@ public final class OpeningCutoutController {
             if (!cut.windowFrame().isEmpty()) {
                 VertexConsumer solidBuf = layerSupplier.apply(RenderType.solid());
                 emitMergedColoredMesh(solidBuf, mat, cut.windowFrame(), region, outward,
-                        frontLight, backLight, midLight, uMid, vMid);
+                        frontLight, backLight, midLight, uMid, vMid, null);
             }
             if (!cut.windowGlass().isEmpty()) {
                 VertexConsumer transBuf = layerSupplier.apply(RenderType.translucent());
+                float[] glassBounds = StandardGeometry.windowGlassAlphaAtlasBounds();
                 emitMergedColoredMesh(transBuf, mat, cut.windowGlass(), region, outward,
-                        midLight, midLight, midLight, uMid, vMid);
+                        midLight, midLight, midLight, uMid, vMid, glassBounds);
             }
         }
         return true;
@@ -967,7 +968,7 @@ public final class OpeningCutoutController {
     private static void emitMergedColoredMesh(VertexConsumer buf, PoseStack.Pose mat, CompiledMesh mesh,
                                               BlockAndTintGetter region, Vec outward,
                                               int frontLight, int backLight, int midLight,
-                                              float uMid, float vMid) {
+                                              float uMid, float vMid, float[] glassAlphaBounds) {
         List<CompiledMesh.Tri> tris = mesh.triangles();
         int n = tris.size();
         int i = 0;
@@ -979,16 +980,26 @@ public final class OpeningCutoutController {
             double dot = geoN.dot(outward);
             int light = dot > 0.5 ? frontLight : (dot < -0.5 ? backLight : midLight);
             int shadedArgb = applyShade(t0.argb(), shade);
+            float triU = uMid;
+            float triV = vMid;
+            if (glassAlphaBounds != null) {
+                // Encode parametric glass opacity in block-atlas texture alpha (matching StandardGeometry &
+                // IrisInstancedGeometry) so Iris translucent terrain shaders render true glass translucency.
+                float alpha01 = ((t0.argb() >>> 24) & 0xFF) / 255f;
+                triU = StandardGeometry.windowGlassAlphaU(glassAlphaBounds, alpha01);
+                triV = glassAlphaBounds[2];
+                shadedArgb = (shadedArgb & 0x00FFFFFF) | 0xFF000000;
+            }
 
             if (i + 1 < n) {
                 CompiledMesh.Vertex[] quad = tryMergeQuad(t0, tris.get(i + 1), geoN, false);
                 if (quad != null) {
-                    emitColoredQuadVerts(buf, mat, quad[0], quad[1], quad[2], quad[3], shadedArgb, light, uMid, vMid);
+                    emitColoredQuadVerts(buf, mat, quad[0], quad[1], quad[2], quad[3], shadedArgb, light, triU, triV);
                     i += 2;
                     continue;
                 }
             }
-            emitColoredQuadVerts(buf, mat, t0.a(), t0.b(), t0.c(), t0.c(), shadedArgb, light, uMid, vMid);
+            emitColoredQuadVerts(buf, mat, t0.a(), t0.b(), t0.c(), t0.c(), shadedArgb, light, triU, triV);
             i++;
         }
     }
