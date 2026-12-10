@@ -22,7 +22,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.PanelExtensionService;

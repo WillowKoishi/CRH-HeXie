@@ -36,9 +36,15 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.CouplerAdapterRules;
+import willow.train.hexie.carbody.geometry.EmuDoorKinematics;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
+import willow.train.hexie.carbody.geometry.PackShapeCatalog;
+import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
+import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorEntity;
 import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceBlock;
+import willow.train.hexie.mc.neoforge1211.carbody.PartMemberBlock;
+import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackHeadCollisionGeometry;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlock;
@@ -198,32 +204,50 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             return Optional.empty();
         }
         BlockState state = level.getBlockState(pos);
-        VoxelShape outline = state.getShape(level, pos, CollisionContext.empty());
-        Vec3 local = hit.hitLocation().subtract(Vec3.atLowerCornerOf(pos));
         List<GizmoOverlaySubmission.GizmoPrimitive> primitives = new ArrayList<>();
-        if (!outline.isEmpty() && outline.bounds().inflate(1e-6).contains(local)) {
-            appendShapeBoxes(primitives, outline, pos);
-        } else {
-            ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-            if (kind != null && kind != ConsoleKind.CRH2A_STANDARD) {
-                var bounds = CabConsoleGeometry.worldControlBounds(
-                        kind,
-                        NeoForgeLevelBlockSpace.toFace(horizontalFacing(state)),
-                        NeoForgeLevelBlockSpace.toCell(pos));
-                if (bounds != null) {
+        if ("door".equals(hit.kind())) {
+            DoorPickRange range = resolveDoorPickRange(level, pos, state, true);
+            if (range != null && !range.boxes().isEmpty()) {
+                for (willow.train.hexie.base.spatial.model.AABB b : range.boxes()) {
+                    if (b == null) continue;
                     primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
-                            bounds.min(), bounds.max(), OUTLINE_COLOR_ARGB, 1.0f, true));
-                }
-            } else {
-                TargetSpec spec = oversizedBoundsFor(state);
-                if (spec != null) {
-                    AABB worldBox = spec.localBounds().move(pos);
-                    primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
-                            new Vec(worldBox.minX, worldBox.minY, worldBox.minZ),
-                            new Vec(worldBox.maxX, worldBox.maxY, worldBox.maxZ),
+                            new Vec(range.origin().getX() + b.minX(),
+                                    range.origin().getY() + b.minY(),
+                                    range.origin().getZ() + b.minZ()),
+                            new Vec(range.origin().getX() + b.maxX(),
+                                    range.origin().getY() + b.maxY(),
+                                    range.origin().getZ() + b.maxZ()),
                             OUTLINE_COLOR_ARGB, 1.0f, true));
-                } else if (!outline.isEmpty()) {
-                    appendShapeBoxes(primitives, outline, pos);
+                }
+            }
+        }
+        if (primitives.isEmpty()) {
+            VoxelShape outline = state.getShape(level, pos, CollisionContext.empty());
+            Vec3 local = hit.hitLocation().subtract(Vec3.atLowerCornerOf(pos));
+            if (!outline.isEmpty() && outline.bounds().inflate(1e-6).contains(local)) {
+                appendShapeBoxes(primitives, outline, pos);
+            } else {
+                ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+                if (kind != null && kind != ConsoleKind.CRH2A_STANDARD) {
+                    var bounds = CabConsoleGeometry.worldControlBounds(
+                            kind,
+                            NeoForgeLevelBlockSpace.toFace(horizontalFacing(state)),
+                            NeoForgeLevelBlockSpace.toCell(pos));
+                    if (bounds != null) {
+                        primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
+                                bounds.min(), bounds.max(), OUTLINE_COLOR_ARGB, 1.0f, true));
+                    }
+                } else {
+                    TargetSpec spec = oversizedBoundsFor(state);
+                    if (spec != null) {
+                        AABB worldBox = spec.localBounds().move(pos);
+                        primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
+                                new Vec(worldBox.minX, worldBox.minY, worldBox.minZ),
+                                new Vec(worldBox.maxX, worldBox.maxY, worldBox.maxZ),
+                                OUTLINE_COLOR_ARGB, 1.0f, true));
+                    } else if (!outline.isEmpty()) {
+                        appendShapeBoxes(primitives, outline, pos);
+                    }
                 }
             }
         }
@@ -488,20 +512,28 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                         continue;
                     }
 
-                    // 3. Exact animated custom doors (incl. CRH1/CRH2 swing/slide leaves) & protruding OBJ end-faces.
-                    if (block instanceof CustomRenderedDoorBlock || block instanceof OBJRenderableEndFaceBlock) {
-                        VoxelShape shape = state.getShape(level, cursor, CollisionContext.empty());
-                        if (!shape.isEmpty()) {
-                            BlockHitResult clip = shape.clip(eye, end, cursor);
-                            if (clip != null) {
-                                Vec3 hitPt = clip.getLocation();
+                    // 3. Pure range-based door & OBJ end-face picking (L15945: ZERO VoxelShape collision dependency;
+                    //    shared EmuDoorKinematics / PackShapeCatalog ranges cover protruding open CRH1/CRH2 leaves).
+                    if (isRangePickedDoor(block)) {
+                        DoorPickRange range = resolveDoorPickRange(level, cursor, state, false);
+                        if (range != null && !range.boxes().isEmpty()) {
+                            BlockPos origin = range.origin();
+                            for (willow.train.hexie.base.spatial.model.AABB box : range.boxes()) {
+                                if (box == null) continue;
+                                AABB worldBox = new AABB(
+                                        origin.getX() + box.minX(), origin.getY() + box.minY(), origin.getZ() + box.minZ(),
+                                        origin.getX() + box.maxX(), origin.getY() + box.maxY(), origin.getZ() + box.maxZ());
+                                Optional<Vec3> clip = worldBox.clip(eye, end);
+                                if (clip.isEmpty()) continue;
+                                Vec3 hitPt = clip.get();
                                 double dist = hitPt.distanceTo(eye);
                                 if (dist < bestDist) {
                                     bestDist = dist;
                                     end = eye.add(dir.scale(bestDist));
-                                    BlockPos resolvedPos = resolveDoorHitPos(state, cursor, hitPt);
+                                    BlockPos resolvedPos = resolveDoorHitPos(range.rootState(), origin, hitPt);
+                                    Direction hitFace = nearestFace(worldBox, hitPt);
                                     StaticHitPayload payload = new StaticHitPayload(
-                                            resolvedPos, clip.getDirection(), hitPt, "door");
+                                            resolvedPos, hitFace, hitPt, "door");
                                     best = new Hit(
                                             Category.CARBODY_OPENING,
                                             STATIC_WORLD_UUID,
@@ -559,8 +591,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         return GEOMETRIC_CANDIDATE_CACHE.computeIfAbsent(state.getBlock(), block -> {
             if (block instanceof UniversalCouplerBlock
                     || block instanceof PackEndFaceBlocks.Carriage25GEndFaceBlock
-                    || block instanceof CustomRenderedDoorBlock
-                    || block instanceof OBJRenderableEndFaceBlock) {
+                    || isRangePickedDoor(block)) {
                 return true;
             }
             if (NeoForgeRayPickBridge.resolveConsoleKind(block.defaultBlockState()) != null) {
@@ -568,6 +599,131 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             }
             return oversizedBoundsFor(block.defaultBlockState()) != null;
         });
+    }
+
+    private record DoorPickRange(BlockPos origin, BlockState rootState, List<willow.train.hexie.base.spatial.model.AABB> boxes) {}
+
+    private static boolean isRangePickedDoor(Block block) {
+        if (block instanceof CustomRenderedDoorBlock
+                || block instanceof Crh1AndCrh2DoorBlocks.Crh1DoorMemberBlock
+                || block instanceof OBJRenderableEndFaceBlock) {
+            return true;
+        }
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+        if (id == null || !HexieCore.MOD_ID.equals(id.getNamespace())) {
+            return false;
+        }
+        if (block instanceof DoorBlock) {
+            return true;
+        }
+        String path = id.getPath();
+        return "isolation_door_25bg".equals(path) || "hxd3d_cab_door".equals(path) || "df11g_equip_room_door".equals(path);
+    }
+
+    private static DoorPickRange resolveDoorPickRange(ClientLevel level, BlockPos pos, BlockState state, boolean allowUpper) {
+        Block block = state.getBlock();
+        if (block instanceof Crh1AndCrh2DoorBlocks.Crh1DoorMemberBlock) {
+            BlockPos ownerPos = PartMemberBlock.owner(pos, state);
+            if (!NeoForgeRayPickBridge.isChunkLoaded(level, ownerPos)) return null;
+            BlockState ownerState = level.getBlockState(ownerPos);
+            if (!(ownerState.getBlock() instanceof Crh1AndCrh2DoorBlocks.Crh1DoorBlock)) return null;
+            return resolveDoorPickRange(level, ownerPos, ownerState, true);
+        }
+        if (block instanceof Crh1AndCrh2DoorBlocks.Crh1DoorBlock crh1) {
+            if (state.hasProperty(DoorBlock.HALF) && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER) {
+                if (!allowUpper) return null;
+                BlockPos lower = pos.below();
+                if (!NeoForgeRayPickBridge.isChunkLoaded(level, lower)) return null;
+                BlockState lowerState = level.getBlockState(lower);
+                if (!(lowerState.getBlock() instanceof Crh1AndCrh2DoorBlocks.Crh1DoorBlock)) return null;
+                pos = lower;
+                state = lowerState;
+            }
+            BlockPos root = pos.immutable();
+            Face facing = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+            boolean mirrored = state.hasProperty(DoorBlock.HINGE)
+                    && state.getValue(DoorBlock.HINGE) == net.minecraft.world.level.block.state.properties.DoorHingeSide.RIGHT;
+            boolean open = crh1.fullyOpen(state, level, root);
+            return new DoorPickRange(root, state, EmuDoorKinematics.crh1InteractionBoxes(facing, mirrored, open));
+        }
+        if (block instanceof Crh1AndCrh2DoorBlocks.Crh2DoorBlock crh2) {
+            if (state.hasProperty(DoorBlock.HALF) && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER) {
+                if (!allowUpper) return null;
+                BlockPos lower = pos.below();
+                if (!NeoForgeRayPickBridge.isChunkLoaded(level, lower)) return null;
+                BlockState lowerState = level.getBlockState(lower);
+                if (!(lowerState.getBlock() instanceof Crh1AndCrh2DoorBlocks.Crh2DoorBlock)) return null;
+                pos = lower;
+                state = lowerState;
+            }
+            BlockPos root = pos.immutable();
+            Face facing = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+            boolean mirrored = state.hasProperty(DoorBlock.HINGE)
+                    && state.getValue(DoorBlock.HINGE) == net.minecraft.world.level.block.state.properties.DoorHingeSide.RIGHT;
+            boolean open;
+            boolean reverse = false;
+            if (level.getBlockEntity(root) instanceof CustomRenderedDoorEntity doorBe) {
+                open = doorBe.interactionProgress() >= 1.0f;
+                reverse = doorBe.hasReverseSlide() && crh2.doorType() == Crh1AndCrh2DoorBlocks.Crh2DoorBlock.Type.PASSENGER;
+            } else {
+                open = state.hasProperty(DoorBlock.OPEN) && state.getValue(DoorBlock.OPEN);
+            }
+            return new DoorPickRange(root, state,
+                    EmuDoorKinematics.crh2InteractionBoxes(crh2.doorType().coreType(), facing, mirrored, open, reverse));
+        }
+
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+        String path = id != null ? id.getPath() : "";
+        Face facing = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+        boolean open = state.hasProperty(DoorBlock.OPEN) && state.getValue(DoorBlock.OPEN);
+        boolean mirrored = state.hasProperty(DoorBlock.HINGE)
+                && state.getValue(DoorBlock.HINGE) == net.minecraft.world.level.block.state.properties.DoorHingeSide.RIGHT;
+        boolean upper = state.hasProperty(DoorBlock.HALF) && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER;
+
+        if ("ss7d_door".equals(path)) {
+            return new DoorPickRange(pos.immutable(), state, PackShapeCatalog.ss7dDoorShape(mirrored, open, upper, facing));
+        }
+        if ("hxd3d_cab_door".equals(path) || "df11g_equip_room_door".equals(path)) {
+            return new DoorPickRange(pos.immutable(), state, PackShapeCatalog.builtin(
+                    open ? BuiltinShape.HXD3D_CAB_DOOR_OPEN_OUTLINE : BuiltinShape.HXD3D_CAB_DOOR_CLOSED, facing));
+        }
+        if ("isolation_door_25bg".equals(path)) {
+            return new DoorPickRange(pos.immutable(), state, PackShapeCatalog.builtin(
+                    open ? BuiltinShape.ISOLATION_DOOR_25BG_OPEN : BuiltinShape.ISOLATION_DOOR_25BG, facing));
+        }
+        if ("carriage25g_folding_door".equals(path)) {
+            if (!open) {
+                return new DoorPickRange(pos.immutable(), state,
+                        PackShapeCatalog.builtin(BuiltinShape.CARRIAGE25G_FOLDING_DOOR_PLATE, facing));
+            }
+            willow.train.hexie.base.spatial.model.AABB jamb = mirrored
+                    ? new willow.train.hexie.base.spatial.model.AABB(13.5 / 16.0, 0.0, -1.0 / 16.0, 1.0, 1.0, 2.0 / 16.0)
+                    : new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, -1.0 / 16.0, 2.5 / 16.0, 1.0, 2.0 / 16.0);
+            return new DoorPickRange(pos.immutable(), state,
+                    List.of(willow.train.hexie.base.math.BlockRotation.rotate(jamb, facing)));
+        }
+        if (block instanceof CustomRenderedDoorBlock custom && custom.isSlideDoor() && open) {
+            return new DoorPickRange(pos.immutable(), state, PackShapeCatalog.builtin(
+                    mirrored ? BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_RIGHT : BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_LEFT, facing));
+        }
+        if (block instanceof OBJRenderableEndFaceBlock) {
+            willow.train.hexie.base.spatial.model.AABB leaf = open
+                    ? new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, 0.0, 0.25, 2.0, 1.0)
+                    : new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, 0.0, 1.0, 2.0, 0.25);
+            return new DoorPickRange(pos.immutable(), state,
+                    List.of(willow.train.hexie.base.math.BlockRotation.rotate(leaf, facing)));
+        }
+        // Standard hinged DoorBlock thin range leaf (no VoxelShape query)
+        willow.train.hexie.base.spatial.model.AABB box;
+        if (!open) {
+            box = new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, 0.0, 1.0, 1.0, 3.0 / 16.0);
+        } else if (mirrored) {
+            box = new willow.train.hexie.base.spatial.model.AABB(13.0 / 16.0, 0.0, 0.0, 1.0, 1.0, 1.0);
+        } else {
+            box = new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, 0.0, 3.0 / 16.0, 1.0, 1.0);
+        }
+        return new DoorPickRange(pos.immutable(), state,
+                List.of(willow.train.hexie.base.math.BlockRotation.rotate(box, facing)));
     }
 
     private record TargetSpec(String kind, AABB localBounds, boolean hollowShell) {}

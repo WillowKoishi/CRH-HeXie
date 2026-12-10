@@ -30,7 +30,6 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.mc.forge1201.base.HexieWrenchable;
-import willow.train.hexie.mc.forge1201.base.InteractionResults;
 import willow.train.hexie.mc.forge1201.base.ItemData;
 import willow.train.hexie.mc.forge1201.carbody.PanelExtensionBridge;
 

@@ -7,7 +7,6 @@ import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.consist.model.TrainCommand;
 import willow.train.hexie.traincontrol.cab.AutomaticTrainControl;
 import willow.train.hexie.traincontrol.cab.CabControlArbitration;
-import willow.train.hexie.traincontrol.cab.CabController;
 import willow.train.hexie.traincontrol.cab.CabDisplayState;
 import willow.train.hexie.traincontrol.cab.CabModule;
 import willow.train.hexie.traincontrol.cab.CabState;

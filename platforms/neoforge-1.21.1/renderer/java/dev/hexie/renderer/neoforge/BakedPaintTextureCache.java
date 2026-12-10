@@ -31,7 +31,6 @@ public final class BakedPaintTextureCache {
 
     private static final Map<String, Entry> ENTRIES = new HashMap<>();
     private static volatile long cacheRevision = 1L;
-    private static float cachedMaxAniso = -1f;
 
     private BakedPaintTextureCache() {}
 
@@ -59,9 +58,8 @@ public final class BakedPaintTextureCache {
     }
 
     /**
-     * Bakes and uploads an RGBA top-down texture for imported 3D models using crisp pixel-art
-     * {@code GL_NEAREST} magnification, {@code GL_NEAREST_MIPMAP_NEAREST} minification,
-     * {@code GL_REPEAT} wrap, and up to 8x anisotropy so imported pixel textures never blur.
+     * Bakes and uploads an RGBA top-down texture for imported high-res 3D models using smooth
+     * {@code GL_LINEAR_MIPMAP_LINEAR} / {@code GL_LINEAR} filtering, {@code GL_REPEAT} wrap, and 8x anisotropy.
      */
     public static ResourceLocation putOrUpdateSmooth(String paintId, int width, int height, ByteBuffer rgbaTopDown, long contentRevision) {
         return putOrUpdateInternal(paintId, width, height, rgbaTopDown, contentRevision, true);
@@ -69,7 +67,7 @@ public final class BakedPaintTextureCache {
 
     private static ResourceLocation putOrUpdateInternal(String paintId, int width, int height,
                                                         ByteBuffer rgbaTopDown, long contentRevision,
-                                                        boolean repeatWrap) {
+                                                        boolean smoothRepeat) {
         if (paintId == null || paintId.isEmpty() || width <= 0 || height <= 0 || rgbaTopDown == null) {
             return null;
         }
@@ -101,22 +99,26 @@ public final class BakedPaintTextureCache {
         }
         entry.texture = new DynamicTexture(img);
         entry.texture.bind();
-        int mipLevels = Math.min(4, 31 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(width, height))));
+        int mipLevels = Math.min(smoothRepeat ? 6 : 4, 31 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(width, height))));
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, mipLevels);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, repeatWrap ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, repeatWrap ? GL_REPEAT : GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                mipLevels > 0 ? (repeatWrap ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_LINEAR) : GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, smoothRepeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, smoothRepeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+        if (smoothRepeat) {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    mipLevels > 0 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        } else {
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    mipLevels > 0 ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        }
         if (mipLevels > 0) {
             glGenerateMipmap(GL_TEXTURE_2D);
         }
         if (GL.getCapabilities().GL_EXT_texture_filter_anisotropic) {
-            if (cachedMaxAniso < 0f) {
-                cachedMaxAniso = Math.max(1f, glGetFloat(0x84FF));
-            }
-            glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(repeatWrap ? 8f : 4f, cachedMaxAniso));
+            float maxAniso = glGetFloat(0x84FF);
+            glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(smoothRepeat ? 8f : 4f, Math.max(1f, maxAniso)));
         }
         String safe = paintId.replaceAll("[^a-z0-9_.-]", "_");
         entry.location = ResourceLocation.fromNamespaceAndPath("hexie", "baked_paint/" + safe);

@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.forge1201.base;
 
-import net.minecraft.core.registries.Registries;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraftforge.eventbus.api.IEventBus;

@@ -113,10 +113,30 @@ public class FreePaintOmniBlock extends BaseEntityBlock {
         return computeOutlineShape(state.getValue(FACING), cfg);
     }
 
+    private record ShapeKey(Direction dir, int sx, int sy, int sz, int ox, int oy, int oz) {}
+    private static final int MAX_SHAPE_CACHE = 512;
+    private static final java.util.concurrent.ConcurrentHashMap<ShapeKey, VoxelShape> SHAPE_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>(64);
+
     public static VoxelShape computeOutlineShape(Direction facing, OmniConfig cfg) {
+        OmniConfig safe = cfg != null ? cfg : OmniConfig.DEFAULT;
         Direction dir = facing != null ? facing : Direction.NORTH;
-        AABB b = FreePaintOmniGeometry.computeLocalBounds(NeoForgeLevelBlockSpace.toFace(dir), cfg);
-        return Shapes.box(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
+        ShapeKey key = new ShapeKey(dir,
+                Float.floatToRawIntBits(safe.sizeX()),
+                Float.floatToRawIntBits(safe.sizeY()),
+                Float.floatToRawIntBits(safe.sizeZ()),
+                Float.floatToRawIntBits(safe.offsetX()),
+                Float.floatToRawIntBits(safe.offsetY()),
+                Float.floatToRawIntBits(safe.offsetZ()));
+        VoxelShape cached = SHAPE_CACHE.get(key);
+        if (cached != null) return cached;
+        AABB b = FreePaintOmniGeometry.computeLocalBounds(NeoForgeLevelBlockSpace.toFace(dir), safe);
+        VoxelShape built = Shapes.box(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ());
+        if (SHAPE_CACHE.size() >= MAX_SHAPE_CACHE) {
+            SHAPE_CACHE.clear();
+        }
+        VoxelShape prev = SHAPE_CACHE.putIfAbsent(key, built);
+        return prev != null ? prev : built;
     }
 
     @Override

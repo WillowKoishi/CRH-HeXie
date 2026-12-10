@@ -20,7 +20,6 @@ import willow.train.hexie.track.graph.TrackGeometry;
 import willow.train.hexie.track.graph.TrackPath;
 
 final class VehicleRuntimeCheckpoints {
-    private static final double TAU = 2.0 * Math.PI;
     private final VehicleRuntime runtime;
 
     VehicleRuntimeCheckpoints(VehicleRuntime runtime) {
@@ -195,45 +194,6 @@ final class VehicleRuntimeCheckpoints {
             runtime.approaches.add(approach);
         }
         return runtime;
-    }
-
-    @SuppressWarnings("unused")
-    private static void requireSamePlacement(Solution expected, Solution actual, boolean endpointsUnchanged) {
-        if (!expected.bodyPoses().keySet().equals(actual.bodyPoses().keySet())
-                || !expected.bogeyPositions().keySet().equals(actual.bogeyPositions().keySet())
-                || !expected.endpointPoses().keySet().equals(actual.endpointPoses().keySet())) {
-            throw new IllegalArgumentException("Solved placement identities changed");
-        }
-        expected.bogeyPositions().forEach((id, before) -> {
-            var after = actual.bogeyPositions().get(id);
-            close(before.distance(), after.distance());
-            close(before.lateral(), after.lateral());
-            close(before.vertical(), after.vertical());
-            close(before.pivot(), after.pivot());
-            close(before.attachment(), after.attachment());
-            close(before.position(), after.position());
-            close(before.offRailOffset(), after.offRailOffset());
-            close(before.suspensionLateral(), after.suspensionLateral());
-            close(before.track().position(), after.track().position());
-            close(before.track().tangent(), after.track().tangent());
-            close(before.track().normal(), after.track().normal());
-            close(before.track().cantRadians(), after.track().cantRadians());
-        });
-        expected.bodyPoses().forEach((id, before) -> {
-            var after = actual.bodyPoses().get(id);
-            close(before.position(), after.position());
-            close(Math.IEEEremainder(before.yaw() - after.yaw(), TAU), 0);
-            close(Math.IEEEremainder(before.pitch() - after.pitch(), TAU), 0);
-            close(Math.IEEEremainder(before.roll() - after.roll(), TAU), 0);
-        });
-        if (endpointsUnchanged) {
-            expected.endpointPoses().forEach((id, before) -> {
-                var after = actual.endpointPoses().get(id);
-                close(before.pivot(), after.pivot());
-                close(before.start(), after.start());
-                close(before.complete(), after.complete());
-            });
-        }
     }
 
     private static void close(TrackGeometry.Vector first, TrackGeometry.Vector second) {

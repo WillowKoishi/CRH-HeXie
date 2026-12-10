@@ -86,7 +86,9 @@ public final class HexieNeoForgeClientInit {
         PassengerPanelGlassOverlay.register();
         modBus.addListener(willow.train.hexie.mc.neoforge1211.running.BogeyTopModel::register);
         modBus.addListener(SmoothShellNormals::register);
+        modBus.addListener(net.neoforged.bus.api.EventPriority.LOW, consumer.compiler()::wrapStaticShellModels);
         CustomClientInit.install(modBus);
+        willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.prewarmFromDiskAsync();
         willow.train.hexie.mc.neoforge1211.packs.client.PackClientInit.install();
         willow.train.hexie.mc.neoforge1211.packs.client.HXInventoryEvents.install();
         willow.train.hexie.mc.neoforge1211.packs.client.HarmonyWrenchTooltip.install();
@@ -114,6 +116,10 @@ public final class HexieNeoForgeClientInit {
     public static BlockLightInspector blockLightInspector() {
         HexieV3NeoForgeRenderConsumer rc = consumer;
         return rc != null ? rc.blockLightInspector() : BlockLightInspector.pureJavaFallback();
+    }
+
+    public static NeoForgeWorldRenderBridge worldRenderBridge() {
+        return worldRenderBridge;
     }
 
     private static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
@@ -200,13 +206,14 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void onModelsBaked(ModelEvent.BakingCompleted event) {
+        willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.prewarmFromDiskAsync();
+        HexieClient.precompileShaders();
         if (consumer != null) {
             // Invalidate stale baked meshes BEFORE prewarming the newly baked model set so the trailing
             // ResourceManagerReloadListener pass never wipes freshly prewarmed canonical caches.
             consumer.compiler().invalidateModelCaches();
             consumer.compiler().prewarmModelCaches(event.getModels());
         }
-        HexieClient.precompileShaders();
     }
 
     private static void registerDoorLocations(willow.train.hexie.mc.neoforge1211.carbody.DoorModelLocations locs) {

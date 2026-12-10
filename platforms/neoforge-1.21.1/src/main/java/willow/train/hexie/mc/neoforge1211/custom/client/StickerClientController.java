@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.core.BlockPos;
@@ -20,6 +21,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -292,110 +294,19 @@ public final class StickerClientController {
         }
         sampleBlocks.addAll(resolvedRoots);
 
+        var consumer = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.renderConsumer();
+        if (consumer == null) return List.of();
         List<SurfaceQuad> result = new ArrayList<>();
         for (BlockPos bp : sampleBlocks) {
             if (!level.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) continue;
             BlockState state = level.getBlockState(bp);
             if (state.isAir()) continue;
-
-            List<SurfaceQuad> blockOutward = new ArrayList<>();
-            double maxOutDist = Double.NEGATIVE_INFINITY;
-
-            BlockEntity be = level.getBlockEntity(bp);
-            ProceduralMeshSpec procedural = sampleFreePaintProceduralMesh(state, be);
-            if (procedural != null && !procedural.isEmpty()) {
-                double ox = bp.getX(), oy = bp.getY(), oz = bp.getZ();
-                for (ProceduralMeshSpec.Tri t : procedural.triangles()) {
-                    Vec p0 = new Vec(ox + t.ax(), oy + t.ay(), oz + t.az());
-                    Vec p1 = new Vec(ox + t.bx(), oy + t.by(), oz + t.bz());
-                    Vec p2 = new Vec(ox + t.cx(), oy + t.cy(), oz + t.cz());
-                    Vec qn = p1.sub(p0).cross(p2.sub(p0));
-                    double len = qn.length();
-                    if (len <= 1e-8) continue;
-                    qn = qn.scale(1.0 / len);
-                    if (qn.dot(outN) < 0.25) continue;
-                    Vec centroid = new Vec(
-                            (p0.x() + p1.x() + p2.x()) / 3.0,
-                            (p0.y() + p1.y() + p2.y()) / 3.0,
-                            (p0.z() + p1.z() + p2.z()) / 3.0);
-                    double dOut = centroid.sub(planeOrigin).dot(outN);
-                    if (dOut < -1.05 || dOut > 0.85) continue;
-                    maxOutDist = Math.max(maxOutDist, dOut);
-                    blockOutward.add(new SurfaceQuad(p0, p1, p2, p2, qn, dOut));
-                }
-            } else {
-                var model = dispatcher.getBlockModel(state);
-                List<BakedQuad> quads = new ArrayList<>();
-                var renderTypes = model.getRenderTypes(state, rand, ModelData.EMPTY);
-                for (RenderType rt : renderTypes) {
-                    rand.setSeed(state.getSeed(bp));
-                    quads.addAll(model.getQuads(state, facing, rand, ModelData.EMPTY, rt));
-                    rand.setSeed(state.getSeed(bp));
-                    quads.addAll(model.getQuads(state, null, rand, ModelData.EMPTY, rt));
-                }
-                if (quads.isEmpty()) {
-                    rand.setSeed(state.getSeed(bp));
-                    quads.addAll(model.getQuads(state, facing, rand, ModelData.EMPTY, null));
-                    rand.setSeed(state.getSeed(bp));
-                    quads.addAll(model.getQuads(state, null, rand, ModelData.EMPTY, null));
-                }
-
-                for (BakedQuad q : quads) {
-                    int[] vd = q.getVertices();
-                    if (vd.length < 32) continue;
-                    Vec[] p = new Vec[4];
-                    for (int i = 0; i < 4; i++) {
-                        int o = i * 8;
-                        p[i] = new Vec(
-                                bp.getX() + Float.intBitsToFloat(vd[o]),
-                                bp.getY() + Float.intBitsToFloat(vd[o + 1]),
-                                bp.getZ() + Float.intBitsToFloat(vd[o + 2]));
-                    }
-                    Vec qn = p[1].sub(p[0]).cross(p[2].sub(p[0]));
-                    double len = qn.length();
-                    if (len <= 1e-8) continue;
-                    qn = qn.scale(1.0 / len);
-                    if (qn.dot(outN) < 0.25) continue;
-                    Vec centroid = new Vec(
-                            (p[0].x() + p[1].x() + p[2].x() + p[3].x()) * 0.25,
-                            (p[0].y() + p[1].y() + p[2].y() + p[3].y()) * 0.25,
-                            (p[0].z() + p[1].z() + p[2].z() + p[3].z()) * 0.25);
-                    double dOut = centroid.sub(planeOrigin).dot(outN);
-                    if (dOut < -1.05 || dOut > 0.85) continue;
-                    maxOutDist = Math.max(maxOutDist, dOut);
-                    blockOutward.add(new SurfaceQuad(p[0], p[1], p[2], p[3], qn, dOut));
-                }
-            }
-            for (SurfaceQuad sq : blockOutward) {
-                if (sq.outDist() >= maxOutDist - 0.35) {
-                    result.add(sq);
-                }
+            List<SurfaceQuad> blockOutward = consumer.collectBlockOutwardSurfaceQuads(level, bp, state, outN, planeOrigin);
+            if (!blockOutward.isEmpty()) {
+                result.addAll(blockOutward);
             }
         }
         return result;
-    }
-
-    private static ProceduralMeshSpec sampleFreePaintProceduralMesh(BlockState state, BlockEntity be) {
-        if (be instanceof FreePaintPanelBlockEntity fpBe) {
-            Face f = NeoForgeLevelBlockSpace.toFace(
-                    state.hasProperty(FreePaintPanelBlock.FACING) ? state.getValue(FreePaintPanelBlock.FACING) : Direction.NORTH);
-            return CustomSceneEmitter.buildFreePaintPanelMesh(
-                    "sample_fpp", 1L, 0, 0, 0, f, fpBe.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null);
-        }
-        if (be instanceof FreePaintRoofBlockEntity roofBe) {
-            Face f = NeoForgeLevelBlockSpace.toFace(
-                    state.hasProperty(FreePaintRoofBlock.FACING) ? state.getValue(FreePaintRoofBlock.FACING) : Direction.NORTH);
-            boolean acOpen = state.hasProperty(FreePaintRoofBlock.OPEN) && state.getValue(FreePaintRoofBlock.OPEN);
-            return CustomSceneEmitter.buildFreePaintRoofMesh(
-                    "sample_fpr", 1L, f, roofBe.config(), acOpen, h -> CustomClientAssetCache.rgbaForHash(h) != null);
-        }
-        if (be instanceof FreePaintOmniBlockEntity omniBe) {
-            Face f = NeoForgeLevelBlockSpace.toFace(
-                    state.hasProperty(FreePaintOmniBlock.FACING) ? state.getValue(FreePaintOmniBlock.FACING) : Direction.NORTH);
-            return CustomSceneEmitter.buildFreePaintOmniMesh(
-                    "sample_fpo", 1L, 0, 0, 0, f, omniBe.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null);
-        }
-        return null;
     }
 
     /** Samples actual frontmost outward surface offset of affected blocks (supports curved/inset OBJ &amp; FreePaint). */
@@ -493,6 +404,7 @@ public final class StickerClientController {
         }
         CORE.clearAll();
         CORE.state().clearSessionUploads();
+        lastFreePaintExternalCells = Set.of();
         HexieCore.renderer().replaceWorldOpenings(List.of());
         HexieCore.renderer().submit(CORE.buildClearEditorGizmoSubmission());
     }
@@ -560,8 +472,52 @@ public final class StickerClientController {
         }
     }
 
+    private static Set<Cell> lastFreePaintExternalCells = Set.of();
+
+    private static Set<Cell> collectFreePaintWindowCells() {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc != null ? mc.level : null;
+        if (level == null) return Set.of();
+        List<StickerEntry> wins = CORE.allWindows();
+        if (wins.isEmpty()) return Set.of();
+        Set<Cell> out = null;
+        BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+        for (int i = 0, n = wins.size(); i < n; i++) {
+            for (Cell cell : wins.get(i).affectedCells()) {
+                probe.set(cell.x(), cell.y(), cell.z());
+                if (!level.hasChunk(cell.x() >> 4, cell.z() >> 4)) continue;
+                Block b = level.getBlockState(probe).getBlock();
+                if (b instanceof FreePaintPanelBlock || b instanceof FreePaintRoofBlock || b instanceof FreePaintOmniBlock) {
+                    if (out == null) out = new java.util.HashSet<>();
+                    out.add(cell);
+                }
+            }
+        }
+        var worldBridge = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.worldRenderBridge();
+        Set<Cell> shellExt = worldBridge != null ? worldBridge.collectWindowCoveredShellCells(wins) : Set.of();
+        if (!shellExt.isEmpty()) {
+            if (out == null) out = new java.util.HashSet<>(shellExt);
+            else out.addAll(shellExt);
+        }
+        return out == null ? Set.of() : Set.copyOf(out);
+    }
+
+    /** Re-syncs single-owner external cutout handoff when FreePaint or StaticShell blocks load/change under world windows. */
+    public static void syncFreePaintExternalOwnership() {
+        Set<Cell> next = collectFreePaintWindowCells();
+        if (!next.equals(lastFreePaintExternalCells)) {
+            rebuildChannelFOpenings();
+        }
+    }
+
     static void rebuildChannelFOpenings() {
-        HexieCore.renderer().replaceWorldOpenings(CORE.buildWorldChannelFOpenings());
+        var worldBridge = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.worldRenderBridge();
+        if (worldBridge != null) {
+            worldBridge.markShellWindowsDirty();
+        }
+        Set<Cell> freePaintExt = collectFreePaintWindowCells();
+        lastFreePaintExternalCells = freePaintExt;
+        HexieCore.renderer().replaceWorldOpenings(CORE.buildWorldChannelFOpenings(), freePaintExt);
     }
 
     // ==================== Client Event Listeners ====================

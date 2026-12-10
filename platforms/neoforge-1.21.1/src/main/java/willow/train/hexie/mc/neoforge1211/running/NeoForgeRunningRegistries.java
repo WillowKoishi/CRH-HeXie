@@ -155,13 +155,6 @@ public final class NeoForgeRunningRegistries {
         return holder;
     }
 
-    private static DeferredBlock<StandaloneBogeyBlock> registerBogeyWithItem(
-            String id, MapColor color, BuiltinBogeyModel model, BogeyFamily family) {
-        DeferredBlock<StandaloneBogeyBlock> holder = registerBogey(id, color, model, family);
-        ITEMS.registerSimpleBlockItem(holder);
-        return holder;
-    }
-
     private static BlockEntityType<StandaloneBogeyBlockEntity> buildBogeyBeType(BogeyFamily family) {
         List<Block> valid = new ArrayList<>();
         for (Supplier<? extends Block> s : BOGEY_BLOCKS_BY_FAMILY.get(family)) {

@@ -584,14 +584,8 @@ public final class NeoForgeHexieServerState {
                     : "minecraft:overworld";
             ServerLevel level = levelByDimension(dim);
             if (level == null) return;
-            var lead = step.bogeySamples().get(0).worldPosition();
-            if (cur == DerailState.Status.DERAILED) {
-                level.playSound(null, lead.x(), lead.y(), lead.z(),
-                        SoundEvents.ANVIL_LAND, SoundSource.NEUTRAL, 1.5f, 0.7f);
-                markSavedDirty();
-            } else if (cur == DerailState.Status.AT_TRACK_END && prev == DerailState.Status.ON_TRACK) {
-                level.playSound(null, lead.x(), lead.y(), lead.z(),
-                        SoundEvents.IRON_DOOR_CLOSE, SoundSource.NEUTRAL, 1.0f, 0.8f);
+            if (cur == DerailState.Status.DERAILED
+                    || (cur == DerailState.Status.AT_TRACK_END && prev == DerailState.Status.ON_TRACK)) {
                 markSavedDirty();
             }
         }

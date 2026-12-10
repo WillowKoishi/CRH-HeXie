@@ -96,6 +96,15 @@ public final class CustomClientAssetCache {
         return MANAGER;
     }
 
+    /**
+     * Asynchronously prewarms persisted FreePaint, FreeSticker, and ModelWorkbench disk caches
+     * during client startup so cached custom assets render with zero main-thread disk I/O or decode stalls.
+     */
+    public static void prewarmFromDiskAsync() {
+        ensureConfigured();
+        MANAGER.prewarmFromDiskAsync();
+    }
+
     public static ModelWorkbenchSessionManager workbenchSession() {
         ensureConfigured();
         return WORKBENCH_SESSION;
@@ -365,30 +374,26 @@ public final class CustomClientAssetCache {
         }
     }
 
-    /** Decodes a PNG blob by SHA-256 hash into top-down RGBA bytes for API-6 Channel B. */
+    /**
+     * Non-blocking render-thread image lookup: returns immediately from prewarmed RAM cache (or decodes
+     * immediately if raw bytes are already in RAM); cold disk reads happen off-thread and never block
+     * the render thread or trigger spurious server requests while loading locally.
+     */
     public static DecodedRgba rgbaForHash(String hash) {
         ensureConfigured();
-        CustomClientAssetManager.RgbaImage img = MANAGER.rgbaForHash(hash);
-        if (img != null) {
-            return DecodedRgba.from(img);
-        }
-        if (hash != null && !hash.isEmpty() && !MANAGER.hasCachedBlob(hash)) {
-            requestAssetOnMiss(hash);
-        }
-        return null;
+        CustomClientAssetManager.RgbaImage img =
+                MANAGER.rgbaForHashNonBlocking(hash, CustomClientAssetCache::requestAssetOnMiss);
+        return img != null ? DecodedRgba.from(img) : null;
     }
 
-    /** Resolves a decoded {@link WorkbenchMeshData} by SHA-256 hash (or {@code builtin:cube}). */
+    /**
+     * Non-blocking render-thread mesh lookup: returns immediately from prewarmed RAM cache (or decodes
+     * immediately if raw bytes are already in RAM from a fresh import); cold disk reads happen off-thread
+     * and request from server only if confirmed absent on disk.
+     */
     public static WorkbenchMeshData meshForHash(String hash) {
         ensureConfigured();
-        WorkbenchMeshData mesh = MANAGER.meshForHash(hash);
-        if (!mesh.isEmpty()) {
-            return mesh;
-        }
-        if (hash != null && !hash.isEmpty() && !"builtin:cube".equals(hash) && !MANAGER.hasCachedBlob(hash)) {
-            requestAssetOnMiss(hash);
-        }
-        return mesh;
+        return MANAGER.meshForHashNonBlocking(hash, CustomClientAssetCache::requestAssetOnMiss);
     }
 
     public static DecodedRgba default25GFrontRgba() {

@@ -34,7 +34,6 @@ import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.forge1201.base.HexieSounds;
 import willow.train.hexie.mc.forge1201.base.HexieWrenchable;
-import willow.train.hexie.mc.forge1201.base.InteractionResults;
 import willow.train.hexie.station.ticketing.TicketSystem;
 
 /** Standard metro turnstile ({@code hexie:turns_a_block}) with native Harmony Wrench &amp; {@link TicketSystem}. */

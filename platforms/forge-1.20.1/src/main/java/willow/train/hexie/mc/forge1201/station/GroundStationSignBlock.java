@@ -26,7 +26,6 @@ import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import willow.train.hexie.mc.forge1201.base.InteractionResults;
 import willow.train.hexie.station.sign.GroundStationSignService;
 
 /** Nine occupied cells (3x3), with a single editable {@link GroundStationSignEntity} at bottom center (part == 1). */

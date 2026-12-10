@@ -9,7 +9,6 @@ import willow.train.hexie.track.engine.Direction;
 /** Exposes a native edge's measured centreline and zero-cant frame to the track route solver. */
 public record GraphTrackGeometry(ArcLengthTable table) implements TrackGeometry.ArcTable {
     private static final Point3 FORWARD = new Point3(0, 0, 1);
-    private static final Point3 UP = new Point3(0, 1, 0);
 
     @Override public double length() { return table.lengthM(); }
     @Override public int sampleCount() { return table.sampleCount(); }

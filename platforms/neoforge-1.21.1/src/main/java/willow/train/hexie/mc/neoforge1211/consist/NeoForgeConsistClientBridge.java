@@ -81,8 +81,6 @@ import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
-import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
-import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
@@ -257,6 +255,13 @@ public final class NeoForgeConsistClientBridge {
         @Override
         public Map<String, DynamicTextureSpec> builtinDefaultTextures() {
             return CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs();
+        }
+
+        @Override
+        public boolean hasCompiledGeometry(String geometryId, long revision) {
+            willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer rc =
+                    willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.renderConsumer();
+            return rc != null && rc.compiler().tryRestoreProceduralFromCache(geometryId, revision);
         }
     };
 
@@ -858,15 +863,6 @@ public final class NeoForgeConsistClientBridge {
         } else {
             sendInterest(id, true);
         }
-    }
-
-    private static void ensureBakedIfNeeded(UUID carriageId) {
-        BODY_CACHE.body(carriageId).ifPresent(body -> {
-            if (body.baked().isEmpty()) {
-                BODY_CACHE.installBaked(carriageId, body.contentRevision(),
-                        CarriageCollisionBaker.bake(body, attachmentsFor(carriageId)));
-            }
-        });
     }
 
     public static Optional<CarriageBody<CarriageCollisionVolume>> clientBody(UUID carriageId) {
@@ -1602,17 +1598,6 @@ public final class NeoForgeConsistClientBridge {
                             (level.random.nextDouble() - 0.5) * 0.15,
                             0.08,
                             (level.random.nextDouble() - 0.5) * 0.15);
-                }
-            }
-            if (withinAudio && speedAbs > 0.6 && !curr.bogeys().isEmpty()) {
-                int interval = Math.max(4, (int) Math.round(16.0 / Math.max(0.6, speedAbs * 0.25)));
-                if ((audioTickCounter % interval) == 0L) {
-                    var firstB = curr.bogeys().values().iterator().next();
-                    float vol = (float) Math.min(0.45, 0.08 + speedAbs * 0.015);
-                    float pitch = (float) Math.min(1.6, 0.72 + speedAbs * 0.028);
-                    level.playLocalSound(
-                            firstB.position().x(), firstB.position().y() + 0.5, firstB.position().z(),
-                            SoundEvents.MINECART_RIDING, SoundSource.NEUTRAL, vol, pitch, false);
                 }
             }
         }

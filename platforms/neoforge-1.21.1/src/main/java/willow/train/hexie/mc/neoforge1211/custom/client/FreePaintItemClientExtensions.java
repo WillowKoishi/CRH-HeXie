@@ -38,8 +38,22 @@ import willow.train.hexie.render.Viewport3DRequest;
  */
 public final class FreePaintItemClientExtensions {
     private static final long ITEM_GROUP_ID = 0x46504954_00000001L;
+    private static final int MAX_ITEM_CACHE = 256;
     private static final Set<String> UPLOADED_ITEM_HASHES = ConcurrentHashMap.newKeySet();
     private static volatile long lastUploadedGen = -1L;
+
+    private record ItemCacheKey(int kind, net.minecraft.nbt.CompoundTag tag, boolean guiSlot, long assetGen) {}
+    private record CachedItemRender(Viewport3DRequest request, RenderPose itemPose) {}
+    private static final java.util.Map<ItemCacheKey, CachedItemRender> ITEM_RENDER_CACHE =
+            new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<ItemCacheKey, CachedItemRender> eldest) {
+                    return size() > MAX_ITEM_CACHE;
+                }
+            };
+    private static final Matrix4f SCRATCH_MV = new Matrix4f();
+    private static final float[] SCRATCH_MV16 = new float[16];
+    private static final float[] SCRATCH_PROJ16 = new float[16];
 
     private FreePaintItemClientExtensions() {}
 
@@ -131,31 +145,29 @@ public final class FreePaintItemClientExtensions {
         }
     }
 
-    private static void dispatchMatrices(String reqId, ProceduralMeshSpec mesh, PoseStack poseStack,
-                                         MultiBufferSource buffers, ItemDisplayContext ctx) {
-        if (mesh == null || mesh.isEmpty()) return;
-        if (buffers instanceof MultiBufferSource.BufferSource bs) {
-            bs.endBatch();
-        }
-        Matrix4f mv = new Matrix4f(RenderSystem.getModelViewMatrix()).mul(poseStack.last().pose());
-        Matrix4f proj = new Matrix4f(RenderSystem.getProjectionMatrix());
-        float[] mv16 = new float[16];
-        float[] proj16 = new float[16];
-        mv.get(mv16);
-        proj.get(proj16);
-
+    private static Viewport3DRequest buildRequest(String reqId, ProceduralMeshSpec mesh, boolean guiSlot) {
+        if (mesh == null || mesh.isEmpty()) return null;
         ActionGroupFrame frame = new ActionGroupFrame(
                 ITEM_GROUP_ID, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 mesh.revision(), RenderPose.IDENTITY, Optional.empty(),
                 List.of(ModelPartRef.of(mesh.geometryId(), "solid")), InstanceParams.DEFAULT);
-
-        Viewport3DRequest.LightingPreset light = ctx == ItemDisplayContext.GUI
+        Viewport3DRequest.LightingPreset light = guiSlot
                 ? Viewport3DRequest.LightingPreset.STUDIO : Viewport3DRequest.LightingPreset.DAYLIGHT;
-        Viewport3DRequest req = new Viewport3DRequest(
+        return new Viewport3DRequest(
                 reqId, Viewport3DRequest.Target.HELD_ITEM, 64, 64,
                 2.0, 0.0, 0.0, 40.0, new Vec(0.5, 0.5, 0.5),
                 light, List.of(frame), List.of(), List.of(mesh), List.of());
-        HexieCore.renderer().renderViewportWithMatrices(req, mv16, proj16);
+    }
+
+    private static void dispatchRequest(Viewport3DRequest req, PoseStack poseStack, MultiBufferSource buffers) {
+        if (req == null) return;
+        if (buffers instanceof MultiBufferSource.BufferSource bs) {
+            bs.endBatch();
+        }
+        SCRATCH_MV.set(RenderSystem.getModelViewMatrix()).mul(poseStack.last().pose());
+        SCRATCH_MV.get(SCRATCH_MV16);
+        RenderSystem.getProjectionMatrix().get(SCRATCH_PROJ16);
+        HexieCore.renderer().renderViewportWithMatrices(req, SCRATCH_MV16, SCRATCH_PROJ16);
     }
 
     private static final class PanelItemRenderer extends BlockEntityWithoutLevelRenderer {
@@ -167,15 +179,21 @@ public final class FreePaintItemClientExtensions {
         public void renderByItem(ItemStack stack, ItemDisplayContext ctx, PoseStack pose,
                                  MultiBufferSource buffers, int packedLight, int packedOverlay) {
             var tag = ItemData.getTagElement(stack, FreePaintNbtCodec.PANEL_NBT_KEY);
-            PanelConfig cfg = tag != null ? FreePaintNbtCodec.readPanel(tag) : PanelConfig.DEFAULT;
-            uploadTexturesIfNeeded(cfg.allReferencedHashes());
             boolean guiSlot = ctx == ItemDisplayContext.GUI;
             long gen = CustomClientAssetCache.generation();
-            long rev = positiveRev((cfg.renderSignature() * 31L + gen) ^ (guiSlot ? 0x517cc1b7L : 0L));
-            String geomId = "hexie:item_fp_panel:" + Long.toUnsignedString(rev, 16);
-            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintPanelItemMesh(
-                    geomId, rev, cfg, guiSlot, h -> CustomClientAssetCache.rgbaForHash(h) != null);
-            dispatchMatrices("item_panel", mesh, pose, buffers, ctx);
+            ItemCacheKey key = new ItemCacheKey(0, tag, guiSlot, gen);
+            CachedItemRender cached = ITEM_RENDER_CACHE.get(key);
+            if (cached == null) {
+                PanelConfig cfg = tag != null ? FreePaintNbtCodec.readPanel(tag) : PanelConfig.DEFAULT;
+                uploadTexturesIfNeeded(cfg.allReferencedHashes());
+                long rev = positiveRev((cfg.renderSignature() * 31L + gen) ^ (guiSlot ? 0x517cc1b7L : 0L));
+                String geomId = "hexie:item_fp_panel:" + Long.toUnsignedString(rev, 16);
+                ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintPanelItemMesh(
+                        geomId, rev, cfg, guiSlot, h -> CustomClientAssetCache.rgbaForHash(h) != null);
+                cached = new CachedItemRender(buildRequest("item_panel", mesh, guiSlot), null);
+                ITEM_RENDER_CACHE.put(new ItemCacheKey(0, tag != null ? tag.copy() : null, guiSlot, gen), cached);
+            }
+            dispatchRequest(cached.request(), pose, buffers);
         }
     }
 
@@ -188,22 +206,28 @@ public final class FreePaintItemClientExtensions {
         public void renderByItem(ItemStack stack, ItemDisplayContext ctx, PoseStack pose,
                                  MultiBufferSource buffers, int packedLight, int packedOverlay) {
             var tag = ItemData.getTagElement(stack, FreePaintNbtCodec.ROOF_NBT_KEY);
-            RoofConfig cfg = tag != null ? FreePaintNbtCodec.readRoof(tag) : RoofConfig.DEFAULT;
-            uploadTexturesIfNeeded(cfg.allReferencedHashes());
             boolean guiSlot = ctx == ItemDisplayContext.GUI;
             long gen = CustomClientAssetCache.generation();
-            long rev = positiveRev(CustomSceneEmitter.roofSignature(cfg) * 31L + gen);
-            String geomId = "hexie:item_fp_roof:" + Long.toUnsignedString(rev, 16);
-            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintRoofItemMesh(
-                    geomId, rev, cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null);
-
-            RenderPose itemPose = CustomSceneEmitter.buildFreePaintRoofItemPose(cfg, guiSlot);
+            ItemCacheKey key = new ItemCacheKey(1, tag, guiSlot, gen);
+            CachedItemRender cached = ITEM_RENDER_CACHE.get(key);
+            if (cached == null) {
+                RoofConfig cfg = tag != null ? FreePaintNbtCodec.readRoof(tag) : RoofConfig.DEFAULT;
+                uploadTexturesIfNeeded(cfg.allReferencedHashes());
+                long rev = positiveRev(CustomSceneEmitter.roofSignature(cfg) * 31L + gen);
+                String geomId = "hexie:item_fp_roof:" + Long.toUnsignedString(rev, 16);
+                ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintRoofItemMesh(
+                        geomId, rev, cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null);
+                RenderPose itemPose = CustomSceneEmitter.buildFreePaintRoofItemPose(cfg, guiSlot);
+                cached = new CachedItemRender(buildRequest("item_roof", mesh, guiSlot), itemPose);
+                ITEM_RENDER_CACHE.put(new ItemCacheKey(1, tag != null ? tag.copy() : null, guiSlot, gen), cached);
+            }
+            RenderPose itemPose = cached.itemPose();
             Vec t = itemPose.translation();
             Vec s = itemPose.scale();
             pose.pushPose();
             pose.translate((float) t.x(), (float) t.y(), (float) t.z());
             pose.scale((float) s.x(), (float) s.y(), (float) s.z());
-            dispatchMatrices("item_roof", mesh, pose, buffers, ctx);
+            dispatchRequest(cached.request(), pose, buffers);
             pose.popPose();
         }
     }
@@ -217,22 +241,28 @@ public final class FreePaintItemClientExtensions {
         public void renderByItem(ItemStack stack, ItemDisplayContext ctx, PoseStack pose,
                                  MultiBufferSource buffers, int packedLight, int packedOverlay) {
             var tag = ItemData.getTagElement(stack, FreePaintNbtCodec.OMNI_NBT_KEY);
-            OmniConfig cfg = tag != null ? FreePaintNbtCodec.readOmni(tag) : OmniConfig.DEFAULT;
-            uploadTexturesIfNeeded(cfg.allReferencedHashes());
             boolean guiSlot = ctx == ItemDisplayContext.GUI;
             long gen = CustomClientAssetCache.generation();
-            long rev = positiveRev((CustomSceneEmitter.omniSignature(cfg) * 31L + gen) ^ (guiSlot ? 0x6a09e667L : 0L));
-            String geomId = "hexie:item_fp_omni:" + Long.toUnsignedString(rev, 16);
-            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintOmniItemMesh(
-                    geomId, rev, cfg, guiSlot, h -> CustomClientAssetCache.rgbaForHash(h) != null);
-
-            RenderPose itemPose = CustomSceneEmitter.buildFreePaintOmniItemPose(cfg, guiSlot);
+            ItemCacheKey key = new ItemCacheKey(2, tag, guiSlot, gen);
+            CachedItemRender cached = ITEM_RENDER_CACHE.get(key);
+            if (cached == null) {
+                OmniConfig cfg = tag != null ? FreePaintNbtCodec.readOmni(tag) : OmniConfig.DEFAULT;
+                uploadTexturesIfNeeded(cfg.allReferencedHashes());
+                long rev = positiveRev((CustomSceneEmitter.omniSignature(cfg) * 31L + gen) ^ (guiSlot ? 0x6a09e667L : 0L));
+                String geomId = "hexie:item_fp_omni:" + Long.toUnsignedString(rev, 16);
+                ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintOmniItemMesh(
+                        geomId, rev, cfg, guiSlot, h -> CustomClientAssetCache.rgbaForHash(h) != null);
+                RenderPose itemPose = CustomSceneEmitter.buildFreePaintOmniItemPose(cfg, guiSlot);
+                cached = new CachedItemRender(buildRequest("item_omni", mesh, guiSlot), itemPose);
+                ITEM_RENDER_CACHE.put(new ItemCacheKey(2, tag != null ? tag.copy() : null, guiSlot, gen), cached);
+            }
+            RenderPose itemPose = cached.itemPose();
             Vec t = itemPose.translation();
             Vec s = itemPose.scale();
             pose.pushPose();
             pose.translate((float) t.x(), (float) t.y(), (float) t.z());
             pose.scale((float) s.x(), (float) s.y(), (float) s.z());
-            dispatchMatrices("item_omni", mesh, pose, buffers, ctx);
+            dispatchRequest(cached.request(), pose, buffers);
             pose.popPose();
         }
     }

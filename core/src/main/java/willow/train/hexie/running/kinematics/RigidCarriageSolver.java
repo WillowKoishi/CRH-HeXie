@@ -2,7 +2,6 @@ package willow.train.hexie.running.kinematics;
 
 import static willow.train.hexie.running.kinematics.VehicleConstraintSolver.*;
 
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;

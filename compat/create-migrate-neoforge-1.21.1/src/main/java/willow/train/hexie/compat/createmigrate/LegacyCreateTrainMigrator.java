@@ -17,7 +17,6 @@ import com.simibubi.create.content.trains.entity.TravellingPoint;
 import com.simibubi.create.content.trains.graph.DimensionPalette;
 import com.simibubi.create.content.trains.graph.TrackNodeLocation;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -861,59 +860,6 @@ public final class LegacyCreateTrainMigrator {
         return null;
     }
 
-    private static boolean migrateSnapshotAssembly(
-            MinecraftServer server,
-            TrainSimulationWorld sim,
-            LegacyMigrationSavedData state,
-            SnapshotAssembly assembly,
-            Map<UUID, SnapshotCarriage> allSnapshots) {
-        List<ExtractedCarriage> extractedList = new ArrayList<>(assembly.carriageIds().size());
-        SnapshotCarriage firstSnap = null;
-        for (UUID cid : assembly.carriageIds()) {
-            SnapshotCarriage snap = allSnapshots.get(cid);
-            if (snap == null) {
-                continue;
-            }
-            if (firstSnap == null) {
-                firstSnap = snap;
-            }
-            ExtractedCarriage extracted = extractFromSnapshot(
-                    snap, assembly.forward(), false, null, null, null, null, server.registryAccess());
-            if (extracted != null && !extracted.canonicalBlocks().isEmpty()) {
-                extractedList.add(extracted);
-            }
-        }
-        if (extractedList.isEmpty()) {
-            state.markAssemblyMigrated(assembly.id());
-            return false;
-        }
-
-        Point3 stationCenter = new Point3(
-                assembly.station().getX() + 0.5,
-                assembly.station().getY() + 0.5,
-                assembly.station().getZ() + 0.5);
-        TrackPlacement placement = resolveNearestTrackPlacement(assembly.dimensionId(), stationCenter);
-        if (placement.edge() == null && firstSnap != null && !firstSnap.origin().equals(BlockPos.ZERO)) {
-            Point3 originCenter = new Point3(
-                    firstSnap.origin().getX() + 0.5,
-                    firstSnap.origin().getY() + 0.5,
-                    firstSnap.origin().getZ() + 0.5);
-            TrackPlacement byOrigin = resolveNearestTrackPlacement(assembly.dimensionId(), originCenter);
-            if (byOrigin.edge() != null || assembly.station().equals(BlockPos.ZERO)) {
-                placement = byOrigin;
-            }
-        }
-        if (spawnNativeConsist(sim, placement, extractedList, false, 0.0) == null) {
-            return false;
-        }
-
-        state.markAssemblyMigrated(assembly.id());
-        for (UUID cid : assembly.carriageIds()) {
-            state.markSnapshotMigrated(cid);
-        }
-        return true;
-    }
-
     // -------------------------------------------------------------------------
     // Native Consist Assembly & Track Placement
     // -------------------------------------------------------------------------
@@ -1574,18 +1520,6 @@ public final class LegacyCreateTrainMigrator {
             }
         }
         return null;
-    }
-
-    private static TrackPlacement resolveNearestTrackPlacement(String dimId, Point3 worldPos) {
-        String normalizedDim = (dimId == null || dimId.isBlank()) ? ConsistTopology.DEFAULT_DIMENSION_ID : dimId;
-        TrackNetwork net = NeoForgeHexieServerState.trackNetwork(normalizedDim);
-        if (net != null && worldPos != null) {
-            Optional<TrackNetwork.NearestEdge> nearest = net.findNearestEdge(worldPos, 16.0);
-            if (nearest.isPresent()) {
-                return new TrackPlacement(normalizedDim, List.of(), nearest.get().edge(), nearest.get().arcOffsetMeters(), worldPos);
-            }
-        }
-        return new TrackPlacement(normalizedDim, List.of(), null, 0.0, worldPos);
     }
 
     // -------------------------------------------------------------------------

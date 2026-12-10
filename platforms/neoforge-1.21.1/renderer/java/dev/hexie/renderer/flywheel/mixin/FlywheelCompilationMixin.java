@@ -15,9 +15,7 @@ abstract class FlywheelCompilationMixin {
             at = @At(value = "INVOKE", target = "Ldev/engine_room/flywheel/backend/gl/GlCompat;safeShaderSource(ILjava/lang/CharSequence;)V"),
             require = 0)
     private void hexie$patchFlywheelShader(int handle, CharSequence source, Operation<Void> original) {
-        // Always patch Flywheel fragment shaders on GL 4.5 GPUs (runtime activation is gated solely by hexieEnabled),
-        // so disabling an Iris shaderpack at runtime immediately restores ForwardLight on Flywheel without reload!
-        boolean shouldPatch = ForwardLight.supportsGpuForward();
+        boolean shouldPatch = ForwardLight.supportsGpuForward() && !ClientRenderState.isIrisShaderPackActive();
         original.call(handle, shouldPatch ? FlywheelPrograms.patchFragment(source) : source);
     }
 }

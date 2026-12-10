@@ -106,6 +106,7 @@ public final class HexieNeoForgeMod {
         StationNetworkHandlers.register();
         SignageNetworkHandlers.register();
         CustomNetworkHandlers.register();
+        willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge.registerNetwork();
         NeoForgeITrainsBridge.register();
         PackUiNetworkHandlers.register();
 

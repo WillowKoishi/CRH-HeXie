@@ -472,7 +472,7 @@ public final class FreePaintRoofStudioScreen extends Screen {
                 ? tr(entranceAnimator.currentStyle().langKey())
                 : session.resolutionSize() + "px · "
                         + tr("gui.hexie.free_paint_roof.lcd_spec",
-                                PaintLimits.formatTenth(session.wallHeight()), formatSigned(session.verticalOffset()), acState);
+                                PaintLimits.formatTenth(session.wallHeight()), PaintLimits.formatSignedTenth(session.verticalOffset()), acState);
         AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, lcdText, lcdW - 10),
                 lcdX + lcdW / 2, lcdY + 5, AquaTheme.TEXT_LCD_TITLE);
 
@@ -596,7 +596,7 @@ public final class FreePaintRoofStudioScreen extends Screen {
                     || ((draggingWallHeightSlider || draggingVOffsetSlider) && hasControlDown()))) {
                 boolean isPos = viewportCtrlDragMode == 1 || (viewportCtrlDragMode == 0 && draggingVOffsetSlider);
                 String ctrlHud = isPos
-                        ? tr("gui.hexie.free_paint_roof.ctrl_offset_hud", formatSigned(session.verticalOffset()))
+                        ? tr("gui.hexie.free_paint_roof.ctrl_offset_hud", PaintLimits.formatSignedTenth(session.verticalOffset()))
                         : tr("gui.hexie.free_paint_roof.ctrl_wall_hud", PaintLimits.formatTenth(session.wallHeight()));
                 gui.fill(VIEW_X + 3, VIEW_Y + 3, VIEW_X + VIEW_W - 3, VIEW_Y + 15, 0xCC164A8A);
                 gui.renderOutline(VIEW_X + 3, VIEW_Y + 3, VIEW_W - 6, 12, 0xFF6AB3FF);
@@ -679,7 +679,7 @@ public final class FreePaintRoofStudioScreen extends Screen {
         boolean oFine = draggingVOffsetSlider && hasControlDown();
         gui.fill(gx + 5, ry2 + 5, gx + 9, ry2 + 9, 0xFF30A46C);
         AquaTheme.drawText(gui, font,
-                AquaTheme.trimText(font, tr("gui.hexie.free_paint_roof.v_offset") + " " + formatSigned(verticalOffset), 44),
+                AquaTheme.trimText(font, tr("gui.hexie.free_paint_roof.v_offset") + " " + PaintLimits.formatSignedTenth(verticalOffset), 44),
                 gx + 12, ry2 + 3, oFine ? AquaTheme.TEXT_HEADER_NAVY : AquaTheme.TEXT_PRIMARY);
         drawPill(gui, gx + 58, ry2, 14, 14, "-", inRect(lmx, lmy, gx + 58, ry2, 14, 14), false);
         float oNorm = (verticalOffset - RoofConfig.MIN_VERTICAL_OFFSET)
@@ -1288,10 +1288,6 @@ public final class FreePaintRoofStudioScreen extends Screen {
             return presetNameBox.charTyped(codePoint, modifiers);
         }
         return super.charTyped(codePoint, modifiers);
-    }
-
-    private static String formatSigned(float v) {
-        return PaintLimits.formatSignedTenth(v);
     }
 
     private static boolean inRect(double mx, double my, int x, int y, int w, int h) {

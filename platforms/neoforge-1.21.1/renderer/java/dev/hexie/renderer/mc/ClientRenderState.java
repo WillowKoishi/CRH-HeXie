@@ -223,26 +223,8 @@ public final class ClientRenderState {
         private int next, count;
         public long presentNs, prepareNs, terrainDrawNs, geomDrawNs, volumeNs, lastCompletedGpuNs, terrainScans;
         public int mdiCommands, mdiBuckets;
-        public final java.util.concurrent.atomic.AtomicInteger csgBuilds = new java.util.concurrent.atomic.AtomicInteger();
-        public final java.util.concurrent.atomic.AtomicInteger meshBuilds = new java.util.concurrent.atomic.AtomicInteger();
-        public final java.util.concurrent.atomic.AtomicInteger shaderLinks = new java.util.concurrent.atomic.AtomicInteger();
-        public final java.util.concurrent.atomic.AtomicLong gpuUploadBytes = new java.util.concurrent.atomic.AtomicLong();
         private long presentUs, prepareUs, terrainDrawUs, geomDrawUs, volumeUs, gpuUs;
-        private long gpuCullUs, gpuSolidUs, gpuCutoutUs, gpuTransUs, gpuShadowSunUs, gpuShadowPointUs, gpuPostUs;
-        private int lastMdiCommands, lastMdiBuckets, lastCsgBuilds, lastMeshBuilds, lastShaderLinks;
-        private long lastGpuUploadBytes;
-
-        public void recordGpuPassTimings(long cullUs, long solidUs, long cutoutUs, long transUs,
-                                         long shadowSunUs, long shadowPointUs, long postUs, long totalNs) {
-            this.gpuCullUs = cullUs;
-            this.gpuSolidUs = solidUs;
-            this.gpuCutoutUs = cutoutUs;
-            this.gpuTransUs = transUs;
-            this.gpuShadowSunUs = shadowSunUs;
-            this.gpuShadowPointUs = shadowPointUs;
-            this.gpuPostUs = postUs;
-            this.lastCompletedGpuNs = totalNs;
-        }
+        private int lastMdiCommands, lastMdiBuckets;
 
         public void begin(long now) {
             if (lastFrameNs != Long.MIN_VALUE) {
@@ -259,11 +241,7 @@ public final class ClientRenderState {
             volumeUs = volumeNs / 1000;
             lastMdiCommands = mdiCommands;
             lastMdiBuckets = mdiBuckets;
-            lastCsgBuilds = csgBuilds.getAndSet(0);
-            lastMeshBuilds = meshBuilds.getAndSet(0);
-            lastShaderLinks = shaderLinks.getAndSet(0);
-            lastGpuUploadBytes = gpuUploadBytes.getAndSet(0L);
-            gpuUs = lastCompletedGpuNs / 1000;
+            gpuUs = lastMdiCommands > 0 ? lastCompletedGpuNs / 1000 : 0;
             presentNs = prepareNs = terrainDrawNs = geomDrawNs = volumeNs = 0;
             mdiCommands = 0;
             mdiBuckets = 0;
@@ -277,11 +255,9 @@ public final class ClientRenderState {
             long p95 = count == 0 ? 0 : sorted[(count * 95 - 1) / 100];
             long max = count == 0 ? 0 : sorted[count - 1];
             return String.format(Locale.ROOT,
-                    "frame P50/P95/Max=%.1f/%.1f/%.1fms | cpu(us) pres=%d prep=%d terr=%d geom=%d vol=%d | gpu(us) tot=%d cull=%d s/c/t=%d/%d/%d shd=%d+%d post=%d | mdi=%d/%dbkt csg=%d mesh=%d link=%d up=%dB scans=%d",
-                    p50 / 1e6, p95 / 1e6, max / 1e6,
-                    presentUs, prepareUs, terrainDrawUs, geomDrawUs, volumeUs,
-                    gpuUs, gpuCullUs, gpuSolidUs, gpuCutoutUs, gpuTransUs, gpuShadowSunUs, gpuShadowPointUs, gpuPostUs,
-                    lastMdiCommands, lastMdiBuckets, lastCsgBuilds, lastMeshBuilds, lastShaderLinks, lastGpuUploadBytes, terrainScans);
+                    "frame P50/P95/Max=%.1f/%.1f/%.1fms | hexie(us) pres=%d prep=%d terr=%d geom=%d gpu=%d vol=%d mdi=%d/%dbkt scans=%d",
+                    p50 / 1e6, p95 / 1e6, max / 1e6, presentUs, prepareUs, terrainDrawUs, geomDrawUs, gpuUs, volumeUs,
+                    lastMdiCommands, lastMdiBuckets, terrainScans);
         }
     }
 
@@ -354,27 +330,11 @@ public final class ClientRenderState {
         REGION_REVISIONS.merge(packSectionKey(secX, secY, secZ), 1L, Long::sum);
     }
 
-    /**
-     * Pure sky/block light update notification (from {@code ClientChunkCache.onLightUpdate}):
-     * updates {@code WorldLightVolume} and section light revisions ONLY — never invalidates
-     * world BlockEntity content scans, decal host projections, or shadow caster block geometry!
-     */
-    public static void onLightUpdated(int secX, int secY, int secZ) {
-        bumpSectionLight(secX, secY, secZ);
-        if (trackingActive && secX >= minSectionX && secX <= maxSectionX
-                && secY >= minSectionY && secY <= maxSectionY && secZ >= minSectionZ && secZ <= maxSectionZ) {
-            synchronized (SECTION_REVISION_COUNTER) {
-                sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
-            }
-            DIRTY_VOLUME_SECTIONS.add(packSectionKey(secX, secY, secZ));
-        }
-    }
-
     public static void onSectionPublished(int secX, int secY, int secZ) {
         bumpSectionLight(secX, secY, secZ);
+        markDirtyWorldChunk(secX, secZ);
         if (trackingActive && secX >= minSectionX && secX <= maxSectionX
                 && secY >= minSectionY && secY <= maxSectionY && secZ >= minSectionZ && secZ <= maxSectionZ) {
-            markDirtyWorldChunk(secX, secZ);
             synchronized (SECTION_REVISION_COUNTER) {
                 sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
             }

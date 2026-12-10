@@ -4,7 +4,6 @@ import com.simibubi.create.Create;
 import com.simibubi.create.content.trains.GlobalRailwayManager;
 import com.simibubi.create.content.trains.entity.TravellingPoint;
 import com.simibubi.create.content.trains.graph.EdgePointType;
-import com.simibubi.create.content.trains.graph.TrackEdge;
 import com.simibubi.create.content.trains.graph.TrackGraph;
 import com.simibubi.create.content.trains.graph.TrackNode;
 import com.simibubi.create.content.trains.schedule.Schedule;
@@ -1057,17 +1056,6 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
         double canonicalPos = ref.edgeInverted() ? (createLen - createPos) : createPos;
         double frac = Math.clamp(canonicalPos / createLen, 0.0, 1.0);
         return frac * hexieEdgeLen;
-    }
-
-    private static String formatWorldClock() {
-        ServerLevel overworld = NeoForgeHexieServerState.levelByDimension("minecraft:overworld");
-        if (overworld == null) {
-            return "";
-        }
-        long dayTime = (overworld.getDayTime() + 6000L) % 24000L;
-        int hours = (int) (dayTime / 1000L);
-        int minutes = (int) ((dayTime % 1000L) * 60L / 1000L);
-        return String.format("%02d:%02d", hours, minutes);
     }
 
     private static long packSignalAnchorId(UUID signalUuid, Direction facing) {

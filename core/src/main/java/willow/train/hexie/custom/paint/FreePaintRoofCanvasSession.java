@@ -142,21 +142,6 @@ public final class FreePaintRoofCanvasSession {
     public static final int DEFAULT_COLOR_RGB = 0x7B808A;
     public static final String DEFAULT_MOD_VERSION = "1.1.4";
 
-    private static final int[] RAILWAY_SWATCHES = {
-            0x1E5631, // 25G 绿皮车绿
-            0xE6C229, // 25G 黄腰带
-            0xB82424, // 25G 红皮红
-            0xE27920, // 25G 雨檐橙
-            0x1D4E89, // 25K/25T 蓝
-            0xECEAE2, // 动车白
-            0xEBE7DC, // 25G 内顶米白
-            0x7B808A, // 车顶铁灰
-            0x4C5057, // 空调舱深灰
-            0xB8BDC4, // 银灰斜肩
-            0x1A1D22, // 碳黑
-            0xFFFFFF  // 纯白
-    };
-
     private PaintResolution resolution = PaintResolution.RES_16;
     private float wallHeight = RoofConfig.DEFAULT_WALL_HEIGHT;
     private float verticalOffset = RoofConfig.DEFAULT_VERTICAL_OFFSET;
@@ -220,18 +205,18 @@ public final class FreePaintRoofCanvasSession {
     // ---- Swatches ----
 
     public static int swatchCount() {
-        return RAILWAY_SWATCHES.length;
+        return FreePaintCanvasSession.swatchCount();
     }
 
     public static int swatchRgb(int index) {
-        if (index < 0 || index >= RAILWAY_SWATCHES.length) {
+        if (index < 0 || index >= FreePaintCanvasSession.swatchCount()) {
             return DEFAULT_COLOR_RGB;
         }
-        return RAILWAY_SWATCHES[index];
+        return FreePaintCanvasSession.swatchRgb(index);
     }
 
     public static int[] railwaySwatches() {
-        return RAILWAY_SWATCHES.clone();
+        return FreePaintCanvasSession.railwaySwatches();
     }
 
     // ---- Workspace Load & Preset Load ----
@@ -250,7 +235,7 @@ public final class FreePaintRoofCanvasSession {
         int sz = this.resolution.size();
         customizedSlots.clear();
         for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-            int[] decoded = decodeCachedPixels(safe.hash(slot), sz, blobLookup);
+            int[] decoded = FreePaintCanvasSession.decodeCachedPixels(safe.hash(slot), sz, blobLookup);
             if (decoded != null) {
                 slotPixels.put(slot, decoded);
                 customizedSlots.add(slot);
@@ -343,8 +328,8 @@ public final class FreePaintRoofCanvasSession {
     }
 
     public void selectSwatch(int index) {
-        if (index < 0 || index >= RAILWAY_SWATCHES.length) return;
-        this.currentColorRgb = RAILWAY_SWATCHES[index];
+        if (index < 0 || index >= FreePaintCanvasSession.swatchCount()) return;
+        this.currentColorRgb = FreePaintCanvasSession.swatchRgb(index);
         recordRecentColor(this.currentColorRgb);
         if (this.tool == Tool.ERASER) {
             endStroke();
@@ -357,7 +342,7 @@ public final class FreePaintRoofCanvasSession {
     }
 
     public void setBrushSize(int size) {
-        this.brushSize = clamp(size, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
+        this.brushSize = FreePaintCanvasSession.clamp(size, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE);
     }
 
     public void setMirrorH(boolean mirrorH) { this.mirrorH = mirrorH; }
@@ -494,7 +479,7 @@ public final class FreePaintRoofCanvasSession {
     public int toStitchedY(RoofPaintSlot slot, int localPy) {
         SurfaceGroup group = SurfaceGroup.ofSlot(slot);
         int sy = (slot == group.secondary()) ? (primaryEffectiveH(group) + localPy) : localPy;
-        return clamp(sy, 0, stitchedHeight(group) - 1);
+        return FreePaintCanvasSession.clamp(sy, 0, stitchedHeight(group) - 1);
     }
 
     /** Reads a stitched pixel transparently across {@code primary (SIDE)} and {@code secondary (MID)}. */
@@ -502,12 +487,12 @@ public final class FreePaintRoofCanvasSession {
         SurfaceGroup g = group != null ? group : activeSurface;
         int sz = resolution.size();
         int h1 = primaryEffectiveH(g);
-        int x = clamp(sx, 0, sz - 1);
+        int x = FreePaintCanvasSession.clamp(sx, 0, sz - 1);
         if (sy < h1 || g.secondary() == null) {
-            int y = clamp(sy, 0, sz - 1);
+            int y = FreePaintCanvasSession.clamp(sy, 0, sz - 1);
             return slotPixels.get(g.primary())[y * sz + x];
         }
-        int y2 = clamp(sy - h1, 0, sz - 1);
+        int y2 = FreePaintCanvasSession.clamp(sy - h1, 0, sz - 1);
         return slotPixels.get(g.secondary())[y2 * sz + x];
     }
 
@@ -583,8 +568,8 @@ public final class FreePaintRoofCanvasSession {
                 && localY >= rect.y() && localY < rect.y() + rect.height())) {
             return null;
         }
-        int px = clamp((int) ((localX - rect.x()) / rect.cellSize()), 0, rect.stitchedW() - 1);
-        int py = clamp((int) ((localY - rect.y()) / rect.cellSize()), 0, rect.stitchedH() - 1);
+        int px = FreePaintCanvasSession.clamp((int) ((localX - rect.x()) / rect.cellSize()), 0, rect.stitchedW() - 1);
+        int py = FreePaintCanvasSession.clamp((int) ((localY - rect.y()) / rect.cellSize()), 0, rect.stitchedH() - 1);
         return new int[]{px, py};
     }
 
@@ -1198,7 +1183,7 @@ public final class FreePaintRoofCanvasSession {
         int sz = rc.resolution().size();
         EnumMap<RoofPaintSlot, int[]> map = new EnumMap<>(RoofPaintSlot.class);
         for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-            int[] decoded = decodeCachedPixels(rc.hash(slot), sz, blobLookup);
+            int[] decoded = FreePaintCanvasSession.decodeCachedPixels(rc.hash(slot), sz, blobLookup);
             map.put(slot, decoded != null ? decoded : RoofDefaultTextures.generateDefaultPixels(slot, sz));
         }
         String author = !entry.authorName().isEmpty() ? entry.authorName() : (fallbackAuthor != null ? fallbackAuthor : "");
@@ -1450,22 +1435,4 @@ public final class FreePaintRoofCanvasSession {
         this.pendingStatus = new StatusHint(langKey, arg != null ? arg : "");
     }
 
-    private static int[] decodeCachedPixels(String hash, int targetSize, Function<String, byte[]> blobLookup) {
-        if (blobLookup == null || hash == null || hash.isEmpty()) {
-            return null;
-        }
-        byte[] png = blobLookup.apply(hash);
-        if (png == null) return null;
-        PaintImageCodec.DecodedPaint decoded = PaintImageCodec.decodeAndValidate(png);
-        if (decoded == null) return null;
-        if (decoded.width() == targetSize && decoded.height() == targetSize) {
-            return decoded.argbPixels().clone();
-        }
-        return ImageCropResampler.resampleNearest(
-                decoded.argbPixels(), decoded.width(), decoded.height(), targetSize, targetSize);
-    }
-
-    private static int clamp(int value, int min, int max) {
-        return Math.max(min, Math.min(max, value));
-    }
 }

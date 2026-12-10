@@ -114,12 +114,22 @@ public class FreePaintPanelBlock extends BaseEntityBlock {
         return getShape(state, level, pos, context);
     }
 
+    private record ShapeKey(Direction dir, int minBits, int maxBits) {}
+    private static final int MAX_SHAPE_CACHE = 512;
+    private static final java.util.concurrent.ConcurrentHashMap<ShapeKey, VoxelShape> SHAPE_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>(64);
+
     public static VoxelShape computeShape(Direction facing, PanelConfig cfg) {
         PanelConfig safe = cfg != null ? cfg : PanelConfig.DEFAULT;
         Direction dir = facing != null ? facing : Direction.NORTH;
-        double min = safe.minAlongNormal() * 16.0;
-        double max = safe.maxAlongNormal() * 16.0;
-        return switch (dir) {
+        float minF = safe.minAlongNormal();
+        float maxF = safe.maxAlongNormal();
+        ShapeKey key = new ShapeKey(dir, Float.floatToRawIntBits(minF), Float.floatToRawIntBits(maxF));
+        VoxelShape cached = SHAPE_CACHE.get(key);
+        if (cached != null) return cached;
+        double min = minF * 16.0;
+        double max = maxF * 16.0;
+        VoxelShape built = switch (dir) {
             case SOUTH -> box(0.0, 0.0, min, 16.0, 16.0, max);
             case NORTH -> box(0.0, 0.0, 16.0 - max, 16.0, 16.0, 16.0 - min);
             case EAST -> box(min, 0.0, 0.0, max, 16.0, 16.0);
@@ -127,6 +137,11 @@ public class FreePaintPanelBlock extends BaseEntityBlock {
             case UP -> box(0.0, min, 0.0, 16.0, max, 16.0);
             case DOWN -> box(0.0, 16.0 - max, 0.0, 16.0, 16.0 - min, 16.0);
         };
+        if (SHAPE_CACHE.size() >= MAX_SHAPE_CACHE) {
+            SHAPE_CACHE.clear();
+        }
+        VoxelShape prev = SHAPE_CACHE.putIfAbsent(key, built);
+        return prev != null ? prev : built;
     }
 
     @Override

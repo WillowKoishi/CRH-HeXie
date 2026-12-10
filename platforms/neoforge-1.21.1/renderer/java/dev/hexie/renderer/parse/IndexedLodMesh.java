@@ -8,6 +8,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -34,19 +36,18 @@ public final class IndexedLodMesh {
     public final float minX, minY, minZ, maxX, maxY, maxZ;
     public final float centerX, centerY, centerZ, radius;
 
-    private record ContentKey(long h1, long h2) {}
-
-    // Identity fast-path + append-only content-addressed caches keyed by exact vertex UVs.
     private static final Map<CompiledMesh, Map<Integer, IndexedLodMesh>> SHARED_CACHE =
             Collections.synchronizedMap(new WeakHashMap<>());
-    private static final java.util.concurrent.ConcurrentHashMap<dev.hexie.renderer.asset.AssetId, IndexedLodMesh> CANONICAL_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>(512);
-    private static final java.util.concurrent.ConcurrentHashMap<ContentKey, IndexedLodMesh> CONTENT_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>(512);
-    private static final java.util.concurrent.ConcurrentHashMap<ContentKey, java.util.concurrent.CompletableFuture<IndexedLodMesh>> IN_FLIGHT =
-            new java.util.concurrent.ConcurrentHashMap<>(64);
-    private static final java.util.concurrent.atomic.AtomicBoolean DISK_PREWARM_STARTED =
-            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final ConcurrentHashMap<MeshDiskCache.MeshKey, CompletableFuture<IndexedLodMesh>> IN_FLIGHT =
+            new ConcurrentHashMap<>();
+    private static final ExecutorService PREWARM_POOL = Executors.newFixedThreadPool(
+            Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2)),
+            r -> {
+                Thread t = new Thread(r, "HeXie-MeshPrewarm");
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                return t;
+            });
 
     IndexedLodMesh(float[] vertices, int vertexCount, int[] indices,
                    int lodCount, int[] lodIndexOffset, int[] lodIndexCount,
@@ -67,65 +68,9 @@ public final class IndexedLodMesh {
     }
 
     /**
-     * Drops resource-scoped identity lookups after a resource reload. Content-addressed caches and
-     * in-flight work remain valid because their keys include the exact UVs stored in vertex buffers.
-     * Workers already holding an old identity map can finish without repopulating this map.
-     */
-    public static void clearRuntimeCaches() {
-        SHARED_CACHE.clear();
-    }
-
-    /** Asynchronously pre-warms all persisted catalog & legacy {@code .hxm} meshes from disk into RAM once. */
-    public static void prewarmDiskCacheAsync() {
-        if (!DISK_PREWARM_STARTED.compareAndSet(false, true)) return;
-        dev.hexie.renderer.asset.AssetScheduler.submitIo(() -> {
-            for (var e : dev.hexie.renderer.asset.ClientAssetCatalog.snapshotEntries().entrySet()) {
-                if (e.getKey().domain() != dev.hexie.renderer.asset.ClientAssetCatalog.DOMAIN_MESH) continue;
-                byte[] raw = dev.hexie.renderer.asset.ClientAssetCatalog.readEntry(e.getKey(), e.getValue());
-                IndexedLodMesh loaded = MeshDiskCache.deserialize(raw);
-                if (loaded != null) {
-                    CANONICAL_CACHE.putIfAbsent(e.getKey().id(), loaded);
-                }
-            }
-            MeshDiskCache.prewarmAllIntoRam(
-                    (h1, h2, mesh) -> CONTENT_CACHE.putIfAbsent(new ContentKey(h1, h2), mesh));
-        });
-    }
-
-    /** Non-blocking cache probe: returns cached mesh immediately or schedules async background compilation without blocking GL. */
-    public static IndexedLodMesh tryGetOrScheduleAsync(CompiledMesh compiled, int start, int end, int priority) {
-        if (compiled == null || end <= start) return null;
-        Map<Integer, IndexedLodMesh> byStart;
-        synchronized (SHARED_CACHE) {
-            byStart = SHARED_CACHE.computeIfAbsent(compiled, k -> Collections.synchronizedMap(new HashMap<>()));
-        }
-        IndexedLodMesh cached = byStart.get(start);
-        if (cached != null) return cached;
-        if (end - start < 12) {
-            IndexedLodMesh built = build(compiled.triangles(), start, end, 1f);
-            byStart.put(start, built);
-            return built;
-        }
-        dev.hexie.renderer.asset.AssetId canonId =
-                dev.hexie.renderer.asset.CanonicalAssetCodec.hashMeshRangeExactUv(compiled.triangles(), start, end);
-        IndexedLodMesh canonHit = CANONICAL_CACHE.get(canonId);
-        if (canonHit != null) {
-            byStart.put(start, canonHit);
-            return canonHit;
-        }
-        IndexedLodMesh ready = dev.hexie.renderer.asset.AssetScheduler.pollInFlight(canonId);
-        if (ready != null) {
-            CANONICAL_CACHE.putIfAbsent(canonId, ready);
-            byStart.put(start, ready);
-            return ready;
-        }
-        dev.hexie.renderer.asset.AssetScheduler.getOrSchedule(canonId, priority, () -> getOrBuild(compiled, start, end));
-        return null;
-    }
-
-    /**
-     * Canonical shared lookup backed by identity fast-path + SHA-256 exact-UV CAS +
-     * ClientAssetCatalog append-only blob store + legacy {@link MeshDiskCache}.
+     * Canonical shared lookup backed by memory cache + binary disk cache ({@link MeshDiskCache}):
+     * ensures each unique {@link CompiledMesh} submesh is deduplicated and indexed at most ONCE
+     * across FULL, IRIS, and BASIC pipelines and across game launches.
      */
     public static IndexedLodMesh getOrBuild(CompiledMesh compiled, int start, int end) {
         if (compiled == null || end <= start) {
@@ -140,93 +85,60 @@ public final class IndexedLodMesh {
         if (cached != null) return cached;
 
         int triCount = end - start;
-        if (triCount < 12) {
-            IndexedLodMesh built = build(compiled.triangles(), start, end, 1f);
-            byStart.put(start, built);
-            return built;
-        }
-
-        dev.hexie.renderer.asset.AssetId canonId =
-                dev.hexie.renderer.asset.CanonicalAssetCodec.hashMeshRangeExactUv(compiled.triangles(), start, end);
-        IndexedLodMesh canonHit = CANONICAL_CACHE.get(canonId);
-        if (canonHit != null) {
-            byStart.put(start, canonHit);
-            return canonHit;
-        }
-
-        long[] hash = MeshDiskCache.contentHash(compiled.triangles(), start, end);
-        ContentKey ck = new ContentKey(hash[0], hash[1]);
-        IndexedLodMesh contentHit = CONTENT_CACHE.get(ck);
-        if (contentHit != null) {
-            CANONICAL_CACHE.putIfAbsent(canonId, contentHit);
-            byStart.put(start, contentHit);
-            return contentHit;
-        }
-
-        var own = new java.util.concurrent.CompletableFuture<IndexedLodMesh>();
-        var existing = IN_FLIGHT.putIfAbsent(ck, own);
-        if (existing != null) {
-            try {
-                IndexedLodMesh res = existing.join();
-                CANONICAL_CACHE.putIfAbsent(canonId, res);
-                byStart.put(start, res);
-                return res;
-            } catch (Exception ignored) {
-                IndexedLodMesh retry = CONTENT_CACHE.get(ck);
-                if (retry != null) {
-                    byStart.put(start, retry);
-                    return retry;
+        long[] hash = triCount > 0 ? MeshDiskCache.contentHash(compiled.triangles(), start, end) : null;
+        if (hash != null) {
+            IndexedLodMesh ramHit = MeshDiskCache.getRam(hash[0], hash[1]);
+            if (ramHit != null) {
+                byStart.put(start, ramHit);
+                return ramHit;
+            }
+            var key = new MeshDiskCache.MeshKey(hash[0], hash[1]);
+            var own = new CompletableFuture<IndexedLodMesh>();
+            var existing = IN_FLIGHT.putIfAbsent(key, own);
+            if (existing != null) {
+                try {
+                    IndexedLodMesh waited = existing.join();
+                    if (waited != null) {
+                        byStart.put(start, waited);
+                        return waited;
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to build locally if producer failed.
+                }
+            } else {
+                try {
+                    IndexedLodMesh loaded = MeshDiskCache.load(hash[0], hash[1]);
+                    if (loaded != null) {
+                        byStart.put(start, loaded);
+                        own.complete(loaded);
+                        return loaded;
+                    }
+                    IndexedLodMesh built = build(compiled.triangles(), start, end, 1f);
+                    IndexedLodMesh canonical = MeshDiskCache.putRam(hash[0], hash[1], built);
+                    byStart.put(start, canonical);
+                    if (canonical.vertexCount > 0) {
+                        final long h1 = hash[0], h2 = hash[1];
+                        PREWARM_POOL.execute(() -> MeshDiskCache.save(h1, h2, canonical));
+                    }
+                    own.complete(canonical);
+                    return canonical;
+                } catch (Throwable t) {
+                    own.completeExceptionally(t);
+                    throw t;
+                } finally {
+                    IN_FLIGHT.remove(key, own);
                 }
             }
         }
-        try {
-            // 1. Check append-only ClientAssetCatalog (SHA-256 exact-UV key)
-            byte[] catBytes = dev.hexie.renderer.asset.ClientAssetCatalog.readBlob(
-                    dev.hexie.renderer.asset.ClientAssetCatalog.DOMAIN_MESH, canonId);
-            IndexedLodMesh loaded = MeshDiskCache.deserialize(catBytes);
-            // 2. Fallback to legacy .hxm file on disk
-            if (loaded == null) {
-                loaded = MeshDiskCache.load(hash[0], hash[1]);
-            }
-            if (loaded != null) {
-                IndexedLodMesh prev = CANONICAL_CACHE.putIfAbsent(canonId, loaded);
-                IndexedLodMesh res = prev != null ? prev : loaded;
-                CONTENT_CACHE.putIfAbsent(ck, res);
-                byStart.put(start, res);
-                own.complete(res);
-                return res;
-            }
-            IndexedLodMesh built = build(compiled.triangles(), start, end, 1f);
-            IndexedLodMesh prev = CANONICAL_CACHE.putIfAbsent(canonId, built);
-            IndexedLodMesh res = prev != null ? prev : built;
-            CONTENT_CACHE.putIfAbsent(ck, res);
-            byStart.put(start, res);
-            if (prev == null && res.vertexCount > 0) {
-                final dev.hexie.renderer.asset.AssetId saveCanonId = canonId;
-                final IndexedLodMesh saveMesh = res;
-                dev.hexie.renderer.asset.AssetScheduler.submitIo(() -> {
-                    byte[] payload = MeshDiskCache.serialize(saveMesh);
-                    if (payload != null) {
-                        dev.hexie.renderer.asset.ClientAssetCatalog.appendBlob(
-                                dev.hexie.renderer.asset.ClientAssetCatalog.DOMAIN_MESH, saveCanonId, payload);
-                    }
-                });
-            }
-            own.complete(res);
-            return res;
-        } catch (Throwable t) {
-            own.completeExceptionally(t);
-            throw t;
-        } finally {
-            IN_FLIGHT.remove(ck, own);
-        }
+        IndexedLodMesh built = build(compiled.triangles(), start, end, 1f);
+        byStart.put(start, built);
+        return built;
     }
 
-    /** Pre-warms lossless vertex deduplication and append-only catalog off the render thread when a model registers. */
+    /** Pre-warms lossless vertex deduplication and binary disk cache off the render thread when a model registers. */
     public static void prewarmAsync(CompiledMesh compiled) {
-        if (compiled == null || compiled.isEmpty() || compiled.triangles().size() < 12) return;
-        dev.hexie.renderer.asset.AssetScheduler.submitCompute(
-                dev.hexie.renderer.asset.AssetScheduler.PRIORITY_PREWARM, () -> {
+        if (compiled == null || compiled.isEmpty()) return;
+        PREWARM_POOL.execute(() -> {
             for (var sub : compiled.submeshes()) {
                 if (sub.end() > sub.start()) {
                     getOrBuild(compiled, sub.start(), sub.end());
@@ -241,7 +153,6 @@ public final class IndexedLodMesh {
             return new IndexedLodMesh(new float[0], 0, new int[0], 0, new int[0], new int[0],
                     0f, 0f, 0f, 0f, 0f, 0f);
         }
-        dev.hexie.renderer.mc.ClientRenderState.timings.meshBuilds.incrementAndGet();
 
         // Lossless vertex deduplication by (pos, normal, uv, argb) -> compact indexed LOD0 + exact AABB
         int estVerts = Math.max(16, triCount);
@@ -303,37 +214,6 @@ public final class IndexedLodMesh {
 
         if (vCount * FLOATS_PER_VERTEX != vertBuf.length) {
             vertBuf = Arrays.copyOf(vertBuf, vCount * FLOATS_PER_VERTEX);
-        }
-
-        // Conservative zero-artifact micro-detail culling for LOD1 (distant > 48m & shadow passes):
-        // drops ONLY sub-2cm detail triangles (rivets, screws, micro-bevels with 2*area < 0.0012 m^2)
-        // while keeping 100% of silhouette, structural panels, windows, and UV islands untouched.
-        if (triCount >= 384) {
-            int[] lod1 = new int[lod0Len];
-            int lod1Len = 0;
-            for (int k = 0; k < lod0Len; k += 3) {
-                int i0 = lod0[k] * FLOATS_PER_VERTEX;
-                int i1 = lod0[k + 1] * FLOATS_PER_VERTEX;
-                int i2 = lod0[k + 2] * FLOATS_PER_VERTEX;
-                float abx = vertBuf[i1] - vertBuf[i0], aby = vertBuf[i1 + 1] - vertBuf[i0 + 1], abz = vertBuf[i1 + 2] - vertBuf[i0 + 2];
-                float acx = vertBuf[i2] - vertBuf[i0], acy = vertBuf[i2 + 1] - vertBuf[i0 + 1], acz = vertBuf[i2 + 2] - vertBuf[i0 + 2];
-                float cx = aby * acz - abz * acy;
-                float cy = abz * acx - abx * acz;
-                float cz = abx * acy - aby * acx;
-                if (cx * cx + cy * cy + cz * cz >= 1.44e-6f) { // 2*area >= 0.0012 m^2 -> area >= 6 cm^2
-                    lod1[lod1Len++] = lod0[k];
-                    lod1[lod1Len++] = lod0[k + 1];
-                    lod1[lod1Len++] = lod0[k + 2];
-                }
-            }
-            if (lod1Len >= 36 && lod1Len <= (lod0Len * 4) / 5) {
-                int[] combined = new int[lod0Len + lod1Len];
-                System.arraycopy(lod0, 0, combined, 0, lod0Len);
-                System.arraycopy(lod1, 0, combined, lod0Len, lod1Len);
-                return new IndexedLodMesh(vertBuf, vCount, combined,
-                        2, new int[]{0, lod0Len}, new int[]{lod0Len, lod1Len},
-                        minX, minY, minZ, maxX, maxY, maxZ);
-            }
         }
 
         return new IndexedLodMesh(vertBuf, vCount, lod0,

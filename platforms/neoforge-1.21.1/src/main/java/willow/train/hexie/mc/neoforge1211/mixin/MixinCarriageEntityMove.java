@@ -101,18 +101,4 @@ public abstract class MixinCarriageEntityMove {
         }
         return original;
     }
-
-    @Inject(
-            method = "playStepSound(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
-            at = @At("HEAD"),
-            cancellable = true)
-    private void hexie$playCarriageStepSound(BlockPos pos, BlockState state, CallbackInfo ci) {
-        Entity self = (Entity) (Object) this;
-        if (self.level() != null && self.level().isClientSide
-                && state.isAir()
-                && ClientCarriagePhysicsController.isEntityGroundedOnCarriage(self)) {
-            self.playSound(SoundEvents.STONE_STEP, 0.15f, 1.0f);
-            ci.cancel();
-        }
-    }
 }

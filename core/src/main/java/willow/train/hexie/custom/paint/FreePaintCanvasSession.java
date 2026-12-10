@@ -1609,7 +1609,7 @@ public final class FreePaintCanvasSession {
         return hash;
     }
 
-    private static int[] decodeCachedPixels(String hash, int targetSize, Function<String, byte[]> blobLookup) {
+    static int[] decodeCachedPixels(String hash, int targetSize, Function<String, byte[]> blobLookup) {
         if (blobLookup == null || hash == null || hash.isEmpty()) {
             return null;
         }
@@ -1635,7 +1635,7 @@ public final class FreePaintCanvasSession {
         return PaintLimits.quantizeTenth(Math.max(PaintLimits.MIN_DEPTH_OFFSET, Math.min(maxAllowed, offset)));
     }
 
-    private static int clamp(int value, int min, int max) {
+    static int clamp(int value, int min, int max) {
         return Math.max(min, Math.min(max, value));
     }
 }

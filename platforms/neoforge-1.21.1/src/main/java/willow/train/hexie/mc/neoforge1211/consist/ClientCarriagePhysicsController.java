@@ -769,15 +769,6 @@ public final class ClientCarriagePhysicsController {
                 p.input != null && p.input.jumping, p.input != null && p.input.forwardImpulse > 0.1f, CarriageCamera.isControlling(p));
     }
 
-    private static LocalPlayerInput snapshotLocalAt(LocalPlayer p, Vec feetWorld, boolean onGround) {
-        UUID rideId = p.getVehicle() instanceof HexieSeatEntity s ? s.attachedCarriageId().orElse(null) : null;
-        AABB bounds = LocalPlayerInput.boundsFromFeet(feetWorld, p.getBbWidth(), p.getBbHeight());
-        return new LocalPlayerInput(p.getUUID(), feetWorld, toVec(p.getDeltaMovement()), bounds,
-                p.getBbWidth(), p.getBbHeight(), p.getYRot(), p.getXRot(), p.isAlive(), p.isRemoved(), p.isSpectator(), p.isPassenger(), rideId,
-                p.getAbilities().flying, p.isFallFlying(), onGround, p.isShiftKeyDown(),
-                p.input != null && p.input.jumping, p.input != null && p.input.forwardImpulse > 0.1f, CarriageCamera.isControlling(p));
-    }
-
     private static void setAnchor(Entity e, Vec a, boolean oldToo) { e.xo = a.x(); e.yo = a.y(); e.zo = a.z(); if (oldToo) { e.xOld = a.x(); e.yOld = a.y(); e.zOld = a.z(); } }
     private static boolean isCandidate(Entity e) { return !e.isRemoved() && !e.isPassenger() && !e.noPhysics && !(e instanceof RemotePlayer); }
     private static boolean touchesStaticWorld(Player p) {

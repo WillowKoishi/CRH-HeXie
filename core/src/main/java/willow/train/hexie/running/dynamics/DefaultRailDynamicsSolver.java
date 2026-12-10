@@ -16,7 +16,6 @@ import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.model.DerailState.DerailedPose;
 import willow.train.hexie.consist.model.DerailState.Reason;
-import willow.train.hexie.consist.model.TrainCommand;
 import willow.train.hexie.running.feedback.ConsistMotionStep;
 import willow.train.hexie.running.feedback.ConsistMotionStep.BogeyTrackSample;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver.BodyPose;

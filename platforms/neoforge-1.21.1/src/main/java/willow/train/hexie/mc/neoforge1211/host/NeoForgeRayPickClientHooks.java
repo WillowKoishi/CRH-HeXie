@@ -12,6 +12,7 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
+import net.neoforged.neoforge.client.event.RenderHighlightEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.HexieCore;
@@ -19,6 +20,10 @@ import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInputLayout.Device;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.render.ActionGroupFrame;
+import willow.train.hexie.render.GizmoOverlaySubmission;
+import willow.train.hexie.render.RenderPose;
+import willow.train.hexie.render.RenderSubmission;
 
 /**
  * Thin MC 1.21.1 client input &amp; Z0 ray-picking funnel:
@@ -44,11 +49,14 @@ public final class NeoForgeRayPickClientHooks {
         void onLoggingOut();
     }
 
+    private static final String SOURCE_PICK_OUTLINE = "hexie:world_pick_outline";
     private static final CaptureSession SESSION = new CaptureSession();
     private static final StaticWorldGeometricPickTarget STATIC_GEOM_TARGET = new StaticWorldGeometricPickTarget();
     private static volatile CaptureSession.Callbacks activeCallbacks = new CaptureSession.Callbacks() {};
     private static volatile InputBridge inputBridge;
     private static volatile boolean installed;
+    private static volatile boolean outlineVisible;
+    private static long outlineSeq;
 
     private NeoForgeRayPickClientHooks() {}
 
@@ -71,7 +79,10 @@ public final class NeoForgeRayPickClientHooks {
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeRayPickClientHooks::onMouseButton);
         NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, NeoForgeRayPickClientHooks::onMouseScroll);
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onUseItemOversizedPick);
+        NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onRenderBlockHighlight);
+        NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onClientTickOutline);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> {
+            clearPickOutline();
             InputBridge bridge = inputBridge;
             if (bridge != null) {
                 bridge.onLoggingOut();
@@ -223,10 +234,75 @@ public final class NeoForgeRayPickClientHooks {
         if (!StaticWorldGeometricPickTarget.shouldRerouteUse(mc.player, hand, eye, sp, mc.hitResult)) {
             return;
         }
-        InteractionResult res = mc.gameMode.useItemOn(mc.player, hand, sp.toBlockHitResult());
-        if (res.consumesAction()) {
-            event.setSwingHand(res.shouldSwing());
+        // Pure client-picked direct C2S interact (L15945: zero server raycast/collision rejection for out-of-cell leaves).
+        NeoForgeRayPickBridge.sendWorldPickInteract(sp.targetPos(), sp.face(), sp.hitLocation(), hand);
+        event.setSwingHand(true);
+        event.setCanceled(true);
+    }
+
+    private static void onRenderBlockHighlight(RenderHighlightEvent.Block event) {
+        if (SESSION.isCapturing() || activeCallbacks.isDragging()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui) return;
+        if (StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getMainHandItem())) return;
+        Vec3 eye = mc.player.getEyePosition(1.0f);
+        StaticWorldGeometricPickTarget.StaticHitPayload sp = pickWorldGeometric(mc, eye);
+        if (sp != null && !sp.hasControlHit()
+                && StaticWorldGeometricPickTarget.winsAgainstVanilla(eye, sp.hitLocation(), mc.hitResult)) {
             event.setCanceled(true);
         }
+    }
+
+    private static void onClientTickOutline(ClientTickEvent.Post event) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui
+                || SESSION.isCapturing() || activeCallbacks.isDragging()
+                || StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getMainHandItem())) {
+            clearPickOutline();
+            return;
+        }
+        Vec3 eye = mc.player.getEyePosition(1.0f);
+        StaticWorldGeometricPickTarget.StaticHitPayload sp = pickWorldGeometric(mc, eye);
+        if (sp == null || sp.hasControlHit()) {
+            clearPickOutline();
+            return;
+        }
+        var outlineOpt = StaticWorldGeometricPickTarget.buildOutlineSubmission(mc.level, sp, mc.hitResult, eye);
+        if (outlineOpt.isEmpty()) {
+            clearPickOutline();
+            return;
+        }
+        var builder = RenderSubmission.builder(SOURCE_PICK_OUTLINE, ++outlineSeq, 1.0f);
+        builder.addGizmoOverlay(outlineOpt.get());
+        HexieCore.renderer().submit(builder.build());
+        outlineVisible = true;
+    }
+
+    private static StaticWorldGeometricPickTarget.StaticHitPayload pickWorldGeometric(Minecraft mc, Vec3 eye) {
+        Vec3 look = mc.player.getViewVector(1.0f);
+        double reach = mc.player.blockInteractionRange();
+        String dim = mc.level.dimension().location().toString();
+        var hitOpt = HexieCore.rayPicker().pick(
+                new Vec(eye.x, eye.y, eye.z),
+                new Vec(look.x, look.y, look.z),
+                reach,
+                PickableTarget.Query.maskOf(PickableTarget.Category.CARBODY_OPENING),
+                dim);
+        if (hitOpt.isEmpty() || !(hitOpt.get().payload() instanceof StaticWorldGeometricPickTarget.StaticHitPayload sp)) {
+            return null;
+        }
+        return sp;
+    }
+
+    private static void clearPickOutline() {
+        if (!outlineVisible) return;
+        outlineVisible = false;
+        var builder = RenderSubmission.builder(SOURCE_PICK_OUTLINE, ++outlineSeq, 1.0f);
+        builder.addGizmoOverlay(new GizmoOverlaySubmission(
+                StaticWorldGeometricPickTarget.OUTLINE_CHANNEL_ID,
+                ActionGroupFrame.ROOT_PARENT,
+                RenderPose.IDENTITY,
+                java.util.List.of()));
+        HexieCore.renderer().submit(builder.build());
     }
 }

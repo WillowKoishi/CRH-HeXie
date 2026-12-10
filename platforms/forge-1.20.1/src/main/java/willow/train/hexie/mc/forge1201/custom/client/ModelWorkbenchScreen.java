@@ -24,7 +24,6 @@ import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.workbench.ExternalModelImporter;
-import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Node;
 import willow.train.hexie.custom.workbench.WorkbenchModels.NodeType;
@@ -57,13 +56,9 @@ public final class ModelWorkbenchScreen extends Screen {
     private static final int BB_BACK         = 0xF5F2F2F2;
     private static final int BB_DARK         = 0xFFE6E6E6;
     private static final int BB_BORDER       = 0xFFC8C8C8;
-    private static final int BB_ROW_ACTIVE   = 0xFFDCEBFF;
-    private static final int BB_ACCENT       = 0xFF3E88F5;
     private static final int BB_TEXT         = 0xFF343437;
     private static final int BB_TEXT_STRONG  = 0xFF111111;
     private static final int BB_DOOR_CYAN    = 0xFF1593B0;
-    private static final int BB_COLLIDER_ORG = 0xFFDA8C1C;
-    private static final int BB_SAVE_GREEN   = 0xFF289652;
 
     private final BlockPos anchorPos;
     private SceneConfig draft;

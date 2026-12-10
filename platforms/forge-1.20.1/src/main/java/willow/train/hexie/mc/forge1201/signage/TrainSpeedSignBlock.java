@@ -25,7 +25,6 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.mc.forge1201.base.HexieWrenchable;
-import willow.train.hexie.mc.forge1201.base.InteractionResults;
 
 /** Editable carriage speed-limit slab sign ({@code train_speed_block}). */
 public class TrainSpeedSignBlock extends SignBlockBase implements HexieWrenchable {

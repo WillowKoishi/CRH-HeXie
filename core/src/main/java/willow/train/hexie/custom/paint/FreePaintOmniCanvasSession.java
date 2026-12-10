@@ -156,7 +156,7 @@ public final class FreePaintOmniCanvasSession {
         int sz = this.resolution.size();
         customizedFaces.clear();
         for (PaintFace f : ALL_FACES) {
-            int[] decoded = decodeCachedPixels(safe.rawHash(f), sz, blobLookup);
+            int[] decoded = FreePaintCanvasSession.decodeCachedPixels(safe.rawHash(f), sz, blobLookup);
             if (decoded != null) {
                 facePixels.put(f, decoded);
                 customizedFaces.add(f);
@@ -249,7 +249,7 @@ public final class FreePaintOmniCanvasSession {
     }
 
     public List<Integer> recentColors() { return List.copyOf(recentColors); }
-    public void setBrushSize(int size) { this.brushSize = clamp(size, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE); }
+    public void setBrushSize(int size) { this.brushSize = FreePaintCanvasSession.clamp(size, MIN_BRUSH_SIZE, MAX_BRUSH_SIZE); }
     public void setMirrorH(boolean mirrorH) { this.mirrorH = mirrorH; }
     public void toggleMirrorH() { this.mirrorH = !this.mirrorH; }
     public void setMirrorV(boolean mirrorV) { this.mirrorV = mirrorV; }
@@ -395,8 +395,8 @@ public final class FreePaintOmniCanvasSession {
                 && localY >= rect.y() && localY < rect.y() + rect.height())) {
             return null;
         }
-        int px = clamp((int) ((localX - rect.x()) / rect.cellSize()), 0, rect.resSize() - 1);
-        int py = clamp((int) ((localY - rect.y()) / rect.cellSize()), 0, rect.resSize() - 1);
+        int px = FreePaintCanvasSession.clamp((int) ((localX - rect.x()) / rect.cellSize()), 0, rect.resSize() - 1);
+        int py = FreePaintCanvasSession.clamp((int) ((localY - rect.y()) / rect.cellSize()), 0, rect.resSize() - 1);
         return new int[]{px, py};
     }
 
@@ -832,7 +832,7 @@ public final class FreePaintOmniCanvasSession {
         int sz = cfg.resolution().size();
         Map<PaintFace, int[]> map = new EnumMap<>(PaintFace.class);
         for (PaintFace f : ALL_FACES) {
-            int[] decoded = decodeCachedPixels(cfg.rawHash(f), sz, blobLookup);
+            int[] decoded = FreePaintCanvasSession.decodeCachedPixels(cfg.rawHash(f), sz, blobLookup);
             if (decoded != null) {
                 map.put(f, decoded);
             } else if (f == PaintFace.FRONT) {
@@ -1070,22 +1070,5 @@ public final class FreePaintOmniCanvasSession {
         if (localBlobSink != null) localBlobSink.accept(hash, png);
         out.putIfAbsent(hash, png);
         return hash;
-    }
-
-    private static int[] decodeCachedPixels(String hash, int targetSize, Function<String, byte[]> blobLookup) {
-        if (blobLookup == null || hash == null || hash.isEmpty()) return null;
-        byte[] png = blobLookup.apply(hash);
-        if (png == null) return null;
-        PaintImageCodec.DecodedPaint decoded = PaintImageCodec.decodeAndValidate(png);
-        if (decoded == null) return null;
-        if (decoded.width() == targetSize && decoded.height() == targetSize) {
-            return decoded.argbPixels().clone();
-        }
-        return ImageCropResampler.resampleNearest(
-                decoded.argbPixels(), decoded.width(), decoded.height(), targetSize, targetSize);
-    }
-
-    private static int clamp(int value, int min, int max) {
-        return Math.max(min, Math.min(max, value));
     }
 }

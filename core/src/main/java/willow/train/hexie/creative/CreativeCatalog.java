@@ -77,7 +77,6 @@ public final class CreativeCatalog {
     );
 
     private static final BlockId CATEGORY_UTILITY = BlockId.hexie("utility");
-    private static final BlockId CATEGORY_EMU_SHARED = BlockId.hexie("emu_shared");
     private static final BlockId CATEGORY_LOCOS_SHARED = BlockId.hexie("locos_shared");
 
     private static final Map<BlockId, List<BlockId>> V3_SECTION_EXTRAS = Map.of(

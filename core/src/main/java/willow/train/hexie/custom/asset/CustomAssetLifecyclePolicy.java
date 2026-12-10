@@ -1,7 +1,5 @@
 package willow.train.hexie.custom.asset;
 
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -16,7 +14,6 @@ import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,9 +23,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.LongSupplier;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageReader;
-import javax.imageio.stream.ImageInputStream;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.asset.ContentAssetStore;
@@ -1486,38 +1480,6 @@ public final class CustomAssetLifecyclePolicy {
                 && bytes[5] == 0x0A
                 && bytes[6] == 0x1A
                 && bytes[7] == 0x0A;
-    }
-
-    private static boolean isValidImageBytes(byte[] bytes, int maxDim) {
-        if (bytes == null || bytes.length < 8 || maxDim <= 0) {
-            return false;
-        }
-        ImageReader reader = null;
-        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
-            if (iis == null) {
-                return false;
-            }
-            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
-            if (!readers.hasNext()) {
-                return false;
-            }
-            reader = readers.next();
-            reader.setInput(iis, true, true);
-            int w = reader.getWidth(0);
-            int h = reader.getHeight(0);
-            if (w <= 0 || h <= 0 || w > maxDim || h > maxDim
-                    || (long) w * (long) h > (long) maxDim * (long) maxDim) {
-                return false;
-            }
-            BufferedImage img = reader.read(0);
-            return img != null && img.getWidth() == w && img.getHeight() == h;
-        } catch (Throwable ignored) {
-            return false;
-        } finally {
-            if (reader != null) {
-                reader.dispose();
-            }
-        }
     }
 
     private static void appendPresetJson(StringBuilder sb, PaintPresetEntry p) {

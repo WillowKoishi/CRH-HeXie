@@ -1,11 +1,15 @@
 package willow.train.hexie.mc.neoforge1211.host;
 
+import java.nio.ByteBuffer;
 import java.util.Optional;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
@@ -16,9 +20,13 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.network.PacketDirection;
+import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
@@ -43,7 +51,66 @@ import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKi
  * </ul>
  */
 public final class NeoForgeRayPickBridge {
+    /**
+     * Pure client-picked world block interaction C2S packet (L15945):
+     * carries the client's range-picked {@code (targetPos, face, hitLocation, hand)} directly to
+     * {@code ServerPlayerGameMode#useItemOn} with ZERO server-side raycast, obstruction, or collision re-checks,
+     * allowing out-of-cell door leaves / protruding couplers / oversized shells to interact cleanly.
+     */
+    public static final PacketId WORLD_PICK_INTERACT_C2S = PacketId.hexie("world_pick_interact");
+    private static volatile boolean networkRegistered;
+
     private NeoForgeRayPickBridge() {}
+
+    public static synchronized void registerNetwork() {
+        if (networkRegistered) return;
+        networkRegistered = true;
+        HexieCore.network().register(PacketDirection.C2S, WORLD_PICK_INTERACT_C2S, (ctx, payload) -> {
+            if (payload == null || payload.length < 38) return;
+            UUID sender = ctx.senderPlayerId().orElse(null);
+            if (sender == null) return;
+            MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+            if (server == null) return;
+            ServerPlayer player = server.getPlayerList().getPlayer(sender);
+            if (player == null || player.isSpectator()) return;
+
+            ByteBuffer buf = ByteBuffer.wrap(payload);
+            int x = buf.getInt();
+            int y = buf.getInt();
+            int z = buf.getInt();
+            int faceOrd = buf.get() & 0xFF;
+            int handOrd = buf.get() & 0xFF;
+            double hx = buf.getDouble();
+            double hy = buf.getDouble();
+            double hz = buf.getDouble();
+            if (!Double.isFinite(hx) || !Double.isFinite(hy) || !Double.isFinite(hz)) return;
+
+            BlockPos pos = new BlockPos(x, y, z);
+            ServerLevel level = player.serverLevel();
+            if (!isChunkLoaded(level, pos) || !level.mayInteract(player, pos)) return;
+
+            Direction face = faceOrd < Direction.values().length ? Direction.values()[faceOrd] : Direction.UP;
+            InteractionHand hand = handOrd == 1 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+            ItemStack stack = player.getItemInHand(hand);
+            BlockHitResult hit = new BlockHitResult(new Vec3(hx, hy, hz), face, pos, false);
+            player.gameMode.useItemOn(player, level, stack, hand, hit);
+        });
+    }
+
+    public static void sendWorldPickInteract(BlockPos pos, Direction face, Vec3 hitLocation, InteractionHand hand) {
+        if (pos == null || hitLocation == null) return;
+        Direction safeFace = face != null ? face : Direction.UP;
+        ByteBuffer buf = ByteBuffer.allocate(38);
+        buf.putInt(pos.getX());
+        buf.putInt(pos.getY());
+        buf.putInt(pos.getZ());
+        buf.put((byte) safeFace.ordinal());
+        buf.put((byte) (hand == InteractionHand.OFF_HAND ? 1 : 0));
+        buf.putDouble(hitLocation.x);
+        buf.putDouble(hitLocation.y);
+        buf.putDouble(hitLocation.z);
+        HexieCore.network().sendToServer(WORLD_PICK_INTERACT_C2S, buf.array());
+    }
 
     public static Optional<PickableTarget.Hit> pick(Player player, double reachMeters, int categoryMask) {
         return pick(player, reachMeters, categoryMask, 1.0f);

@@ -968,7 +968,7 @@ public final class CarriageInteractionEngine {
             released = assetLifecycle.releaseOwner(
                     new CustomAssetLifecyclePolicy.CarriageSticker(carriageId, attachmentId));
         }
-        return new InteractOutcome.StickerRemoved(carriageId, attachmentId, released, SOUND_WOOL_BREAK);
+        return new InteractOutcome.StickerRemoved(carriageId, attachmentId, released, null);
     }
 
     // =========================================================================
@@ -1063,14 +1063,13 @@ public final class CarriageInteractionEngine {
         if (req.msg().offhand() || req.msg().sneaking()) {
             return InteractOutcome.NoOp.PASS;
         }
-        boolean nextOpen = !pair.lowerState().booleanProperty("open", false);
         if (!CarbodyPartSwitches.toggleDoor(space, pair.lowerCell())) {
             return InteractOutcome.NoOp.PASS;
         }
         return new InteractOutcome.BlockStateUpdated(
                 req.msg().carriageId(),
                 List.of(pair.lowerCell(), pair.upperCell()),
-                nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE,
+                null,
                 true);
     }
 
@@ -1378,14 +1377,13 @@ public final class CarriageInteractionEngine {
             return new InteractOutcome.BlockStateUpdated(
                     req.msg().carriageId(), List.of(pair.lowerCell(), pair.upperCell()), null, true);
         }
-        boolean nextOpen = !pair.lowerState().booleanProperty("open", false);
         if (!CarbodyPartSwitches.toggleDoor(space, pair.lowerCell())) {
             return InteractOutcome.NoOp.PASS;
         }
         return new InteractOutcome.BlockStateUpdated(
                 req.msg().carriageId(),
                 List.of(pair.lowerCell(), pair.upperCell()),
-                nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE,
+                null,
                 true);
     }
 
@@ -1580,7 +1578,7 @@ public final class CarriageInteractionEngine {
         return new InteractOutcome.BlockStateUpdated(
                 req.msg().carriageId(),
                 List.of(localCell),
-                nextOpen ? SOUND_IRON_TRAPDOOR_OPEN : SOUND_IRON_TRAPDOOR_CLOSE,
+                null,
                 true);
     }
 
@@ -1900,7 +1898,7 @@ public final class CarriageInteractionEngine {
                 space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
                 return new InteractOutcome.BlockStateUpdated(
                         carriageId, List.of(localCell),
-                        nextOpen ? SOUND_IRON_TRAPDOOR_OPEN : SOUND_IRON_TRAPDOOR_CLOSE, true);
+                        null, true);
             }
             if (hasCovers && !coverOpen) {
                 return InteractOutcome.CouplerAction.rejected(
@@ -2440,13 +2438,12 @@ public final class CarriageInteractionEngine {
             if (!req.mayBuild()) {
                 return InteractOutcome.NoOp.rejected("no_build_permission");
             }
-            boolean nextOpen = !state.booleanProperty("open", false);
             if (!CarbodyPartSwitches.toggleDoor(space, localCell)) {
                 return InteractOutcome.NoOp.PASS;
             }
             return new InteractOutcome.BlockStateUpdated(
                     req.msg().carriageId(), List.of(localCell),
-                    nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE, true);
+                    null, true);
         }
 
         // Standard two-half doors (Series25 DOORS_25, CR200J doors, generic half+open doors)
@@ -2495,14 +2492,13 @@ public final class CarriageInteractionEngine {
         if (pair == null) {
             return InteractOutcome.NoOp.PASS;
         }
-        boolean nextOpen = !pair.lowerState().booleanProperty("open", false);
         if (!CarbodyPartSwitches.toggleDoor(space, pair.lowerCell())) {
             return InteractOutcome.NoOp.PASS;
         }
         return new InteractOutcome.BlockStateUpdated(
                 req.msg().carriageId(),
                 List.of(pair.lowerCell(), pair.upperCell()),
-                nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE,
+                null,
                 true);
     }
 

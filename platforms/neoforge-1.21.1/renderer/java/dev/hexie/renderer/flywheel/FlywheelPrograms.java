@@ -54,19 +54,11 @@ public final class FlywheelPrograms {
                             ? (gl_FrontFacing ? flw_vertexNormal : -flw_vertexNormal) * inversesqrt(hexieNLen2)
                             : vec3(0.0, 1.0, 0.0);
                     vec3 hexieRelPos = flw_vertexPos.xyz - flw_cameraPos;
-                    float hexieLocal = (u_HexieHasPointAtlas != 0 && hexieLight.x < 0.92) ? smoothstep(124.0, 108.0, length(hexieRelPos)) : 0.0;
+                    float hexieLocal = smoothstep(124.0, 108.0, length(hexieRelPos));
                     vec2 hexieUv = (vec2(hexieLight.x * mix(1.0, 0.0, hexieLocal), hexieLight.y) * 15.0 + 0.5) / 16.0;
                     lightColor = texture(flw_lightTex, hexieUv);
-                    if (color.a < 0.96) {
-                        color = hexieShadeGlass(hexieRelPos, hexieAlb, color.a * lightColor.a, hexieNrm, lightColor.rgb, hexieLight.y);
-                    } else if (hexieLight.x >= 0.92) {
-                        vec3 hexieLit = hexieShadeSurface(hexieRelPos, hexieAlb, hexieNrm, lightColor.rgb, hexieLight.y, 0.22);
-                        color.rgb = mix(hexieLit, hexieAlb, 0.55);
-                        color.a *= lightColor.a;
-                    } else {
-                        color.rgb = hexieShadeSurface(hexieRelPos, hexieAlb, hexieNrm, lightColor.rgb, hexieLight.y, 0.22);
-                        color.a *= lightColor.a;
-                    }
+                    color.rgb = hexieShadeSurface(hexieRelPos, hexieAlb, hexieNrm, lightColor.rgb, hexieLight.y, 0.26);
+                    color.a *= lightColor.a;
                 } else {
                     lightColor = texture(flw_lightTex, clamp(flw_fragLight, 0.5 / 16.0, 15.5 / 16.0));
                     color *= lightColor;
@@ -79,12 +71,9 @@ public final class FlywheelPrograms {
 
     private static volatile java.lang.reflect.Method glProgramHandleMethod;
     private static volatile boolean glProgramHandleChecked;
-    private static Object lastProgObj;
-    private static int lastProgId;
 
     private static int resolveProgramHandle(Object glProgram) {
         if (glProgram == null) return 0;
-        if (glProgram == lastProgObj) return lastProgId;
         java.lang.reflect.Method m = glProgramHandleMethod;
         if (m == null && !glProgramHandleChecked) {
             glProgramHandleChecked = true;
@@ -98,10 +87,7 @@ public final class FlywheelPrograms {
         }
         if (m == null) return 0;
         try {
-            int id = ((Integer) m.invoke(glProgram)).intValue();
-            lastProgObj = glProgram;
-            lastProgId = id;
-            return id;
+            return ((Integer) m.invoke(glProgram)).intValue();
         } catch (Throwable ignored) {
             return 0;
         }
@@ -109,17 +95,10 @@ public final class FlywheelPrograms {
 
     /** Zero-glGetInteger, zero-allocation fast path when Flywheel's GlProgram is already in hand. */
     public static void drawWithProgram(Object glProgram, Runnable original) {
-        if (!ForwardLight.isActive()) {
-            if (dev.hexie.renderer.mc.ClientRenderState.demo != null
-                    && dev.hexie.renderer.mc.ClientRenderState.engine().route().tier() == dev.hexie.renderer.mc.RenderSettings.Tier.IRIS
-                    && !ForwardLight.needsInactiveSanitize()) {
-                original.run();
-                return;
-            }
-            int progId = resolveProgramHandle(glProgram);
-            if (!ForwardLight.isSanitizedInactive(progId)) {
-                ForwardLight.ensureSafeInactiveSamplers(progId);
-            }
+        if (!ForwardLight.isActive()
+                && dev.hexie.renderer.mc.ClientRenderState.demo != null
+                && dev.hexie.renderer.mc.ClientRenderState.engine().route().tier() == dev.hexie.renderer.mc.RenderSettings.Tier.IRIS
+                && !ForwardLight.needsInactiveSanitize()) {
             original.run();
             return;
         }

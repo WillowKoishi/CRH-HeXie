@@ -517,7 +517,7 @@ public final class FreePaintOmniStudioScreen extends Screen {
                     ? tr(entranceAnimator.currentStyle().langKey())
                     : lastHoverHit != null
                             ? faceShortLabel(lastHoverHit.face()) + " (" + lastHoverHit.px() + "," + lastHoverHit.py() + ") · "
-                                    + fmt(session.sizeX()) + "×" + fmt(session.sizeY()) + "×" + fmt(session.sizeZ())
+                                    + PaintLimits.formatTenth(session.sizeX()) + "×" + PaintLimits.formatTenth(session.sizeY()) + "×" + PaintLimits.formatTenth(session.sizeZ())
                             : tr("gui.hexie.free_paint.viewport_hint");
             gui.fill(VIEW_X + 3, VIEW_Y + VIEW_H - 13, VIEW_X + VIEW_W - 3, VIEW_Y + VIEW_H - 2, 0xA8121720);
             AquaTheme.drawText(gui, font, AquaTheme.trimText(font, hud, VIEW_W - 10),
@@ -593,9 +593,9 @@ public final class FreePaintOmniStudioScreen extends Screen {
         AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, faceInfo, 84),
                 54, 278, AquaTheme.TEXT_HEADER_NAVY);
 
-        String dimInfo = fmt(session.sizeX()) + "×" + fmt(session.sizeY()) + "×" + fmt(session.sizeZ())
-                + "  (" + formatSigned(session.offsetX()) + "," + formatSigned(session.offsetY())
-                + "," + formatSigned(session.offsetZ()) + ")";
+        String dimInfo = PaintLimits.formatTenth(session.sizeX()) + "×" + PaintLimits.formatTenth(session.sizeY()) + "×" + PaintLimits.formatTenth(session.sizeZ())
+                + "  (" + PaintLimits.formatSignedTenth(session.offsetX()) + "," + PaintLimits.formatSignedTenth(session.offsetY())
+                + "," + PaintLimits.formatSignedTenth(session.offsetZ()) + ")";
         AquaTheme.drawTextCentered(gui, font, AquaTheme.trimText(font, dimInfo, 90),
                 54, 295, AquaTheme.TEXT_SECONDARY);
     }
@@ -674,12 +674,12 @@ public final class FreePaintOmniStudioScreen extends Screen {
         float minV = metricsOffsetTab ? OmniConfig.MIN_OFFSET : OmniConfig.MIN_SIZE;
         float maxV = metricsOffsetTab ? OmniConfig.MAX_OFFSET : OmniConfig.MAX_SIZE;
         String[] axisNames = metricsOffsetTab
-                ? new String[]{tr("gui.hexie.free_paint_omni.off_x", formatSigned(session.offsetX())),
-                        tr("gui.hexie.free_paint_omni.off_y", formatSigned(session.offsetY())),
-                        tr("gui.hexie.free_paint_omni.off_z", formatSigned(session.offsetZ()))}
-                : new String[]{tr("gui.hexie.free_paint_omni.size_x", fmt(session.sizeX())),
-                        tr("gui.hexie.free_paint_omni.size_y", fmt(session.sizeY())),
-                        tr("gui.hexie.free_paint_omni.size_z", fmt(session.sizeZ()))};
+                ? new String[]{tr("gui.hexie.free_paint_omni.off_x", PaintLimits.formatSignedTenth(session.offsetX())),
+                        tr("gui.hexie.free_paint_omni.off_y", PaintLimits.formatSignedTenth(session.offsetY())),
+                        tr("gui.hexie.free_paint_omni.off_z", PaintLimits.formatSignedTenth(session.offsetZ()))}
+                : new String[]{tr("gui.hexie.free_paint_omni.size_x", PaintLimits.formatTenth(session.sizeX())),
+                        tr("gui.hexie.free_paint_omni.size_y", PaintLimits.formatTenth(session.sizeY())),
+                        tr("gui.hexie.free_paint_omni.size_z", PaintLimits.formatTenth(session.sizeZ()))};
 
         for (int i = 0; i < 3; i++) {
             int ry = by + 22 + i * 16;
@@ -756,7 +756,7 @@ public final class FreePaintOmniStudioScreen extends Screen {
             } else {
                 AquaTheme.drawText(gui, font, label, rx + 24, y0 + 4.5f, AquaTheme.TEXT_PRIMARY);
             }
-            String meta = oc.resolution().size() + "px · " + fmt(oc.sizeX()) + "×" + fmt(oc.sizeY()) + "×" + fmt(oc.sizeZ());
+            String meta = oc.resolution().size() + "px · " + PaintLimits.formatTenth(oc.sizeX()) + "×" + PaintLimits.formatTenth(oc.sizeY()) + "×" + PaintLimits.formatTenth(oc.sizeZ());
             AquaTheme.drawText(gui, font, meta, rx + 24, y0 + 16,
                     selected ? 0xFFE3F0FF : AquaTheme.TEXT_SECONDARY);
 
@@ -923,21 +923,21 @@ public final class FreePaintOmniStudioScreen extends Screen {
         String[] axisNames = {"X", "Y", "Z"};
         if (viewportCtrlDragMode == 1) {
             return tr("gui.hexie.free_paint_omni.ctrl_pos_hud",
-                    formatSigned(session.offsetX()), formatSigned(session.offsetY()), formatSigned(session.offsetZ()));
+                    PaintLimits.formatSignedTenth(session.offsetX()), PaintLimits.formatSignedTenth(session.offsetY()), PaintLimits.formatSignedTenth(session.offsetZ()));
         }
         if (viewportCtrlDragMode == 2) {
             if (viewportCtrlLockedAxis >= 0) {
                 return tr("gui.hexie.free_paint_omni.ctrl_size_axis_hud",
-                        axisNames[viewportCtrlLockedAxis], fmt(session.sizeX()), fmt(session.sizeY()), fmt(session.sizeZ()));
+                        axisNames[viewportCtrlLockedAxis], PaintLimits.formatTenth(session.sizeX()), PaintLimits.formatTenth(session.sizeY()), PaintLimits.formatTenth(session.sizeZ()));
             }
             return tr("gui.hexie.free_paint_omni.ctrl_size_hud",
-                    fmt(session.sizeX()), fmt(session.sizeY()), fmt(session.sizeZ()));
+                    PaintLimits.formatTenth(session.sizeX()), PaintLimits.formatTenth(session.sizeY()), PaintLimits.formatTenth(session.sizeZ()));
         }
         return metricsOffsetTab
                 ? tr("gui.hexie.free_paint_omni.ctrl_pos_hud",
-                        formatSigned(session.offsetX()), formatSigned(session.offsetY()), formatSigned(session.offsetZ()))
+                        PaintLimits.formatSignedTenth(session.offsetX()), PaintLimits.formatSignedTenth(session.offsetY()), PaintLimits.formatSignedTenth(session.offsetZ()))
                 : tr("gui.hexie.free_paint_omni.ctrl_size_hud",
-                        fmt(session.sizeX()), fmt(session.sizeY()), fmt(session.sizeZ()));
+                        PaintLimits.formatTenth(session.sizeX()), PaintLimits.formatTenth(session.sizeY()), PaintLimits.formatTenth(session.sizeZ()));
     }
 
     private String uvModeLabel() {
@@ -963,14 +963,6 @@ public final class FreePaintOmniStudioScreen extends Screen {
             case LEFT -> tr("gui.hexie.free_paint.face_left");
             case RIGHT -> tr("gui.hexie.free_paint.face_right");
         };
-    }
-
-    private static String fmt(float v) {
-        return PaintLimits.formatTenth(v);
-    }
-
-    private static String formatSigned(float v) {
-        return PaintLimits.formatSignedTenth(v);
     }
 
     // ---- Input Handling ----

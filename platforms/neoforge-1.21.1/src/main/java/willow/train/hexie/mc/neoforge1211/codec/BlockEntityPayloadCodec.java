@@ -56,6 +56,9 @@ import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceNbtCodec;
 import willow.train.hexie.mc.neoforge1211.custom.WorkbenchNbtCodec;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
@@ -247,7 +250,16 @@ public final class BlockEntityPayloadCodec {
         ResourceLocation beRl = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(be.getType());
         BlockId beId = beRl != null ? new BlockId(beRl.getNamespace(), beRl.getPath()) : null;
 
-        // Live runtime-only fields for station/carbody BEs that do not persist animation state in NBT
+        // Direct O(1) fast paths avoiding per-sweep saveWithoutMetadata() + NBT round-trips
+        if (be instanceof FreePaintPanelBlockEntity fp) {
+            return Optional.of(fp.config().toCellData());
+        }
+        if (be instanceof FreePaintRoofBlockEntity fr) {
+            return Optional.of(fr.config().toCellData());
+        }
+        if (be instanceof FreePaintOmniBlockEntity fo) {
+            return Optional.of(fo.config().toCellData());
+        }
         if (be instanceof ElectricFenceDoorEntity fence) {
             return Optional.of(StationDeviceCellData.electricFenceDoor(fence.xOffset));
         }

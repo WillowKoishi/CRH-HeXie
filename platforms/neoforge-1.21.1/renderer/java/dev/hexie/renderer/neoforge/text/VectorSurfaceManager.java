@@ -37,8 +37,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
@@ -189,12 +187,6 @@ public final class VectorSurfaceManager {
         }
     }
 
-    private static final ExecutorService DYNAMIC_RASTER_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "HeXie-VectorRaster");
-        t.setDaemon(true);
-        return t;
-    });
-
     private static final class SurfaceEntry {
         volatile VectorSurfaceSpec spec;
         volatile boolean removed;
@@ -202,20 +194,8 @@ public final class VectorSurfaceManager {
         final String geometryId;
         String imageId;
         PixelImageSource imageSource;
-        DynamicSignAtlas.Slot dynamicAtlasSlot;
-        volatile boolean needsSync = true;
-        final byte[][] rgbaRing = new byte[3][];
+        byte[][] rgbaRing = new byte[2][];
         int rgbaRingIdx;
-        byte[] publishedRgba;
-        long entryGen;
-        VectorSurfaceSpec pendingAsyncSpec;
-        long submittedAsyncRevision = Long.MIN_VALUE;
-        boolean asyncInFlight;
-        byte[] completedAsyncRgba;
-        int completedAsyncW;
-        int completedAsyncH;
-        long completedAsyncRev = Long.MIN_VALUE;
-        long completedAsyncGen = Long.MIN_VALUE;
         boolean usingAtlas;
         final Set<ResourceLocation> retainedAtlasTextures = new HashSet<>(4);
 
@@ -228,10 +208,6 @@ public final class VectorSurfaceManager {
         long registeredClearGen = Long.MIN_VALUE;
         long atlasFallbackRevision = Long.MIN_VALUE;
         long atlasFallbackFontGen = Long.MIN_VALUE;
-        boolean cachedWantAtlas;
-        long cachedWantAtlasRevision = Long.MIN_VALUE;
-        long cachedWantAtlasFontGen = Long.MIN_VALUE;
-        boolean cachedWantAtlasBlocked;
 
         double meshWidthMeters;
         double meshHeightMeters;
@@ -241,11 +217,6 @@ public final class VectorSurfaceManager {
         List<VectorSurfaceSpec.DepthSample> meshDepthProfile = List.of();
         int texWidth;
         int texHeight;
-
-        GroupPose cachedGroupPose;
-        long cachedPoseGroupId;
-        long cachedPoseParentId = GroupPose.ROOT;
-        Pose cachedWorldPose;
 
         SurfaceEntry(VectorSurfaceSpec spec) {
             this.spec = spec;
@@ -266,15 +237,7 @@ public final class VectorSurfaceManager {
             if (existing == null) {
                 return new SurfaceEntry(spec);
             }
-            VectorSurfaceSpec prev = existing.spec;
             existing.spec = spec;
-            if (prev == null
-                    || prev.revision() != spec.revision()
-                    || prev.groupId() != spec.groupId()
-                    || prev.attachParentId() != spec.attachParentId()
-                    || !Objects.equals(prev.worldPose(), spec.worldPose())) {
-                existing.needsSync = true;
-            }
             return existing;
         });
     }
@@ -310,22 +273,10 @@ public final class VectorSurfaceManager {
     public void invalidateUploaded() {
         for (SurfaceEntry entry : surfaces.values()) {
             synchronized (entry) {
-                entry.entryGen++;
-                entry.pendingAsyncSpec = null;
-                entry.submittedAsyncRevision = Long.MIN_VALUE;
-                entry.completedAsyncRgba = null;
-                entry.completedAsyncRev = Long.MIN_VALUE;
-                entry.completedAsyncGen = Long.MIN_VALUE;
                 entry.uploadedContentRevision = Long.MIN_VALUE;
                 entry.registeredClearGen = Long.MIN_VALUE;
-                entry.needsSync = true;
-                if (entry.dynamicAtlasSlot != null) {
-                    DynamicSignAtlas.free(entry.dynamicAtlasSlot);
-                    entry.dynamicAtlasSlot = null;
-                }
                 if (entry.imageSource != null && entry.imageSource.isRemoved()) {
                     entry.imageSource = null;
-                    entry.publishedRgba = null;
                 }
             }
         }
@@ -365,7 +316,6 @@ public final class VectorSurfaceManager {
             }
         }
         surfaces.clear();
-        DynamicSignAtlas.clear();
         POOL_GENERATION.incrementAndGet();
     }
 
@@ -388,9 +338,7 @@ public final class VectorSurfaceManager {
     public int activeRasterSurfaceCount() {
         int n = 0;
         for (SurfaceEntry e : surfaces.values()) {
-            if (!e.usingAtlas && e.hasRegisteredGroup
-                    && (e.dynamicAtlasSlot != null || e.imageSource != null)
-                    && e.uploadedContentRevision != Long.MIN_VALUE) n++;
+            if (!e.usingAtlas && e.hasRegisteredGroup && e.imageSource != null && e.uploadedContentRevision != Long.MIN_VALUE) n++;
         }
         return n;
     }
@@ -422,8 +370,7 @@ public final class VectorSurfaceManager {
         }
 
         long fontGen = SignFontProfiles.reloadGeneration();
-        boolean fontReloaded = fontGen != lastFontReloadGen;
-        if (fontReloaded) {
+        if (fontGen != lastFontReloadGen) {
             lastFontReloadGen = fontGen;
             clearStaticCaches();
             for (SurfaceEntry entry : surfaces.values()) {
@@ -432,81 +379,35 @@ public final class VectorSurfaceManager {
                     entry.retainedAtlasTextures.clear();
                     entry.uploadedContentRevision = Long.MIN_VALUE;
                     entry.registeredClearGen = Long.MIN_VALUE;
-                    entry.needsSync = true;
                 }
             }
         }
 
         long clearGen = engine.clearGeneration();
         for (SurfaceEntry entry : surfaces.values()) {
-            // Lock-free steady-frame fast path: skip synchronized(entry) + engine.hasGroup() when nothing changed!
-            if (!entry.needsSync && !fontReloaded && !entry.removed
-                    && entry.hasRegisteredGroup
-                    && entry.registeredClearGen == clearGen
-                    && entry.uploadedContentRevision != Long.MIN_VALUE
-                    && entry.cachedGroupPose != null
-                    && (entry.dynamicAtlasSlot == null || !entry.dynamicAtlasSlot.page.disposed)) {
-                if (outPoses != null) {
-                    long parentId = entry.cachedPoseParentId;
-                    boolean parentPresent = parentId == GroupPose.ROOT
-                            || (liveParentGroupIds != null ? liveParentGroupIds.contains(parentId) : engine.hasGroup(parentId));
-                    if (parentPresent) {
-                        outPoses.add(entry.cachedGroupPose);
-                    }
-                }
-                continue;
-            }
             synchronized (entry) {
                 if (entry.removed) continue;
                 VectorSurfaceSpec spec = entry.spec;
-                if (spec == null) {
-                    entry.needsSync = false;
-                    continue;
-                }
+                if (spec == null) continue;
 
                 if (spec.isVisuallyEmpty()) {
                     if (entry.uploadedContentRevision != Long.MIN_VALUE
                             || entry.hasRegisteredGroup
                             || entry.imageId != null
-                            || entry.dynamicAtlasSlot != null
                             || !entry.retainedAtlasTextures.isEmpty()) {
                         teardownEntry(entry, engine);
                     }
-                    entry.needsSync = false;
                     continue;
                 }
 
                 boolean contentChanged = entry.uploadedContentRevision != spec.revision();
                 boolean groupChanged = entry.hasRegisteredGroup && entry.registeredGroupId != spec.groupId();
-                boolean groupInEngine = entry.hasRegisteredGroup
-                        && entry.registeredClearGen == clearGen
-                        && !groupChanged
-                        && engine.hasGroup(entry.registeredGroupId);
                 boolean engineReset = entry.registeredClearGen != clearGen
                         || groupChanged
-                        || (entry.hasRegisteredGroup && !groupInEngine);
+                        || (entry.hasRegisteredGroup && !engine.hasGroup(entry.registeredGroupId));
                 boolean atlasBlocked = entry.atlasFallbackRevision == spec.revision()
                         && entry.atlasFallbackFontGen == fontGen;
-                boolean wantAtlas;
-                if (entry.cachedWantAtlasRevision == spec.revision()
-                        && entry.cachedWantAtlasFontGen == fontGen
-                        && entry.cachedWantAtlasBlocked == atlasBlocked) {
-                    wantAtlas = entry.cachedWantAtlas;
-                } else {
-                    wantAtlas = !atlasBlocked && canUseSignAtlas(spec);
-                    entry.cachedWantAtlas = wantAtlas;
-                    entry.cachedWantAtlasRevision = spec.revision();
-                    entry.cachedWantAtlasFontGen = fontGen;
-                    entry.cachedWantAtlasBlocked = atlasBlocked;
-                }
-                boolean atlasSlotReady = entry.dynamicAtlasSlot != null
-                        && !entry.dynamicAtlasSlot.freed
-                        && !entry.dynamicAtlasSlot.page.disposed
-                        && entry.dynamicAtlasSlot.w == spec.pixelWidth()
-                        && entry.dynamicAtlasSlot.h == spec.pixelHeight();
-                boolean standaloneReady = entry.imageSource != null && !entry.imageSource.isRemoved()
-                        && entry.imageSource.isDynamicSurface() == spec.dynamicSurface()
-                        && entry.imageId != null;
+                boolean wantAtlas = !atlasBlocked && canUseSignAtlas(spec);
                 boolean geometryChanged = entry.uploadedContentRevision == Long.MIN_VALUE
                         || entry.usingAtlas != wantAtlas
                         || entry.registeredParentId != spec.attachParentId()
@@ -517,52 +418,24 @@ public final class VectorSurfaceManager {
                         || entry.meshEmissive != spec.emissive()
                         || !Objects.equals(entry.meshDepthProfile, spec.verticalDepthProfile());
 
-                // FAST PATH (20 Hz DMI / scrolling PIS / static raster signs in shared DynamicSignAtlas):
-                // Sub-rect glTextureSubImage2D into shared atlas (or standalone fallback) with ZERO engine.structure()
-                // and ZERO sectionsVersion++!
-                if (!wantAtlas && !engineReset && !geometryChanged && (atlasSlotReady || standaloneReady)) {
-                    if (spec.dynamicSurface()) {
-                        if (entry.completedAsyncRgba != null && entry.completedAsyncGen == entry.entryGen) {
-                            byte[] ready = entry.completedAsyncRgba;
-                            int rw = entry.completedAsyncW;
-                            int rh = entry.completedAsyncH;
-                            long rrev = entry.completedAsyncRev;
-                            entry.completedAsyncRgba = null;
-                            if (atlasSlotReady && rw == entry.dynamicAtlasSlot.w && rh == entry.dynamicAtlasSlot.h) {
-                                DynamicSignAtlas.upload(entry.dynamicAtlasSlot, ready);
-                                entry.publishedRgba = ready;
-                            } else if (standaloneReady) {
-                                entry.imageSource.publishOwned(rw, rh, ready);
-                                entry.publishedRgba = ready;
-                                engine.markImageDirty(entry.imageId);
-                            } else {
-                                uploadRasterFull(engine, entry, spec, clearGen);
-                                groupInEngine = entry.hasRegisteredGroup;
-                            }
-                            entry.texWidth = rw;
-                            entry.texHeight = rh;
-                            entry.uploadedContentRevision = rrev;
+                // FAST PATH (20 Hz DMI / scrolling PIS):
+                // Update existing PixelImageSource in-place via publishOwned + markImageDirty
+                // -> StandardGeometry uploads via glTexSubImage2D with ZERO engine.structure() / ZERO sectionsVersion++!
+                if (!wantAtlas && !engineReset && !geometryChanged
+                        && entry.imageSource != null && !entry.imageSource.isRemoved()
+                        && entry.imageSource.isDynamicSurface() == spec.dynamicSurface() && entry.imageId != null) {
+                    if (contentChanged) {
+                        int slot = entry.rgbaRingIdx & 1;
+                        entry.rgbaRingIdx = slot ^ 1;
+                        int needed = spec.pixelWidth() * spec.pixelHeight() * 4;
+                        byte[] rgba = entry.rgbaRing[slot];
+                        if (rgba == null || rgba.length != needed) {
+                            rgba = new byte[needed];
+                            entry.rgbaRing[slot] = rgba;
                         }
-                        if (entry.uploadedContentRevision != spec.revision()
-                                && entry.submittedAsyncRevision != spec.revision()) {
-                            entry.pendingAsyncSpec = spec;
-                            entry.submittedAsyncRevision = spec.revision();
-                            if (!entry.asyncInFlight) {
-                                entry.asyncInFlight = true;
-                                submitAsyncRaster(entry);
-                            }
-                        }
-                    } else if (contentChanged) {
-                        byte[] rgba = acquireWritableRingBuffer(entry, spec.pixelWidth() * spec.pixelHeight() * 4);
                         rasterizeRgbaInto(spec, rgba);
-                        if (atlasSlotReady) {
-                            DynamicSignAtlas.upload(entry.dynamicAtlasSlot, rgba);
-                            entry.publishedRgba = rgba;
-                        } else {
-                            entry.imageSource.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rgba);
-                            entry.publishedRgba = rgba;
-                            engine.markImageDirty(entry.imageId);
-                        }
+                        entry.imageSource.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rgba);
+                        engine.markImageDirty(entry.imageId);
                         entry.texWidth = spec.pixelWidth();
                         entry.texHeight = spec.pixelHeight();
                         entry.uploadedContentRevision = spec.revision();
@@ -583,19 +456,17 @@ public final class VectorSurfaceManager {
                         entry.retainedAtlasTextures.clear();
                         entry.retainedAtlasTextures.addAll(newRetained);
 
-                        // Release any previous PixelImageSource / DynamicSignAtlas slot when switching raster -> atlas.
+                        // Release any previous PixelImageSource VRAM when switching raster -> atlas.
                         releaseRasterImage(entry, engine);
 
                         String primaryMat = atlasMesh.submeshes().isEmpty()
                                 ? WHITE_TEX_MATERIAL
                                 : atlasMesh.submeshes().get(0).materialId();
                         publishStructure(engine, entry, spec, atlasMesh, primaryMat, clearGen, true);
-                        groupInEngine = entry.hasRegisteredGroup;
                     } else if (atlasMesh != null) {
                         // Blank / zero-alpha static sign: tear down prior geometry/VRAM without allocating
                         // a PixelImageSource or registering an empty engine group.
                         teardownEntry(entry, engine);
-                        groupInEngine = false;
                         entry.uploadedContentRevision = spec.revision();
                         entry.registeredClearGen = clearGen;
                         entry.usingAtlas = true;
@@ -610,44 +481,25 @@ public final class VectorSurfaceManager {
                         // Record fallback for this (revision, fontGen) so we don't retry atlas every frame.
                         entry.atlasFallbackRevision = spec.revision();
                         entry.atlasFallbackFontGen = fontGen;
-                        entry.cachedWantAtlas = false;
-                        entry.cachedWantAtlasBlocked = true;
                         uploadRasterFull(engine, entry, spec, clearGen);
-                        groupInEngine = entry.hasRegisteredGroup;
                     }
                 } else if (!wantAtlas && (engineReset || geometryChanged || contentChanged
-                        || (!atlasSlotReady && !standaloneReady))) {
+                        || entry.imageSource == null || entry.imageSource.isRemoved())) {
                     uploadRasterFull(engine, entry, spec, clearGen);
-                    groupInEngine = entry.hasRegisteredGroup;
                 }
 
                 if (outPoses != null && entry.hasRegisteredGroup
                         && entry.uploadedContentRevision != Long.MIN_VALUE
-                        && groupInEngine) {
+                        && engine.hasGroup(entry.registeredGroupId)) {
                     long parentId = spec.attachParentId();
                     boolean parentPresent = parentId == GroupPose.ROOT
                             || (liveParentGroupIds != null ? liveParentGroupIds.contains(parentId) : engine.hasGroup(parentId));
                     if (parentPresent) {
                         // Emissive is carried on ModelRef.style(), keeping GroupPose.style() = DEFAULT
                         // so FullInstancedGeometry's fixedFast path is never globally disabled.
-                        Pose worldPose = spec.worldPose();
-                        GroupPose gp = entry.cachedGroupPose;
-                        if (gp == null
-                                || entry.cachedPoseGroupId != entry.registeredGroupId
-                                || entry.cachedPoseParentId != parentId
-                                || !Objects.equals(entry.cachedWorldPose, worldPose)) {
-                            gp = new GroupPose(entry.registeredGroupId, parentId, worldPose, Optional.empty());
-                            entry.cachedGroupPose = gp;
-                            entry.cachedPoseGroupId = entry.registeredGroupId;
-                            entry.cachedPoseParentId = parentId;
-                            entry.cachedWorldPose = worldPose;
-                        }
-                        outPoses.add(gp);
+                        outPoses.add(new GroupPose(entry.registeredGroupId, parentId, spec.worldPose(), Optional.empty()));
                     }
                 }
-                entry.needsSync = entry.asyncInFlight
-                        || entry.completedAsyncRgba != null
-                        || entry.uploadedContentRevision != spec.revision();
             }
         }
 
@@ -658,53 +510,6 @@ public final class VectorSurfaceManager {
     private static void uploadRasterFull(HexieRenderEngine engine, SurfaceEntry entry,
                                          VectorSurfaceSpec spec, long clearGen) {
         releaseRetainedAtlas(entry);
-        entry.entryGen++;
-        entry.pendingAsyncSpec = null;
-        entry.submittedAsyncRevision = Long.MIN_VALUE;
-        entry.completedAsyncRgba = null;
-        entry.completedAsyncRev = Long.MIN_VALUE;
-        entry.completedAsyncGen = Long.MIN_VALUE;
-        int w = spec.pixelWidth();
-        int h = spec.pixelHeight();
-        byte[] rgba = acquireWritableRingBuffer(entry, w * h * 4);
-        rasterizeRgbaInto(spec, rgba);
-
-        // Preferred path: pack into shared 2048x2048 DynamicSignAtlas so ALL PIS/DMI/signage collapse into 1 GPU bucket!
-        if (DynamicSignAtlas.canHost(w, h)) {
-            if (entry.imageId != null || entry.imageSource != null) {
-                if (entry.imageId != null && engine != null) {
-                    engine.registerImageSource(entry.imageId, null);
-                } else if (entry.imageSource != null) {
-                    entry.imageSource.removeNext();
-                }
-                entry.imageId = null;
-                entry.imageSource = null;
-            }
-            DynamicSignAtlas.Slot slot = entry.dynamicAtlasSlot;
-            if (slot == null || slot.freed || slot.page.disposed || slot.w != w || slot.h != h) {
-                if (slot != null) {
-                    DynamicSignAtlas.free(slot);
-                }
-                slot = DynamicSignAtlas.allocate(w, h);
-                entry.dynamicAtlasSlot = slot;
-            }
-            if (slot != null) {
-                DynamicSignAtlas.upload(slot, rgba);
-                entry.publishedRgba = rgba;
-                entry.texWidth = w;
-                entry.texHeight = h;
-                String matId = slot.materialId();
-                CompiledMesh mesh = buildSurfaceMesh(spec, matId, slot.u0, slot.v0, slot.u1, slot.v1).canonicalize();
-                publishStructure(engine, entry, spec, mesh, matId, clearGen, false);
-                return;
-            }
-        }
-
-        // Fallback (oversized surface or headless unit test without GL): standalone PixelImageSource
-        if (entry.dynamicAtlasSlot != null) {
-            DynamicSignAtlas.free(entry.dynamicAtlasSlot);
-            entry.dynamicAtlasSlot = null;
-        }
         if (entry.imageId == null) {
             entry.imageId = "vsurf_" + entry.safeKey;
         }
@@ -713,85 +518,15 @@ public final class VectorSurfaceManager {
         if (!reuseSource) {
             entry.imageSource = new PixelImageSource(spec.dynamicSurface());
         }
-        entry.imageSource.publishOwned(w, h, rgba);
-        entry.publishedRgba = rgba;
+        byte[] rgba = rasterizeRgba(spec);
+        entry.imageSource.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rgba);
         engine.registerImageSource(entry.imageId, entry.imageSource);
-        entry.texWidth = w;
-        entry.texHeight = h;
+        entry.texWidth = spec.pixelWidth();
+        entry.texHeight = spec.pixelHeight();
 
         String matId = "decal:" + entry.imageId;
         CompiledMesh mesh = buildSurfaceQuad(spec, matId).canonicalize();
         publishStructure(engine, entry, spec, mesh, matId, clearGen, false);
-    }
-
-    private static byte[] acquireWritableRingBuffer(SurfaceEntry entry, int needed) {
-        int len = entry.rgbaRing.length;
-        for (int attempt = 0; attempt < len; attempt++) {
-            int slot = (entry.rgbaRingIdx + attempt) % len;
-            byte[] candidate = entry.rgbaRing[slot];
-            if (candidate != null && candidate != entry.publishedRgba && candidate != entry.completedAsyncRgba) {
-                entry.rgbaRingIdx = (slot + 1) % len;
-                if (candidate.length != needed) {
-                    candidate = new byte[needed];
-                    entry.rgbaRing[slot] = candidate;
-                }
-                return candidate;
-            }
-        }
-        for (int attempt = 0; attempt < len; attempt++) {
-            int slot = (entry.rgbaRingIdx + attempt) % len;
-            byte[] candidate = entry.rgbaRing[slot];
-            if (candidate != entry.publishedRgba && candidate != entry.completedAsyncRgba) {
-                entry.rgbaRingIdx = (slot + 1) % len;
-                byte[] fresh = new byte[needed];
-                entry.rgbaRing[slot] = fresh;
-                return fresh;
-            }
-        }
-        return new byte[needed];
-    }
-
-    private static void submitAsyncRaster(SurfaceEntry entry) {
-        DYNAMIC_RASTER_EXECUTOR.execute(() -> {
-            try {
-                while (true) {
-                    VectorSurfaceSpec jobSpec;
-                    long jobGen;
-                    byte[] targetBuf;
-                    synchronized (entry) {
-                        if (entry.removed || entry.pendingAsyncSpec == null) {
-                            entry.asyncInFlight = false;
-                            return;
-                        }
-                        jobSpec = entry.pendingAsyncSpec;
-                        entry.pendingAsyncSpec = null;
-                        jobGen = entry.entryGen;
-                        targetBuf = acquireWritableRingBuffer(
-                                entry, jobSpec.pixelWidth() * jobSpec.pixelHeight() * 4);
-                    }
-                    rasterizeRgbaInto(jobSpec, targetBuf);
-                    synchronized (entry) {
-                        if (!entry.removed && entry.entryGen == jobGen) {
-                            entry.completedAsyncRgba = targetBuf;
-                            entry.completedAsyncW = jobSpec.pixelWidth();
-                            entry.completedAsyncH = jobSpec.pixelHeight();
-                            entry.completedAsyncRev = jobSpec.revision();
-                            entry.completedAsyncGen = jobGen;
-                            entry.needsSync = true;
-                        }
-                        if (entry.removed || entry.pendingAsyncSpec == null) {
-                            entry.asyncInFlight = false;
-                            return;
-                        }
-                    }
-                }
-            } catch (Throwable t) {
-                synchronized (entry) {
-                    entry.asyncInFlight = false;
-                }
-                LOGGER.warn("Async dynamic VectorSurface raster failed for {}", entry.safeKey, t);
-            }
-        });
     }
 
     private static void publishStructure(HexieRenderEngine engine, SurfaceEntry entry,
@@ -830,19 +565,10 @@ public final class VectorSurfaceManager {
 
     private static void teardownEntry(SurfaceEntry entry, HexieRenderEngine engine) {
         synchronized (entry) {
-            entry.entryGen++;
-            entry.pendingAsyncSpec = null;
-            entry.submittedAsyncRevision = Long.MIN_VALUE;
-            entry.completedAsyncRgba = null;
-            entry.completedAsyncRev = Long.MIN_VALUE;
-            entry.completedAsyncGen = Long.MIN_VALUE;
-            entry.publishedRgba = null;
-            entry.cachedGroupPose = null;
             releaseRetainedAtlas(entry);
             releaseRasterImage(entry, engine);
             entry.rgbaRing[0] = null;
             entry.rgbaRing[1] = null;
-            entry.rgbaRing[2] = null;
             entry.rgbaRingIdx = 0;
             if (engine != null) {
                 if (entry.hasRegisteredGroup) {
@@ -871,10 +597,6 @@ public final class VectorSurfaceManager {
     }
 
     private static void releaseRasterImage(SurfaceEntry entry, HexieRenderEngine engine) {
-        if (entry.dynamicAtlasSlot != null) {
-            DynamicSignAtlas.free(entry.dynamicAtlasSlot);
-            entry.dynamicAtlasSlot = null;
-        }
         if (entry.imageId != null) {
             if (engine != null) {
                 engine.registerImageSource(entry.imageId, null);
@@ -1145,12 +867,6 @@ public final class VectorSurfaceManager {
 
     /** Alias of {@link #buildSurfaceQuad(VectorSurfaceSpec, String)}. */
     public static CompiledMesh buildSurfaceMesh(VectorSurfaceSpec spec, String materialId) {
-        return buildSurfaceMesh(spec, materialId, 0.0f, 0.0f, 1.0f, 1.0f);
-    }
-
-    /** Builds the 3D surface mesh mapped to a sub-rectangle {@code [u0..u1] x [v0..v1]} inside a shared atlas. */
-    public static CompiledMesh buildSurfaceMesh(VectorSurfaceSpec spec, String materialId,
-                                                float u0, float v0, float u1, float v1) {
         Objects.requireNonNull(spec, "spec");
         String mat = (materialId == null || materialId.isBlank()) ? WHITE_TEX_MATERIAL : materialId;
         List<CompiledMesh.Tri> tris = new ArrayList<>(spec.isCurved()
@@ -1161,7 +877,7 @@ public final class VectorSurfaceManager {
                 0.0, spec.pixelWidth(),
                 0.0, spec.pixelHeight(),
                 0.0, mat, 0xFFFFFFFF, !spec.opaque(),
-                u0, v0, u1, v1);
+                0.0f, 0.0f, 1.0f, 1.0f);
         return CompiledMesh.of(tris);
     }
 

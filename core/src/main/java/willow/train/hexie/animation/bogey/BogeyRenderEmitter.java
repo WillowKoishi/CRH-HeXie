@@ -365,17 +365,12 @@ public final class BogeyRenderEmitter {
         addPart(out, SS7D_FRONT_FRAME, Mat4.translation(0, SS7D_FRAME_OFFSET, 0), reversed);
         Mat4 bodyInFrame = BogeyLinkMath.inModelSpace(bodyMat, reversed, SS7D_FRAME_OFFSET);
         addPart(out, SS7D_FRONT_TRACTION_LEFT,
-                Mat4.translation(0, SS7D_FRAME_OFFSET, 0).mul(ss7dTractionLink(bodyInFrame, true)), reversed);
+                Mat4.translation(0, SS7D_FRAME_OFFSET, 0).mul(BogeyLinkMath.ss7dTractionLinkTransform(bodyInFrame, true)), reversed);
         addPart(out, SS7D_FRONT_TRACTION_RIGHT,
-                Mat4.translation(0, SS7D_FRAME_OFFSET, 0).mul(ss7dTractionLink(bodyInFrame, false)), reversed);
+                Mat4.translation(0, SS7D_FRAME_OFFSET, 0).mul(BogeyLinkMath.ss7dTractionLinkTransform(bodyInFrame, false)), reversed);
         double rad = Math.toRadians(wheelAngle);
         addWheelPart(out, SS7D_FRONT_WHEEL_FRONT, 0.0, SS7D_AXLE_HEIGHT, -SS7D_AXLE_HALF_SPACING, rad, false, reversed);
         addWheelPart(out, SS7D_FRONT_WHEEL_REAR, 0.0, SS7D_AXLE_HEIGHT, SS7D_AXLE_HALF_SPACING, rad, false, reversed);
-    }
-
-    /** Verbatim pure-Java port of {@code SS7DTractionLink.transform}, delegating directly to {@link BogeyLinkMath}. */
-    private static Mat4 ss7dTractionLink(Mat4 bodyInFrame, boolean left) {
-        return BogeyLinkMath.ss7dTractionLinkTransform(bodyInFrame, left);
     }
 
     /**
@@ -408,8 +403,6 @@ public final class BogeyRenderEmitter {
 
     private static final willow.train.hexie.base.math.Quat ROT_Y_PI =
             willow.train.hexie.base.math.Quat.rotationY(Math.PI);
-    private static final willow.train.hexie.base.spatial.model.Vec REVERSED_SCALE =
-            new willow.train.hexie.base.spatial.model.Vec(1.0, 1.0, -1.0);
 
     /**
      * Direct zero-SVD wheel pose constructor matching {@link #addPart} exactly:

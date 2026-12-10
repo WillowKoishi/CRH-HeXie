@@ -28,7 +28,6 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.mc.forge1201.base.HexieWrenchable;
-import willow.train.hexie.mc.forge1201.base.InteractionResults;
 import willow.train.hexie.mc.forge1201.carbody.PanelExtensionBridge;
 import willow.train.hexie.signage.SignTypography;
 

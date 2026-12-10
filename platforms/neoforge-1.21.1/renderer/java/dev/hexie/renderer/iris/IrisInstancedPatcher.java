@@ -37,7 +37,6 @@ public final class IrisInstancedPatcher {
             uniform sampler3D hexie_LightVol;
             uniform vec3 hexie_VolOrigin;
             uniform vec3 hexie_VolSize;
-            uniform vec3 hexie_VolRingOffset;
             layout(location = 12) in vec4 hexie_Col0;
             layout(location = 13) in vec4 hexie_Col1;
             layout(location = 14) in vec4 hexie_Col2;
@@ -108,14 +107,6 @@ public final class IrisInstancedPatcher {
 
         Pattern midTexDecl = midTexAttr != null ? declPattern("vec2", midTexAttr) : null;
         boolean hasMidTex = midTexDecl != null && midTexDecl.matcher(vsh).find();
-
-        // Terrain shaders (DefaultVertexFormat.BLOCK -> gbuffers_terrain) lack UV1/overlayColor and expect
-        // Minecraft's directional face shade (UP=1.0, NS=0.8, EW=0.6, DOWN=0.5) baked into vertex color,
-        // whereas entity shaders (NEW_ENTITY -> gbuffers_entities) compute directional diffuse from Normal.
-        boolean isTerrainShader = !vsh.contains("iris_UV1")
-                && !vsh.contains("UV1")
-                && !vsh.contains("iris_overlayColor")
-                && !vsh.contains("shadowModelView");
 
         String s = vsh;
         // Preserve original `in` declarations verbatim so Iris/MC glBindAttribLocation matches 100%,
@@ -216,27 +207,9 @@ public final class IrisInstancedPatcher {
         if (hasCol) {
             out.append("        vec4 hFinalTint = hStyle0 * hexie_Tint;\n");
             if ("vec3".equals(colType)) {
-                out.append("        vec3 hRgb = ").append(colAttr).append(" * hFinalTint.rgb;\n");
+                out.append("        hexie_Color = ").append(colAttr).append(" * hFinalTint.rgb;\n");
             } else {
-                out.append("        vec4 hCol4 = ").append(colAttr).append(" * hFinalTint;\n");
-                out.append("        vec3 hRgb = hCol4.rgb;\n");
-            }
-            out.append("        if (hStyle3.z != 0.0) hRgb = max(vec3(0.0), hRgb * max(0.0, 1.0 + hStyle3.z));\n");
-            out.append("        if (hStyle3.w != 0.0) {\n");
-            out.append("            float hLuma = dot(hRgb, vec3(0.2126, 0.7152, 0.0722));\n");
-            out.append("            hRgb = max(vec3(0.0), mix(vec3(hLuma), hRgb, max(0.0, 1.0 + hStyle3.w)));\n");
-            out.append("        }\n");
-            if (isTerrainShader && hasNorm) {
-                out.append("        if (hStyle2.x <= 0.0) {\n");
-                out.append("            vec3 hN2 = hexie_Norm * hexie_Norm;\n");
-                out.append("            float hFaceShade = hN2.x * 0.6 + hN2.z * 0.8 + hN2.y * (hexie_Norm.y >= 0.0 ? 1.0 : 0.5);\n");
-                out.append("            hRgb *= clamp(hFaceShade, 0.5, 1.0);\n");
-                out.append("        }\n");
-            }
-            if ("vec3".equals(colType)) {
-                out.append("        hexie_Color = hRgb;\n");
-            } else {
-                out.append("        hexie_Color = vec4(hRgb, hCol4.a);\n");
+                out.append("        hexie_Color = ").append(colAttr).append(" * hFinalTint;\n");
             }
         }
         if (hasUv0) {
@@ -250,25 +223,20 @@ public final class IrisInstancedPatcher {
             out.append("            vec2 hFinal;\n");
             out.append("            if (hexie_VolSize.x > 0.0) {\n");
             if (hasNorm) {
-                out.append("                vec3 hCell = hexie_Pos + hexie_Norm * 0.45 - hexie_VolOrigin;\n");
+                out.append("                vec3 hCell = hexie_Pos + hexie_Norm * 0.15 - hexie_VolOrigin;\n");
             } else {
                 out.append("                vec3 hCell = hexie_Pos - hexie_VolOrigin;\n");
             }
             out.append("                vec3 hEdge = min(hCell, hexie_VolSize - hCell);\n");
-            out.append("                float hW = smoothstep(0.0, 16.0, min(hEdge.x, min(hEdge.y, hEdge.z)));\n");
-            out.append("                vec3 hUvw = (clamp(hCell, vec3(0.5), hexie_VolSize - vec3(0.5)) + hexie_VolRingOffset) / hexie_VolSize;\n");
-            out.append("                vec2 hLv = texture(hexie_LightVol, hUvw).rg;\n");
+            out.append("                float hW = smoothstep(0.0, 4.0, min(hEdge.x, min(hEdge.y, hEdge.z)));\n");
+            out.append("                vec2 hLv = texture(hexie_LightVol, clamp(hCell / hexie_VolSize, vec3(0.004), vec3(0.996))).rg;\n");
             out.append("                hFinal = mix(vec2(").append(uv2Attr).append(") / 240.0, hLv, hW);\n");
             out.append("            } else {\n");
             out.append("                hFinal = vec2(").append(uv2Attr).append(") / 240.0;\n");
             out.append("            }\n");
             out.append("            if (hStyle2.y >= 0.0) hFinal.x = clamp(hStyle2.y, 0.0, 1.0);\n");
             out.append("            if (hStyle2.z >= 0.0) hFinal.y = clamp(hStyle2.z, 0.0, 1.0);\n");
-            out.append("            if (hStyle2.x > 0.0) {\n");
-            out.append("                float hEm = clamp(hStyle2.x, 0.0, 1.0);\n");
-            out.append("                hFinal.x = max(hFinal.x, hEm);\n");
-            out.append("                hFinal.y = max(hFinal.y, hEm);\n");
-            out.append("            }\n");
+            out.append("            if (hStyle2.x > 0.0) hFinal.x = max(hFinal.x, clamp(hStyle2.x, 0.0, 1.0));\n");
             if ("ivec2".equals(uv2Type)) {
                 out.append("            hexie_UV2 = ivec2(round(hFinal * 240.0));\n");
             } else {

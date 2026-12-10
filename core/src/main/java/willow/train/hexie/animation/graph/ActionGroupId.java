@@ -1,6 +1,5 @@
 package willow.train.hexie.animation.graph;
 
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.UUID;
 import willow.train.hexie.render.ActionGroupFrame;

@@ -35,7 +35,6 @@ import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.forge1201.base.HexieSounds;
 import willow.train.hexie.mc.forge1201.base.HexieWrenchable;
-import willow.train.hexie.mc.forge1201.base.InteractionResults;
 import willow.train.hexie.station.ticketing.TicketSystem;
 
 /** China Railway turnstile ({@code hexie:turns_b_block}) with 3 hinge variants and native Harmony Wrench support. */

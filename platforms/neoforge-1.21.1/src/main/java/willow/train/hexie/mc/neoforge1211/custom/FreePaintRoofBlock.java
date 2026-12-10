@@ -119,15 +119,30 @@ public class FreePaintRoofBlock extends BaseEntityBlock {
         return getShape(state, level, pos, context);
     }
 
+    private record ShapeKey(Direction dir, boolean open, int wallHeightBits, int verticalOffsetBits) {}
+    private static final int MAX_SHAPE_CACHE = 512;
+    private static final java.util.concurrent.ConcurrentHashMap<ShapeKey, VoxelShape> SHAPE_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>(64);
+
     public static VoxelShape computeShape(Direction facing, RoofConfig cfg, boolean open) {
+        RoofConfig safe = cfg != null ? cfg : RoofConfig.DEFAULT;
         Direction dir = facing != null ? facing : Direction.NORTH;
+        ShapeKey key = new ShapeKey(dir, open,
+                Float.floatToRawIntBits(safe.wallHeight()),
+                Float.floatToRawIntBits(safe.verticalOffset()));
+        VoxelShape cached = SHAPE_CACHE.get(key);
+        if (cached != null) return cached;
         List<AABB> boxes = FreePaintRoofGeometry.computeCollisionBoxes(
-                NeoForgeLevelBlockSpace.toFace(dir), cfg, open);
+                NeoForgeLevelBlockSpace.toFace(dir), safe, open);
         VoxelShape shape = Shapes.empty();
         for (AABB b : boxes) {
             shape = Shapes.or(shape, Shapes.box(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ()));
         }
-        return shape;
+        if (SHAPE_CACHE.size() >= MAX_SHAPE_CACHE) {
+            SHAPE_CACHE.clear();
+        }
+        VoxelShape prev = SHAPE_CACHE.putIfAbsent(key, shape);
+        return prev != null ? prev : shape;
     }
 
     public static BlockState toggleAcCutout(BlockState state) {

@@ -81,7 +81,6 @@ public final class BogeyToolItem extends Item {
             }
             if (!level.isClientSide && level instanceof ServerLevel sl) {
                 BogeyAttachmentStore.remove(sl, pos);
-                level.playSound(null, pos, SoundEvents.IRON_TRAPDOOR_CLOSE, SoundSource.BLOCKS, 0.8f, 0.9f);
                 player.displayClientMessage(Component.translatable("gui.hexie.bogey_tool.removed"), true);
             }
             return InteractionResult.sidedSuccess(level.isClientSide);
@@ -141,7 +140,6 @@ public final class BogeyToolItem extends Item {
                 if (headBe != null && headBe.bogeyEnabled()) {
                     headBe.updateBogey(false, headBe.bogey());
                 }
-                level.playSound(null, mount, SoundEvents.IRON_TRAPDOOR_CLOSE, SoundSource.BLOCKS, 0.8f, 0.9f);
                 player.displayClientMessage(Component.translatable("gui.hexie.bogey_tool.removed"), true);
             }
             return InteractionResult.sidedSuccess(level.isClientSide);

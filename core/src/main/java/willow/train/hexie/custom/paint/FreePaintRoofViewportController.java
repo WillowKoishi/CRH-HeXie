@@ -1,5 +1,11 @@
 package willow.train.hexie.custom.paint;
 
+import static willow.train.hexie.custom.paint.FreePaintViewportController.clamp;
+import static willow.train.hexie.custom.paint.FreePaintViewportController.clampDouble;
+import static willow.train.hexie.custom.paint.FreePaintViewportController.clampInt;
+import static willow.train.hexie.custom.paint.FreePaintViewportController.intersectTri;
+import static willow.train.hexie.custom.paint.FreePaintViewportController.lerp;
+
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -145,20 +151,13 @@ public final class FreePaintRoofViewportController {
 
     /** Projects a model-space unit axis vector {@code (ax, ay, az)} into normalized 2D GUI screen direction. */
     public float[] projectAxisScreenDir(float ax, float ay, float az) {
-        if (!hasValidMatrix) return new float[]{ax, -ay};
-        Vec p0 = lastModelTransform.transformPosition(new Vec(0.5, 0.5, 0.5));
-        Vec p1 = lastModelTransform.transformPosition(new Vec(0.5 + ax, 0.5 + ay, 0.5 + az));
-        float sx = (float) (p1.x() - p0.x());
-        float sy = (float) (p1.y() - p0.y());
-        float len = (float) Math.hypot(sx, sy);
-        if (len < 1e-4f) return new float[]{0.0f, 0.0f};
-        return new float[]{sx / len, sy / len};
+        return FreePaintViewportController.projectAxisScreenDir(lastModelTransform, hasValidMatrix, ax, ay, az);
     }
 
     public void orbit(double dx, double dy) {
         if (!Double.isFinite(dx) || !Double.isFinite(dy)) return;
         snapping = false;
-        yaw = wrapDeg(yaw + (float) (dx * 0.72));
+        yaw = FreePaintViewportController.wrapDeg(yaw + (float) (dx * 0.72));
         pitch = clamp(pitch + (float) (dy * 0.62), -88.0f, 88.0f);
     }
 
@@ -198,7 +197,7 @@ public final class FreePaintRoofViewportController {
         fromZoom = zoom;
         fromPanX = panX;
         fromPanY = panY;
-        float diff = wrapDeg(tYaw - yaw);
+        float diff = FreePaintViewportController.wrapDeg(tYaw - yaw);
         toYaw = yaw + diff;
         toPitch = tPitch;
         toZoom = tZoom;
@@ -216,7 +215,7 @@ public final class FreePaintRoofViewportController {
         if (!snapping) return;
         double t = (nowMs - snapStartMs) / SNAP_DURATION_MS;
         if (t <= 0.0) {
-            yaw = wrapDeg(fromYaw);
+            yaw = FreePaintViewportController.wrapDeg(fromYaw);
             pitch = fromPitch;
             zoom = fromZoom;
             panX = fromPanX;
@@ -224,7 +223,7 @@ public final class FreePaintRoofViewportController {
             return;
         }
         if (t >= 1.0) {
-            yaw = wrapDeg(toYaw);
+            yaw = FreePaintViewportController.wrapDeg(toYaw);
             pitch = toPitch;
             zoom = toZoom;
             panX = toPanX;
@@ -233,7 +232,7 @@ public final class FreePaintRoofViewportController {
             return;
         }
         float ease = (float) (1.0 - Math.pow(1.0 - t, 3.0));
-        yaw = wrapDeg(lerp(ease, fromYaw, toYaw));
+        yaw = FreePaintViewportController.wrapDeg(lerp(ease, fromYaw, toYaw));
         pitch = lerp(ease, fromPitch, toPitch);
         zoom = lerp(ease, fromZoom, toZoom);
         panX = lerp(ease, fromPanX, toPanX);
@@ -632,50 +631,4 @@ public final class FreePaintRoofViewportController {
         return new PickHit(q.slot(), px, py, u, v);
     }
 
-    /** Möller-Trumbore ray-triangle intersection returning {@code {t, b1, b2}} or {@code null}. */
-    private static float[] intersectTri(float ox, float oy, float oz,
-                                        float dx, float dy, float dz,
-                                        float ax, float ay, float az,
-                                        float bx, float by, float bz,
-                                        float cx, float cy, float cz) {
-        float e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-        float e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-        float px = dy * e2z - dz * e2y;
-        float py = dz * e2x - dx * e2z;
-        float pz = dx * e2y - dy * e2x;
-        float det = e1x * px + e1y * py + e1z * pz;
-        if (Math.abs(det) < 1e-7f) return null;
-        float invDet = 1.0f / det;
-        float tx = ox - ax, ty = oy - ay, tz = oz - az;
-        float u = (tx * px + ty * py + tz * pz) * invDet;
-        if (u < -1e-4f || u > 1.0001f) return null;
-        float qx = ty * e1z - tz * e1y;
-        float qy = tz * e1x - tx * e1z;
-        float qz = tx * e1y - ty * e1x;
-        float v = (dx * qx + dy * qy + dz * qz) * invDet;
-        if (v < -1e-4f || u + v > 1.0001f) return null;
-        float t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-        if (t < 0.0f) return null;
-        return new float[]{t, Math.max(0.0f, u), Math.max(0.0f, v)};
-    }
-
-    private static float wrapDeg(float deg) {
-        return FreePaintViewportController.wrapDeg(deg);
-    }
-
-    private static float clamp(float val, float min, float max) {
-        return Math.max(min, Math.min(max, val));
-    }
-
-    private static double clampDouble(double val, double min, double max) {
-        return Math.max(min, Math.min(max, val));
-    }
-
-    private static int clampInt(int val, int min, int max) {
-        return Math.max(min, Math.min(max, val));
-    }
-
-    private static float lerp(float t, float a, float b) {
-        return a + (b - a) * t;
-    }
 }

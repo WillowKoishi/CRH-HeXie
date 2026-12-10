@@ -1,6 +1,5 @@
 package willow.train.hexie.mc.forge1201.custom;
 
-import net.minecraft.core.registries.Registries;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.SoundType;

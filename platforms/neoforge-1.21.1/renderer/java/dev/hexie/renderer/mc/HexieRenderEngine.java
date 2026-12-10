@@ -2,7 +2,6 @@ package dev.hexie.renderer.mc;
 
 import dev.hexie.renderer.*;
 import dev.hexie.renderer.parse.*;
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -30,7 +29,7 @@ public final class HexieRenderEngine implements RenderBridge {
 
     private final Map<Long, RendererBackend.Section> sections = new LinkedHashMap<>();
     private Map<Long, RendererBackend.Section> sectionsSnapshot = Map.of();
-    private volatile long sectionsVersion = 1L;
+    private long sectionsVersion = 1L;
     private volatile long clearGen = 1L;
     private final Object imageLock = new Object();
     private final Map<String, ImageSource> imageSources = new ConcurrentHashMap<>();
@@ -38,9 +37,6 @@ public final class HexieRenderEngine implements RenderBridge {
     private final Set<String> removedImageIds = ConcurrentHashMap.newKeySet();
     private final Map<String, GizmoOverlay> gizmoOverlays = new ConcurrentHashMap<>();
     private final Map<String, CompiledMesh> registeredCompiled = new ConcurrentHashMap<>();
-    private final Map<CompiledMesh, Integer> compiledMeshRefCounts = new IdentityHashMap<>();
-    private final java.util.concurrent.ConcurrentLinkedQueue<CompiledMesh> evictedCompiledMeshes =
-            new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final Map<String, List<Triangle>> registeredTriangles = new ConcurrentHashMap<>();
     private final Function<StructureRevision.ModelRef, List<Triangle>> models;
     private final Function<StructureRevision.ModelRef, CompiledMesh> compiledModels;
@@ -172,14 +168,11 @@ public final class HexieRenderEngine implements RenderBridge {
 
     public void registerCompiledModel(String geometryId, CompiledMesh mesh) {
         if (mesh == null) {
-            CompiledMesh prev = registeredCompiled.remove(geometryId);
-            if (prev != null) releaseCompiledRef(prev);
+            registeredCompiled.remove(geometryId);
         } else {
             // NEVER force canonicalize() here: ProceduralDeform relies on exact input LOD0 triangle/vertex order!
             CompiledMesh prev = registeredCompiled.put(geometryId, mesh);
             if (prev != mesh) {
-                addCompiledRef(mesh);
-                if (prev != null) releaseCompiledRef(prev);
                 IndexedLodMesh.prewarmAsync(mesh);
             }
         }
@@ -195,45 +188,8 @@ public final class HexieRenderEngine implements RenderBridge {
     }
 
     public void unregisterModel(String geometryId) {
-        CompiledMesh prev = registeredCompiled.remove(geometryId);
+        registeredCompiled.remove(geometryId);
         registeredTriangles.remove(geometryId);
-        if (prev != null) releaseCompiledRef(prev);
-    }
-
-    public boolean isCompiledMeshRegistered(CompiledMesh mesh) {
-        if (mesh == null) return false;
-        synchronized (compiledMeshRefCounts) {
-            return compiledMeshRefCounts.containsKey(mesh);
-        }
-    }
-
-    public void drainEvictedCompiledMeshes(java.util.function.Consumer<CompiledMesh> consumer) {
-        CompiledMesh m;
-        while ((m = evictedCompiledMeshes.poll()) != null) {
-            consumer.accept(m);
-        }
-    }
-
-    private void addCompiledRef(CompiledMesh mesh) {
-        synchronized (compiledMeshRefCounts) {
-            compiledMeshRefCounts.merge(mesh, 1, Integer::sum);
-        }
-    }
-
-    private void releaseCompiledRef(CompiledMesh mesh) {
-        boolean zero = false;
-        synchronized (compiledMeshRefCounts) {
-            Integer cur = compiledMeshRefCounts.get(mesh);
-            if (cur == null || cur <= 1) {
-                compiledMeshRefCounts.remove(mesh);
-                zero = true;
-            } else {
-                compiledMeshRefCounts.put(mesh, cur - 1);
-            }
-        }
-        if (zero) {
-            evictedCompiledMeshes.offer(mesh);
-        }
     }
 
     public synchronized void removeGroup(long groupId) {
@@ -251,7 +207,7 @@ public final class HexieRenderEngine implements RenderBridge {
         return sections.size();
     }
 
-    public long sectionsVersion() {
+    public synchronized long sectionsVersion() {
         return sectionsVersion;
     }
 
@@ -366,10 +322,16 @@ public final class HexieRenderEngine implements RenderBridge {
             CompiledMesh baked = baseParts.size() == 1 ? baseParts.getFirst() : CompiledMesh.merge(baseParts);
             List<Triangle> triangles = baked.toRendererTriangles(revision.groupId() << 20);
             var submeshes = new ArrayList<RendererBackend.Submesh>();
+            var sharedInstances = new ArrayList<RendererBackend.SharedInstance>(baseParts.size());
             int triOffset = 0;
             for (int i = 0; i < baseParts.size(); i++) {
                 CompiledMesh part = baseParts.get(i);
                 InstanceStyle residual = partResiduals.get(i);
+                if (!part.isEmpty()) {
+                    IndexedLodMesh.prewarmAsync(part);
+                    sharedInstances.add(new RendererBackend.SharedInstance(
+                            revision.models().get(i).geometryId(), part, Pose.IDENTITY, residual));
+                }
                 for (var s : part.submeshes()) {
                     submeshes.add(new RendererBackend.Submesh(
                             s.materialId(), triOffset + s.start(), triOffset + s.end(),
@@ -377,7 +339,8 @@ public final class HexieRenderEngine implements RenderBridge {
                 }
                 triOffset += part.triangles().size();
             }
-            sections.put(revision.groupId(), new RendererBackend.Section(revision, triangles, submeshes, baked));
+            sections.put(revision.groupId(),
+                    new RendererBackend.Section(revision, triangles, submeshes, baked, sharedInstances));
             sectionsSnapshot = null;
             sectionsVersion++;
             return;
@@ -424,37 +387,17 @@ public final class HexieRenderEngine implements RenderBridge {
             baked = applyOpeningsDefault(host, revision.openings());
         }
 
-        if (!multipleHostStyles) {
-            InstanceStyle singleHostStyle = firstNonEmptyStyleIdx > 0
-                    ? residualPalette.get(firstNonEmptyStyleIdx)
-                    : InstanceStyle.DEFAULT;
-            if (singleHostStyle.isDefault() && !baked.isEmpty()) {
-                // Zero-copy SharedInstance fast path for confirmed sticker/window cutouts:
-                // shares ONE append-only CompiledMesh + ONE IndexedLodMesh + ONE GPU SharedGpuMesh
-                // across all identical carriages, local worlds, and remote servers on this MC client!
-                IndexedLodMesh.prewarmAsync(baked);
-                var submeshes = new ArrayList<RendererBackend.Submesh>(baked.submeshes().size());
-                for (var s : baked.submeshes()) {
-                    submeshes.add(new RendererBackend.Submesh(
-                            s.materialId(), s.start(), s.end(), s.argb(), s.translucent(), InstanceStyle.DEFAULT));
-                }
-                String cachedKey = "hexie:cut_cached:" + Integer.toHexString(System.identityHashCode(baked));
-                var instances = List.of(new RendererBackend.SharedInstance(
-                        cachedKey, baked, Pose.IDENTITY, InstanceStyle.DEFAULT));
-                sections.put(revision.groupId(),
-                        new RendererBackend.Section(revision, List.of(), submeshes, baked, instances));
-                sectionsSnapshot = null;
-                sectionsVersion++;
-                return;
-            }
-        }
-
         List<Triangle> triangles = baked.toRendererTriangles(revision.groupId() << 20);
         List<RendererBackend.Submesh> submeshes;
-        if (multipleHostStyles) {
+        List<RendererBackend.SharedInstance> sharedInstances;
+        if (baked.isEmpty()) {
+            submeshes = List.of();
+            sharedInstances = List.of();
+        } else if (multipleHostStyles) {
             List<CompiledMesh.Tri> bakedTris = baked.triangles();
             int n = bakedTris.size();
             submeshes = new ArrayList<>(baked.submeshes().size());
+            Map<InstanceStyle, ArrayList<CompiledMesh.Tri>> trisByStyle = new LinkedHashMap<>(4);
             if (n > 0) {
                 CompiledMesh.Tri first = bakedTris.get(0);
                 String curMat = CompiledMesh.normalizeMaterialId(first.materialId());
@@ -462,6 +405,7 @@ public final class HexieRenderEngine implements RenderBridge {
                 boolean curTr = CompiledMesh.normalizeTranslucent(curMat, curArgb, first.translucent());
                 int curStyleIdx = isOpeningOverlayMaterial(curMat)
                         ? 0 : decodeStyleIndex(first.originalFaceId(), residualPalette.size());
+                trisByStyle.computeIfAbsent(residualPalette.get(curStyleIdx), k -> new ArrayList<>()).add(first);
                 int start = 0;
                 for (int i = 1; i < n; i++) {
                     CompiledMesh.Tri t = bakedTris.get(i);
@@ -470,6 +414,7 @@ public final class HexieRenderEngine implements RenderBridge {
                     boolean tr = CompiledMesh.normalizeTranslucent(mat, argb, t.translucent());
                     int styleIdx = isOpeningOverlayMaterial(mat)
                             ? 0 : decodeStyleIndex(t.originalFaceId(), residualPalette.size());
+                    trisByStyle.computeIfAbsent(residualPalette.get(styleIdx), k -> new ArrayList<>()).add(t);
                     if (argb != curArgb || tr != curTr || styleIdx != curStyleIdx || !curMat.equals(mat)) {
                         submeshes.add(new RendererBackend.Submesh(
                                 curMat, start, i, curArgb, curTr, residualPalette.get(curStyleIdx)));
@@ -483,20 +428,62 @@ public final class HexieRenderEngine implements RenderBridge {
                 submeshes.add(new RendererBackend.Submesh(
                         curMat, start, n, curArgb, curTr, residualPalette.get(curStyleIdx)));
             }
+            sharedInstances = new ArrayList<>(trisByStyle.size());
+            int si = 0;
+            for (var e : trisByStyle.entrySet()) {
+                CompiledMesh styleMesh = CompiledMesh.of(e.getValue());
+                if (!styleMesh.isEmpty()) {
+                    IndexedLodMesh.prewarmAsync(styleMesh);
+                    sharedInstances.add(new RendererBackend.SharedInstance(
+                            "opening:" + revision.groupId() + ":s" + (si++), styleMesh, Pose.IDENTITY, e.getKey()));
+                }
+            }
         } else {
             InstanceStyle singleHostStyle = firstNonEmptyStyleIdx > 0
                     ? residualPalette.get(firstNonEmptyStyleIdx)
                     : InstanceStyle.DEFAULT;
             submeshes = new ArrayList<>(baked.submeshes().size());
+            boolean hasMixedOverlayStyle = false;
             for (var s : baked.submeshes()) {
-                InstanceStyle subStyle = (!singleHostStyle.isDefault() && !isOpeningOverlayMaterial(s.materialId()))
+                boolean isOverlay = isOpeningOverlayMaterial(s.materialId());
+                InstanceStyle subStyle = (!singleHostStyle.isDefault() && !isOverlay)
                         ? singleHostStyle
                         : InstanceStyle.DEFAULT;
+                if (!singleHostStyle.isDefault() && isOverlay) {
+                    hasMixedOverlayStyle = true;
+                }
                 submeshes.add(new RendererBackend.Submesh(
                         s.materialId(), s.start(), s.end(), s.argb(), s.translucent(), subStyle));
             }
+            if (!hasMixedOverlayStyle) {
+                IndexedLodMesh.prewarmAsync(baked);
+                sharedInstances = List.of(new RendererBackend.SharedInstance(
+                        "opening:" + revision.groupId(), baked, Pose.IDENTITY, singleHostStyle));
+            } else {
+                var hostTris = new ArrayList<CompiledMesh.Tri>(baked.triangles().size());
+                var overlayTris = new ArrayList<CompiledMesh.Tri>();
+                for (var t : baked.triangles()) {
+                    String mat = CompiledMesh.normalizeMaterialId(t.materialId());
+                    if (isOpeningOverlayMaterial(mat)) overlayTris.add(t);
+                    else hostTris.add(t);
+                }
+                sharedInstances = new ArrayList<>(2);
+                if (!hostTris.isEmpty()) {
+                    CompiledMesh hm = CompiledMesh.of(hostTris);
+                    IndexedLodMesh.prewarmAsync(hm);
+                    sharedInstances.add(new RendererBackend.SharedInstance(
+                            "opening:" + revision.groupId() + ":host", hm, Pose.IDENTITY, singleHostStyle));
+                }
+                if (!overlayTris.isEmpty()) {
+                    CompiledMesh om = CompiledMesh.of(overlayTris);
+                    IndexedLodMesh.prewarmAsync(om);
+                    sharedInstances.add(new RendererBackend.SharedInstance(
+                            "opening:" + revision.groupId() + ":ovl", om, Pose.IDENTITY, InstanceStyle.DEFAULT));
+                }
+            }
         }
-        sections.put(revision.groupId(), new RendererBackend.Section(revision, triangles, submeshes, baked));
+        sections.put(revision.groupId(),
+                new RendererBackend.Section(revision, triangles, submeshes, baked, sharedInstances));
         sectionsSnapshot = null;
         sectionsVersion++;
     }
@@ -578,151 +565,63 @@ public final class HexieRenderEngine implements RenderBridge {
         return total;
     }
 
-    private static final class CachedWorldPoseEntry {
-        Pose lastParent;
-        Pose lastLocal;
-        Pose composed;
-    }
-    private final Long2ObjectOpenHashMap<CachedWorldPoseEntry> persistentWorldPoseEntries = new Long2ObjectOpenHashMap<>(256);
-    // Double-buffered primitive world-pose maps: eliminates per-frame HashMap<Long, Pose> + Long boxing GC churn
-    // while keeping the previous snapshot's map intact across frame swap.
-    private final Long2ObjectOpenHashMap<Pose> worldPoseBufA = new Long2ObjectOpenHashMap<>(256);
-    private final Long2ObjectOpenHashMap<Pose> worldPoseBufB = new Long2ObjectOpenHashMap<>(256);
-    private final List<GroupPose> attachedScratch = new ArrayList<>(128);
-    private boolean useWorldPoseBufB;
-
-    private Map<Long, Pose> resolveWorldPosesIncremental(PresentationFrame frame) {
-        List<GroupPose> poses = frame.poses();
-        int n = poses.size();
-        if (n == 0) {
-            if (!persistentWorldPoseEntries.isEmpty()) persistentWorldPoseEntries.clear();
-            return Map.of();
-        }
-        float pt = frame.partialTick();
-        Long2ObjectOpenHashMap<Pose> world = useWorldPoseBufB ? worldPoseBufB : worldPoseBufA;
-        useWorldPoseBufB = !useWorldPoseBufB;
-        world.clear();
-        attachedScratch.clear();
-        for (int i = 0; i < n; i++) {
-            GroupPose p = poses.get(i);
-            long gid = p.groupId();
-            if (gid == GroupPose.ROOT) throw new IllegalArgumentException("invalid group");
-            if (p.attachParentId() == GroupPose.ROOT) {
-                if (world.put(gid, p.localAt(pt)) != null) {
-                    throw new IllegalArgumentException("invalid group");
-                }
-            } else {
-                attachedScratch.add(p);
-            }
-        }
-        int attachedSz = attachedScratch.size();
-        if (attachedSz == 0) {
-            return world;
-        }
-        boolean hasDeep = false;
-        for (int i = 0; i < attachedSz; i++) {
-            GroupPose p = attachedScratch.get(i);
-            Pose parentPose = world.get(p.attachParentId());
-            if (parentPose != null) {
-                Pose local = p.localAt(pt);
-                Pose composed;
-                if (local == Pose.IDENTITY) {
-                    composed = parentPose;
-                } else {
-                    long gid = p.groupId();
-                    CachedWorldPoseEntry entry = persistentWorldPoseEntries.get(gid);
-                    if (entry != null && entry.lastParent == parentPose && entry.lastLocal == local) {
-                        composed = entry.composed;
-                    } else {
-                        composed = parentPose.compose(local);
-                        if (entry == null) {
-                            entry = new CachedWorldPoseEntry();
-                            persistentWorldPoseEntries.put(gid, entry);
-                        }
-                        entry.lastParent = parentPose;
-                        entry.lastLocal = local;
-                        entry.composed = composed;
-                    }
-                }
-                if (world.put(p.groupId(), composed) != null) {
-                    throw new IllegalArgumentException("invalid group");
-                }
-            } else {
-                hasDeep = true;
-            }
-        }
-        if (hasDeep) {
-            return frame.worldPoses();
-        }
-        if (persistentWorldPoseEntries.size() > attachedSz * 2 + 128) {
-            var it = persistentWorldPoseEntries.long2ObjectEntrySet().fastIterator();
-            while (it.hasNext()) {
-                if (!world.containsKey(it.next().getLongKey())) {
-                    it.remove();
-                }
-            }
-        }
-        return world;
-    }
-
     private static Map<Long, InstanceStyle> resolveGroupStyles(List<GroupPose> poses) {
         int n = poses.size();
         if (n == 0) return Map.of();
         boolean anyStyled = false;
-        boolean anyAttached = false;
         for (int i = 0; i < n; i++) {
-            GroupPose p = poses.get(i);
-            if (!p.style().isDefault()) anyStyled = true;
-            if (p.attachParentId() != GroupPose.ROOT) anyAttached = true;
+            if (!poses.get(i).style().isDefault()) {
+                anyStyled = true;
+                break;
+            }
         }
         if (!anyStyled) return Map.of();
 
-        Long2ObjectOpenHashMap<InstanceStyle> rootStyled = null;
-        List<GroupPose> attached = anyAttached ? new ArrayList<>(Math.min(n, 64)) : null;
+        int cap = Math.max(16, (int) (n / 0.75f) + 1);
+        Map<Long, InstanceStyle> all = new HashMap<>(cap);
+        List<GroupPose> attached = null;
         for (int i = 0; i < n; i++) {
             GroupPose p = poses.get(i);
-            InstanceStyle st = p.style();
             if (p.attachParentId() == GroupPose.ROOT) {
-                if (!st.isDefault()) {
-                    if (rootStyled == null) rootStyled = new Long2ObjectOpenHashMap<>(16);
-                    rootStyled.put(p.groupId(), st);
-                }
+                all.put(p.groupId(), p.style());
             } else {
+                if (attached == null) attached = new ArrayList<>();
                 attached.add(p);
             }
         }
-        if (attached == null) {
-            return rootStyled;
-        }
-
-        // Fast path: rootStyled holds ONLY non-default roots (typically 0..5 entries instead of 1000+!).
-        Long2ObjectOpenHashMap<InstanceStyle> nonDefault = rootStyled != null
-                ? new Long2ObjectOpenHashMap<>(rootStyled) : new Long2ObjectOpenHashMap<>(16);
-        for (int i = 0, sz = attached.size(); i < sz; i++) {
-            GroupPose p = attached.get(i);
-            long parentId = p.attachParentId();
-            InstanceStyle parentStyle = rootStyled != null ? rootStyled.get(parentId) : null;
-            if (parentStyle != null) {
-                InstanceStyle combined = parentStyle.compose(p.style());
-                if (!combined.isDefault()) {
-                    nonDefault.put(p.groupId(), combined);
-                }
-            } else if (!p.style().isDefault()) {
-                InstanceStyle attParent = nonDefault.get(parentId);
-                if (attParent != null) {
-                    InstanceStyle combined = attParent.compose(p.style());
-                    if (!combined.isDefault()) nonDefault.put(p.groupId(), combined);
+        if (attached != null) {
+            List<GroupPose> deep = null;
+            for (int i = 0, sz = attached.size(); i < sz; i++) {
+                GroupPose p = attached.get(i);
+                InstanceStyle parentStyle = all.get(p.attachParentId());
+                if (parentStyle != null) {
+                    all.put(p.groupId(), parentStyle.compose(p.style()));
                 } else {
-                    nonDefault.put(p.groupId(), p.style());
+                    if (deep == null) deep = new ArrayList<>();
+                    deep.add(p);
                 }
-            } else {
-                InstanceStyle attParent = nonDefault.get(parentId);
-                if (attParent != null) {
-                    nonDefault.put(p.groupId(), attParent);
+            }
+            if (deep != null) {
+                Map<Long, GroupPose> byId = new HashMap<>(cap);
+                for (int i = 0; i < n; i++) {
+                    GroupPose p = poses.get(i);
+                    byId.put(p.groupId(), p);
+                }
+                Set<Long> active = new HashSet<>();
+                for (int i = 0, sz = deep.size(); i < sz; i++) {
+                    active.clear();
+                    resolveStyleChain(deep.get(i), byId, all, active);
                 }
             }
         }
-        return nonDefault.isEmpty() ? Map.of() : nonDefault;
+
+        Map<Long, InstanceStyle> nonDefault = new HashMap<>();
+        for (var e : all.entrySet()) {
+            if (!e.getValue().isDefault()) {
+                nonDefault.put(e.getKey(), e.getValue());
+            }
+        }
+        return nonDefault.isEmpty() ? Map.of() : Collections.unmodifiableMap(nonDefault);
     }
 
     private static InstanceStyle resolveStyleChain(GroupPose p, Map<Long, GroupPose> byId,
@@ -790,7 +689,7 @@ public final class HexieRenderEngine implements RenderBridge {
             secSnap = sections.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(sections));
             sectionsSnapshot = secSnap;
         }
-        Map<Long, Pose> worldPoses = resolveWorldPosesIncremental(frame);
+        Map<Long, Pose> worldPoses = frame.worldPoses();
         Map<Long, InstanceStyle> groupStylesMap = resolveGroupStyles(frame.poses());
         var next = new RendererBackend.Snapshot(
                 frame, secSnap, worldPoses, deformedMap, groupStylesMap, deformedNormalsMap);
@@ -834,21 +733,7 @@ public final class HexieRenderEngine implements RenderBridge {
     public RendererBackend.Lighting lighting() { return lighting; }
     public ViewPassOwnership ownership() { return ownership; }
     public FrameRoute route() { return route; }
-    private volatile Runnable onShaderModeToggle;
-
-    public void setOnShaderModeToggle(Runnable callback) {
-        this.onShaderModeToggle = callback;
-    }
-
     public RenderSettings settings() { return settings; }
     public int effective(RenderSettings.Field field) { return backend.effective(settings, field, route.tier()); }
-    public void settings(RenderSettings value) {
-        RenderSettings next = Objects.requireNonNull(value);
-        RenderSettings prev = this.settings;
-        this.settings = next;
-        if (prev != null && prev.isDisabled() != next.isDisabled()) {
-            Runnable cb = this.onShaderModeToggle;
-            if (cb != null) cb.run();
-        }
-    }
+    public void settings(RenderSettings value) { settings = Objects.requireNonNull(value); }
 }

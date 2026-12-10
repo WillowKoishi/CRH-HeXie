@@ -3,6 +3,7 @@ package willow.train.hexie.animation.emitter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -54,7 +55,6 @@ public final class WorldVisualEmitter {
 
     private static final UUID STATIC_ID = new UUID(0x776f726c645f7374L, 1L);
     private static final long ROOT = ActionGroupFrame.ROOT_PARENT;
-    private static final long WORLD_OPENING_OWNER = 0L;
     private static final long WORLD_DECALS_GROUP_ID = ActionGroupId.forMovingPart(STATIC_ID, "world_decals");
     private static final String WORLD_DECALS_GEOM_ID = "hexie:world_decals";
 
@@ -97,6 +97,8 @@ public final class WorldVisualEmitter {
     private long lastAnimStructuralSig;
     private long lastAnimPoseSig;
     private int lastAnimGroupCount;
+    private Map<Cell, BlockStateData> cachedStill = Map.of();
+    private List<CarriageAttachmentsMsg.AttachmentEntry> cachedFreePaintAttachments = List.of();
 
     public WorldVisualEmitter(RainProbe rain, HandleLookup handles, AssetAvailability assets,
                               PartTriangleSource triangles, MountedDisplayLayoutLookup layouts) {
@@ -238,18 +240,11 @@ public final class WorldVisualEmitter {
         }
 
         var freePaintAttachments = new ArrayList<CarriageAttachmentsMsg.AttachmentEntry>();
-        var worldWindows = new ArrayList<StickerEntry>();
-        var worldDecals = new ArrayList<StickerEntry>();
         for (StickerEntry sticker : stickers) {
             boolean hitsFreePaint = false;
-            boolean hitsNonFreePaint = false;
             for (Cell cell : sticker.affectedCells()) {
                 if (isFreePaintBlock(still.get(cell))) {
                     hitsFreePaint = true;
-                } else {
-                    hitsNonFreePaint = true;
-                }
-                if (hitsFreePaint && hitsNonFreePaint) {
                     break;
                 }
             }
@@ -260,44 +255,30 @@ public final class WorldVisualEmitter {
                 freePaintAttachments.add(new CarriageAttachmentsMsg.AttachmentEntry(
                         sticker.anchorCell(),
                         new AttachmentData(sticker.id(), kind, sticker.toAttachmentPayload())));
-                if (sticker.mode() == StickerMode.WINDOW && hitsNonFreePaint) {
-                    worldWindows.add(sticker);
-                }
-            } else if (sticker.mode() == StickerMode.WINDOW) {
-                worldWindows.add(sticker);
-            } else if (sticker.mode() == StickerMode.DECAL && sticker.decal().hasImage()) {
-                worldDecals.add(sticker);
             }
         }
 
+        Map<Cell, BlockStateData> effectiveStill;
+        if (still.equals(cachedStill)) {
+            effectiveStill = cachedStill;
+        } else {
+            effectiveStill = still.isEmpty() ? Map.of() : Collections.unmodifiableMap(still);
+            cachedStill = effectiveStill;
+        }
+        List<CarriageAttachmentsMsg.AttachmentEntry> effectiveAttachments;
+        if (freePaintAttachments.equals(cachedFreePaintAttachments)) {
+            effectiveAttachments = cachedFreePaintAttachments;
+        } else {
+            effectiveAttachments = freePaintAttachments.isEmpty() ? List.of() : List.copyOf(freePaintAttachments);
+            cachedFreePaintAttachments = effectiveAttachments;
+        }
+
         var textures = new HashMap<String, DynamicTextureSpec>();
-        emitWorldDynamics(stationary, context(STATIC_ID, still, freePaintAttachments, 1f, camera),
+        emitWorldDynamics(stationary, context(STATIC_ID, effectiveStill, effectiveAttachments, 1f, camera),
                 RenderSubmission.SOURCE_WORLD, tick, 1f, out, textures);
         // World window openings are authoritatively submitted via StickerClientController -> replaceWorldOpenings().
-        // Do NOT re-emit a partial subset here (which caused OpeningCutoutController externallyRenderedCuts ping-pong).
-        if (!worldDecals.isEmpty()) {
-            long sig = assets.assetGeneration();
-            for (StickerEntry sticker : worldDecals) {
-                String hash = sticker.decal().imageHash();
-                textures.computeIfAbsent("decal:" + hash, key -> assets.textureSpec(key, hash));
-                sig = sig * 31L + sticker.hashCode();
-                sig = sig * 31L + (assets.hasTexture(hash) ? 1L : 0L);
-            }
-            if (!hasWorldDecalsSig || sig != worldDecalsSig) {
-                hasWorldDecalsSig = true;
-                worldDecalsSig = sig;
-                worldDecalsRev++;
-                out.addProceduralMesh(CustomSceneEmitter.buildWorldDecalsMesh(
-                        WORLD_DECALS_GEOM_ID, worldDecalsRev, worldDecals, assets::hasTexture));
-            }
-            out.addGroup(new ActionGroupFrame(
-                    WORLD_DECALS_GROUP_ID, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                    worldDecalsRev, RenderPose.IDENTITY, Optional.empty(),
-                    List.of(ModelPartRef.of(WORLD_DECALS_GEOM_ID, "procedural")),
-                    InstanceParams.DEFAULT));
-        } else {
-            hasWorldDecalsSig = false;
-        }
+        // World surface-projected decals are authoritatively submitted via NeoForgeWorldRenderBridge -> DecalProjector.
+        hasWorldDecalsSig = false;
         textures.values().forEach(out::addDynamicTexture);
         benchGizmos.forEach(out::addGizmoOverlay);
         return out.build();
@@ -513,6 +494,8 @@ public final class WorldVisualEmitter {
         fenceMeshSubmitted = false;
         visibleActive.clear();
         stationary.clear();
+        cachedStill = Map.of();
+        cachedFreePaintAttachments = List.of();
         active.values().forEach(a -> a.emitter.clear());
         hasWorldDecalsSig = false;
         lastAnimStructureValid = false;
@@ -523,6 +506,8 @@ public final class WorldVisualEmitter {
         active.clear();
         visibleActive.clear();
         stationary.clear();
+        cachedStill = Map.of();
+        cachedFreePaintAttachments = List.of();
         fenceMeshSubmitted = false;
         hadAnimatedWorldBlocks = false;
         hasWorldDecalsSig = false;

@@ -13,6 +13,7 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.space.payload.DoorCellData;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -492,7 +493,9 @@ public final class CarriagePickVolumes {
             Face facing) {
         boolean mirrored = isRightHinge(state);
         boolean upper = isUpperHalf(state);
-        boolean reverse = state.booleanProperty("reverse", false);
+        boolean reverse = state.payloadAs(DoorCellData.class)
+                .map(DoorCellData::reverseSlide)
+                .orElseGet(() -> state.booleanProperty("reverse", false));
         boolean doorOpen = isStackedDoorOpen(cells, cell, state, upper);
         boolean hasUpperCell = !upper && isSameHexieBlock(cells.get(new Cell(cell.x(), cell.y() + 1, cell.z())), path);
 

@@ -4,15 +4,8 @@
   "package": "dev.hexie.renderer.neoforge.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
-    "GameRendererShaderReloader",
     "MixinBlockOcclusionCut",
-    "MixinSectionCompilerCut",
-    "MixinVanillaForwardShader",
-    "MixinVanillaShaderBind",
-    "MixinVanillaWorldRender",
-    "MixinClientLightUpdate",
-    "MixinBlockEntityRenderDispatcher",
-    "MixinVanillaEntityLight"
+    "MixinSectionCompilerCut"
   ],
   "injectors": {
     "defaultRequire": 1

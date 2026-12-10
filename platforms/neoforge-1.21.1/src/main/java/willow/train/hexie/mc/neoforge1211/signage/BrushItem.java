@@ -72,7 +72,6 @@ public class BrushItem extends Item {
                     if (hasLegacyHead) {
                         crh2aHead.updateBogey(false, crh2aHead.bogey());
                     }
-                    level.playSound(null, bogeyPos, SoundEvents.IRON_TRAPDOOR_CLOSE, SoundSource.BLOCKS, 0.7f, 1.15f);
                     player.displayClientMessage(Component.translatable("gui.hexie.bogey_tool.removed"), true);
                 }
                 return InteractionResult.sidedSuccess(level.isClientSide);

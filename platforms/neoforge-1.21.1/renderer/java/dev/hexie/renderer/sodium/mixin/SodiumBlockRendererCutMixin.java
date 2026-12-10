@@ -43,32 +43,21 @@ public abstract class SodiumBlockRendererCutMixin {
     @Unique
     private BlockAndTintGetter hexie$level;
 
-    @Unique
-    private OpeningCutoutController hexie$cutter;
-
-    @Unique
-    private boolean hexie$hasAnyCuts;
-
     @Inject(method = "prepare", at = @At("TAIL"))
     private void hexie$captureLevel(ChunkBuildBuffers buffers, @Coerce Object slice,
                                     TranslucentGeometryCollector collector, CallbackInfo ci) {
         this.hexie$level = slice instanceof BlockAndTintGetter getter ? getter : null;
-        this.hexie$cutter = OpeningCutoutHost.forLevel(this.hexie$level);
-        this.hexie$hasAnyCuts = this.hexie$cutter != null && this.hexie$cutter.hasAnyCuts();
     }
 
     @Inject(method = "release", at = @At("TAIL"))
     private void hexie$clearLevel(CallbackInfo ci) {
         this.hexie$level = null;
-        this.hexie$cutter = null;
-        this.hexie$hasAnyCuts = false;
     }
 
     @Inject(method = "renderModel", at = @At("HEAD"), cancellable = true)
     private void hexie$tesselateWindowCutBlock(BakedModel model, BlockState state, BlockPos pos, BlockPos origin, CallbackInfo ci) {
-        if (!this.hexie$hasAnyCuts) return;
         BlockAndTintGetter region = this.hexie$level;
-        OpeningCutoutController cutter = this.hexie$cutter;
+        OpeningCutoutController cutter = OpeningCutoutHost.forLevel(region);
         if (cutter == null) return;
         if (cutter.isExternallyRenderedCut(pos)) {
             ci.cancel();

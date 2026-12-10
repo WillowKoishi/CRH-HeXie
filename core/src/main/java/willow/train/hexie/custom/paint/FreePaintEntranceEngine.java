@@ -1,5 +1,10 @@
 package willow.train.hexie.custom.paint;
 
+import static willow.train.hexie.custom.paint.FreePaintViewportController.clamp;
+import static willow.train.hexie.custom.paint.FreePaintViewportController.clampDouble;
+import static willow.train.hexie.custom.paint.FreePaintViewportController.clampInt;
+import static willow.train.hexie.custom.paint.FreePaintViewportController.lerp;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -918,7 +923,7 @@ public final class FreePaintEntranceEngine {
                     case NORTH -> 180.0f;
                     default -> -90.0f;
                 };
-                startYaw = wrapDeg(faceYaw - cam.camYRotDeg() + 180.0f);
+                startYaw = FreePaintViewportController.wrapDeg(faceYaw - cam.camYRotDeg() + 180.0f);
             } else {
                 startYaw = 0.0f;
             }
@@ -2422,26 +2427,6 @@ public final class FreePaintEntranceEngine {
     private static float quadBezier(float p0, float p1, float p2, float t) {
         float u = 1.0f - t;
         return u * u * p0 + 2.0f * u * t * p1 + t * t * p2;
-    }
-
-    private static float wrapDeg(float deg) {
-        return FreePaintViewportController.wrapDeg(deg);
-    }
-
-    private static float clamp(float val, float min, float max) {
-        return Math.max(min, Math.min(max, val));
-    }
-
-    private static double clampDouble(double val, double min, double max) {
-        return Math.max(min, Math.min(max, val));
-    }
-
-    private static int clampInt(int val, int min, int max) {
-        return Math.max(min, Math.min(max, val));
-    }
-
-    private static float lerp(float t, float a, float b) {
-        return a + (b - a) * t;
     }
 
     private static double lerpDouble(double t, double a, double b) {

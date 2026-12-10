@@ -10,10 +10,8 @@ import java.util.Set;
 public interface ImageSource {
     AcquireResult tryAcquire(long knownRevision, ImageCapabilities capabilities);
 
-    /** Returns true when this image source updates continuously (e.g. 20 Hz displays) and should skip per-upload mipmap regeneration. */
-    default boolean isDynamicSurface() {
-        return false;
-    }
+    /** Returns true for surfaces whose pixels update frequently (e.g. scrolling PIS / dynamic signs). */
+    default boolean isDynamicSurface() { return false; }
 
     enum Format { SRGB8_ALPHA8 }
     enum RowOrder { TOP_DOWN, BOTTOM_UP }

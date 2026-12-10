@@ -356,7 +356,7 @@ public final class NeoForgeCabBridge {
                 }
             }
             for (ConsistTopology topo : sim.consists().allConsists()) {
-                refreshConsistDeskMetadata(sim, topo);
+                seedConsistDesks(sim, topo);
             }
             Map<UUID, Double> couplingResets = sim.drainPendingCouplingCabResets();
             if (!couplingResets.isEmpty()) {
@@ -866,10 +866,6 @@ public final class NeoForgeCabBridge {
         }
     }
 
-    private static void refreshConsistDeskMetadata(TrainSimulationWorld sim, ConsistTopology topo) {
-        seedConsistDesks(sim, topo);
-    }
-
     private static void evaluateAndBroadcast(
             MinecraftServer server, TrainSimulationWorld sim, ConsistTopology topo, boolean broadcastDmi) {
         List<TrainControlInput.DeskInput> deskInputs = SESSIONS.deskInputsForTrain(topo.trainId());
@@ -1264,17 +1260,6 @@ public final class NeoForgeCabBridge {
         return overworld != null ? overworld.getGameTime() : server.getTickCount();
     }
 
-    private static String formatWorldClock() {
-        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
-        if (server == null || server.overworld() == null) return "12:00:00";
-        long dayTime = Math.floorMod(server.overworld().getDayTime() + 6000L, 24000L);
-        long totalSeconds = (dayTime * 86400L) / 24000L;
-        int hh = (int) ((totalSeconds / 3600L) % 24L);
-        int mm = (int) ((totalSeconds / 60L) % 60L);
-        int ss = (int) (totalSeconds % 60L);
-        return String.format("%02d:%02d:%02d", hh, mm, ss);
-    }
-
     private static void toggleCrh1aCabDoors(
             ServerPlayer player,
             TrainSimulationWorld sim,
@@ -1362,19 +1347,6 @@ public final class NeoForgeCabBridge {
             }
         }
         NeoForgeHexieServerState.markSavedDirty();
-
-        BlockPos soundPos = player.blockPosition();
-        CarriageBlockSpace sourceSpace = sim.consists().blockSpace(target.key().targetId()).orElse(null);
-        if (sourceSpace != null) {
-            Cell c = target.key().cell();
-            Vec wp = sourceSpace.worldPose().transform(new Vec(c.x() + 0.5, c.y() + 0.5, c.z() + 0.5));
-            if (isFiniteVec(wp)) {
-                soundPos = BlockPos.containing(wp.x(), wp.y(), wp.z());
-            }
-        }
-        player.serverLevel().playSound(null, soundPos,
-                open ? SoundEvents.IRON_DOOR_OPEN : SoundEvents.IRON_DOOR_CLOSE,
-                SoundSource.BLOCKS, 1.0f, 0.9f);
     }
 
     private static BlockStateData withDoorOpenState(BlockStateData state, boolean open) {

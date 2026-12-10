@@ -1,9 +1,11 @@
 package willow.train.hexie.mc.neoforge1211.host;
 
-import dev.hexie.renderer.asset.AssetScheduler;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -11,16 +13,25 @@ import java.util.function.Supplier;
  * MC-thread budgeted model capture queue ({@code <= 0.40 ms/frame}).
  * Extracts immutable capture payloads strictly on the Minecraft client thread (never leaking
  * {@code ClientLevel}, live {@code BlockEntity}, or mutable {@code ModelData} off-thread),
- * then hands compilation off to {@link AssetScheduler}'s compute pool.
+ * then hands compilation off to a bounded daemon compute pool.
  */
 public final class ModelCaptureQueue {
     public static final long MAX_CAPTURE_BUDGET_NS = 400_000L; // 0.40 ms/frame cap
+    private static final AtomicInteger THREAD_SEQ = new AtomicInteger();
+    private static final ExecutorService COMPUTE_POOL = Executors.newFixedThreadPool(
+            Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() - 2)),
+            r -> {
+                Thread t = new Thread(r, "HeXie-CaptureCompute-" + THREAD_SEQ.incrementAndGet());
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                return t;
+            });
 
     private record CaptureTask<T>(Object key, Supplier<T> mcThreadCapture, int computePriority, Consumer<T> offThreadCompile) {
         void execute() {
             T captured = mcThreadCapture.get();
             if (captured != null && offThreadCompile != null) {
-                AssetScheduler.submitCompute(computePriority, () -> offThreadCompile.accept(captured));
+                COMPUTE_POOL.execute(() -> offThreadCompile.accept(captured));
             }
         }
     }

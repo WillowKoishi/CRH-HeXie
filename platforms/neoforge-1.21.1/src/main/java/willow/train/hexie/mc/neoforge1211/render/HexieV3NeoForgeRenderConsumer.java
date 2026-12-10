@@ -262,6 +262,56 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         return compiler.registerBlockStateGeometry(state);
     }
 
+    /**
+     * Unified single geometry-entry surface sampler for sticker/window placement previews:
+     * reads exclusively from {@link NeoForgeModelMeshCompiler#resolveWorldBlockMesh} so FreePaint,
+     * unwrapped {@link StaticShellModel}s, and normal blocks share ONE canonical compiled mesh source.
+     */
+    public List<willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad> collectBlockOutwardSurfaceQuads(
+            BlockAndTintGetter level, BlockPos pos, BlockState state,
+            willow.train.hexie.base.spatial.model.Vec outN,
+            willow.train.hexie.base.spatial.model.Vec planeOrigin) {
+        NeoForgeModelMeshCompiler.ResolvedWorldBlockMesh resolved = compiler.resolveWorldBlockMesh(level, pos, state);
+        CompiledMesh mesh = resolved.mesh();
+        if (mesh == null || mesh.isEmpty()) return List.of();
+        double ox = resolved.worldSpace() ? 0.0 : pos.getX();
+        double oy = resolved.worldSpace() ? 0.0 : pos.getY();
+        double oz = resolved.worldSpace() ? 0.0 : pos.getZ();
+        List<CompiledMesh.Tri> tris = mesh.triangles();
+        List<willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad> blockOutward = new ArrayList<>();
+        double maxOutDist = Double.NEGATIVE_INFINITY;
+        for (int i = 0, n = tris.size(); i < n; i++) {
+            CompiledMesh.Tri t = tris.get(i);
+            Vec a = t.a().pos(), b = t.b().pos(), c = t.c().pos();
+            var p0 = new willow.train.hexie.base.spatial.model.Vec(ox + a.x(), oy + a.y(), oz + a.z());
+            var p1 = new willow.train.hexie.base.spatial.model.Vec(ox + b.x(), oy + b.y(), oz + b.z());
+            var p2 = new willow.train.hexie.base.spatial.model.Vec(ox + c.x(), oy + c.y(), oz + c.z());
+            var qn = p1.sub(p0).cross(p2.sub(p0));
+            double len = qn.length();
+            if (len <= 1e-8) continue;
+            qn = qn.scale(1.0 / len);
+            if (qn.dot(outN) < 0.25) continue;
+            var centroid = new willow.train.hexie.base.spatial.model.Vec(
+                    (p0.x() + p1.x() + p2.x()) / 3.0,
+                    (p0.y() + p1.y() + p2.y()) / 3.0,
+                    (p0.z() + p1.z() + p2.z()) / 3.0);
+            double dOut = centroid.sub(planeOrigin).dot(outN);
+            if (dOut < -1.05 || dOut > 0.85) continue;
+            maxOutDist = Math.max(maxOutDist, dOut);
+            blockOutward.add(new willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad(
+                    p0, p1, p2, p2, qn, dOut));
+        }
+        if (blockOutward.isEmpty()) return List.of();
+        List<willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad> out = new ArrayList<>(blockOutward.size());
+        for (int i = 0, n = blockOutward.size(); i < n; i++) {
+            var sq = blockOutward.get(i);
+            if (sq.outDist() >= maxOutDist - 0.35) {
+                out.add(sq);
+            }
+        }
+        return out;
+    }
+
     public NeoForgeModelMeshCompiler compiler() {
         return compiler;
     }
@@ -370,6 +420,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             @Override
             public boolean skipVoxelBox(Object levelObj, int x, int y, int z, Object stateObj) {
                 if (!(stateObj instanceof BlockState state)) return false;
+                if (compiler.isShellBlock(state.getBlock())) return true;
                 OpeningCutoutController cc = HexieClient.cutoutController();
                 if (cc != null) {
                     BlockPos.MutableBlockPos probe = CASTER_POS.get().set(x, y, z);
@@ -384,6 +435,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             public void appendExtraTriangles(Object levelObj, int x, int y, int z, Object stateObj,
                                              List<ForwardLight.CasterTri> out) {
                 if (!(stateObj instanceof BlockState state)) return;
+                if (compiler.isShellBlock(state.getBlock())) return;
                 OpeningCutoutController cc = HexieClient.cutoutController();
                 if (cc != null) {
                     BlockPos.MutableBlockPos probe = CASTER_POS.get().set(x, y, z);
@@ -456,9 +508,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         String srcId = submission.sourceId();
         this.submissionsBySource.put(srcId, submission);
 
-        // Channel C: pure-Java procedural meshes generated in :core -> CompiledMesh
+        // Channel C: pure-Java procedural meshes generated in :core -> revision-keyed CompiledMesh cache
         for (ProceduralMeshSpec pm : submission.proceduralMeshes()) {
-            compiler.registerExplicitMesh(pm.geometryId(), NeoForgeModelMeshCompiler.fromProceduralMesh(pm));
+            compiler.registerProceduralMesh(pm);
         }
 
         // Channel B: dynamic textures (single-copy: retains immutable DynamicTextureSpec directly)
@@ -848,8 +900,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         if (ClientRenderState.demo == null) return;
         HexieRenderEngine engine = ClientRenderState.engine();
         RenderSettings.Tier activeTier = engine.route().tier();
-        willow.train.hexie.animation.coupler.EndFaceDeformEmitter.setGpuBellowsEnabled(
-                activeTier == RenderSettings.Tier.FULL);
+        // Reverted standalone renderer baseline (fb628001) runs CPU-deformed bellows meshes directly
+        // without the removed GpuBellowsBuffer shader path.
+        willow.train.hexie.animation.coupler.EndFaceDeformEmitter.setGpuBellowsEnabled(false);
         for (int i = 0, n = frameCollectors.size(); i < n; i++) {
             frameCollectors.get(i).onRenderFrame(frameId, partialTick);
         }
@@ -1169,7 +1222,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
         // Evict only groups absent from ALL active sources (O(1) skip when every previously uploaded group is still live!)
         if (uploadedBeforeCount > 0 && matchedExistingUploaded < uploadedBeforeCount) {
-            boolean anyEvicted = false;
+            Set<Long> evictedIds = null;
             var it = uploadedContentSigs.keySet().iterator();
             while (it.hasNext()) {
                 long gid = it.next();
@@ -1183,11 +1236,19 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     uploadedCarriageSpecialModelKeys.remove(gid);
                     carriageBodyCutChildren.remove(gid);
                     engine.removeGroup(gid);
-                    anyEvicted = true;
+                    if (evictedIds == null) evictedIds = new HashSet<>(8);
+                    evictedIds.add(gid);
                 }
             }
-            if (anyEvicted) {
-                cachedSourceOutputs.clear();
+            if (evictedIds != null && !cachedSourceOutputs.isEmpty()) {
+                final Set<Long> ev = evictedIds;
+                cachedSourceOutputs.values().removeIf(cso -> {
+                    if (cso == null || cso.groupIds == null) return false;
+                    for (long id : cso.groupIds) {
+                        if (ev.contains(id)) return true;
+                    }
+                    return false;
+                });
             }
         }
 
@@ -1392,12 +1453,6 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             h += cellH;
         }
         return h;
-    }
-
-    private static Pose shiftPoseTranslation(Pose p, double dx, double dy, double dz) {
-        Vec t = p.translation();
-        Vec shifted = new Vec(t.x() + dx, t.y() + dy, t.z() + dz);
-        return new Pose(shifted, p.x(), p.y(), p.z(), p.w(), p.sx(), p.sy(), p.sz(), p.customLinear());
     }
 
     private long nextMonotonicGroupRev(long groupId, long contentSig, boolean engineHasGroup) {
@@ -1725,7 +1780,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             int secX = ((int) Math.floor(tr.x())) >> 4;
             int secY = ((int) Math.floor(tr.y())) >> 4;
             int secZ = ((int) Math.floor(tr.z())) >> 4;
-            host = new StructureRevision.SurfaceHostId.World("minecraft:overworld",
+            Minecraft mcInst = Minecraft.getInstance();
+            String dim = (mcInst != null && mcInst.level != null)
+                    ? mcInst.level.dimension().location().toString()
+                    : "minecraft:overworld";
+            host = new StructureRevision.SurfaceHostId.World(dim,
                     new StructureRevision.Cell(secX, secY, secZ));
         } else {
             host = new StructureRevision.SurfaceHostId.Carriage(
@@ -1860,7 +1919,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
         Map<String, CompiledMesh> inlineMeshMap = req.inlineMeshes().isEmpty() ? Map.of() : new HashMap<>();
         for (ProceduralMeshSpec pm : req.inlineMeshes()) {
-            inlineMeshMap.put(pm.geometryId(), NeoForgeModelMeshCompiler.fromProceduralMesh(pm));
+            inlineMeshMap.put(pm.geometryId(), compiler.registerProceduralMesh(pm));
         }
 
         Map<Long, RenderPose> resolvedPoses = new HashMap<>(req.groups().size() * 2 + 1);
@@ -2184,11 +2243,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     private void drainSceneTransactions(HexieRenderEngine engine, List<LightState> outLights) {
         willow.train.hexie.render.scene.SceneTxnQueue.drainTransactions(txn -> {
             for (var op : txn.operations()) {
-                if (op instanceof willow.train.hexie.render.scene.SceneTxn.SetBellowsDeform bd) {
-                    dev.hexie.renderer.neoforge.GpuBellowsBuffer.upsert(
-                            bd.nodeId(), bd.baseZ(), bd.frontZ(), bd.maxThickness(), bd.deltaAtOrigin(),
-                            bd.slopeX(), bd.slopeY(), bd.lowerY(), bd.upperY());
-                } else if (op instanceof willow.train.hexie.render.scene.SceneTxn.RemoveNode rm) {
+                if (op instanceof willow.train.hexie.render.scene.SceneTxn.RemoveNode rm) {
                     engine.removeGroup(rm.nodeId());
                 } else if (op instanceof willow.train.hexie.render.scene.SceneTxn.PatchLight pl && pl.light() != null) {
                     LightSubmission ls = pl.light();
@@ -2277,27 +2332,6 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
         Map<String, Float> params = p.shaderParams();
         if (!params.isEmpty()) {
-            if (params.containsKey("bellows_gpu") && groupId != 0L) {
-                int slot1 = dev.hexie.renderer.neoforge.GpuBellowsBuffer.slotFor(groupId);
-                if (slot1 > 0) {
-                    s3 = 100.0f + (slot1 - 1);
-                }
-            } else {
-                Float bBaseZ = params.get("bellows_base_z");
-                if (bBaseZ != null && groupId != 0L) {
-                    int slot1 = dev.hexie.renderer.neoforge.GpuBellowsBuffer.upsert(
-                            groupId,
-                            bBaseZ,
-                            params.getOrDefault("bellows_front_z", -0.3125f),
-                            params.getOrDefault("bellows_max_thick", 0.3125f),
-                            params.getOrDefault("bellows_delta", 0.0f),
-                            params.getOrDefault("bellows_slope_x", 0.0f),
-                            params.getOrDefault("bellows_slope_y", 0.0f),
-                            params.getOrDefault("bellows_lower_y", 0.0f),
-                            params.getOrDefault("bellows_upper_y", -1.0f));
-                    s3 = 100.0f + (slot1 - 1);
-                }
-            }
             for (var e : params.entrySet()) {
                 float val = e.getValue();
                 switch (e.getKey()) {

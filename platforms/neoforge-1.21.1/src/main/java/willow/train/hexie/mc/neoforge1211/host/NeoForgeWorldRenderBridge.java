@@ -148,7 +148,11 @@ public final class NeoForgeWorldRenderBridge {
     private static final long GROUP_GHOST_PREVIEW = 0x57500000_00000001L;
     private static final long GROUP_MEDIA_PREVIEW_BASE = 0x57500000_00000100L;
     private static final long GROUP_WORLD_DECAL_PREFIX = 0x48584400_00000000L;
+    private static final long GROUP_WORLD_SHELL_PREFIX = 0x48585300_00000000L; // Native StaticShell prefix
+    private static final long GROUP_WORLD_FP_PREFIX = 0x48584650_00000000L;    // Per-chunk WorldFreePaint prefix
     private static final String SOURCE_WORLD_DECALS = "world_decals";
+    private static final String SOURCE_WORLD_SHELLS = "world_shells";
+    private static final String SOURCE_WORLD_FP = "world_freepaint";
     private static final String GIZMO_FREEPLACE_GRID = "hexie:freeplace_grid";
     private static final String GIZMO_MEDIA_DEPLOY = "hexie:media_deploy_preview";
 
@@ -163,12 +167,44 @@ public final class NeoForgeWorldRenderBridge {
             List<OpeningCutoutSubmission> openings,
             Map<String, DynamicTextureSpec> textures) {}
 
+    private record WorldFpCell(
+            int kind,
+            int x, int y, int z,
+            Face facing,
+            PanelConfig panelCfg,
+            RoofConfig roofCfg,
+            boolean acOpen,
+            OmniConfig omniCfg) {}
+
+    private record CachedWorldFpChunk(
+            long groupId,
+            long contentSig,
+            long rev,
+            long assetGen,
+            ActionGroupFrame frame,
+            boolean needBase,
+            boolean needRoof,
+            boolean needOmni,
+            List<String> paintHashes) {}
+
     private final AtomicLong nextWorldDecalGroupId = new AtomicLong(GROUP_WORLD_DECAL_PREFIX + 1L);
+    private final AtomicLong nextWorldShellGroupId = new AtomicLong(GROUP_WORLD_SHELL_PREFIX + 1L);
+    private final AtomicLong nextWorldFpGroupId = new AtomicLong(GROUP_WORLD_FP_PREFIX + 1L);
     private final Map<Long, CachedWorldDecalChunk> worldDecalChunks = new HashMap<>();
+    private final Map<BlockPos, Long> shellSectionGroupIds = new HashMap<>();
+    private final Map<BlockPos, Map<BlockPos, BlockState>> activeShellSections = new HashMap<>();
+    private final Map<Long, Long> fpChunkGroupIds = new HashMap<>();
+    private final Map<Long, CachedWorldFpChunk> activeFpChunks = new LinkedHashMap<>();
     private final WorldVisualIndex visualIndex = new WorldVisualIndex();
     private final ModelCaptureQueue captureQueue = new ModelCaptureQueue();
     private boolean worldDecalsSubmitted = false;
+    private boolean worldShellsSubmitted = false;
+    private boolean worldFpSubmitted = false;
+    private boolean worldFpDirty = false;
+    private volatile boolean worldShellWindowsDirty = false;
     private long lastWorldDecalsSubmissionSig = Long.MIN_VALUE;
+    private long lastWorldShellsSubmissionSig = Long.MIN_VALUE;
+    private long lastWorldFpSubmissionSig = Long.MIN_VALUE;
     private long lastStickerPreviewSig = Long.MIN_VALUE;
     private long lastFreePaintPreviewSig = Long.MIN_VALUE;
 
@@ -243,32 +279,48 @@ public final class NeoForgeWorldRenderBridge {
         public Map<String, DynamicTextureSpec> builtinDefaultTextures() {
             return CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs();
         }
+
+        @Override
+        public boolean hasCompiledGeometry(String geometryId, long revision) {
+            HexieV3NeoForgeRenderConsumer rc = HexieNeoForgeClientInit.renderConsumer();
+            return rc != null && rc.compiler().tryRestoreProceduralFromCache(geometryId, revision);
+        }
     };
 
     private record CachedWorldChunk(
             long lastScanTick,
             List<WorldCell> cells,
+            List<WorldFpCell> fpCells,
             List<PassengerPanelGlassOverlay.StaticEntry> displayGlass,
             List<StickerEntry> stickers,
             List<GizmoOverlaySubmission> benchGizmos,
             List<String> benchChannels,
-            BlockPos workbenchDraftPos) {
+            BlockPos workbenchDraftPos,
+            Map<BlockPos, Map<BlockPos, BlockState>> shellSections) {
         boolean isEmpty() {
-            return cells.isEmpty() && displayGlass.isEmpty() && stickers.isEmpty()
-                    && benchGizmos.isEmpty() && workbenchDraftPos == null;
+            return cells.isEmpty() && fpCells.isEmpty() && displayGlass.isEmpty() && stickers.isEmpty()
+                    && benchGizmos.isEmpty() && workbenchDraftPos == null && shellSections.isEmpty();
         }
 
-        boolean sameContent(CachedWorldChunk other) {
+        boolean hasNonFpContent() {
+            return !cells.isEmpty() || !displayGlass.isEmpty() || !stickers.isEmpty()
+                    || !benchGizmos.isEmpty() || workbenchDraftPos != null || !shellSections.isEmpty();
+        }
+
+        boolean sameNonFpContent(CachedWorldChunk other) {
             return other != null
                     && cells.equals(other.cells)
                     && displayGlass.equals(other.displayGlass)
                     && stickers.equals(other.stickers)
                     && benchGizmos.equals(other.benchGizmos)
-                    && Objects.equals(workbenchDraftPos, other.workbenchDraftPos);
+                    && Objects.equals(workbenchDraftPos, other.workbenchDraftPos)
+                    && shellSections.equals(other.shellSections);
+        }
+
+        boolean sameContent(CachedWorldChunk other) {
+            return sameNonFpContent(other) && fpCells.equals(other.fpCells);
         }
     }
-
-    private static final int POPULATED_CHUNKS_BUDGET_PER_TICK = 4;
 
     private final Map<Long, CachedWorldChunk> chunkScanCache = new HashMap<>();
     private final Set<Long> populatedChunkKeys = new LinkedHashSet<>();
@@ -319,17 +371,28 @@ public final class NeoForgeWorldRenderBridge {
         }
     }
 
-    /** Updates ONLY the chunk-BE scan index on unload; NEVER evicts renderer/sticker GPU caches. */
+    /**
+     * Unbinds ONLY the unloaded chunk's scene slot (like vanilla chunk unload); underlying shared
+     * compiled models, GPU arenas, and custom asset disk caches stay 100% resident forever (Override #3).
+     */
     private void onClientChunkUnload(ChunkEvent.Unload event) {
         if (event.getLevel() instanceof ClientLevel && event.getChunk() instanceof LevelChunk chunk) {
             long key = chunk.getPos().toLong();
             CachedWorldChunk prev = chunkScanCache.remove(key);
             populatedChunkKeys.remove(key);
+            if (activeFpChunks.remove(key) != null) {
+                worldFpDirty = true;
+            }
             if (prev != null && !prev.isEmpty()) {
                 for (WorldCell wc : prev.cells()) {
                     visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
                 }
-                dirtyChunkKeys.add(key);
+                for (WorldFpCell fc : prev.fpCells()) {
+                    visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
+                }
+                if (prev.hasNonFpContent()) {
+                    dirtyChunkKeys.add(key);
+                }
             }
         }
     }
@@ -352,7 +415,6 @@ public final class NeoForgeWorldRenderBridge {
         event.setCanceled(true);
         event.setSwingHand(true);
         boolean reversed = HarmonyMediaItem.toggleDeployReversed(held);
-        mc.player.playSound(net.minecraft.sounds.SoundEvents.UI_BUTTON_CLICK.value(), 0.55f, reversed ? 0.9f : 1.15f);
         mc.player.displayClientMessage(
                 net.minecraft.network.chat.Component.translatable(reversed
                         ? "gui.hexie.media.deploy_direction.reversed"
@@ -372,7 +434,13 @@ public final class NeoForgeWorldRenderBridge {
         lastFullWorldRefreshTick = Long.MIN_VALUE;
         lastWorldScanTick = Long.MIN_VALUE;
         worldDecalChunks.clear();
+        activeShellSections.clear();
+        activeFpChunks.clear();
+        worldFpDirty = true;
+        worldShellWindowsDirty = true;
         lastWorldDecalsSubmissionSig = Long.MIN_VALUE;
+        lastWorldShellsSubmissionSig = Long.MIN_VALUE;
+        lastWorldFpSubmissionSig = Long.MIN_VALUE;
         lastStickerPreviewSig = Long.MIN_VALUE;
         if (worldEmitter != null) {
             worldEmitter.onResourceReload();
@@ -401,8 +469,18 @@ public final class NeoForgeWorldRenderBridge {
         cachedMediaPreview = null;
         activeMediaPreviewCarCount = 0;
         worldDecalChunks.clear();
+        shellSectionGroupIds.clear();
+        activeShellSections.clear();
+        fpChunkGroupIds.clear();
+        activeFpChunks.clear();
         worldDecalsSubmitted = false;
+        worldShellsSubmitted = false;
+        worldFpSubmitted = false;
+        worldFpDirty = false;
+        worldShellWindowsDirty = false;
         lastWorldDecalsSubmissionSig = Long.MIN_VALUE;
+        lastWorldShellsSubmissionSig = Long.MIN_VALUE;
+        lastWorldFpSubmissionSig = Long.MIN_VALUE;
         lastStickerPreviewSig = Long.MIN_VALUE;
         lastWorldScanCx = Integer.MIN_VALUE;
         lastWorldScanCz = Integer.MIN_VALUE;
@@ -434,11 +512,73 @@ public final class NeoForgeWorldRenderBridge {
                     "cutout_fpo_" + pos.asLong(), 1L, pos.getX(), pos.getY(), pos.getZ(),
                     facing, be.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null);
         }
+        if (state.getBlock() instanceof FreePaintRoofBlock
+                && region.getBlockEntity(pos) instanceof FreePaintRoofBlockEntity be) {
+            Face facing = NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintRoofBlock.FACING));
+            boolean acOpen = state.hasProperty(FreePaintRoofBlock.OPEN) && state.getValue(FreePaintRoofBlock.OPEN);
+            return CustomSceneEmitter.buildFreePaintRoofMesh(
+                    "cutout_fpr_" + pos.asLong(), 1L, pos.getX(), pos.getY(), pos.getZ(),
+                    facing, be.config(), acOpen, h -> CustomClientAssetCache.rgbaForHash(h) != null);
+        }
         return null;
     }
 
     public WorldVisualIndex worldVisualIndex() { return visualIndex; }
     public ModelCaptureQueue modelCaptureQueue() { return captureQueue; }
+
+    public void markShellWindowsDirty() {
+        worldShellWindowsDirty = true;
+        for (StickerEntry win : StickerClientController.allWindows()) {
+            if (win == null) continue;
+            for (Cell c : win.affectedCells()) {
+                dirtyChunkKeys.add(ChunkPos.asLong(c.x() >> 4, c.z() >> 4));
+            }
+        }
+    }
+
+    /**
+     * Collects all world cells covered by active world windows that belong to a managed static shell
+     * in {@link #activeShellSections} so {@code OpeningCutoutController} yields single ownership.
+     */
+    public Set<Cell> collectWindowCoveredShellCells(List<StickerEntry> windows) {
+        if (windows == null || windows.isEmpty() || activeShellSections.isEmpty() || renderConsumer == null) {
+            return Set.of();
+        }
+        var compiler = renderConsumer.compiler();
+        Set<Cell> out = null;
+        for (int i = 0, n = windows.size(); i < n; i++) {
+            StickerEntry win = windows.get(i);
+            if (win == null || win.mode() != StickerMode.WINDOW) continue;
+            for (Cell c : win.affectedCells()) {
+                if (isCellCoveredByAnyShell(compiler, c.x(), c.y(), c.z())) {
+                    if (out == null) out = new HashSet<>();
+                    out.add(c);
+                }
+            }
+        }
+        return out == null ? Set.of() : Set.copyOf(out);
+    }
+
+    private boolean isCellCoveredByAnyShell(
+            willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler compiler, int x, int y, int z) {
+        int sx0 = (x - 8) >> 4, sx1 = (x + 8) >> 4;
+        int sy0 = (y - 4) >> 4, sy1 = (y + 4) >> 4;
+        int sz0 = (z - 8) >> 4, sz1 = (z + 8) >> 4;
+        for (int sx = sx0; sx <= sx1; sx++) {
+            for (int sy = sy0; sy <= sy1; sy++) {
+                for (int sz = sz0; sz <= sz1; sz++) {
+                    Map<BlockPos, BlockState> owners = activeShellSections.get(new BlockPos(sx, sy, sz));
+                    if (owners == null || owners.isEmpty()) continue;
+                    for (var e : owners.entrySet()) {
+                        if (compiler.isCellCoveredByShell(e.getKey(), e.getValue(), x, y, z)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
 
     private void onClientTick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
@@ -491,7 +631,7 @@ public final class NeoForgeWorldRenderBridge {
                 lastFullWorldRefreshTick = tickCounter;
             }
 
-            // 1. Evict chunks that left the active render-distance window (index only; never evicts GPU caches).
+            // 1. Unbind chunk scene slots that left the active render-distance window (shared GPU/disk assets stay resident!).
             if (chunkWindowMoved && !chunkScanCache.isEmpty()) {
                 var it = chunkScanCache.entrySet().iterator();
                 while (it.hasNext()) {
@@ -500,8 +640,18 @@ public final class NeoForgeWorldRenderBridge {
                     int ecx = ChunkPos.getX(key);
                     int ecz = ChunkPos.getZ(key);
                     if (ecx < minCx || ecx > maxCx || ecz < minCz || ecz > maxCz) {
-                        if (!e.getValue().isEmpty()) {
+                        CachedWorldChunk val = e.getValue();
+                        if (activeFpChunks.remove(key) != null) {
+                            worldFpDirty = true;
+                        }
+                        if (val.hasNonFpContent()) {
                             anyNonEmptyChunkChanged = true;
+                        }
+                        for (WorldCell wc : val.cells()) {
+                            visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
+                        }
+                        for (WorldFpCell fc : val.fpCells()) {
+                            visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
                         }
                         populatedChunkKeys.remove(key);
                         it.remove();
@@ -583,6 +733,8 @@ public final class NeoForgeWorldRenderBridge {
                 Set<String> seenBenchGizmos = new HashSet<>();
                 BlockPos foundWorkbenchDraft = null;
 
+                Map<BlockPos, Map<BlockPos, BlockState>> nextShellSections = new LinkedHashMap<>();
+
                 for (Long popKey : populatedChunkKeys) {
                     CachedWorldChunk cc = chunkScanCache.get(popKey);
                     if (cc == null || cc.isEmpty()) continue;
@@ -596,6 +748,16 @@ public final class NeoForgeWorldRenderBridge {
                     if (foundWorkbenchDraft == null && cc.workbenchDraftPos() != null) {
                         foundWorkbenchDraft = cc.workbenchDraftPos();
                     }
+                    if (!cc.shellSections().isEmpty()) {
+                        nextShellSections.putAll(cc.shellSections());
+                    }
+                }
+
+                boolean shellsChanged = !nextShellSections.equals(activeShellSections);
+                if (shellsChanged) {
+                    activeShellSections.clear();
+                    activeShellSections.putAll(nextShellSections);
+                    worldShellWindowsDirty = true;
                 }
 
                 activeWorkbenchDraftPos = foundWorkbenchDraft;
@@ -634,14 +796,306 @@ public final class NeoForgeWorldRenderBridge {
             Vec camera = cameraVec(mc);
             HexieCore.renderer().submit(worldEmitter.emitStaticWorldTick(
                     worldGameTime, cachedWorldSnapshot, cachedFreePaintStickers, cachedAttachedBogeys, cachedBenchGizmos, camera));
+            if (StickerClientController.hasAnyWorldWindows()) {
+                StickerClientController.syncFreePaintExternalOwnership();
+            }
         } else {
             // Still advance 20 Hz animation chasers for world doors, couplers, wipers, consoles & fence doors every tick!
             worldEmitter.tickAnimatedWorldBlocks(worldGameTime);
+        }
+        if (worldFpDirty || firstScan || assetChanged) {
+            worldFpDirty = false;
+            emitWorldFreePaintChunks(worldGameTime, curAssetGen, assetChanged);
+        }
+        if (worldShellWindowsDirty || firstScan || assetChanged) {
+            worldShellWindowsDirty = false;
+            emitWorldStaticShellSections(worldGameTime);
+            if (StickerClientController.hasAnyWorldWindows()) {
+                StickerClientController.syncFreePaintExternalOwnership();
+            }
         }
         if (decalRescanNeeded || (chunkWindowMoved && !StickerClientController.allDecals().isEmpty())) {
             emitWorldSurfaceProjectedDecals(level, cx0, cz0, radius);
         }
         emitWorldPlacementPreview(mc, level);
+    }
+
+    private void emitWorldStaticShellSections(long tick) {
+        if (renderConsumer == null) return;
+        if (activeShellSections.isEmpty()) {
+            if (worldShellsSubmitted) {
+                worldShellsSubmitted = false;
+                lastWorldShellsSubmissionSig = Long.MIN_VALUE;
+                HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_WORLD_SHELLS, tick, 1.0f).build());
+            }
+            return;
+        }
+        var compiler = renderConsumer.compiler();
+        List<StickerEntry> allWindows = StickerClientController.allWindows();
+
+        RenderSubmission.Builder sb = RenderSubmission.builder(SOURCE_WORLD_SHELLS, tick, 1.0f);
+        long totalSig = 17L;
+        int emitted = 0;
+
+        for (var secEntry : activeShellSections.entrySet()) {
+            BlockPos secPos = secEntry.getKey();
+            Map<BlockPos, BlockState> owners = secEntry.getValue();
+            if (owners == null || owners.isEmpty()) continue;
+
+            int ox = secPos.getX() << 4;
+            int oy = secPos.getY() << 4;
+            int oz = secPos.getZ() << 4;
+            long gid = shellSectionGroupIds.computeIfAbsent(secPos.immutable(), k -> nextWorldShellGroupId.getAndIncrement());
+
+            List<ModelPartRef> parts = new ArrayList<>(owners.size());
+            long secSig = 31L;
+            for (var oe : owners.entrySet()) {
+                BlockPos root = oe.getKey();
+                BlockState st = oe.getValue();
+                String geomId = renderConsumer.registerBlockStateGeometry(st);
+                if (geomId.isEmpty()) continue;
+                parts.add(new ModelPartRef(
+                        geomId, "atlas:blocks",
+                        RenderPose.translated(root.getX() - ox, root.getY() - oy, root.getZ() - oz),
+                        InstanceParams.DEFAULT));
+                secSig = secSig * 31L + root.asLong();
+                secSig = secSig * 31L + Block.getId(st);
+            }
+            if (parts.isEmpty()) continue;
+
+            long winSeq = 1L;
+            if (!allWindows.isEmpty()) {
+                for (int wi = 0, wn = allWindows.size(); wi < wn; wi++) {
+                    StickerEntry win = allWindows.get(wi);
+                    if (win == null || win.mode() != StickerMode.WINDOW) continue;
+                    boolean touches = false;
+                    for (Cell c : win.affectedCells()) {
+                        for (var oe : owners.entrySet()) {
+                            if (compiler.isCellCoveredByShell(oe.getKey(), oe.getValue(), c.x(), c.y(), c.z())) {
+                                touches = true;
+                                break;
+                            }
+                        }
+                        if (touches) break;
+                    }
+                    if (!touches) continue;
+                    OpeningCutoutSubmission base = win.toChannelFSubmission(gid, winSeq++);
+                    Vec wPos = base.placement().translation();
+                    RenderPose localPlacement = RenderPose.translated(wPos.x() - ox, wPos.y() - oy, wPos.z() - oz);
+                    sb.addOpening(new OpeningCutoutSubmission(
+                            gid, base.openingId(), base.kind(), localPlacement, base.inwardNormal(),
+                            base.maskOrImageId(), base.parameters()));
+                    secSig = secSig * 31L + win.id().hashCode();
+                    secSig = secSig * 31L + win.revision();
+                }
+            }
+
+            long rev = Math.max(1L, Math.abs(secSig ^ (parts.size() * 0x9E3779B97F4A7C15L)));
+            sb.addGroup(new ActionGroupFrame(
+                    gid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                    rev, RenderPose.translated(ox, oy, oz), Optional.empty(),
+                    List.copyOf(parts), InstanceParams.DEFAULT));
+            totalSig = totalSig * 31L + gid ^ rev;
+            emitted++;
+        }
+
+        if (emitted == 0) {
+            if (worldShellsSubmitted) {
+                worldShellsSubmitted = false;
+                lastWorldShellsSubmissionSig = Long.MIN_VALUE;
+                HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_WORLD_SHELLS, tick, 1.0f).build());
+            }
+            return;
+        }
+        if (worldShellsSubmitted && totalSig == lastWorldShellsSubmissionSig) {
+            return;
+        }
+        lastWorldShellsSubmissionSig = totalSig;
+        worldShellsSubmitted = true;
+        HexieCore.renderer().submit(sb.build());
+    }
+
+    private void emitWorldFreePaintChunks(long tick, long curAssetGen, boolean assetChanged) {
+        if (renderConsumer == null) return;
+        if (activeFpChunks.isEmpty()) {
+            if (worldFpSubmitted) {
+                worldFpSubmitted = false;
+                lastWorldFpSubmissionSig = Long.MIN_VALUE;
+                HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_WORLD_FP, tick, 1.0f).build());
+            }
+            return;
+        }
+        var compiler = renderConsumer.compiler();
+        RenderSubmission.Builder sb = RenderSubmission.builder(SOURCE_WORLD_FP, tick, 1.0f);
+        boolean needBase = false, needRoof = false, needOmni = false;
+        Set<String> paintHashes = null;
+        long totalSig = 17L;
+
+        for (var entry : activeFpChunks.entrySet()) {
+            long chunkKey = entry.getKey();
+            CachedWorldFpChunk cached = entry.getValue();
+            if (cached == null || (assetChanged && cached.assetGen != curAssetGen && !cached.paintHashes.isEmpty())) {
+                CachedWorldChunk chunkData = chunkScanCache.get(chunkKey);
+                if (chunkData == null || chunkData.fpCells().isEmpty()) continue;
+                cached = buildWorldFpChunk(chunkKey, chunkData.fpCells(), curAssetGen, cached, compiler, sb);
+                entry.setValue(cached);
+            }
+            if (cached == null || cached.frame == null) continue;
+            sb.addGroup(cached.frame);
+            needBase |= cached.needBase;
+            needRoof |= cached.needRoof;
+            needOmni |= cached.needOmni;
+            if (!cached.paintHashes.isEmpty()) {
+                if (paintHashes == null) paintHashes = new LinkedHashSet<>();
+                paintHashes.addAll(cached.paintHashes);
+            }
+            totalSig = totalSig * 31L + (cached.groupId ^ cached.rev);
+        }
+
+        if (needBase || needRoof || needOmni) {
+            Map<String, DynamicTextureSpec> defaults = CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs();
+            addDefaultTex(defaults, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, sb);
+            addDefaultTex(defaults, CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, sb);
+            if (needRoof) {
+                for (RoofPaintSlot slot : RoofPaintSlot.values()) {
+                    addDefaultTex(defaults, CustomSceneEmitter.defaultRoofSlotTexId(slot), sb);
+                }
+            }
+            if (needOmni) {
+                for (PaintFace pf : PaintFace.values()) {
+                    addDefaultTex(defaults, CustomSceneEmitter.defaultOmniFaceTexId(pf), sb);
+                }
+            }
+        }
+        if (paintHashes != null) {
+            for (String h : paintHashes) {
+                CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(h);
+                if (rgba != null) {
+                    sb.addDynamicTexture(CustomClientAssetCache.toTextureSpec("paint:" + h, rgba));
+                }
+            }
+        }
+        if (worldFpSubmitted && totalSig == lastWorldFpSubmissionSig && sb.proceduralMeshes().isEmpty()) {
+            return;
+        }
+        lastWorldFpSubmissionSig = totalSig;
+        worldFpSubmitted = true;
+        HexieCore.renderer().submit(sb.build());
+    }
+
+    private static void addDefaultTex(Map<String, DynamicTextureSpec> defaults, String texId, RenderSubmission.Builder sb) {
+        DynamicTextureSpec spec = defaults.get(texId);
+        if (spec != null) {
+            sb.addDynamicTexture(spec);
+        }
+    }
+
+    private CachedWorldFpChunk buildWorldFpChunk(
+            long chunkKey,
+            List<WorldFpCell> fpCells,
+            long curAssetGen,
+            CachedWorldFpChunk prev,
+            willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler compiler,
+            RenderSubmission.Builder meshSink) {
+        int baseX = ChunkPos.getX(chunkKey) << 4;
+        int baseZ = ChunkPos.getZ(chunkKey) << 4;
+        List<ModelPartRef> parts = new ArrayList<>(fpCells.size());
+        Set<String> hashes = null;
+        boolean needBase = false, needRoof = false, needOmni = false;
+        long sig = 17L;
+        for (int i = 0, n = fpCells.size(); i < n; i++) {
+            WorldFpCell fc = fpCells.get(i);
+            RenderPose localPose = RenderPose.translated(fc.x() - baseX, fc.y(), fc.z() - baseZ);
+            long readyMask = 0L;
+            if (fc.kind() == 0) {
+                needBase = true;
+                PanelConfig cfg = fc.panelCfg();
+                int hIdx = 0;
+                for (String h : cfg.allReferencedHashes()) {
+                    if (hashes == null) hashes = new LinkedHashSet<>();
+                    hashes.add(h);
+                    if (CustomClientAssetCache.rgbaForHash(h) != null) readyMask = readyMask * 31L + (hIdx + 1L);
+                    hIdx++;
+                }
+                long cfgSig = cfg.renderSignature();
+                String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + fc.facing().ordinal() + "_" + Long.toHexString(readyMask);
+                if (!compiler.tryRestoreProceduralFromCache(geomId, 1L)) {
+                    ProceduralMeshSpec spec = CustomSceneEmitter.buildFreePaintPanelMesh(
+                            geomId, 1L, 0.0, 0.0, 0.0, fc.facing(), cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null);
+                    if (meshSink != null) {
+                        meshSink.addProceduralMesh(spec);
+                    } else {
+                        compiler.registerProceduralMesh(spec);
+                    }
+                }
+                parts.add(ModelPartRef.of(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, localPose));
+                sig = sig * 31L + ((cfgSig * 31L + fc.facing().ordinal() * 17L + readyMask) ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
+            } else if (fc.kind() == 1) {
+                needBase = true;
+                needRoof = true;
+                RoofConfig cfg = fc.roofCfg();
+                int hIdx = 0;
+                for (String h : cfg.allReferencedHashes()) {
+                    if (hashes == null) hashes = new LinkedHashSet<>();
+                    hashes.add(h);
+                    if (CustomClientAssetCache.rgbaForHash(h) != null) readyMask = readyMask * 31L + (hIdx + 1L);
+                    hIdx++;
+                }
+                long cfgSig = CustomSceneEmitter.roofSignature(cfg);
+                String geomId = "hexie:fpr_cfg:" + Long.toHexString(cfgSig) + "_" + fc.facing().ordinal()
+                        + "_" + (fc.acOpen() ? 1 : 0) + "_" + Long.toHexString(readyMask);
+                if (!compiler.tryRestoreProceduralFromCache(geomId, 1L)) {
+                    ProceduralMeshSpec spec = CustomSceneEmitter.buildFreePaintRoofMesh(
+                            geomId, 1L, fc.facing(), cfg, fc.acOpen(), h -> CustomClientAssetCache.rgbaForHash(h) != null);
+                    if (meshSink != null) {
+                        meshSink.addProceduralMesh(spec);
+                    } else {
+                        compiler.registerProceduralMesh(spec);
+                    }
+                }
+                parts.add(ModelPartRef.of(geomId, "solid", localPose));
+                sig = sig * 31L + ((cfgSig * 31L + fc.facing().ordinal() * 13L + (fc.acOpen() ? 1L : 0L) + readyMask) ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
+            } else {
+                needBase = true;
+                needOmni = true;
+                OmniConfig cfg = fc.omniCfg();
+                int hIdx = 0;
+                for (String h : cfg.allReferencedHashes()) {
+                    if (hashes == null) hashes = new LinkedHashSet<>();
+                    hashes.add(h);
+                    if (CustomClientAssetCache.rgbaForHash(h) != null) readyMask = readyMask * 31L + (hIdx + 1L);
+                    hIdx++;
+                }
+                long cfgSig = CustomSceneEmitter.omniSignature(cfg);
+                String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + fc.facing().ordinal() + "_" + Long.toHexString(readyMask);
+                if (!compiler.tryRestoreProceduralFromCache(geomId, 1L)) {
+                    ProceduralMeshSpec spec = CustomSceneEmitter.buildFreePaintOmniMesh(
+                            geomId, 1L, 0.0, 0.0, 0.0, fc.facing(), cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null);
+                    if (meshSink != null) {
+                        meshSink.addProceduralMesh(spec);
+                    } else {
+                        compiler.registerProceduralMesh(spec);
+                    }
+                }
+                parts.add(ModelPartRef.of(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT), localPose));
+                sig = sig * 31L + ((cfgSig * 31L + fc.facing().ordinal() * 19L + readyMask) ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
+            }
+        }
+        long finalSig = sig ^ (parts.size() * 0x9E3779B97F4A7C15L);
+        if (prev != null && prev.contentSig == finalSig) {
+            return new CachedWorldFpChunk(prev.groupId, finalSig, prev.rev, curAssetGen,
+                    prev.frame, needBase, needRoof, needOmni,
+                    hashes == null ? List.of() : List.copyOf(hashes));
+        }
+        long gid = fpChunkGroupIds.computeIfAbsent(chunkKey, k -> nextWorldFpGroupId.getAndIncrement());
+        long rev = prev != null ? (prev.rev + 1L) : 1L;
+        ActionGroupFrame frame = new ActionGroupFrame(
+                gid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                rev, RenderPose.translated(baseX, 0.0, baseZ), Optional.empty(),
+                List.copyOf(parts), InstanceParams.DEFAULT);
+        return new CachedWorldFpChunk(gid, finalSig, rev, curAssetGen, frame,
+                needBase, needRoof, needOmni,
+                hashes == null ? List.of() : List.copyOf(hashes));
     }
 
     private boolean rescanSingleWorldChunk(ClientLevel level, int cx, int cz, long key, CachedWorldChunk prev) {
@@ -650,47 +1104,64 @@ public final class NeoForgeWorldRenderBridge {
             if (prev != null) {
                 chunkScanCache.remove(key);
                 populatedChunkKeys.remove(key);
-                return !prev.isEmpty();
+                if (activeFpChunks.remove(key) != null) {
+                    worldFpDirty = true;
+                }
+                for (WorldCell wc : prev.cells()) {
+                    visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
+                }
+                for (WorldFpCell fc : prev.fpCells()) {
+                    visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
+                }
+                return prev.hasNonFpContent();
             }
             return false;
         }
-        if (chunk.getBlockEntities().isEmpty()) {
-            populatedChunkKeys.remove(key);
-            if (prev == null) {
-                chunkScanCache.put(key, EMPTY_CACHED_CHUNK);
-                return false;
-            }
-            if (!prev.isEmpty()) {
-                chunkScanCache.put(key, EMPTY_CACHED_CHUNK);
-                return true;
-            }
-            return false;
-        }
-        CachedWorldChunk scanned = scanWorldChunk(level, chunk, tickCounter);
+        var compiler = renderConsumer != null ? renderConsumer.compiler() : null;
+        CachedWorldChunk scanned = scanWorldChunk(level, chunk, tickCounter, compiler);
         chunkScanCache.put(key, scanned);
-        if (prev != null && !prev.cells().isEmpty()) {
+        if (prev != null) {
             for (WorldCell wc : prev.cells()) {
                 visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
+            }
+            for (WorldFpCell fc : prev.fpCells()) {
+                visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
+            }
+        }
+        if (scanned.fpCells().isEmpty()) {
+            if (activeFpChunks.remove(key) != null) {
+                worldFpDirty = true;
+            }
+        } else {
+            boolean fpChanged = prev == null || !scanned.fpCells().equals(prev.fpCells()) || !activeFpChunks.containsKey(key);
+            if (fpChanged && compiler != null) {
+                long curGen = CustomClientAssetCache.generation();
+                activeFpChunks.put(key, buildWorldFpChunk(key, scanned.fpCells(), curGen, activeFpChunks.get(key), compiler, null));
+                worldFpDirty = true;
             }
         }
         if (scanned.isEmpty()) {
             populatedChunkKeys.remove(key);
-            return prev != null && !prev.isEmpty();
+            return prev != null && prev.hasNonFpContent();
         }
         for (WorldCell wc : scanned.cells()) {
             visualIndex.registerNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()), List.of());
         }
+        for (WorldFpCell fc : scanned.fpCells()) {
+            visualIndex.registerNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()), List.of());
+        }
         populatedChunkKeys.add(key);
-        return prev == null || !scanned.sameContent(prev);
+        return prev == null ? scanned.hasNonFpContent() : !scanned.sameNonFpContent(prev);
     }
 
     private static final CachedWorldChunk EMPTY_CACHED_CHUNK = new CachedWorldChunk(
-            0L, List.of(), List.of(), List.of(), List.of(), List.of(), null);
+            0L, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), null, Map.of());
 
-    private static CachedWorldChunk scanWorldChunk(ClientLevel level, LevelChunk chunk, long tick) {
+    private static CachedWorldChunk scanWorldChunk(ClientLevel level, LevelChunk chunk, long tick,
+                                                   willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler compiler) {
         Map<BlockPos, BlockEntity> blockEntities = chunk.getBlockEntities();
-        if (blockEntities.isEmpty()) return EMPTY_CACHED_CHUNK;
         List<WorldCell> cells = null;
+        List<WorldFpCell> fpCells = null;
         List<PassengerPanelGlassOverlay.StaticEntry> displayGlass = null;
         List<StickerEntry> stickers = null;
         List<GizmoOverlaySubmission> benchGizmos = null;
@@ -720,6 +1191,41 @@ public final class NeoForgeWorldRenderBridge {
                 continue;
             }
 
+            // Route unstickered FreePaint blocks directly into per-chunk WorldFpCell (referencing shared
+            // GPU-resident hexie:fpp_cfg / fpr_cfg / fpo_cfg assets; zero global WorldVisualEmitter rebuild!).
+            if (be instanceof FreePaintPanelBlockEntity fpBe) {
+                List<StickerEntry> touching = StickerClientController.worldWindowStickersTouching(pos);
+                if (touching.isEmpty()) {
+                    Face facing = state.hasProperty(FreePaintPanelBlock.FACING)
+                            ? NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintPanelBlock.FACING))
+                            : Face.NORTH;
+                    if (fpCells == null) fpCells = new ArrayList<>(8);
+                    fpCells.add(new WorldFpCell(0, pos.getX(), pos.getY(), pos.getZ(), facing, fpBe.config(), null, false, null));
+                    continue;
+                }
+            } else if (be instanceof FreePaintRoofBlockEntity frBe) {
+                List<StickerEntry> touching = StickerClientController.worldWindowStickersTouching(pos);
+                if (touching.isEmpty()) {
+                    Face facing = state.hasProperty(FreePaintRoofBlock.FACING)
+                            ? NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintRoofBlock.FACING))
+                            : Face.NORTH;
+                    boolean acOpen = state.hasProperty(FreePaintRoofBlock.OPEN) && state.getValue(FreePaintRoofBlock.OPEN);
+                    if (fpCells == null) fpCells = new ArrayList<>(8);
+                    fpCells.add(new WorldFpCell(1, pos.getX(), pos.getY(), pos.getZ(), facing, null, frBe.config(), acOpen, null));
+                    continue;
+                }
+            } else if (be instanceof FreePaintOmniBlockEntity foBe) {
+                List<StickerEntry> touching = StickerClientController.worldWindowStickersTouching(pos);
+                if (touching.isEmpty()) {
+                    Face facing = state.hasProperty(FreePaintOmniBlock.FACING)
+                            ? NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintOmniBlock.FACING))
+                            : Face.NORTH;
+                    if (fpCells == null) fpCells = new ArrayList<>(8);
+                    fpCells.add(new WorldFpCell(2, pos.getX(), pos.getY(), pos.getZ(), facing, null, null, false, foBe.config()));
+                    continue;
+                }
+            }
+
             BlockStateData stateData = toBlockStateData(level, state, be);
             if (stateData.isAir()) continue;
 
@@ -744,18 +1250,56 @@ public final class NeoForgeWorldRenderBridge {
                 }
             }
         }
-        if (cells == null && displayGlass == null && stickers == null
-                && benchGizmos == null && workbenchDraft == null) {
+
+        // Single-pass static shell section scan using O(1) section palette bitset (maybeHas)
+        Map<BlockPos, Map<BlockPos, BlockState>> shellSections = null;
+        if (compiler != null) {
+            net.minecraft.world.level.chunk.LevelChunkSection[] sections = chunk.getSections();
+            int minSecY = chunk.getMinSection();
+            int chunkMinX = chunk.getPos().getMinBlockX();
+            int chunkMinZ = chunk.getPos().getMinBlockZ();
+            int cx = chunk.getPos().x;
+            int cz = chunk.getPos().z;
+            for (int si = 0; si < sections.length; si++) {
+                var sec = sections[si];
+                if (sec == null || sec.hasOnlyAir() || !sec.maybeHas(compiler::isShellOwnerState)) {
+                    continue;
+                }
+                int sy = minSecY + si;
+                int baseY = sy << 4;
+                Map<BlockPos, BlockState> owners = null;
+                for (int ly = 0; ly < 16; ly++) {
+                    for (int lz = 0; lz < 16; lz++) {
+                        for (int lx = 0; lx < 16; lx++) {
+                            BlockState st = sec.getBlockState(lx, ly, lz);
+                            if (compiler.isShellOwnerState(st)) {
+                                if (owners == null) owners = new LinkedHashMap<>(8);
+                                owners.put(new BlockPos(chunkMinX + lx, baseY + ly, chunkMinZ + lz), st);
+                            }
+                        }
+                    }
+                }
+                if (owners != null) {
+                    if (shellSections == null) shellSections = new LinkedHashMap<>(4);
+                    shellSections.put(new BlockPos(cx, sy, cz), owners);
+                }
+            }
+        }
+
+        if (cells == null && fpCells == null && displayGlass == null && stickers == null
+                && benchGizmos == null && workbenchDraft == null && shellSections == null) {
             return EMPTY_CACHED_CHUNK;
         }
         return new CachedWorldChunk(
                 tick,
                 cells == null ? List.of() : cells,
+                fpCells == null ? List.of() : fpCells,
                 displayGlass == null ? List.of() : displayGlass,
                 stickers == null ? List.of() : stickers,
                 benchGizmos == null ? List.of() : benchGizmos,
                 benchChannels == null ? List.of() : benchChannels,
-                workbenchDraft);
+                workbenchDraft,
+                shellSections == null ? Map.of() : shellSections);
     }
 
     /** Per-render-frame smooth partialTick emission; forwards empty {@code SOURCE_WORLD_ANIM} flushes (D3-03). */
@@ -1675,24 +2219,6 @@ public final class NeoForgeWorldRenderBridge {
         previewActive = true;
     }
 
-    private static void appendDecalOutline(List<GizmoOverlaySubmission.GizmoPrimitive> prims,
-                                           StickerEntry entry, double lineBias, int argb) {
-        var d = entry.decal();
-        double hw = d.width() * 0.5, hh = d.height() * 0.5;
-        double rad = Math.toRadians(d.rotationDegrees());
-        double cs = Math.cos(rad), sn = Math.sin(rad);
-        double[][] local = {{-hw, hh}, {-hw, -hh}, {hw, -hh}, {hw, hh}};
-        Vec[] pts = new Vec[4];
-        for (int i = 0; i < 4; i++) {
-            double ru = local[i][0] * cs - local[i][1] * sn + d.offsetU();
-            double rv = local[i][0] * sn + local[i][1] * cs + d.offsetV();
-            pts[i] = StickerPlaneMath.unproject(entry.anchorCell(), entry.facing(), ru, rv, lineBias);
-        }
-        for (int i = 0; i < 4; i++) {
-            prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(pts[i], pts[(i + 1) & 3], argb, 1.8f, true));
-        }
-    }
-
     private static void appendGrid16Lines(List<GizmoOverlaySubmission.GizmoPrimitive> prims,
                                           Cell anchorCell, Face facing, double lineBias) {
         for (int i = 0; i <= 16; i++) {
@@ -1781,28 +2307,36 @@ public final class NeoForgeWorldRenderBridge {
             if (st.isAir()) continue;
             BlockEntity be = level.getBlockEntity(bp);
             if (be instanceof FreePaintPanelBlockEntity fpBe) {
-                String geomId = geomPrefix + "fpp:" + bp.asLong();
                 Face f = NeoForgeLevelBlockSpace.toFace(
                         st.hasProperty(FreePaintPanelBlock.FACING) ? st.getValue(FreePaintPanelBlock.FACING) : Direction.NORTH);
+                PanelConfig cfg = fpBe.config();
+                long readyMask = computeHashReadyMask(cfg.allReferencedHashes());
+                String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfg.renderSignature()) + "_" + f.ordinal() + "_" + Long.toHexString(readyMask);
                 outProceduralMeshes.add(CustomSceneEmitter.buildFreePaintPanelMesh(
-                        geomId, meshRev, 0, 0, 0, f, fpBe.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null));
+                        geomId, 1L, 0, 0, 0, f, cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null));
                 parts.add(new ModelPartRef(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
                         RenderPose.translated(bp.getX(), bp.getY(), bp.getZ()), InstanceParams.DEFAULT));
             } else if (be instanceof FreePaintRoofBlockEntity roofBe) {
-                String geomId = geomPrefix + "fpr:" + bp.asLong();
                 Face f = NeoForgeLevelBlockSpace.toFace(
                         st.hasProperty(FreePaintRoofBlock.FACING) ? st.getValue(FreePaintRoofBlock.FACING) : Direction.NORTH);
                 boolean acOpen = st.hasProperty(FreePaintRoofBlock.OPEN) && st.getValue(FreePaintRoofBlock.OPEN);
+                RoofConfig cfg = roofBe.config();
+                long readyMask = computeHashReadyMask(cfg.allReferencedHashes());
+                String geomId = "hexie:fpr_cfg:" + Long.toHexString(CustomSceneEmitter.roofSignature(cfg)) + "_" + f.ordinal()
+                        + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask);
                 outProceduralMeshes.add(CustomSceneEmitter.buildFreePaintRoofMesh(
-                        geomId, meshRev, f, roofBe.config(), acOpen, h -> CustomClientAssetCache.rgbaForHash(h) != null));
+                        geomId, 1L, f, cfg, acOpen, h -> CustomClientAssetCache.rgbaForHash(h) != null));
                 parts.add(new ModelPartRef(geomId, "solid",
                         RenderPose.translated(bp.getX(), bp.getY(), bp.getZ()), InstanceParams.DEFAULT));
             } else if (be instanceof FreePaintOmniBlockEntity omniBe) {
-                String geomId = geomPrefix + "fpo:" + bp.asLong();
                 Face f = NeoForgeLevelBlockSpace.toFace(
                         st.hasProperty(FreePaintOmniBlock.FACING) ? st.getValue(FreePaintOmniBlock.FACING) : Direction.NORTH);
+                OmniConfig cfg = omniBe.config();
+                long readyMask = computeHashReadyMask(cfg.allReferencedHashes());
+                String geomId = "hexie:fpo_cfg:" + Long.toHexString(CustomSceneEmitter.omniSignature(cfg)) + "_" + f.ordinal()
+                        + "_" + Long.toHexString(readyMask);
                 outProceduralMeshes.add(CustomSceneEmitter.buildFreePaintOmniMesh(
-                        geomId, meshRev, 0, 0, 0, f, omniBe.config(), h -> CustomClientAssetCache.rgbaForHash(h) != null));
+                        geomId, 1L, 0, 0, 0, f, cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null));
                 parts.add(new ModelPartRef(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT),
                         RenderPose.translated(bp.getX(), bp.getY(), bp.getZ()), InstanceParams.DEFAULT));
             } else {
@@ -1814,6 +2348,18 @@ public final class NeoForgeWorldRenderBridge {
             }
         }
         return parts;
+    }
+
+    private static long computeHashReadyMask(java.util.Collection<String> hashes) {
+        long mask = 0L;
+        int idx = 0;
+        for (String h : hashes) {
+            if (CustomClientAssetCache.rgbaForHash(h) != null) {
+                mask = mask * 31L + (idx + 1L);
+            }
+            idx++;
+        }
+        return mask;
     }
 
     private void clearPreviewIfNeeded() {

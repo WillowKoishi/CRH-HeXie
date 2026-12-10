@@ -671,7 +671,7 @@ public final class CabServerSessionManager {
                     CabState currentState = peekState(target);
                     Set<String> held = msg.input().held();
                     ActiveSession session = activeSessions.get(playerId);
-                    ControlInputLayout layout = layoutFor(target.kind(), target.facing(), currentState.simple());
+                    ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), currentState.simple());
                     if (!held.isEmpty() && (session == null || !session.matches(msg)
                             || !isCaptureValid(auth, session, target, nowTick)
                             || !layout.accepts(new ControlInput("", 0, ControlInput.Kind.NONE, held), drag.seated))) {
@@ -704,7 +704,7 @@ public final class CabServerSessionManager {
 
             CabControlHost host = hostFor(target.kind());
             CabState peekedState = peekState(target);
-            ControlInputLayout layout = layoutFor(target.kind(), target.facing(), peekedState.simple());
+            ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), peekedState.simple());
 
             if (msg.seated()) {
                 if (!auth.seatedOnTargetConsole() || !auth.matchesSeatedTarget(target.key())
@@ -749,7 +749,7 @@ public final class CabServerSessionManager {
                     }
                 }
                 CabState postReleaseState = peekState(target);
-                ControlInputLayout openLayout = layoutFor(target.kind(), target.facing(), postReleaseState.simple());
+                ControlInputLayout openLayout = CabControlLayouts.forConsole(target.kind(), target.facing(), postReleaseState.simple());
                 if (!msg.seated()) {
                     if (!auth.withinReachAndPermitted()
                             || !CabControlLayouts.canEnter(openLayout, msg.entryKey(), target.key().cell(), msg.hitPoint())) {
@@ -785,7 +785,7 @@ public final class CabServerSessionManager {
             }
 
             CabState currentState = peekState(target);
-            layout = layoutFor(target.kind(), target.facing(), currentState.simple());
+            layout = CabControlLayouts.forConsole(target.kind(), target.facing(), currentState.simple());
             boolean bound = phase == ActionPhase.OPERATE && capture && layout.accepts(msg.input(), msg.seated());
             if (!bound) {
                 if (!msg.input().held().isEmpty() && !(capture && layout.accepts(
@@ -1893,7 +1893,7 @@ public final class CabServerSessionManager {
         }
         ConsoleRecord rec = findMatchingRecord(target);
         boolean simple = rec != null ? rec.state.simple() : readInitialState(target).simple();
-        ControlInputLayout layout = layoutFor(target.kind(), target.facing(), simple);
+        ControlInputLayout layout = CabControlLayouts.forConsole(target.kind(), target.facing(), simple);
         CabControlHost host = hostFor(target.kind());
         if (session.seated) {
             return auth.seatedOnTargetConsole()
@@ -1991,10 +1991,6 @@ public final class CabServerSessionManager {
             return null;
         }
         return benchRecords.get(key);
-    }
-
-    private static ControlInputLayout layoutFor(ConsoleKind kind, Face facing, boolean simple) {
-        return CabControlLayouts.forConsole(kind, facing, simple);
     }
 
     private static boolean isFiniteVec(Vec v) {

@@ -3,7 +3,6 @@ package willow.train.hexie.compat.create.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.simibubi.create.content.trains.RailwaySavedData;
-import com.simibubi.create.content.trains.entity.Train;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Map;

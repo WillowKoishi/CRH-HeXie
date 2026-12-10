@@ -93,14 +93,8 @@ public interface HexieWrenchable {
     }
 
     static void playRotateSound(Level level, BlockPos pos) {
-        if (!level.isClientSide) {
-            level.playSound(null, pos, SoundEvents.IRON_TRAPDOOR_OPEN, SoundSource.BLOCKS, 0.5f, 1.35f);
-        }
     }
 
     static void playRemoveSound(Level level, BlockPos pos) {
-        if (!level.isClientSide) {
-            level.playSound(null, pos, SoundEvents.ITEM_PICKUP, SoundSource.BLOCKS, 0.6f, 0.85f);
-        }
     }
 }

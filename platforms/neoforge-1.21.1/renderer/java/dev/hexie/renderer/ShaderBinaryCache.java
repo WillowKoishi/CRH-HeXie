@@ -157,7 +157,6 @@ public final class ShaderBinaryCache {
         }
 
         // 2. Compile & link from GLSL source
-        dev.hexie.renderer.mc.ClientRenderState.timings.shaderLinks.incrementAndGet();
         int[] compiledShaders = new int[stageTypes.length];
         int program = 0;
         try {
