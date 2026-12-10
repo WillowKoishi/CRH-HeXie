@@ -33,6 +33,7 @@ public final class IrisInstancedPatcher {
     private static final String HEADER_DECLS = """
             uniform int hexie_Instanced;
             uniform int hexie_Styled;
+            uniform int hexie_BlockShade;
             uniform vec4 hexie_Tint;
             uniform sampler3D hexie_LightVol;
             uniform vec3 hexie_VolOrigin;
@@ -206,6 +207,13 @@ public final class IrisInstancedPatcher {
         out.append("        hexie_ShaderParams = hStyle3;\n");
         if (hasCol) {
             out.append("        vec4 hFinalTint = hStyle0 * hexie_Tint;\n");
+            if (hasNorm) {
+                out.append("        if (hexie_BlockShade != 0) {\n");
+                out.append("            vec3 hN2 = hexie_Norm * hexie_Norm;\n");
+                out.append("            float hShade = clamp(hN2.x * 0.6 + hN2.y * (hexie_Norm.y >= 0.0 ? 1.0 : 0.5) + hN2.z * 0.8, 0.5, 1.0);\n");
+                out.append("            hFinalTint.rgb *= mix(hShade, 1.0, clamp(hexie_Emissive, 0.0, 1.0));\n");
+                out.append("        }\n");
+            }
             if ("vec3".equals(colType)) {
                 out.append("        hexie_Color = ").append(colAttr).append(" * hFinalTint.rgb;\n");
             } else {

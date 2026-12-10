@@ -110,9 +110,6 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
         if (level instanceof ServerLevel sl && level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be) {
             be.syncColliderOpenState(sl, open);
         }
-        level.playSound(null, pos,
-                open ? SoundEvents.IRON_DOOR_OPEN : SoundEvents.IRON_DOOR_CLOSE,
-                SoundSource.BLOCKS, 0.7f, 1.0f);
     }
 
     @Override

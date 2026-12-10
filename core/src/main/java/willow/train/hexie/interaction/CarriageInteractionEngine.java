@@ -1129,7 +1129,7 @@ public final class CarriageInteractionEngine {
                 return new InteractOutcome.BlockStateUpdated(
                         req.msg().carriageId(),
                         List.of(localCell),
-                        nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE,
+                        null,
                         true);
             }
             return InteractOutcome.NoOp.PASS;
@@ -1790,8 +1790,8 @@ public final class CarriageInteractionEngine {
         return new InteractOutcome.BlockStateUpdated(
                 req.msg().carriageId(),
                 changed,
-                nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE,
-                0.7f,
+                null,
+                1.0f,
                 1.0f,
                 true,
                 null);
@@ -2467,10 +2467,9 @@ public final class CarriageInteractionEngine {
                 if (!CarbodyPartSwitches.toggleWindow(space, localCell)) {
                     return InteractOutcome.NoOp.PASS;
                 }
-                String sound = (isWindow || isFenceGate)
-                        ? (nextOpen ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE)
-                        : (isEndFace
-                                ? (nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE)
+                String sound = isEndFace ? null
+                        : ((isWindow || isFenceGate)
+                                ? (nextOpen ? SOUND_WOODEN_DOOR_OPEN : SOUND_WOODEN_DOOR_CLOSE)
                                 : (nextOpen ? SOUND_IRON_TRAPDOOR_OPEN : SOUND_IRON_TRAPDOOR_CLOSE));
                 return new InteractOutcome.BlockStateUpdated(
                         req.msg().carriageId(), List.of(localCell), sound, true);

@@ -323,8 +323,7 @@ public final class ConsistVisualOrchestrator {
         boolean canPoseStream = lastStructureValid
                 && lastEmitLights == emitLights
                 && gCount > 0
-                && gCount == lastGroupCount
-                && streamingBuilder.deformedMeshes().isEmpty();
+                && gCount == lastGroupCount;
         long sig = computeStructuralSignature(streamingBuilder);
         if (canPoseStream && sig == lastStructuralSig) {
             consistPoseBatch.reset(frameId, gameTick);
@@ -428,6 +427,14 @@ public final class ConsistVisualOrchestrator {
         h = h * 31L + vps.size();
         for (int i = 0, n = vps.size(); i < n; i++) {
             h = h * 31L + vps.get(i).hashCode();
+        }
+        var deforms = b.deformedMeshes();
+        h = h * 31L + deforms.size();
+        for (int i = 0, n = deforms.size(); i < n; i++) {
+            var dm = deforms.get(i);
+            h = h * 31L + dm.groupId();
+            h = h * 31L + dm.poseRevision();
+            h = h * 31L + dm.vertices().size();
         }
         h = h * 31L + b.removedGroupIds().size();
         return h;

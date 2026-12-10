@@ -145,9 +145,33 @@ public final class PackEndFaceBlocks {
 
         @Override
         public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
-            UniversalCouplerBlockEntity be = new UniversalCouplerBlockEntity(pos, state);
+            UniversalCouplerBlockEntity be = UniversalCouplerBlockEntity.create(pos, state);
             be.setCouplerModelId(defaultCouplerModelId());
             return be;
+        }
+
+        @Override
+        protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
+                                       BlockPos neighborPos, boolean movedByPiston) {
+            super.neighborChanged(state, level, pos, neighborBlock, neighborPos, movedByPiston);
+            if (!level.isClientSide && level.getBlockEntity(pos) instanceof UniversalCouplerBlockEntity coupler) {
+                coupler.onNeighborSignalChanged();
+            }
+        }
+
+        @Override
+        public <T extends BlockEntity> BlockEntityTicker<T> getTicker(
+                Level level, BlockState state, BlockEntityType<T> type) {
+            if (type != NeoForgeRunningRegistries.UNIVERSAL_COUPLER_BE.get()
+                    || (level != null && level.isClientSide)
+                    || !UniversalCouplerBlockEntity.hasPhysicalCouplers()) {
+                return null;
+            }
+            return (world, pos, blockState, entity) -> {
+                if (entity instanceof UniversalCouplerBlockEntity coupler) {
+                    coupler.tickCoverAnimation();
+                }
+            };
         }
 
         @Override
@@ -169,7 +193,17 @@ public final class PackEndFaceBlocks {
         @Override
         protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                    Player player, BlockHitResult hit) {
-            return AdapterMountableCoupler.tryUnmountOuterAdapter(this, state, level, pos, player);
+            InteractionResult res = AdapterMountableCoupler.tryUnmountOuterAdapter(this, state, level, pos, player);
+            if (res.consumesAction()) {
+                return res;
+            }
+            if (player.isShiftKeyDown() && player.getMainHandItem().isEmpty()
+                    && level.mayInteract(player, pos)
+                    && level.getBlockEntity(pos) instanceof UniversalCouplerBlockEntity coupler
+                    && coupler.uncouplePhysical()) {
+                return InteractionResult.sidedSuccess(level.isClientSide);
+            }
+            return res;
         }
     }
 
@@ -667,8 +701,6 @@ public final class PackEndFaceBlocks {
             BlockState next = toggleDoor(state);
             if (!level.isClientSide && level.setBlock(pos, next, Block.UPDATE_ALL)) {
                 boolean open = next.getValue(OPEN);
-                level.playSound(null, pos, open ? SoundEvents.IRON_DOOR_OPEN : SoundEvents.IRON_DOOR_CLOSE,
-                        SoundSource.BLOCKS, 1.0f, 1.0f);
                 level.gameEvent(player, open ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
             }
         }

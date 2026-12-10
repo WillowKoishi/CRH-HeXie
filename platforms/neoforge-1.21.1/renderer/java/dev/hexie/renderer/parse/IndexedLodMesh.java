@@ -27,6 +27,7 @@ import java.util.concurrent.Executors;
 public final class IndexedLodMesh {
     public static final int FLOATS_PER_VERTEX = 14; // pos(3), normal(3), uv(2), color(4), light(2)
 
+    public final MeshDiskCache.MeshKey contentKey;
     public final float[] vertices;
     public final int vertexCount;
     public final int[] indices;
@@ -52,6 +53,14 @@ public final class IndexedLodMesh {
     IndexedLodMesh(float[] vertices, int vertexCount, int[] indices,
                    int lodCount, int[] lodIndexOffset, int[] lodIndexCount,
                    float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        this(null, vertices, vertexCount, indices, lodCount, lodIndexOffset, lodIndexCount,
+                minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    IndexedLodMesh(MeshDiskCache.MeshKey contentKey, float[] vertices, int vertexCount, int[] indices,
+                   int lodCount, int[] lodIndexOffset, int[] lodIndexCount,
+                   float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+        this.contentKey = contentKey;
         this.vertices = vertices;
         this.vertexCount = vertexCount;
         this.indices = indices;
@@ -113,7 +122,7 @@ public final class IndexedLodMesh {
                         own.complete(loaded);
                         return loaded;
                     }
-                    IndexedLodMesh built = build(compiled.triangles(), start, end, 1f);
+                    IndexedLodMesh built = build(key, compiled.triangles(), start, end, 1f);
                     IndexedLodMesh canonical = MeshDiskCache.putRam(hash[0], hash[1], built);
                     byStart.put(start, canonical);
                     if (canonical.vertexCount > 0) {
@@ -135,6 +144,16 @@ public final class IndexedLodMesh {
         return built;
     }
 
+    /** Non-blocking O(1) lookup for GL prewarm: returns cached indexed mesh only if already built in RAM. */
+    public static IndexedLodMesh getIfWarm(CompiledMesh compiled, int start, int end) {
+        if (compiled == null || end <= start) return null;
+        Map<Integer, IndexedLodMesh> byStart;
+        synchronized (SHARED_CACHE) {
+            byStart = SHARED_CACHE.get(compiled);
+        }
+        return byStart != null ? byStart.get(start) : null;
+    }
+
     /** Pre-warms lossless vertex deduplication and binary disk cache off the render thread when a model registers. */
     public static void prewarmAsync(CompiledMesh compiled) {
         if (compiled == null || compiled.isEmpty()) return;
@@ -148,9 +167,13 @@ public final class IndexedLodMesh {
     }
 
     public static IndexedLodMesh build(List<CompiledMesh.Tri> triangles, int start, int end, float defaultSkyLight) {
+        return build(null, triangles, start, end, defaultSkyLight);
+    }
+
+    public static IndexedLodMesh build(MeshDiskCache.MeshKey contentKey, List<CompiledMesh.Tri> triangles, int start, int end, float defaultSkyLight) {
         int triCount = Math.max(0, end - start);
         if (triCount == 0) {
-            return new IndexedLodMesh(new float[0], 0, new int[0], 0, new int[0], new int[0],
+            return new IndexedLodMesh(contentKey, new float[0], 0, new int[0], 0, new int[0], new int[0],
                     0f, 0f, 0f, 0f, 0f, 0f);
         }
 
@@ -216,7 +239,7 @@ public final class IndexedLodMesh {
             vertBuf = Arrays.copyOf(vertBuf, vCount * FLOATS_PER_VERTEX);
         }
 
-        return new IndexedLodMesh(vertBuf, vCount, lod0,
+        return new IndexedLodMesh(contentKey, vertBuf, vCount, lod0,
                 1, new int[]{0}, new int[]{lod0Len},
                 minX, minY, minZ, maxX, maxY, maxZ);
     }

@@ -78,6 +78,17 @@ public final class CreativeCatalog {
 
     private static final BlockId CATEGORY_UTILITY = BlockId.hexie("utility");
     private static final BlockId CATEGORY_LOCOS_SHARED = BlockId.hexie("locos_shared");
+    private static final BlockId CATEGORY_EMU_CRH2A = BlockId.hexie("emu_crh2a");
+    private static final BlockId ITEM_CRH2A_PHYSICAL_HEAD = BlockId.hexie("crh2a_physical_head");
+    private static volatile boolean simurailCompatEnabled;
+
+    public static void setSimurailCompatEnabled(boolean enabled) {
+        simurailCompatEnabled = enabled;
+    }
+
+    public static boolean isSimurailCompatEnabled() {
+        return simurailCompatEnabled;
+    }
 
     private static final Map<BlockId, List<BlockId>> V3_SECTION_EXTRAS = Map.of(
             CATEGORY_UTILITY, List.of(
@@ -341,7 +352,11 @@ public final class CreativeCatalog {
     }
 
     public static boolean isBanned(BlockId itemId) {
-        return itemId != null && BANNED_ITEMS.contains(itemId);
+        if (itemId == null) return false;
+        if (simurailCompatEnabled && ITEM_CRH2A_PHYSICAL_HEAD.equals(itemId)) {
+            return false;
+        }
+        return BANNED_ITEMS.contains(itemId);
     }
 
     /**
@@ -349,7 +364,11 @@ public final class CreativeCatalog {
      * and zero cross-tab duplicates.
      */
     public static List<BlockId> v3SectionExtras(BlockId categoryOrTabId) {
-        return categoryOrTabId == null ? List.of() : V3_SECTION_EXTRAS.getOrDefault(categoryOrTabId, List.of());
+        if (categoryOrTabId == null) return List.of();
+        if (simurailCompatEnabled && CATEGORY_EMU_CRH2A.equals(categoryOrTabId)) {
+            return List.of(ITEM_CRH2A_PHYSICAL_HEAD);
+        }
+        return V3_SECTION_EXTRAS.getOrDefault(categoryOrTabId, List.of());
     }
 
     public Map<BlockId, BannerSpec> banners() {

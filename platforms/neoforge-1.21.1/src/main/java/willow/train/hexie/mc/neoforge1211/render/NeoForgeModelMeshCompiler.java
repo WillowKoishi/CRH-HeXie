@@ -317,7 +317,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             return true;
         }
         return switch (path) {
-            case "crh1a_head", "crh2a_head", "cr200j_front", "ss7d_head", "df11g_front2", "hxd3d_front",
+            case "crh1a_head", "crh2a_head", "crh2a_physical_head", "cr200j_front", "ss7d_head", "df11g_front2", "hxd3d_front",
                  "crh1a_endface", "crh2a_endface", "carriage25g_endface_dc600" -> true;
             default -> false;
         };
@@ -462,28 +462,51 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         int warmedStandalone = 0;
         int warmedBlockStates = 0;
         int uniqueBlockModels = 0;
+        int diskHits = 0;
 
         for (ResourceLocation loc : standaloneModelsToBake) {
             BakedModel model = bakedModels.get(ModelResourceLocation.standalone(loc));
             if (model == null) continue;
-            CompiledMesh mesh = compileStandaloneModel(model, null);
+            long baseFp = bakedStandaloneFingerprint(model, null);
+            String baseId = loc.toString();
+            String prefixedId = "model:" + loc;
+            long[] baseDiskKey = MeshDiskCache.compiledKeyHash("standalone:" + baseId, baseFp);
+            CompiledMesh mesh = MeshDiskCache.loadCompiled(baseDiskKey[0], baseDiskKey[1]);
+            if (mesh != null) {
+                diskHits++;
+            } else {
+                mesh = compileStandaloneModel(model, null);
+                if (!mesh.isEmpty()) {
+                    MeshDiskCache.saveCompiledAsync(baseDiskKey[0], baseDiskKey[1], mesh);
+                }
+            }
             if (!mesh.isEmpty()) {
-                String baseId = loc.toString();
-                String prefixedId = "model:" + loc;
                 resolvedModelCache.put(baseId, mesh);
                 resolvedModelCache.put(prefixedId, mesh);
                 // Pre-populate layer-qualified keys used by resolvePartMesh(..., "cutout"|"solid"|"translucent")
                 // so standalone models (bogeys, doors, couplers, wipers, plates) achieve 100% first-render cache hits.
                 for (String hint : new String[]{"cutout", "solid", "translucent"}) {
-                    CompiledMesh layerMesh = compileStandaloneModel(model, hint);
+                    long layerFp = bakedStandaloneFingerprint(model, hint);
+                    long[] layerDiskKey = MeshDiskCache.compiledKeyHash("standalone:" + baseId + "|layer=" + hint, layerFp);
+                    CompiledMesh layerMesh = MeshDiskCache.loadCompiled(layerDiskKey[0], layerDiskKey[1]);
+                    if (layerMesh != null) {
+                        diskHits++;
+                    } else {
+                        layerMesh = compileStandaloneModel(model, hint);
+                        if (!layerMesh.isEmpty()) {
+                            MeshDiskCache.saveCompiledAsync(layerDiskKey[0], layerDiskKey[1], layerMesh);
+                        }
+                    }
                     CompiledMesh effective = layerMesh.isEmpty() ? mesh : layerMesh;
                     resolvedModelCache.put(baseId + "|layer=" + hint, effective);
                     resolvedModelCache.put(prefixedId + "|layer=" + hint, effective);
                     if (effective != mesh) {
                         IndexedLodMesh.prewarmAsync(effective);
+                        MeshDiskCache.notifyCompiledReady(effective);
                     }
                 }
                 IndexedLodMesh.prewarmAsync(mesh);
+                MeshDiskCache.notifyCompiledReady(mesh);
                 warmedStandalone++;
             }
         }
@@ -502,10 +525,22 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 ModelResourceLocation mrl = net.minecraft.client.renderer.block.BlockModelShaper.stateToModelLocation(state);
                 BakedModel model = bakedModels.get(mrl);
                 if (model == null) continue;
+                String canonicalKey = canonicalBlockStateGeometryId(id, state);
                 boolean canDedupe = model instanceof net.minecraft.client.resources.model.SimpleBakedModel;
                 CompiledMesh mesh = canDedupe ? seenBaked.get(model) : null;
                 if (mesh == null) {
-                    mesh = compileBlockStateModel(model, state, ModelData.EMPTY);
+                    long fp = bakedBlockFingerprint(model, state, ModelData.EMPTY);
+                    long[] diskKey = MeshDiskCache.compiledKeyHash("modblock:" + canonicalKey, fp);
+                    mesh = MeshDiskCache.loadCompiled(diskKey[0], diskKey[1]);
+                    if (mesh != null) {
+                        diskHits++;
+                        blockStateTintIndicesCache.putIfAbsent(state, collectBlockTintIndices(model, state, ModelData.EMPTY));
+                    } else {
+                        mesh = compileBlockStateModel(model, state, ModelData.EMPTY);
+                        if (!mesh.isEmpty()) {
+                            MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
+                        }
+                    }
                     if (canDedupe) {
                         seenBaked.put(model, mesh);
                         int[] ti = blockStateTintIndicesCache.getOrDefault(state, EMPTY_INT_ARRAY);
@@ -513,6 +548,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     }
                     if (!mesh.isEmpty()) {
                         IndexedLodMesh.prewarmAsync(mesh);
+                        MeshDiskCache.notifyCompiledReady(mesh);
                         uniqueBlockModels++;
                     }
                 } else {
@@ -527,21 +563,44 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                         resolvedModelCache.put("block:" + id, mesh);
                     }
                     // Also pre-populate the canonical "blockstate:..." key emitted by CarriageRenderEmitter
-                    String canonicalKey = canonicalBlockStateGeometryId(id, state);
                     canonicalBlockStateKeyCache.put(state, canonicalKey);
                     resolvedModelCache.put(canonicalKey, mesh);
                     if (block instanceof StandaloneBogeyBlock) {
-                        CompiledMesh bolsterMesh = compileBlockStateModel(model, state, BogeyTopModel.bolsterOnlyModelData());
+                        ModelData bolsterData = BogeyTopModel.bolsterOnlyModelData();
+                        long bFp = bakedBlockFingerprint(model, state, bolsterData);
+                        long[] bKey = MeshDiskCache.compiledKeyHash("modblock:" + canonicalKey + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, bFp);
+                        CompiledMesh bolsterMesh = MeshDiskCache.loadCompiled(bKey[0], bKey[1]);
+                        if (bolsterMesh != null) {
+                            diskHits++;
+                        } else {
+                            bolsterMesh = compileBlockStateModel(model, state, bolsterData);
+                            if (!bolsterMesh.isEmpty()) {
+                                MeshDiskCache.saveCompiledAsync(bKey[0], bKey[1], bolsterMesh);
+                            }
+                        }
                         if (!bolsterMesh.isEmpty()) {
                             IndexedLodMesh.prewarmAsync(bolsterMesh);
+                            MeshDiskCache.notifyCompiledReady(bolsterMesh);
                             resolvedModelCache.put(canonicalKey + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, bolsterMesh);
                             if (state == defaultState) {
                                 resolvedModelCache.put("block:" + id + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, bolsterMesh);
                             }
                         }
-                        CompiledMesh floorMesh = compileBlockStateModel(model, state, BogeyTopModel.floorOnlyModelData());
+                        ModelData floorData = BogeyTopModel.floorOnlyModelData();
+                        long fFp = bakedBlockFingerprint(model, state, floorData);
+                        long[] fKey = MeshDiskCache.compiledKeyHash("modblock:" + canonicalKey + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, fFp);
+                        CompiledMesh floorMesh = MeshDiskCache.loadCompiled(fKey[0], fKey[1]);
+                        if (floorMesh != null) {
+                            diskHits++;
+                        } else {
+                            floorMesh = compileBlockStateModel(model, state, floorData);
+                            if (!floorMesh.isEmpty()) {
+                                MeshDiskCache.saveCompiledAsync(fKey[0], fKey[1], floorMesh);
+                            }
+                        }
                         if (!floorMesh.isEmpty()) {
                             IndexedLodMesh.prewarmAsync(floorMesh);
+                            MeshDiskCache.notifyCompiledReady(floorMesh);
                             resolvedModelCache.put(canonicalKey + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, floorMesh);
                             if (state == defaultState) {
                                 resolvedModelCache.put("block:" + id + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, floorMesh);
@@ -557,8 +616,118 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         StickerModifiedModelCache.prewarmFromDiskAsync();
 
         HexieNeoForgeMod.LOGGER.info(
-                "Pre-warmed HeXie canonical model caches at game load: {} standalone, {} unique block models ({} states) + disk sticker-modified models",
-                warmedStandalone, uniqueBlockModels, warmedBlockStates);
+                "Pre-warmed HeXie canonical model caches at game load: {} standalone, {} unique block models ({} states), {} disk .hxcm hits + GPU residency queued",
+                warmedStandalone, uniqueBlockModels, warmedBlockStates, diskHits);
+    }
+
+    /** Fast deterministic fingerprint of a baked standalone model (auto-invalidates if resource pack sprites or geometry change). */
+    private static long bakedStandaloneFingerprint(BakedModel model, String layerHint) {
+        if (model instanceof StaticShellModel ssm) model = ssm.originalModel();
+        RenderType rt = null;
+        if ("translucent".equals(layerHint)) rt = RenderType.translucent();
+        else if ("solid".equals(layerHint)) rt = RenderType.solid();
+        else if ("cutout".equals(layerHint)) rt = RenderType.cutoutMipped();
+        long h = 0xCBF29CE484222325L;
+        RandomSource rand = RandomSource.create(42L);
+        for (int side = -1; side < 6; side++) {
+            rand.setSeed(42L);
+            Direction dir = side < 0 ? null : Direction.values()[side];
+            List<BakedQuad> quads = model.getQuads(null, dir, rand, ModelData.EMPTY, rt);
+            h = mixFp(h, quads.size() * 31L + (side + 2));
+            for (int i = 0, n = quads.size(); i < n; i++) {
+                h = mixQuadFp(h, quads.get(i));
+            }
+        }
+        return h;
+    }
+
+    /** Fast deterministic fingerprint of a baked blockstate model (auto-invalidates if resource pack sprites or geometry change). */
+    private static long bakedBlockFingerprint(BakedModel model, BlockState state, ModelData data) {
+        if (model instanceof StaticShellModel ssm) model = ssm.originalModel();
+        ModelData md = data != null ? data : ModelData.EMPTY;
+        long h = 0x9E3779B97F4A7C15L;
+        RandomSource rand = RandomSource.create(42L);
+        var renderTypes = model.getRenderTypes(state, rand, md);
+        int totalQuads = 0;
+        for (RenderType layer : renderTypes) {
+            h = mixFp(h, materialForRenderType(layer).hashCode());
+            for (int side = -1; side < 6; side++) {
+                rand.setSeed(42L);
+                Direction dir = side < 0 ? null : Direction.values()[side];
+                List<BakedQuad> quads = model.getQuads(state, dir, rand, md, layer);
+                totalQuads += quads.size();
+                h = mixFp(h, quads.size() * 31L + (side + 2));
+                for (int i = 0, n = quads.size(); i < n; i++) {
+                    h = mixQuadFp(h, quads.get(i));
+                }
+            }
+        }
+        if (totalQuads == 0) {
+            for (int side = -1; side < 6; side++) {
+                rand.setSeed(42L);
+                Direction dir = side < 0 ? null : Direction.values()[side];
+                List<BakedQuad> quads = model.getQuads(state, dir, rand, md, null);
+                h = mixFp(h, quads.size() * 31L + (side + 2));
+                for (int i = 0, n = quads.size(); i < n; i++) {
+                    h = mixQuadFp(h, quads.get(i));
+                }
+            }
+        }
+        return h;
+    }
+
+    private static long mixQuadFp(long h, BakedQuad q) {
+        int[] v = q.getVertices();
+        h = mixFp(h, q.getTintIndex() * 131L + (q.getDirection() != null ? q.getDirection().ordinal() : 7));
+        if (v.length >= 32) {
+            h = mixFp(h, ((long) v[0] << 32) | (v[1] & 0xFFFFFFFFL));
+            h = mixFp(h, ((long) v[2] << 32) | (v[3] & 0xFFFFFFFFL));
+            h = mixFp(h, ((long) v[4] << 32) | (v[5] & 0xFFFFFFFFL));
+            h = mixFp(h, ((long) v[16] << 32) | (v[17] & 0xFFFFFFFFL));
+            h = mixFp(h, ((long) v[20] << 32) | (v[21] & 0xFFFFFFFFL));
+        }
+        var sp = q.getSprite();
+        if (sp != null) {
+            h = mixFp(h, ((long) Float.floatToRawIntBits(sp.getU0()) << 32) | (Float.floatToRawIntBits(sp.getV0()) & 0xFFFFFFFFL));
+            h = mixFp(h, ((long) Float.floatToRawIntBits(sp.getU1()) << 32) | (Float.floatToRawIntBits(sp.getV1()) & 0xFFFFFFFFL));
+        }
+        return h;
+    }
+
+    private static long mixFp(long h, long v) {
+        h ^= v;
+        h *= 0x100000001B3L;
+        return h ^ (h >>> 32);
+    }
+
+    private static int[] collectBlockTintIndices(BakedModel model, BlockState state, ModelData data) {
+        if (model instanceof StaticShellModel ssm) model = ssm.originalModel();
+        ModelData md = data != null ? data : ModelData.EMPTY;
+        RandomSource rand = RandomSource.create(42L);
+        int[] found = null;
+        int count = 0;
+        for (RenderType layer : model.getRenderTypes(state, rand, md)) {
+            for (int side = -1; side < 6; side++) {
+                rand.setSeed(42L);
+                Direction dir = side < 0 ? null : Direction.values()[side];
+                for (BakedQuad q : model.getQuads(state, dir, rand, md, layer)) {
+                    if (!q.isTinted()) continue;
+                    int tidx = q.getTintIndex();
+                    boolean seen = false;
+                    for (int k = 0; k < count; k++) {
+                        if (found[k] == tidx) { seen = true; break; }
+                    }
+                    if (!seen) {
+                        found = found == null ? new int[4] : (count == found.length ? java.util.Arrays.copyOf(found, found.length * 2) : found);
+                        found[count++] = tidx;
+                    }
+                }
+            }
+        }
+        if (count == 0) return EMPTY_INT_ARRAY;
+        int[] res = java.util.Arrays.copyOf(found, count);
+        if (res.length > 1) java.util.Arrays.sort(res);
+        return res;
     }
 
     /**

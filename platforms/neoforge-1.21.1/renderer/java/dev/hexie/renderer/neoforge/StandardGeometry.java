@@ -11,15 +11,18 @@ import dev.hexie.renderer.mc.*;
 import dev.hexie.renderer.mc.ViewPassOwnership.*;
 import dev.hexie.renderer.parse.CompiledMesh;
 import dev.hexie.renderer.parse.IndexedLodMesh;
+import dev.hexie.renderer.parse.MeshDiskCache;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.client.*;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.*;
@@ -127,8 +130,11 @@ final class StandardGeometry {
             float baseAlpha = tex.a * v_Color.a;
             float cutoutThresh = v_StyleMeta.w >= 0.0 ? v_StyleMeta.w : 0.5;
             if ((u_Cutout != 0 || v_StyleMeta.w >= 0.0) && baseAlpha < cutoutThresh) discard;
-            vec3 albedo = tex.rgb * v_Color.rgb;
+            vec3 rawAlbedo = tex.rgb * v_Color.rgb;
             vec3 nrm = normalize(gl_FrontFacing ? v_Normal : -v_Normal);
+            vec3 n2 = nrm * nrm;
+            float mcShade = clamp(n2.x * 0.6 + n2.y * (nrm.y >= 0.0 ? 1.0 : 0.5) + n2.z * 0.8, 0.5, 1.0);
+            vec3 albedo = rawAlbedo * mcShade;
             vec2 light = v_Light;
             if (u_VolumeSize.x > 0.0) {
                 vec3 cell = v_Pos + nrm * 0.46 - u_VolumeOrigin;
@@ -152,9 +158,9 @@ final class StandardGeometry {
             vec3 color = shaded.rgb;
             float emissive = max(0.0, v_StyleMeta.x);
             if (emissive > 0.0) {
-                color = mix(color, albedo, min(emissive, 1.0));
+                color = mix(color, rawAlbedo, min(emissive, 1.0));
                 if (emissive > 1.0) {
-                    color += albedo * (emissive - 1.0);
+                    color += rawAlbedo * (emissive - 1.0);
                 }
             }
             if (v_ShaderParams.z != 0.0) {
@@ -217,9 +223,70 @@ final class StandardGeometry {
         }
     }
 
-    // Long-lived shared GPU geometry pool keyed by CompiledMesh identity + submesh start (zero duplication across 100+ carriages/doors!)
-    private static final Map<CompiledMesh, Map<Integer, SharedGpuMesh>> SHARED_GPU_MESHES = new java.util.WeakHashMap<>();
+    private record GpuContentKey(long h1, long h2, int uvMode) {}
+
+    // Strong content-addressed resident GPU geometry pool + O(1) identity fast path (zero WeakHashMap eviction/leaks!)
+    private static final Map<GpuContentKey, SharedGpuMesh> RESIDENT_GPU_BY_CONTENT = new HashMap<>(2048);
+    private static final Map<CompiledMesh, Map<Integer, SharedGpuMesh>> SHARED_GPU_MESHES = new IdentityHashMap<>(2048);
+    private static final ConcurrentLinkedQueue<CompiledMesh> GPU_PREWARM_QUEUE = new ConcurrentLinkedQueue<>();
+    private static final Set<CompiledMesh> GPU_PREWARM_SEEN = java.util.Collections.newSetFromMap(new IdentityHashMap<>(2048));
+    private static final long MAX_PREWARM_GPU_BYTES = 256L * 1024L * 1024L;
+    private static long residentGpuBytes = 0L;
     private static int[] seqIndexScratch = new int[0];
+
+    static {
+        MeshDiskCache.setCompiledReadyListener(StandardGeometry::enqueueGpuPrewarm);
+    }
+
+    static void enqueueGpuPrewarm(CompiledMesh compiled) {
+        if (compiled == null || compiled.isEmpty()) return;
+        synchronized (GPU_PREWARM_SEEN) {
+            if (!GPU_PREWARM_SEEN.add(compiled)) return;
+        }
+        IndexedLodMesh.prewarmAsync(compiled);
+        GPU_PREWARM_QUEUE.add(compiled);
+    }
+
+    /**
+     * Budgeted non-blocking GL-thread GPU pre-upload of compiled mod blocks &amp; persisted custom meshes:
+     * runs on title screen &amp; world frames so blocks sit resident in {@code fullArena}/{@code fullIndexArena}
+     * before first sight (0 CPU stall, 0 chunk-entry upload spike).
+     */
+    static void pumpGpuPrewarm(long budgetNs) {
+        if (GPU_PREWARM_QUEUE.isEmpty() || residentGpuBytes >= MAX_PREWARM_GPU_BYTES) return;
+        if (!GL.getCapabilities().OpenGL45) return;
+        if (!ensureForwardProgram() || fullArena == null || fullIndexArena == null) return;
+        long deadline = System.nanoTime() + budgetNs;
+        int checked = 0;
+        int maxChecks = Math.min(256, GPU_PREWARM_QUEUE.size());
+        while (checked < maxChecks && residentGpuBytes < MAX_PREWARM_GPU_BYTES) {
+            CompiledMesh compiled = GPU_PREWARM_QUEUE.poll();
+            if (compiled == null) break;
+            checked++;
+            var subs = compiled.submeshes();
+            boolean anyDeferred = false;
+            for (int i = 0, n = subs.size(); i < n; i++) {
+                var sub = subs.get(i);
+                if (sub.end() <= sub.start()) continue;
+                Map<Integer, SharedGpuMesh> byStart = SHARED_GPU_MESHES.get(compiled);
+                if (byStart != null && byStart.containsKey(sub.start())) continue;
+                IndexedLodMesh warm = IndexedLodMesh.getIfWarm(compiled, sub.start(), sub.end());
+                if (warm == null) {
+                    anyDeferred = true;
+                    continue;
+                }
+                uploadIndexedSharedGpuMesh(compiled, sub.start(), sub.materialId(), warm);
+                if (System.nanoTime() >= deadline) {
+                    if (i + 1 < n) anyDeferred = true;
+                    break;
+                }
+            }
+            if (anyDeferred) {
+                GPU_PREWARM_QUEUE.add(compiled);
+            }
+            if (System.nanoTime() >= deadline) break;
+        }
+    }
 
     // IRIS / BASIC tier unified GPU arenas keyed by ACTUAL runtime VertexFormat
     // (e.g. IrisVertexFormats.TERRAIN 52B when shaders active, DefaultVertexFormat.BLOCK 32B when vanilla!)
@@ -607,25 +674,12 @@ final class StandardGeometry {
     }
 
     private static void uploadRgbaSubImage(int w, int h, ByteBuffer upload) {
-        int prevPbo = glGetInteger(GL_PIXEL_UNPACK_BUFFER_BINDING);
-        int prevRowLen = glGetInteger(GL_UNPACK_ROW_LENGTH);
-        int prevSkipPixels = glGetInteger(GL_UNPACK_SKIP_PIXELS);
-        int prevSkipRows = glGetInteger(GL_UNPACK_SKIP_ROWS);
-        int prevAlign = glGetInteger(GL_UNPACK_ALIGNMENT);
-        try {
-            if (prevPbo != 0) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, upload);
-        } finally {
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, prevRowLen);
-            glPixelStorei(GL_UNPACK_SKIP_PIXELS, prevSkipPixels);
-            glPixelStorei(GL_UNPACK_SKIP_ROWS, prevSkipRows);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, prevAlign);
-            if (prevPbo != 0) glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prevPbo);
-        }
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+        glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, upload);
     }
 
     /**
@@ -778,6 +832,15 @@ final class StandardGeometry {
         if (vao != 0) glDeleteVertexArrays(vao);
         STATIC_BATCHES.clear();
         SHARED_GPU_MESHES.clear();
+        RESIDENT_GPU_BY_CONTENT.clear();
+        residentGpuBytes = 0L;
+        synchronized (GPU_PREWARM_SEEN) {
+            GPU_PREWARM_SEEN.clear();
+        }
+        GPU_PREWARM_QUEUE.clear();
+        for (CompiledMesh cm : MeshDiskCache.allPrewarmedCompiled()) {
+            enqueueGpuPrewarm(cm);
+        }
         if (fullArena != null) { fullArena.dispose(); fullArena = null; }
         fullArenaBoundGen = -1;
         if (fullIndexArena != null) { fullIndexArena.dispose(); fullIndexArena = null; }
@@ -1417,14 +1480,35 @@ final class StandardGeometry {
         if (existing != null) return existing;
 
         IndexedLodMesh built = IndexedLodMesh.getOrBuild(compiled, mesh.start(), mesh.end());
-        if (built.vertexCount <= 0 || built.indices.length <= 0) {
+        return uploadIndexedSharedGpuMesh(compiled, mesh.start(), mesh.material(), built);
+    }
+
+    private static SharedGpuMesh uploadIndexedSharedGpuMesh(CompiledMesh compiled, int subStart, String material, IndexedLodMesh built) {
+        Map<Integer, SharedGpuMesh> byStart = SHARED_GPU_MESHES.computeIfAbsent(compiled, k -> new HashMap<>(4));
+        SharedGpuMesh existing = byStart.get(subStart);
+        if (existing != null) return existing;
+
+        if (built == null || built.vertexCount <= 0 || built.indices.length <= 0) {
             SharedGpuMesh empty = new SharedGpuMesh(-1, 0, -1, 0, 0, new int[0], new int[0], 0f, 0f, 0f, 0f);
-            byStart.put(mesh.start(), empty);
+            byStart.put(subStart, empty);
             return empty;
         }
+        int uvMode = isParametricWindowMaterial(material)
+                ? (isParametricWindowGlass(material) ? 2 : 1)
+                : 0;
+        GpuContentKey contentKey = built.contentKey != null
+                ? new GpuContentKey(built.contentKey.h1(), built.contentKey.h2(), uvMode)
+                : null;
+        if (contentKey != null) {
+            SharedGpuMesh contentHit = RESIDENT_GPU_BY_CONTENT.get(contentKey);
+            if (contentHit != null) {
+                byStart.put(subStart, contentHit);
+                return contentHit;
+            }
+        }
         int vFirst = fullArena.allocate(built.vertexCount);
-        if (isParametricWindowMaterial(mesh.material())) {
-            float[] glassBounds = isParametricWindowGlass(mesh.material()) ? windowGlassAlphaAtlasBounds() : null;
+        if (uvMode != 0) {
+            float[] glassBounds = uvMode == 2 ? windowGlassAlphaAtlasBounds() : null;
             float[] uv = glassBounds == null ? whiteBlockSpriteUv() : null;
             int totalFloats = built.vertexCount * FLOATS_PER_VERTEX;
             float[] remapped = Arrays.copyOf(built.vertices, totalFloats);
@@ -1448,12 +1532,17 @@ final class StandardGeometry {
         }
         int iFirst = fullIndexArena.allocate(built.indices.length);
         fullIndexArena.uploadInts(iFirst, built.indices, built.indices.length);
+        residentGpuBytes += (long) built.vertexCount * FLOATS_PER_VERTEX * Float.BYTES
+                + (long) built.indices.length * Integer.BYTES;
         SharedGpuMesh uploaded = new SharedGpuMesh(
                 vFirst, built.vertexCount,
                 iFirst, built.indices.length,
                 built.lodCount, built.lodIndexOffset, built.lodIndexCount,
                 built.centerX, built.centerY, built.centerZ, built.radius);
-        byStart.put(mesh.start(), uploaded);
+        if (contentKey != null) {
+            RESIDENT_GPU_BY_CONTENT.put(contentKey, uploaded);
+        }
+        byStart.put(subStart, uploaded);
         return uploaded;
     }
 
@@ -1684,7 +1773,7 @@ final class StandardGeometry {
         boolean anyTranslucentTint = hasAnyTranslucentGroupTint(scene);
 
         List<PassEntry> entries;
-        if (!anyTranslucentTint && fastOwnership && FullInstancedGeometry.isSupported()) {
+        if (fastOwnership && FullInstancedGeometry.isSupported()) {
             modelView.get(MAT_MV);
             projection.get(MAT_PROJ);
             float[] fogColor = RenderSystem.getShaderFogColor();
@@ -2627,9 +2716,12 @@ final class StandardGeometry {
                 float vbUv = remapWhiteUv ? whiteV : (hasUv ? (float) vb.v() * uvScaleV + uvOffV : (float) vb.v());
                 float uc = remapWhiteUv ? whiteU : (hasUv ? (float) vc.u() * uvScaleU + uvOffU : (float) vc.u());
                 float vcUv = remapWhiteUv ? whiteV : (hasUv ? (float) vc.v() * uvScaleV + uvOffV : (float) vc.v());
-                emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, ua, vaUv, lightA, useBlockFormat);
-                emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, ub, vbUv, lightB, useBlockFormat);
-                emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, uc, vcUv, lightC, useBlockFormat);
+                int colA = applyBlockFaceShade(color, na, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+                int colB = applyBlockFaceShade(color, nb, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+                int colC = applyBlockFaceShade(color, nc, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+                emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, colA, ua, vaUv, lightA, useBlockFormat);
+                emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
+                emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
                 if (vd != null) {
                     Vec pd = vd.pos();
                     double dx = pd.x() - originX, dy = pd.y() - originY, dz = pd.z() - originZ;
@@ -2638,7 +2730,8 @@ final class StandardGeometry {
                     if (dz < minZ) minZ = dz; if (dz > maxZ) maxZ = dz;
                     float ud = remapWhiteUv ? whiteU : (hasUv ? (float) vd.u() * uvScaleU + uvOffU : (float) vd.u());
                     float vdUv = remapWhiteUv ? whiteV : (hasUv ? (float) vd.v() * uvScaleV + uvOffV : (float) vd.v());
-                    emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, vd.normal(), color, ud, vdUv, lightD, useBlockFormat);
+                    int colD = applyBlockFaceShade(color, vd.normal(), useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+                    emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, vd.normal(), colD, ud, vdUv, lightD, useBlockFormat);
                     if (recordPosNorm) {
                         pnCursor = appendPosNorm(pnCursor,
                                 new Vec((pa.x() + pb.x() + pc.x() + pd.x()) * 0.25,
@@ -2646,7 +2739,7 @@ final class StandardGeometry {
                                         (pa.z() + pb.z() + pc.z() + pd.z()) * 0.25), na);
                     }
                 } else {
-                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, uc, vcUv, lightC, useBlockFormat);
+                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
                     if (recordPosNorm) {
                         pnCursor = appendPosNorm(pnCursor,
                                 new Vec((pa.x() + pb.x() + pc.x()) * (1.0 / 3.0),
@@ -2690,10 +2783,11 @@ final class StandardGeometry {
                 float v0 = hasUv ? uvOffV : 0f;
                 float u1 = hasUv ? uvScaleU + uvOffU : 1f;
                 float v1 = hasUv ? uvScaleV + uvOffV : 1f;
-                emitLocalVertex(builder, (float) ax, (float) ay, (float) az, n, color, u0, v0, light, useBlockFormat);
-                emitLocalVertex(builder, (float) bx, (float) by, (float) bz, n, color, u1, v0, light, useBlockFormat);
-                emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, n, color, u1, v1, light, useBlockFormat);
-                emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, n, color, u1, v1, light, useBlockFormat);
+                int colFace = applyBlockFaceShade(color, n, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+                emitLocalVertex(builder, (float) ax, (float) ay, (float) az, n, colFace, u0, v0, light, useBlockFormat);
+                emitLocalVertex(builder, (float) bx, (float) by, (float) bz, n, colFace, u1, v0, light, useBlockFormat);
+                emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, n, colFace, u1, v1, light, useBlockFormat);
+                emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, n, colFace, u1, v1, light, useBlockFormat);
                 if (recordPosNorm) {
                     pnCursor = appendPosNorm(pnCursor,
                             new Vec((pa.x() + pb.x() + pc.x()) * (1.0 / 3.0),
@@ -2895,16 +2989,19 @@ final class StandardGeometry {
                     float v1 = remapWhiteUv ? whiteV : (hasUv ? verts[b1 + 7] * uvScaleV + uvOffV : verts[b1 + 7]);
                     float u2 = remapWhiteUv ? whiteU : (hasUv ? verts[b2 + 6] * uvScaleU + uvOffU : verts[b2 + 6]);
                     float v2 = remapWhiteUv ? whiteV : (hasUv ? verts[b2 + 7] * uvScaleV + uvOffV : verts[b2 + 7]);
+                    int colA = applyBlockFaceShade(color, na, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+                    int colB = applyBlockFaceShade(color, nb, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+                    int colC = applyBlockFaceShade(color, nc, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
                     if (!sliceFlipsWinding) {
-                        emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, u0, v0, light, useBlockFormat);
-                        emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, u1, v1, light, useBlockFormat);
-                        emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, u2, v2, light, useBlockFormat);
-                        emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, u2, v2, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, colA, u0, v0, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, u1, v1, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, u2, v2, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, u2, v2, light, useBlockFormat);
                     } else {
-                        emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, u0, v0, light, useBlockFormat);
-                        emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, u2, v2, light, useBlockFormat);
-                        emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, u1, v1, light, useBlockFormat);
-                        emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, u1, v1, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, colA, u0, v0, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, u2, v2, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, u1, v1, light, useBlockFormat);
+                        emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, u1, v1, light, useBlockFormat);
                     }
                 }
                 bounds[0] = minX; bounds[1] = minY; bounds[2] = minZ;
@@ -3022,6 +3119,9 @@ final class StandardGeometry {
             float uc = remapWhiteUv ? whiteU : (hasUv ? (float) vc.u() * uvScaleU + uvOffU : (float) vc.u());
             float vcUv = remapWhiteUv ? whiteV : (hasUv ? (float) vc.v() * uvScaleV + uvOffV : (float) vc.v());
 
+            int colA = applyBlockFaceShade(color, na, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+            int colB = applyBlockFaceShade(color, nb, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
+            int colC = applyBlockFaceShade(color, nc, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
             if (pd != null) {
                 double dx = pd.x() - originX, dy = pd.y() - originY, dz = pd.z() - originZ;
                 if (dx < minX) minX = dx; if (dx > maxX) maxX = dx;
@@ -3029,16 +3129,17 @@ final class StandardGeometry {
                 if (dz < minZ) minZ = dz; if (dz > maxZ) maxZ = dz;
                 float ud = remapWhiteUv ? whiteU : (hasUv ? (float) vd.u() * uvScaleU + uvOffU : (float) vd.u());
                 float vdUv = remapWhiteUv ? whiteV : (hasUv ? (float) vd.v() * uvScaleV + uvOffV : (float) vd.v());
+                int colD = applyBlockFaceShade(color, nd, useBlockFormat && !emissiveFull, linearIdentity, n00, n10, n20, n01, n11, n21, n02, n12, n22);
                 if (!sliceFlipsWinding) {
-                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, ua, vaUv, lightA, useBlockFormat);
-                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, ub, vbUv, lightB, useBlockFormat);
-                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, uc, vcUv, lightC, useBlockFormat);
-                    emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, nd, color, ud, vdUv, lightD, useBlockFormat);
+                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, colA, ua, vaUv, lightA, useBlockFormat);
+                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
+                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
+                    emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, nd, colD, ud, vdUv, lightD, useBlockFormat);
                 } else {
-                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, ua, vaUv, lightA, useBlockFormat);
-                    emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, nd, color, ud, vdUv, lightD, useBlockFormat);
-                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, uc, vcUv, lightC, useBlockFormat);
-                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, ub, vbUv, lightB, useBlockFormat);
+                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, colA, ua, vaUv, lightA, useBlockFormat);
+                    emitLocalVertex(builder, (float) dx, (float) dy, (float) dz, nd, colD, ud, vdUv, lightD, useBlockFormat);
+                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
+                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
                 }
                 if (recordPosNorm) {
                     pnCursor = appendPosNorm(pnCursor,
@@ -3048,15 +3149,15 @@ final class StandardGeometry {
                 }
             } else {
                 if (!sliceFlipsWinding) {
-                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, ua, vaUv, lightA, useBlockFormat);
-                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, ub, vbUv, lightB, useBlockFormat);
-                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, uc, vcUv, lightC, useBlockFormat);
-                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, uc, vcUv, lightC, useBlockFormat);
+                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, colA, ua, vaUv, lightA, useBlockFormat);
+                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
+                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
+                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
                 } else {
-                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, color, ua, vaUv, lightA, useBlockFormat);
-                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, color, uc, vcUv, lightC, useBlockFormat);
-                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, ub, vbUv, lightB, useBlockFormat);
-                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, color, ub, vbUv, lightB, useBlockFormat);
+                    emitLocalVertex(builder, (float) ax, (float) ay, (float) az, na, colA, ua, vaUv, lightA, useBlockFormat);
+                    emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
+                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
+                    emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
                 }
                 if (recordPosNorm) {
                     pnCursor = appendPosNorm(pnCursor,
@@ -3514,6 +3615,36 @@ final class StandardGeometry {
             wnx = wny = wnz = 0.0;
         }
         return trilinearLightFast(world, wx + wnx, wy + wny, wz + wnz, energy);
+    }
+
+    private static int applyBlockFaceShade(int argb, Vec n, boolean apply, boolean linearIdentity,
+                                           double n00, double n10, double n20,
+                                           double n01, double n11, double n21,
+                                           double n02, double n12, double n22) {
+        if (!apply) return argb;
+        double nx = n.x(), ny = n.y(), nz = n.z();
+        if (!linearIdentity) {
+            double wx = n00 * nx + n01 * ny + n02 * nz;
+            double wy = n10 * nx + n11 * ny + n12 * nz;
+            double wz = n20 * nx + n21 * ny + n22 * nz;
+            nx = wx; ny = wy; nz = wz;
+        }
+        double nx2 = nx * nx, ny2 = ny * ny, nz2 = nz * nz;
+        double len2 = nx2 + ny2 + nz2;
+        if (len2 > 1e-12) {
+            double inv = 1.0 / len2;
+            nx2 *= inv;
+            ny2 *= inv;
+            nz2 *= inv;
+        }
+        double s = nx2 * 0.6 + ny2 * (ny >= 0.0 ? 1.0 : 0.5) + nz2 * 0.8;
+        if (s >= 0.999) return argb;
+        float shade = (float) Math.clamp(s, 0.5, 1.0);
+        int a = (argb >>> 24) & 0xFF;
+        int r = Math.min(255, Math.max(0, Math.round(((argb >>> 16) & 0xFF) * shade)));
+        int g = Math.min(255, Math.max(0, Math.round(((argb >>> 8) & 0xFF) * shade)));
+        int b = Math.min(255, Math.max(0, Math.round((argb & 0xFF) * shade)));
+        return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
     private static void emitLocalVertex(BufferBuilder c, float x, float y, float z, Vec n,

@@ -88,10 +88,11 @@ public final class WorldVisualEmitter {
     private long worldDecalsSig;
     private long worldDecalsRev;
     private long gameTick;
-    private final RenderSubmission.Builder worldAnimBuilder =
-            RenderSubmission.builder(RenderSubmission.SOURCE_WORLD_ANIM, 0L, 0.0f);
-    private final willow.train.hexie.render.scene.PoseBatch worldAnimPoseBatch =
-            new willow.train.hexie.render.scene.PoseBatch(0L, RenderSubmission.SOURCE_WORLD_ANIM, 0L, 32);
+    private final String staticSourceId;
+    private final String animSourceId;
+    private final boolean allowAnimPoseBatch;
+    private final RenderSubmission.Builder worldAnimBuilder;
+    private final willow.train.hexie.render.scene.PoseBatch worldAnimPoseBatch;
     private final Map<String, DynamicTextureSpec> worldAnimTexturesScratch = new HashMap<>(8);
     private boolean lastAnimStructureValid;
     private long lastAnimStructuralSig;
@@ -102,11 +103,23 @@ public final class WorldVisualEmitter {
 
     public WorldVisualEmitter(RainProbe rain, HandleLookup handles, AssetAvailability assets,
                               PartTriangleSource triangles, MountedDisplayLayoutLookup layouts) {
+        this(rain, handles, assets, triangles, layouts,
+                RenderSubmission.SOURCE_WORLD, RenderSubmission.SOURCE_WORLD_ANIM, true);
+    }
+
+    public WorldVisualEmitter(RainProbe rain, HandleLookup handles, AssetAvailability assets,
+                              PartTriangleSource triangles, MountedDisplayLayoutLookup layouts,
+                              String staticSourceId, String animSourceId, boolean allowAnimPoseBatch) {
         this.rain = rain;
         this.handles = handles;
         this.assets = assets == null ? AssetAvailability.EMPTY : assets;
         this.triangles = triangles;
         this.layouts = layouts;
+        this.staticSourceId = staticSourceId != null ? staticSourceId : RenderSubmission.SOURCE_WORLD;
+        this.animSourceId = animSourceId != null ? animSourceId : RenderSubmission.SOURCE_WORLD_ANIM;
+        this.allowAnimPoseBatch = allowAnimPoseBatch;
+        this.worldAnimBuilder = RenderSubmission.builder(this.animSourceId, 0L, 0.0f);
+        this.worldAnimPoseBatch = new willow.train.hexie.render.scene.PoseBatch(0L, this.animSourceId, 0L, 32);
     }
 
     private static boolean fence(String path) {
@@ -199,7 +212,7 @@ public final class WorldVisualEmitter {
                                                 Collection<BogeyAttachmentPayload> attachedBogeys,
                                                 Collection<GizmoOverlaySubmission> benchGizmos, Vec camera) {
         gameTick = tick;
-        var out = RenderSubmission.builder(RenderSubmission.SOURCE_WORLD, tick, 1f);
+        var out = RenderSubmission.builder(staticSourceId, tick, 1f);
         Map<Cell, BlockStateData> still = new LinkedHashMap<>();
         var seen = new LinkedHashSet<Cell>();
         for (WorldCell entry : snapshot) {
@@ -416,7 +429,7 @@ public final class WorldVisualEmitter {
                         a.previousOffset + (a.offset - a.previousOffset) * partialTick));
             } else {
                 emitWorldDynamics(a.emitter, context(a.id, a.cells, List.of(), partialTick, camera),
-                        RenderSubmission.SOURCE_WORLD_ANIM, frameId, partialTick, worldAnimBuilder, worldAnimTexturesScratch);
+                        animSourceId, frameId, partialTick, worldAnimBuilder, worldAnimTexturesScratch);
             }
         }
         worldAnimTexturesScratch.values().forEach(worldAnimBuilder::addDynamicTexture);
@@ -427,8 +440,8 @@ public final class WorldVisualEmitter {
         int gCount = groups.size();
         long sig = computeWorldAnimStructuralSig(worldAnimBuilder);
         long poseSig = computeWorldAnimPoseSig(groups);
-        if (lastAnimStructureValid && gCount > 0 && gCount == lastAnimGroupCount
-                && sig == lastAnimStructuralSig && worldAnimBuilder.deformedMeshes().isEmpty()) {
+        if (allowAnimPoseBatch && lastAnimStructureValid && gCount > 0 && gCount == lastAnimGroupCount
+                && sig == lastAnimStructuralSig) {
             if (poseSig == lastAnimPoseSig) {
                 return Optional.empty();
             }
@@ -441,8 +454,14 @@ public final class WorldVisualEmitter {
             willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(worldAnimPoseBatch);
             return Optional.empty();
         }
+        if (!allowAnimPoseBatch && lastAnimStructureValid && gCount > 0 && gCount == lastAnimGroupCount
+                && sig == lastAnimStructuralSig && poseSig == lastAnimPoseSig) {
+            return Optional.empty();
+        }
 
-        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_WORLD_ANIM);
+        if (allowAnimPoseBatch) {
+            willow.train.hexie.render.scene.SceneTxnQueue.clearSource(animSourceId);
+        }
         lastAnimStructureValid = gCount > 0;
         lastAnimStructuralSig = sig;
         lastAnimPoseSig = poseSig;
@@ -473,6 +492,14 @@ public final class WorldVisualEmitter {
         h = h * 31L + surfaces.size();
         for (int i = 0, n = surfaces.size(); i < n; i++) {
             h = h * 31L + surfaces.get(i).hashCode();
+        }
+        var deforms = b.deformedMeshes();
+        h = h * 31L + deforms.size();
+        for (int i = 0, n = deforms.size(); i < n; i++) {
+            var dm = deforms.get(i);
+            h = h * 31L + dm.groupId();
+            h = h * 31L + dm.poseRevision();
+            h = h * 31L + dm.vertices().size();
         }
         h = h * 31L + b.proceduralMeshes().size();
         h = h * 31L + b.openings().size();

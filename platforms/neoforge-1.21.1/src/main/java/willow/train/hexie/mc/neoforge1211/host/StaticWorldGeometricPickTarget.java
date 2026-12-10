@@ -26,6 +26,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
 import willow.train.hexie.base.picking.ControlInputLayout;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.picking.ControlStepRepeater;
@@ -40,10 +41,15 @@ import willow.train.hexie.carbody.geometry.EmuDoorKinematics;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorEntity;
 import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.PartMemberBlock;
+import willow.train.hexie.mc.neoforge1211.carbody.Train25EndFaceBlock;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlock;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlock;
 import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackHeadCollisionGeometry;
@@ -51,6 +57,8 @@ import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlock;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlockEntity;
 import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
+import willow.train.hexie.mc.neoforge1211.station.ElectricFenceDoor;
+import willow.train.hexie.mc.neoforge1211.station.FacilityCollision;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
@@ -139,13 +147,54 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         return NeoForgeRayPickBridge.isClientDrivenPlacementTool(held);
     }
 
+    /** True when the geometric hit is a door / door-bearing end-face that must always use client ray picking. */
+    public static boolean isDoorHit(StaticHitPayload hit) {
+        if (hit == null) return false;
+        String k = hit.kind();
+        return "door".equals(k) || "carriage25g_endface".equals(k);
+    }
+
+    /**
+     * Returns {@code true} when {@code hit} should take ownership over Minecraft's vanilla {@code HitResult}:
+     * for all door hits, client geometric ray picking wins on exact distance ties and same-door hits (only yielding
+     * if an unrelated solid block is strictly closer in front); for non-door targets, preserves strict distance comparison.
+     */
+    public static boolean winsOrOwnsHit(Vec3 eye, StaticHitPayload hit, HitResult vanilla) {
+        if (eye == null || hit == null) return false;
+        if (vanilla == null || vanilla.getType() == HitResult.Type.MISS) return true;
+        ClientLevel level = Minecraft.getInstance().level;
+        Vec3 hitWorld = (level != null && SableCompatHooks.contains(level, hit.targetPos()))
+                ? SableCompatHooks.render(level, hit.targetPos(), 1.0f).toWorld(hit.hitLocation())
+                : hit.hitLocation();
+        if (isDoorHit(hit)) {
+            if (vanilla instanceof BlockHitResult bhr && isSameDoorTarget(bhr.getBlockPos(), hit.targetPos())) {
+                return true;
+            }
+            return eye.distanceToSqr(hitWorld) <= eye.distanceToSqr(vanilla.getLocation()) + 1.0e-4;
+        }
+        return winsAgainstVanilla(eye, hitWorld, vanilla);
+    }
+
+    private static boolean isSameDoorTarget(BlockPos vanillaPos, BlockPos doorPos) {
+        if (vanillaPos == null || doorPos == null) return false;
+        int dx = Math.abs(vanillaPos.getX() - doorPos.getX());
+        int dy = Math.abs(vanillaPos.getY() - doorPos.getY());
+        int dz = Math.abs(vanillaPos.getZ() - doorPos.getZ());
+        if (dy > 1 || (dx + dz) > 1) return false;
+        if (dx == 0 && dz == 0) return true;
+        ClientLevel level = Minecraft.getInstance().level;
+        if (level == null || !NeoForgeRayPickBridge.isChunkLoaded(level, vanillaPos)) return false;
+        Block b = level.getBlockState(vanillaPos).getBlock();
+        return isRangePickedDoor(b) || b instanceof PackEndFaceBlocks.Carriage25GEndFaceBlock;
+    }
+
     /** Verbatim {@code ClientGeometricPicker.use} reroute predicate for right-click interaction hooks. */
     public static boolean shouldRerouteUse(Player player, InteractionHand hand, Vec3 eye,
                                            StaticHitPayload hit, HitResult vanilla) {
         if (player == null || hit == null || NeoForgeRayPickBridge.isClientDrivenPlacementTool(player, hand)) {
             return false;
         }
-        return winsAgainstVanilla(eye, hit.hitLocation(), vanilla) || hit.outsideOwner();
+        return winsOrOwnsHit(eye, hit, vanilla) || hit.outsideOwner();
     }
 
     /** Delegates held {@code STEP_HOLD} detent stepping directly to {@code :core} {@link ControlStepRepeater}. */
@@ -196,7 +245,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
      */
     public static Optional<GizmoOverlaySubmission> buildOutlineSubmission(
             ClientLevel level, StaticHitPayload hit, HitResult vanilla, Vec3 eye) {
-        if (level == null || hit == null || eye == null || !winsAgainstVanilla(eye, hit.hitLocation(), vanilla)) {
+        if (level == null || hit == null || eye == null || !winsOrOwnsHit(eye, hit, vanilla)) {
             return Optional.empty();
         }
         BlockPos pos = hit.targetPos();
@@ -279,9 +328,45 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
 
         Vec3 eye = new Vec3(query.eye().x(), query.eye().y(), query.eye().z());
         Vec3 dir = new Vec3(query.unitDirection().x(), query.unitDirection().y(), query.unitDirection().z());
-        SurfaceRay surfaceRay = new SurfaceRay(query.eye(), query.unitDirection());
         Vec3 end = eye.add(dir.scale(maxDistance));
         float partialTick = mc.getTimer().getGameTimeDeltaPartialTick(true);
+
+        Hit best = raycastRegion(level, eye, dir, maxDistance, partialTick, null);
+        double[] bestDistBox = new double[] { best != null ? best.distance() : maxDistance };
+        Hit[] bestBox = new Hit[] { best };
+
+        // Also test intersecting Sable physics sublevel plots in each plot's storage space.
+        SableCompatHooks.collectIntersectingPlots(level, eye, end, 8.5, partialTick, (frame, bounds) -> {
+            Vec3 localEye = frame.toStorage(eye);
+            Vec3 localEnd = frame.toStorage(end);
+            Vec3 localDelta = localEnd.subtract(localEye);
+            double localLen = localDelta.length();
+            if (!Double.isFinite(localLen) || localLen < 1.0e-6) return;
+            Vec3 localDir = localDelta.scale(1.0 / localLen);
+            Hit plotHit = raycastRegion(level, localEye, localDir, localLen, partialTick, bounds);
+            if (plotHit == null || !(plotHit.payload() instanceof StaticHitPayload sp)) return;
+            Vec3 worldHitPt = frame.toWorld(sp.hitLocation());
+            double worldDist = worldHitPt.distanceTo(eye);
+            if (worldDist < bestDistBox[0]) {
+                bestDistBox[0] = worldDist;
+                bestBox[0] = new Hit(
+                        plotHit.category(),
+                        plotHit.targetId(),
+                        plotHit.partId(),
+                        worldDist,
+                        new Vec(worldHitPt.x, worldHitPt.y, worldHitPt.z),
+                        plotHit.occludes(),
+                        sp);
+            }
+        });
+        return Optional.ofNullable(bestBox[0]);
+    }
+
+    private Hit raycastRegion(ClientLevel level, Vec3 eye, Vec3 dir, double maxDistance,
+                              float partialTick, BlockPos[] plotBounds) {
+        SurfaceRay surfaceRay = new SurfaceRay(
+                new Vec(eye.x, eye.y, eye.z), new Vec(dir.x, dir.y, dir.z));
+        Vec3 end = eye.add(dir.scale(maxDistance));
 
         // Inflate sweep to 8.5m horizontally so CRH2A's 8-block nose root is always discovered.
         AABB sweep = new AABB(eye, end).inflate(8.5, 4.5, 8.5);
@@ -289,7 +374,15 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         int minY = Math.max(level.getMinBuildHeight(), (int) Math.floor(sweep.minY));
         int maxY = Math.min(level.getMaxBuildHeight() - 1, (int) Math.floor(sweep.maxY));
         int minZ = (int) Math.floor(sweep.minZ), maxZ = (int) Math.floor(sweep.maxZ);
-        if (minY > maxY) return Optional.empty();
+        if (plotBounds != null && plotBounds.length >= 2) {
+            minX = Math.max(minX, plotBounds[0].getX());
+            maxX = Math.min(maxX, plotBounds[1].getX());
+            minY = Math.max(minY, plotBounds[0].getY());
+            maxY = Math.min(maxY, plotBounds[1].getY());
+            minZ = Math.max(minZ, plotBounds[0].getZ());
+            maxZ = Math.min(maxZ, plotBounds[1].getZ());
+        }
+        if (minX > maxX || minY > maxY || minZ > maxZ) return null;
 
         int minCx = minX >> 4, maxCx = maxX >> 4;
         int minCz = minZ >> 4, maxCz = maxZ >> 4;
@@ -580,7 +673,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         }
         }
         }
-        return Optional.ofNullable(best);
+        return best;
     }
 
     private static final java.util.Map<Block, Boolean> GEOMETRIC_CANDIDATE_CACHE =
@@ -606,7 +699,11 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     private static boolean isRangePickedDoor(Block block) {
         if (block instanceof CustomRenderedDoorBlock
                 || block instanceof Crh1AndCrh2DoorBlocks.Crh1DoorMemberBlock
-                || block instanceof OBJRenderableEndFaceBlock) {
+                || block instanceof OBJRenderableEndFaceBlock
+                || block instanceof Train25EndFaceBlock
+                || block instanceof ElectricFenceDoor
+                || block instanceof ModelWorkbenchBlock
+                || block instanceof ModelWorkbenchColliderBlock) {
             return true;
         }
         ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
@@ -706,6 +803,31 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             return new DoorPickRange(pos.immutable(), state, PackShapeCatalog.builtin(
                     mirrored ? BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_RIGHT : BuiltinShape.CUSTOM_SLIDE_DOOR_OPEN_LEFT, facing));
         }
+        if (block instanceof Train25EndFaceBlock endFace25) {
+            BuiltinShape shape = endFace25.isSliding25kt()
+                    ? (open ? BuiltinShape.ENDFACE_25KT_OPEN : BuiltinShape.ENDFACE_25KT_CLOSED)
+                    : (open ? BuiltinShape.ENDFACE_25BG_OPEN : BuiltinShape.ENDFACE_25BG_CLOSED);
+            return new DoorPickRange(pos.immutable(), state, PackShapeCatalog.builtin(shape, facing));
+        }
+        if (block instanceof ElectricFenceDoor) {
+            VoxelShape vs = FacilityCollision.ForElectricFenceDoor.getShape(state, level, pos, CollisionContext.empty());
+            List<willow.train.hexie.base.spatial.model.AABB> boxes = voxelShapeToCoreBoxes(vs);
+            return boxes.isEmpty() ? null : new DoorPickRange(pos.immutable(), state, boxes);
+        }
+        if (block instanceof ModelWorkbenchBlock) {
+            if (!(level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity wbBe)
+                    || !wbBe.config().hasDoorRoots()) {
+                return null;
+            }
+            List<willow.train.hexie.base.spatial.model.AABB> boxes = voxelShapeToCoreBoxes(
+                    state.getShape(level, pos, CollisionContext.empty()));
+            return boxes.isEmpty() ? null : new DoorPickRange(pos.immutable(), state, boxes);
+        }
+        if (block instanceof ModelWorkbenchColliderBlock) {
+            List<willow.train.hexie.base.spatial.model.AABB> boxes = voxelShapeToCoreBoxes(
+                    state.getShape(level, pos, CollisionContext.empty()));
+            return boxes.isEmpty() ? null : new DoorPickRange(pos.immutable(), state, boxes);
+        }
         if (block instanceof OBJRenderableEndFaceBlock) {
             willow.train.hexie.base.spatial.model.AABB leaf = open
                     ? new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, 0.0, 0.25, 2.0, 1.0)
@@ -713,17 +835,21 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             return new DoorPickRange(pos.immutable(), state,
                     List.of(willow.train.hexie.base.math.BlockRotation.rotate(leaf, facing)));
         }
-        // Standard hinged DoorBlock thin range leaf (no VoxelShape query)
-        willow.train.hexie.base.spatial.model.AABB box;
-        if (!open) {
-            box = new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, 0.0, 1.0, 1.0, 3.0 / 16.0);
-        } else if (mirrored) {
-            box = new willow.train.hexie.base.spatial.model.AABB(13.0 / 16.0, 0.0, 0.0, 1.0, 1.0, 1.0);
-        } else {
-            box = new willow.train.hexie.base.spatial.model.AABB(0.0, 0.0, 0.0, 3.0 / 16.0, 1.0, 1.0);
-        }
+        // Standard hinged DoorBlock exact MC leaf orientation (shared with CarriageCollisionShapeCatalog)
         return new DoorPickRange(pos.immutable(), state,
-                List.of(willow.train.hexie.base.math.BlockRotation.rotate(box, facing)));
+                CarriageCollisionShapeCatalog.vanillaDoorBoxes(facing, open, mirrored));
+    }
+
+    private static List<willow.train.hexie.base.spatial.model.AABB> voxelShapeToCoreBoxes(VoxelShape shape) {
+        if (shape == null || shape.isEmpty()) return List.of();
+        List<AABB> aabbs = shape.toAabbs();
+        List<willow.train.hexie.base.spatial.model.AABB> out = new ArrayList<>(aabbs.size());
+        for (int i = 0, n = aabbs.size(); i < n; i++) {
+            AABB b = aabbs.get(i);
+            out.add(new willow.train.hexie.base.spatial.model.AABB(
+                    b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ));
+        }
+        return out;
     }
 
     private record TargetSpec(String kind, AABB localBounds, boolean hollowShell) {}
@@ -734,7 +860,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
         if (id != null && HexieCore.MOD_ID.equals(id.getNamespace())) {
             switch (id.getPath()) {
-                case "crh2a_head" -> {
+                case "crh2a_head", "crh2a_physical_head" -> {
                     return new TargetSpec("crh2_head",
                             rotateBox(new AABB(-2.0, 0.0, -8.0, 3.0, 4.2, 1.5), facing), true);
                 }

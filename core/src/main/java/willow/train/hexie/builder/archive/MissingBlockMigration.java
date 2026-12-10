@@ -76,6 +76,15 @@ public final class MissingBlockMigration {
     public static final BlockId CRH2A_PANEL_WIDE_WINDOW = BlockId.hexie("crh2a_panel_wide_window");
 
     private static final int MAX_BACKUP_NAME_LENGTH = 64;
+    private static volatile boolean simurailCompatEnabled;
+
+    public static void setSimurailCompatEnabled(boolean enabled) {
+        simurailCompatEnabled = enabled;
+    }
+
+    public static boolean isSimurailCompatEnabled() {
+        return simurailCompatEnabled;
+    }
 
     private static final Map<BlockId, BlockId> LEGACY_BLOCK_RENAMES = Map.of(
             BlockId.hexie("crh2a_physical_head"), CRH2A_HEAD,
@@ -751,6 +760,9 @@ public final class MissingBlockMigration {
         if (id == null) {
             return Optional.empty();
         }
+        if (simurailCompatEnabled && id.isHexie() && "crh2a_physical_head".equals(id.path())) {
+            return Optional.empty();
+        }
         return Optional.ofNullable(LEGACY_BLOCK_RENAMES.get(id));
     }
 
@@ -763,6 +775,9 @@ public final class MissingBlockMigration {
             return false;
         }
         String path = id.path();
+        if (simurailCompatEnabled && ("crh2a_physical_head".equals(path) || "crh2a_physical_head_bogey".equals(path))) {
+            return false;
+        }
         if (RETIRED_TO_AIR_HEXIE_PATHS.contains(path)) {
             return true;
         }
@@ -831,6 +846,9 @@ public final class MissingBlockMigration {
             return false;
         }
         String entityId = blockEntityTypeId.trim().toLowerCase(Locale.ROOT);
+        if (simurailCompatEnabled && ("hexie:crh2a_physical_head_bogey".equals(entityId) || entityId.startsWith("simurail:"))) {
+            return false;
+        }
         if (ALWAYS_RETIRED_BE_IDS.contains(entityId) || entityId.startsWith("simurail:")) {
             return true;
         }

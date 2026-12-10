@@ -99,21 +99,10 @@ public final class BallastRegionRendering {
                         }
                     }
                     batch.sort(Comparator.comparingDouble(entry -> entry.bounds.distanceToSqr(camera)));
-                    long buildStart = System.nanoTime();
-                    boolean truncated = false;
-                    for (int i = 0, sz = batch.size(); i < sz; i++) {
-                        var entry = batch.get(i);
+                    for (var entry : batch) {
                         if (pending.remove(entry)) {
                             entry.build(cachedLevel);
-                            if (System.nanoTime() - buildStart >= 2_000_000L && i + 1 < sz) {
-                                truncated = true;
-                                break;
-                            }
                         }
-                    }
-                    if (truncated) {
-                        refreshQueue = true;
-                        nextViewCheck = 0L;
                     }
                     ready.clear();
                 }

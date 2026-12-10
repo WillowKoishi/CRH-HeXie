@@ -372,7 +372,32 @@ public final class Carriage25GBlocks {
                 return InteractionResult.PASS;
             }
             if (!canEdit(player, level, pos, hit, player.getMainHandItem())) return InteractionResult.FAIL;
-            return super.useWithoutItem(state, level, pos, player, hit);
+            BlockState next = state.cycle(OPEN);
+            level.setBlock(pos, next, 10);
+            level.gameEvent(player, next.getValue(OPEN) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
+            return InteractionResult.sidedSuccess(level.isClientSide);
+        }
+
+        @Override
+        public void setOpen(@org.jetbrains.annotations.Nullable net.minecraft.world.entity.Entity entity, Level level, BlockState state, BlockPos pos, boolean open) {
+            if (state.is(this) && state.getValue(OPEN) != open) {
+                level.setBlock(pos, state.setValue(OPEN, open), 10);
+                level.gameEvent(entity, open ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
+            }
+        }
+
+        @Override
+        protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
+                                       BlockPos neighborPos, boolean movedByPiston) {
+            boolean powered = level.hasNeighborSignal(pos)
+                    || level.hasNeighborSignal(pos.relative(state.getValue(HALF) == DoubleBlockHalf.LOWER
+                            ? Direction.UP : Direction.DOWN));
+            if (!this.defaultBlockState().is(neighborBlock) && powered != state.getValue(POWERED)) {
+                if (powered != state.getValue(OPEN)) {
+                    level.gameEvent(null, powered ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
+                }
+                level.setBlock(pos, state.setValue(POWERED, powered).setValue(OPEN, powered), 2);
+            }
         }
 
         @Override

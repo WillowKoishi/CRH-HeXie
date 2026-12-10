@@ -20,6 +20,7 @@ import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInputLayout.Device;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
@@ -57,6 +58,13 @@ public final class NeoForgeRayPickClientHooks {
     private static volatile boolean installed;
     private static volatile boolean outlineVisible;
     private static long outlineSeq;
+    private static GizmoOverlaySubmission lastOutlineOverlay;
+    private static long cachedPickGameTime = Long.MIN_VALUE;
+    private static String cachedPickDim;
+    private static double cachedEyeX, cachedEyeY, cachedEyeZ;
+    private static double cachedLookX, cachedLookY, cachedLookZ;
+    private static double cachedReach = -1.0;
+    private static StaticWorldGeometricPickTarget.StaticHitPayload cachedPickResult;
 
     private NeoForgeRayPickClientHooks() {}
 
@@ -82,6 +90,8 @@ public final class NeoForgeRayPickClientHooks {
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onRenderBlockHighlight);
         NeoForge.EVENT_BUS.addListener(NeoForgeRayPickClientHooks::onClientTickOutline);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> {
+            cachedPickGameTime = Long.MIN_VALUE;
+            cachedPickResult = null;
             clearPickOutline();
             InputBridge bridge = inputBridge;
             if (bridge != null) {
@@ -214,7 +224,7 @@ public final class NeoForgeRayPickClientHooks {
             return;
         }
 
-        Vec3 eye = mc.player.getEyePosition(1.0f);
+        Vec3 eye = SableCompatHooks.renderEye(mc.player, 1.0f);
         Vec3 look = mc.player.getViewVector(1.0f);
         double reach = mc.player.blockInteractionRange();
         String dim = mc.level.dimension().location().toString();
@@ -245,10 +255,10 @@ public final class NeoForgeRayPickClientHooks {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui) return;
         if (StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getMainHandItem())) return;
-        Vec3 eye = mc.player.getEyePosition(1.0f);
+        Vec3 eye = SableCompatHooks.renderEye(mc.player, 1.0f);
         StaticWorldGeometricPickTarget.StaticHitPayload sp = pickWorldGeometric(mc, eye);
         if (sp != null && !sp.hasControlHit()
-                && StaticWorldGeometricPickTarget.winsAgainstVanilla(eye, sp.hitLocation(), mc.hitResult)) {
+                && StaticWorldGeometricPickTarget.winsOrOwnsHit(eye, sp, mc.hitResult)) {
             event.setCanceled(true);
         }
     }
@@ -261,7 +271,7 @@ public final class NeoForgeRayPickClientHooks {
             clearPickOutline();
             return;
         }
-        Vec3 eye = mc.player.getEyePosition(1.0f);
+        Vec3 eye = SableCompatHooks.renderEye(mc.player, 1.0f);
         StaticWorldGeometricPickTarget.StaticHitPayload sp = pickWorldGeometric(mc, eye);
         if (sp == null || sp.hasControlHit()) {
             clearPickOutline();
@@ -272,8 +282,13 @@ public final class NeoForgeRayPickClientHooks {
             clearPickOutline();
             return;
         }
+        GizmoOverlaySubmission nextOverlay = outlineOpt.get();
+        if (outlineVisible && nextOverlay.equals(lastOutlineOverlay)) {
+            return;
+        }
+        lastOutlineOverlay = nextOverlay;
         var builder = RenderSubmission.builder(SOURCE_PICK_OUTLINE, ++outlineSeq, 1.0f);
-        builder.addGizmoOverlay(outlineOpt.get());
+        builder.addGizmoOverlay(nextOverlay);
         HexieCore.renderer().submit(builder.build());
         outlineVisible = true;
     }
@@ -282,19 +297,34 @@ public final class NeoForgeRayPickClientHooks {
         Vec3 look = mc.player.getViewVector(1.0f);
         double reach = mc.player.blockInteractionRange();
         String dim = mc.level.dimension().location().toString();
+        long gameTime = mc.level.getGameTime();
+        if (gameTime == cachedPickGameTime
+                && dim.equals(cachedPickDim)
+                && reach == cachedReach
+                && eye.x == cachedEyeX && eye.y == cachedEyeY && eye.z == cachedEyeZ
+                && look.x == cachedLookX && look.y == cachedLookY && look.z == cachedLookZ) {
+            return cachedPickResult;
+        }
         var hitOpt = HexieCore.rayPicker().pick(
                 new Vec(eye.x, eye.y, eye.z),
                 new Vec(look.x, look.y, look.z),
                 reach,
                 PickableTarget.Query.maskOf(PickableTarget.Category.CARBODY_OPENING),
                 dim);
-        if (hitOpt.isEmpty() || !(hitOpt.get().payload() instanceof StaticWorldGeometricPickTarget.StaticHitPayload sp)) {
-            return null;
-        }
-        return sp;
+        StaticWorldGeometricPickTarget.StaticHitPayload result =
+                (hitOpt.isPresent() && hitOpt.get().payload() instanceof StaticWorldGeometricPickTarget.StaticHitPayload sp)
+                        ? sp : null;
+        cachedPickGameTime = gameTime;
+        cachedPickDim = dim;
+        cachedEyeX = eye.x; cachedEyeY = eye.y; cachedEyeZ = eye.z;
+        cachedLookX = look.x; cachedLookY = look.y; cachedLookZ = look.z;
+        cachedReach = reach;
+        cachedPickResult = result;
+        return result;
     }
 
     private static void clearPickOutline() {
+        lastOutlineOverlay = null;
         if (!outlineVisible) return;
         outlineVisible = false;
         var builder = RenderSubmission.builder(SOURCE_PICK_OUTLINE, ++outlineSeq, 1.0f);

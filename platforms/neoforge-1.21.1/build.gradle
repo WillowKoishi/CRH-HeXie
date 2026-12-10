@@ -7,6 +7,7 @@ def artifactLoaderName = 'NeoForge'
 def artifactArchiveVersion = rootProject.ext.hexieArtifactArchiveVersion
 def createCompatJarName = "Hexie-Create-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 def createMigrateJarName = "Hexie-Create-Migrate-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
+def aeronauticsCompatJarName = "Hexie-Aeronautics-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 
 base {
     archivesName = "Hexie-${mc_1_21_1_version}-${artifactLoaderName}"
@@ -34,6 +35,14 @@ repositories {
     }
     maven { url = 'https://maven.createmod.net' }
     maven { url = 'https://maven.ithundxr.dev/snapshots' }
+    maven {
+        url = 'https://maven.crystaelix.com/releases'
+        content { includeGroup 'com.crystaelix' }
+    }
+    maven {
+        url = 'https://maven.squiddev.cc'
+        content { includeGroup 'cc.tweaked' }
+    }
     // RailX publishes JARs on GitHub Releases rather than a Maven repository.
     ivy {
         name = 'RailXReleases'
@@ -78,6 +87,14 @@ sourceSets {
             srcDirs = ['../../compat/create-migrate-neoforge-1.21.1/src/main/resources']
         }
     }
+    aeronauticsCompat {
+        java {
+            srcDirs = ['../../compat/aeronautics-neoforge-1.21.1/src/main/java']
+        }
+        resources {
+            srcDirs = ['../../compat/aeronautics-neoforge-1.21.1/src/main/resources']
+        }
+    }
 }
 
 neoForge {
@@ -86,6 +103,7 @@ neoForge {
     addModdingDependenciesTo(sourceSets.straightTrackCompat)
     addModdingDependenciesTo(sourceSets.createCompat)
     addModdingDependenciesTo(sourceSets.createMigrate)
+    addModdingDependenciesTo(sourceSets.aeronauticsCompat)
 
     runs {
         client {
@@ -112,6 +130,9 @@ neoForge {
         }
         hexie_create_migrate {
             sourceSet(sourceSets.createMigrate)
+        }
+        hexie_aeronautics {
+            sourceSet(sourceSets.aeronauticsCompat)
         }
     }
 }
@@ -176,6 +197,22 @@ dependencies {
     createMigrateImplementation "com.tterrag.registrate:Registrate:${registrate_1_21_1_version}"
     createMigrateImplementation "net.createmod.ponder:ponder-neoforge:${ponder_1_21_1_version}+mc${mc_1_21_1_version}"
     createMigrateCompileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
+
+    // Create Aeronautics / Sable / Simulated / SimuRail compat sourceSet (bundled via Jar-in-Jar inside main mod jar)
+    aeronauticsCompatImplementation project(':core')
+    aeronauticsCompatImplementation sourceSets.main.output
+    aeronauticsCompatImplementation sourceSets.createCompat.output
+    aeronauticsCompatCompileOnly("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") {
+        transitive = false
+    }
+    aeronauticsCompatCompileOnly "com.tterrag.registrate:Registrate:${registrate_1_21_1_version}"
+    aeronauticsCompatCompileOnly "net.createmod.ponder:ponder-neoforge:${ponder_1_21_1_version}+mc${mc_1_21_1_version}"
+    aeronauticsCompatCompileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
+    aeronauticsCompatCompileOnly('com.crystaelix:simurail:0.1.4+mc1.21.1') { transitive = false }
+    aeronauticsCompatCompileOnly('maven.modrinth:sable:fg9dTRz9') { transitive = false }
+    aeronauticsCompatCompileOnly('dev.ryanhcode.sable-companion:sable-companion-common-1.21.1:1.6.0') { transitive = false }
+    aeronauticsCompatCompileOnly('dev.simulated_team.simulated:simulated-neoforge-1.21.1:1.3.2') { transitive = false }
+    aeronauticsCompatCompileOnly('cc.tweaked:cc-tweaked-1.21.1-forge:1.116.1') { transitive = false }
 
     // Always load Create + dependencies in unified 1.21.1 dev runs (runtimeOnly keeps main compileClasspath Create-free)
     runtimeOnly("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") {
@@ -244,6 +281,14 @@ tasks.named('processCreateMigrateResources', ProcessResources).configure {
     }
 }
 
+tasks.named('processAeronauticsCompatResources', ProcessResources).configure {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    inputs.properties(compatResourceProps)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(compatResourceProps)
+    }
+}
+
 tasks.withType(Jar).configureEach {
     archiveVersion = artifactArchiveVersion
     if (name != 'fontsJar') {
@@ -282,15 +327,25 @@ def createMigrateJar = tasks.register('createMigrateJar', Jar) {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
+def aeronauticsCompatJar = tasks.register('aeronauticsCompatJar', Jar) {
+    group = 'build'
+    description = 'Packages the bundled Create Aeronautics / Sable / SimuRail compatibility mod jar for Jar-in-Jar embedding.'
+    archiveFileName = aeronauticsCompatJarName
+    destinationDirectory = layout.buildDirectory.dir('jarjar')
+    from(sourceSets.aeronauticsCompat.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
 def jarJarMetadataFile = layout.buildDirectory.file('jarjar/metadata.json')
 
 def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
     group = 'build'
-    description = 'Generates META-INF/jarjar/metadata.json for bundled Create compat and legacy migration jars.'
+    description = 'Generates META-INF/jarjar/metadata.json for bundled Create, migration, and Aeronautics/SimuRail compat jars.'
     inputs.property('mod_group_id', mod_group_id)
     inputs.property('mod_version', mod_version)
     inputs.property('createCompatJarName', createCompatJarName)
     inputs.property('createMigrateJarName', createMigrateJarName)
+    inputs.property('aeronauticsCompatJarName', aeronauticsCompatJarName)
     outputs.file(jarJarMetadataFile)
     doLast {
         def out = jarJarMetadataFile.get().asFile
@@ -307,6 +362,12 @@ def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
                                 identifier  : [group: mod_group_id, artifact: 'hexie-create-migrate'],
                                 version     : [range: "[${mod_version},)".toString(), artifactVersion: mod_version.toString()],
                                 path        : "META-INF/jarjar/${createMigrateJarName}".toString(),
+                                isObfuscated: false
+                        ],
+                        [
+                                identifier  : [group: mod_group_id, artifact: 'hexie-aeronautics'],
+                                version     : [range: "[${mod_version},)".toString(), artifactVersion: mod_version.toString()],
+                                path        : "META-INF/jarjar/${aeronauticsCompatJarName}".toString(),
                                 isObfuscated: false
                         ]
                 ]
@@ -365,6 +426,7 @@ tasks.named('sourcesJar', Jar).configure {
     from(project(':core').sourceSets.main.allJava)
     from(sourceSets.createCompat.allJava)
     from(sourceSets.createMigrate.allJava)
+    from(sourceSets.aeronauticsCompat.allJava)
     from(rootProject.file('resources/fonts/common/META-INF/THIRD_PARTY_NOTICES.txt')) {
         into 'META-INF/licenses/sign-fonts'
     }
@@ -372,10 +434,11 @@ tasks.named('sourcesJar', Jar).configure {
 }
 
 tasks.named('jar', Jar).configure {
-    dependsOn(':core:classes', fontsJar, createCompatJar, createMigrateJar, generateJarJarMetadata)
+    dependsOn(':core:classes', fontsJar, createCompatJar, createMigrateJar, aeronauticsCompatJar, generateJarJarMetadata)
     from(project(':core').sourceSets.main.output)
     from(createCompatJar) { into 'META-INF/jarjar' }
     from(createMigrateJar) { into 'META-INF/jarjar' }
+    from(aeronauticsCompatJar) { into 'META-INF/jarjar' }
     from(jarJarMetadataFile) { into 'META-INF/jarjar' }
     exclude rootProject.ext.hexieFontResourcePatterns
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE

@@ -273,8 +273,8 @@ public final class BogeyRenderEmitter {
             case "pk209p" -> emitPk209p(out, effectiveWheelAngle, reversed, bodyMat, inConsist, isSouthOrEast, false);
             case "pk209p_backward" -> emitPk209p(out, effectiveWheelAngle, reversed, bodyMat, inConsist, isSouthOrEast, true);
             case "pk209p_no_motor" -> {
-                emitSuspension(out, BogeySuspensionCatalog.PK209P, bodyMat, reversed, 0.0);
                 addPart(out, PK209P_NO_MOTOR, Mat4.translation(0, 0.91, 0), reversed);
+                emitSuspension(out, BogeySuspensionCatalog.PK209P, bodyMat, reversed, 0.0);
                 addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, -1.2, Math.toRadians(effectiveWheelAngle), false, reversed);
                 addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, 1.2, Math.toRadians(effectiveWheelAngle), false, reversed);
             }
@@ -318,15 +318,16 @@ public final class BogeyRenderEmitter {
                                    Mat4 bodyMat, boolean inConsist, boolean isSouthOrEast, boolean backward) {
         boolean flip = backward ? (!isSouthOrEast || inConsist) : (isSouthOrEast && !inConsist);
         double suspYaw = flip ? 180.0 : 0.0;
-        emitSuspension(out, BogeySuspensionCatalog.PK209P, bodyMat, reversed, suspYaw);
 
         if (flip) {
             addPart(out, PK209P_MAIN, Mat4.rotationY(Math.PI).mul(Mat4.translation(0, 0.91, 0)), reversed);
+            emitSuspension(out, BogeySuspensionCatalog.PK209P, bodyMat, reversed, suspYaw);
             addWheelPart(out, PK209P_WHEEL, 0.0, 0.8, -1.2, Math.toRadians(-wheelAngle), true, reversed);
             addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, 1.2, Math.toRadians(-wheelAngle), true, reversed);
             addWheelPart(out, PK209P_MOTORWHEEL, -1.117, 0.82, -2.165, Math.toRadians(-wheelAngle * 3.256), true, reversed);
         } else {
             addPart(out, PK209P_MAIN, Mat4.translation(0, 0.91, 0), reversed);
+            emitSuspension(out, BogeySuspensionCatalog.PK209P, bodyMat, reversed, suspYaw);
             addWheelPart(out, PK209P_WHEEL, 0.0, 0.8, 1.2, Math.toRadians(wheelAngle), false, reversed);
             addWheelPart(out, PK209P_WHEEL2, 0.0, 0.8, -1.2, Math.toRadians(wheelAngle), false, reversed);
             addWheelPart(out, PK209P_MOTORWHEEL, 1.117, 0.82, 2.165, Math.toRadians(wheelAngle * 3.256), false, reversed);
@@ -347,7 +348,6 @@ public final class BogeyRenderEmitter {
     private static void emitDf11g(List<ModelPartRef> out, double wheelAngle, boolean reversed,
                                   Mat4 bodyMat, boolean inConsist, boolean isSouthOrEast, boolean backward) {
         double effAngle = backward ? -wheelAngle : wheelAngle;
-        emitSuspension(out, BogeySuspensionCatalog.DF11G, bodyMat, reversed, 0.0);
         boolean flipFrame = backward ? (!isSouthOrEast || inConsist) : (isSouthOrEast && !inConsist);
         double wAngle = (backward && flipFrame) ? -effAngle : effAngle;
 
@@ -355,6 +355,7 @@ public final class BogeyRenderEmitter {
                 ? Mat4.rotationY(Math.PI).mul(Mat4.translation(0, 0.375, 0))
                 : Mat4.translation(0, 0.375, 0);
         addPart(out, DF11G_FRAME, frameMat, reversed);
+        emitSuspension(out, BogeySuspensionCatalog.DF11G, bodyMat, reversed, 0.0);
         double rad = Math.toRadians(wAngle);
         addWheelPart(out, DF11G_WHEEL, 0.0, 0.88, -2.0, rad, false, reversed);
         addWheelPart(out, DF11G_WHEEL, 0.0, 0.88, 0.0, rad, false, reversed);

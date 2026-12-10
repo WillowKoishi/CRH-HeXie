@@ -936,7 +936,7 @@ final class GpuShadowMap {
                     GlStateManager._viewport(0, 0, sunRes, sunRes);
                     GlStateManager._disableScissorTest();
                     glEnable(GL_DEPTH_CLAMP);
-                    glPolygonOffset(0.35f, 0.50f);
+                    glPolygonOffset(1.05f, 1.35f);
                     glClear(GL_DEPTH_BUFFER_BIT);
 
                     if (boxCount > 0) {
@@ -1010,7 +1010,7 @@ final class GpuShadowMap {
                     GlStateManager._viewport(0, 0, sunRes, sunRes);
                     GlStateManager._disableScissorTest();
                     glEnable(GL_DEPTH_CLAMP);
-                    glPolygonOffset(0.35f, 0.50f);
+                    glPolygonOffset(1.05f, 1.35f);
                     GlStateManager._glBindVertexArray(triVao);
                     boolean boundOp = false, boundCut = false;
                     // Pass A: ONLY actively moving opaque dynamic geometry within sun shadow range
@@ -1055,7 +1055,7 @@ final class GpuShadowMap {
                 GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, pointFbo);
                 GlStateManager._enableScissorTest();
                 glDisable(GL_DEPTH_CLAMP); // clip geometry closer than POINT_NEAR=0.14 (avoids lamp self-occlusion!)
-                glPolygonOffset(0.25f, 0.40f);
+                glPolygonOffset(1.75f, 2.0f);
 
                 float tanHalf = (pointTileSize + 4.0f) / pointTileSize;
                 float fovRad = (float) (2.0 * Math.atan(tanHalf));

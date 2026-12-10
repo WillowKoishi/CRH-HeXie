@@ -209,6 +209,16 @@ public final class VectorSurfaceManager {
         long atlasFallbackRevision = Long.MIN_VALUE;
         long atlasFallbackFontGen = Long.MIN_VALUE;
 
+        long cachedWantAtlasRev = Long.MIN_VALUE;
+        long cachedWantAtlasFontGen = Long.MIN_VALUE;
+        boolean cachedWantAtlasBlocked;
+        boolean cachedWantAtlas;
+
+        GroupPose cachedGroupPose;
+        long cachedPoseGroupId;
+        long cachedPoseParentId;
+        Pose cachedPoseWorld;
+
         double meshWidthMeters;
         double meshHeightMeters;
         boolean meshDoubleSided;
@@ -402,12 +412,21 @@ public final class VectorSurfaceManager {
 
                 boolean contentChanged = entry.uploadedContentRevision != spec.revision();
                 boolean groupChanged = entry.hasRegisteredGroup && entry.registeredGroupId != spec.groupId();
-                boolean engineReset = entry.registeredClearGen != clearGen
-                        || groupChanged
-                        || (entry.hasRegisteredGroup && !engine.hasGroup(entry.registeredGroupId));
+                boolean engineReset = entry.registeredClearGen != clearGen || groupChanged;
                 boolean atlasBlocked = entry.atlasFallbackRevision == spec.revision()
                         && entry.atlasFallbackFontGen == fontGen;
-                boolean wantAtlas = !atlasBlocked && canUseSignAtlas(spec);
+                boolean wantAtlas;
+                if (entry.cachedWantAtlasRev == spec.revision()
+                        && entry.cachedWantAtlasFontGen == fontGen
+                        && entry.cachedWantAtlasBlocked == atlasBlocked) {
+                    wantAtlas = entry.cachedWantAtlas;
+                } else {
+                    wantAtlas = !atlasBlocked && canUseSignAtlas(spec);
+                    entry.cachedWantAtlasRev = spec.revision();
+                    entry.cachedWantAtlasFontGen = fontGen;
+                    entry.cachedWantAtlasBlocked = atlasBlocked;
+                    entry.cachedWantAtlas = wantAtlas;
+                }
                 boolean geometryChanged = entry.uploadedContentRevision == Long.MIN_VALUE
                         || entry.usingAtlas != wantAtlas
                         || entry.registeredParentId != spec.attachParentId()
@@ -490,14 +509,25 @@ public final class VectorSurfaceManager {
 
                 if (outPoses != null && entry.hasRegisteredGroup
                         && entry.uploadedContentRevision != Long.MIN_VALUE
-                        && engine.hasGroup(entry.registeredGroupId)) {
+                        && entry.registeredClearGen == clearGen) {
                     long parentId = spec.attachParentId();
                     boolean parentPresent = parentId == GroupPose.ROOT
                             || (liveParentGroupIds != null ? liveParentGroupIds.contains(parentId) : engine.hasGroup(parentId));
                     if (parentPresent) {
                         // Emissive is carried on ModelRef.style(), keeping GroupPose.style() = DEFAULT
                         // so FullInstancedGeometry's fixedFast path is never globally disabled.
-                        outPoses.add(new GroupPose(entry.registeredGroupId, parentId, spec.worldPose(), Optional.empty()));
+                        Pose worldPose = spec.worldPose();
+                        GroupPose gp = entry.cachedGroupPose;
+                        if (gp == null || entry.cachedPoseGroupId != entry.registeredGroupId
+                                || entry.cachedPoseParentId != parentId
+                                || !Objects.equals(entry.cachedPoseWorld, worldPose)) {
+                            gp = new GroupPose(entry.registeredGroupId, parentId, worldPose, Optional.empty());
+                            entry.cachedGroupPose = gp;
+                            entry.cachedPoseGroupId = entry.registeredGroupId;
+                            entry.cachedPoseParentId = parentId;
+                            entry.cachedPoseWorld = worldPose;
+                        }
+                        outPoses.add(gp);
                     }
                 }
             }

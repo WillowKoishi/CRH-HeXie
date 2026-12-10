@@ -836,7 +836,7 @@ public final class ForwardLight {
             vec2 tileUv = clamp(vec2(u, v) * (0.5 * invTanHalf) + 0.5, vec2(uvPad), vec2(1.0 - uvPad));
 
             float ndcZ = (farPlane + NEAR) / (farPlane - NEAR) - (2.0 * farPlane * NEAR) / ((farPlane - NEAR) * zAxis);
-            float refDepth = clamp(ndcZ * 0.5 + 0.5, 0.0, 0.9999);
+            float refDepth = clamp(ndcZ * 0.5 + 0.5 - 0.00015, 0.0, 0.9999);
 
             int tile = slot * 6 + face;
             float col = float(tile % 64);
@@ -913,8 +913,10 @@ public final class ForwardLight {
                     float maxContrib = atten * (ndl + 0.08 * sqrt(ndl)) * max(lc.r, max(lc.g, lc.b));
                     if (maxContrib < 0.0025) continue;
 
-                    // Watertight normal-only bias (0.6-1.4 cm: zero Peter Panning or corner light leaks on 1-block & thin walls!)
-                    float nBias = 0.006 + 0.008 * (1.0 - ndl);
+                    // Distance-adaptive normal bias matching 128px cubemap texel footprint (capped <= 4.8 cm so thin carriage walls never leak!)
+                    float tilePx = max(atlasSz.x * (1.0 / 64.0), 64.0);
+                    float texelWorld = (2.0 * dist) / tilePx;
+                    float nBias = clamp(0.012 + texelWorld * (0.45 + 0.85 * (1.0 - ndl)), 0.012, 0.048);
                     vec3 biasedWorldRel = worldRel + nn * nBias;
                     int slot = int(lc.w + 0.5);
                     float vis = hexieSamplePointShadow(biasedWorldRel - lp.xyz, r, slot, rot, atlasSz, camDist);
@@ -963,6 +965,16 @@ public final class ForwardLight {
             vec2 distortedXY = clip.xy / distort;
             float zDepth = clip.z * 0.5;
             vec3 sc = vec3(distortedXY * 0.5 + 0.5, zDepth * 0.5 + 0.5);
+            // Receiver-plane depth slope d(sc.z)/d(sc.xy) in distorted shadow UV space: prevents PCF/PCSS filter
+            // taps on flat sunlit/moonlit ground from self-shadowing across the 42m / 84m distance tiers!
+            vec3 dscDx = dFdx(sc);
+            vec3 dscDy = dFdy(sc);
+            float det = dscDx.x * dscDy.y - dscDx.y * dscDy.x;
+            vec2 dzduv = abs(det) > 1e-10
+                    ? clamp(vec2(dscDy.y * dscDx.z - dscDx.y * dscDy.z,
+                                 dscDx.x * dscDy.z - dscDy.x * dscDx.z) / det,
+                            vec2(-1.5), vec2(1.5))
+                    : vec2(0.0);
             if (any(lessThan(sc.xy, vec2(0.002))) || any(greaterThan(sc.xy, vec2(0.998))) || sc.z <= 0.0 || sc.z >= 1.0) {
                 return farSunFallback;
             }
@@ -973,19 +985,30 @@ public final class ForwardLight {
 
             float invDistort = 1.0 / max(distort, 0.35);
             float softScale = max(0.25, u_HexieLook.y);
+            // Account for hardware GL_LINEAR 2x2 PCF bilinear footprint (+-0.5 texel) + non-linear box chord-bow
+            // so dist > 42m / dist > 84m never self-shadow relative to GL_NEAREST blocker search inside 42m!
+            vec2 texelStep = 1.0 / max(vec2(textureSize(u_HexieShadowMap, 0)), vec2(512.0));
+            float halfTexelBias = 0.70 * (abs(dzduv.x) * texelStep.x + abs(dzduv.y) * texelStep.y);
+            float baseBias = 0.00018 + min(halfTexelBias, 0.00075);
 
             // Full-quality distance-adaptive PCF/PCSS: 4+12 PCSS near (< 42m), 4-tap PCF mid (42..84m), 2-tap far (> 84m)
             if (dist > 84.0) {
                 float rad = 0.0012 * invDistort * softScale;
-                float v = texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[0]) * rad, sc.z - 0.00009))
-                        + texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[2]) * rad, sc.z - 0.00009));
+                vec2 o0 = (rot * HEXIE_DISK4[0]) * rad;
+                vec2 o1 = (rot * HEXIE_DISK4[2]) * rad;
+                float z0 = sc.z + clamp(dot(o0, dzduv), -0.0045, 0.0) - baseBias;
+                float z1 = sc.z + clamp(dot(o1, dzduv), -0.0045, 0.0) - baseBias;
+                float v = texture(u_HexieShadowMap, vec3(sc.xy + o0, z0))
+                        + texture(u_HexieShadowMap, vec3(sc.xy + o1, z1));
                 return mix(farSunFallback, v * 0.5, mapFade);
             }
             if (dist > 42.0) {
                 float rad = 0.0014 * invDistort * softScale;
                 float v = 0.0;
                 for (int i = 0; i < 4; i++) {
-                    v += texture(u_HexieShadowMap, vec3(sc.xy + (rot * HEXIE_DISK4[i]) * rad, sc.z - 0.00008));
+                    vec2 off = (rot * HEXIE_DISK4[i]) * rad;
+                    float rz = sc.z + clamp(dot(off, dzduv), -0.0045, 0.0) - baseBias;
+                    v += texture(u_HexieShadowMap, vec3(sc.xy + off, rz));
                 }
                 return mix(farSunFallback, v * 0.25, mapFade);
             }
@@ -996,15 +1019,16 @@ public final class ForwardLight {
             // 4-tap center-inclusive blocker search (center + 3 outer disk taps): exact same 4 fetches as before,
             // while guaranteeing tight block corners never early-out to 1.0!
             float centerD = textureLod(u_HexieShadowDepth, sc.xy, 0.0).r;
-            if (centerD < sc.z - 0.00008) {
+            if (centerD < sc.z - baseBias) {
                 blockerSum += (sc.z - centerD);
                 blockerCount += 1.0;
             }
             for (int i = 1; i < 4; i++) {
                 vec2 off = (rot * HEXIE_DISK4[i]) * searchRadius;
                 float d = textureLod(u_HexieShadowDepth, sc.xy + off, 0.0).r;
-                if (d < sc.z - 0.00008) {
-                    blockerSum += (sc.z - d);
+                float rz = sc.z + clamp(dot(off, dzduv), -0.0045, 0.0) - baseBias;
+                if (d < rz) {
+                    blockerSum += (rz - d);
                     blockerCount += 1.0;
                 }
             }
@@ -1016,7 +1040,8 @@ public final class ForwardLight {
             float vis = 0.0;
             for (int i = 0; i < 12; i++) {
                 vec2 off = (rot * HEXIE_DISK12[i]) * penumbra;
-                vis += texture(u_HexieShadowMap, vec3(sc.xy + off, sc.z - 0.00008));
+                float rz = sc.z + clamp(dot(off, dzduv), -0.0045, 0.0) - baseBias;
+                vis += texture(u_HexieShadowMap, vec3(sc.xy + off, rz));
             }
             vis *= (1.0 / 12.0);
             return mix(farSunFallback, vis, mapFade);

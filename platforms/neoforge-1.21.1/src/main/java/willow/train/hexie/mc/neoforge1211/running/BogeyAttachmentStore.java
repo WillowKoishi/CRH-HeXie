@@ -42,8 +42,13 @@ public final class BogeyAttachmentStore {
 
     private static final int MAX_ENTRIES_PER_CHUNK = 1_024;
     private static final Map<Long, List<BogeyAttachmentPayload>> CLIENT_CHUNKS = new ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicLong CLIENT_REVISION = new java.util.concurrent.atomic.AtomicLong(0L);
     private static volatile boolean eventsRegistered;
     private static volatile boolean networkRegistered;
+
+    public static long clientRevision() {
+        return CLIENT_REVISION.get();
+    }
 
     private BogeyAttachmentStore() {}
 
@@ -135,6 +140,7 @@ public final class BogeyAttachmentStore {
 
     public static void clearClientCache() {
         CLIENT_CHUNKS.clear();
+        CLIENT_REVISION.incrementAndGet();
     }
 
     // ---- Server Mutations ----
@@ -273,6 +279,7 @@ public final class BogeyAttachmentStore {
             long key = ChunkPos.asLong(cx, cz);
             if (n == 0) {
                 CLIENT_CHUNKS.remove(key);
+                CLIENT_REVISION.incrementAndGet();
                 return;
             }
             List<BogeyAttachmentPayload> list = new ArrayList<>(n);
@@ -292,6 +299,7 @@ public final class BogeyAttachmentStore {
                 list.add(new BogeyAttachmentPayload(id, anchor, bd, xAxis));
             }
             CLIENT_CHUNKS.put(key, List.copyOf(list));
+            CLIENT_REVISION.incrementAndGet();
         } catch (IOException ignored) {
             // Malformed sync packet ignored safely
         }

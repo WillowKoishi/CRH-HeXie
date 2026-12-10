@@ -975,7 +975,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                         willow.train.hexie.render.scene.SceneTxnQueue.poseBatchFor(sourceId);
                 boolean hasPoseBatch = poseBatch != null && poseBatch.count() > 0;
                 boolean isPreviewSource = RenderSubmission.SOURCE_PREVIEW.equals(sourceId);
-                boolean canCacheSource = !vanillaBasicTier && !isPreviewSource && sub.deformedMeshes().isEmpty();
+                boolean canCacheSource = !vanillaBasicTier && !isPreviewSource;
                 if (canCacheSource) {
                     CachedSourceOutput cso = cachedSourceOutputs.get(sourceId);
                     if (cso != null && cso.lastSub == sub && cso.lastClearGen == clearGen
@@ -1373,8 +1373,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                 engine.registerCompiledModel(geomKey, hostMesh);
 
                 Pose originPose = new Pose(new Vec(origin.getX(), origin.getY(), origin.getZ()), 0, 0, 0, 1);
+                InstanceStyle cutTerrainStyle = InstanceStyle.DEFAULT.withShaderParams(-0.18f, 0.0f, 0.0f, 0.0f);
                 StructureRevision.ModelRef ref = new StructureRevision.ModelRef(
-                        geomKey, "atlas:blocks", originPose, InstanceStyle.DEFAULT);
+                        geomKey, "atlas:blocks", originPose, cutTerrainStyle);
                 List<StructureRevision.OpeningRequest> reqs = new ArrayList<>(cluster.openings().size());
                 long monoRev = uploadedMonotonicRevs.merge(gid, 1L, (prev, inc) -> prev + 1L);
                 for (int oi = 0, on = cluster.openings().size(); oi < on; oi++) {
@@ -1797,10 +1798,13 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         uploadedTriCounts.put(group.groupId(), totalTris);
     }
 
-    /** Returns {@code false} when the active renderer tier (IRIS) does not consume ForwardLight point lights. */
+    /** Returns {@code false} when the active renderer tier/preset (IRIS or FULL Preset.OFF) does not consume ForwardLight point lights. */
     public boolean needsPointLights() {
         HexieRenderEngine engine = ClientRenderState.engine();
-        return engine == null || engine.route().tier() != RenderSettings.Tier.IRIS;
+        if (engine == null) return true;
+        RenderSettings.Tier tier = engine.route().tier();
+        if (tier == RenderSettings.Tier.IRIS) return false;
+        return tier == RenderSettings.Tier.BASIC || !engine.settings().isDisabled();
     }
 
     private static CompiledMesh applyDeformToCompiledMesh(CompiledMesh baseMesh, DeformedMeshSubmission dm) {

@@ -5,6 +5,7 @@
   "plugin": "willow.train.hexie.compat.create.mixin.CreateCompatMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "MixinBezieratorNormalize",
     "MixinTrackBallastData",
     "MixinRailxTrackValueBox",
     "MixinCurvedTrackSelectionPacket",

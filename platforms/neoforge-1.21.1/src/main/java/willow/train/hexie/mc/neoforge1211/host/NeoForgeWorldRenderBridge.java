@@ -167,7 +167,7 @@ public final class NeoForgeWorldRenderBridge {
             List<OpeningCutoutSubmission> openings,
             Map<String, DynamicTextureSpec> textures) {}
 
-    private record WorldFpCell(
+    record WorldFpCell(
             int kind,
             int x, int y, int z,
             Face facing,
@@ -197,6 +197,8 @@ public final class NeoForgeWorldRenderBridge {
     private final Map<Long, CachedWorldFpChunk> activeFpChunks = new LinkedHashMap<>();
     private final WorldVisualIndex visualIndex = new WorldVisualIndex();
     private final ModelCaptureQueue captureQueue = new ModelCaptureQueue();
+    private final SablePlotRenderBridge sablePlotBridge = new SablePlotRenderBridge(this);
+    private static volatile NeoForgeWorldRenderBridge activeInstance;
     private boolean worldDecalsSubmitted = false;
     private boolean worldShellsSubmitted = false;
     private boolean worldFpSubmitted = false;
@@ -205,6 +207,7 @@ public final class NeoForgeWorldRenderBridge {
     private long lastWorldDecalsSubmissionSig = Long.MIN_VALUE;
     private long lastWorldShellsSubmissionSig = Long.MIN_VALUE;
     private long lastWorldFpSubmissionSig = Long.MIN_VALUE;
+    private long lastBogeyStoreRev = Long.MIN_VALUE;
     private long lastStickerPreviewSig = Long.MIN_VALUE;
     private long lastFreePaintPreviewSig = Long.MIN_VALUE;
 
@@ -287,7 +290,7 @@ public final class NeoForgeWorldRenderBridge {
         }
     };
 
-    private record CachedWorldChunk(
+    record CachedWorldChunk(
             long lastScanTick,
             List<WorldCell> cells,
             List<WorldFpCell> fpCells,
@@ -349,6 +352,7 @@ public final class NeoForgeWorldRenderBridge {
     private List<GizmoOverlaySubmission> cachedBenchGizmos = List.of();
 
     public void install(HexieV3NeoForgeRenderConsumer consumer) {
+        activeInstance = this;
         this.renderConsumer = consumer;
         this.worldEmitter = new WorldVisualEmitter(
                 NeoForgeWorldRenderBridge::isRainingAt,
@@ -383,16 +387,8 @@ public final class NeoForgeWorldRenderBridge {
             if (activeFpChunks.remove(key) != null) {
                 worldFpDirty = true;
             }
-            if (prev != null && !prev.isEmpty()) {
-                for (WorldCell wc : prev.cells()) {
-                    visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
-                }
-                for (WorldFpCell fc : prev.fpCells()) {
-                    visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
-                }
-                if (prev.hasNonFpContent()) {
-                    dirtyChunkKeys.add(key);
-                }
+            if (prev != null && !prev.isEmpty() && prev.hasNonFpContent()) {
+                dirtyChunkKeys.add(key);
             }
         }
     }
@@ -445,10 +441,12 @@ public final class NeoForgeWorldRenderBridge {
         if (worldEmitter != null) {
             worldEmitter.onResourceReload();
         }
+        sablePlotBridge.onResourceReload();
         PassengerPanelGlassOverlay.onResourceReload();
     }
 
     public void clearState() {
+        sablePlotBridge.clearState();
         if (worldEmitter != null) {
             worldEmitter.clear();
         }
@@ -609,7 +607,9 @@ public final class NeoForgeWorldRenderBridge {
         boolean assetChanged = curAssetGen != lastWorldScanAssetGen;
         boolean sectionChanged = curSectionRev != lastWorldScanSectionRev;
         boolean hasDirtyChunks = !dirtyChunkKeys.isEmpty();
-        boolean hasPopulatedSweep = !populatedChunkKeys.isEmpty();
+        boolean populatedSweepDue = (tickCounter % 20L) == 0L && !populatedChunkKeys.isEmpty();
+        long curBogeyStoreRev = willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore.clientRevision();
+        boolean bogeyStoreChanged = curBogeyStoreRev != lastBogeyStoreRev;
 
         boolean staticWorldContentChanged = false;
         boolean decalRescanNeeded = firstScan || assetChanged || sectionChanged || hasDirtyChunks;
@@ -619,7 +619,7 @@ public final class NeoForgeWorldRenderBridge {
         int maxCz = cz0 + radius;
 
         boolean anyNonEmptyChunkChanged = false;
-        if (firstScan || assetChanged || chunkWindowMoved || hasDirtyChunks || hasPopulatedSweep) {
+        if (firstScan || assetChanged || chunkWindowMoved || hasDirtyChunks || populatedSweepDue || bogeyStoreChanged) {
             boolean fullInteriorRefresh = firstScan || assetChanged;
             lastWorldScanCx = cx0;
             lastWorldScanCz = cz0;
@@ -627,6 +627,7 @@ public final class NeoForgeWorldRenderBridge {
             lastWorldScanAssetGen = curAssetGen;
             lastWorldScanSectionRev = curSectionRev;
             lastWorldScanTick = tickCounter;
+            lastBogeyStoreRev = curBogeyStoreRev;
             if (fullInteriorRefresh) {
                 lastFullWorldRefreshTick = tickCounter;
             }
@@ -646,12 +647,6 @@ public final class NeoForgeWorldRenderBridge {
                         }
                         if (val.hasNonFpContent()) {
                             anyNonEmptyChunkChanged = true;
-                        }
-                        for (WorldCell wc : val.cells()) {
-                            visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
-                        }
-                        for (WorldFpCell fc : val.fpCells()) {
-                            visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
                         }
                         populatedChunkKeys.remove(key);
                         it.remove();
@@ -696,33 +691,36 @@ public final class NeoForgeWorldRenderBridge {
                     }
                 }
 
-                // 4. Bounded silent-BE-NBT trickle (every 2 ticks, max 2 already-populated HeXie chunks; ZERO empty chunks!).
-                if ((tickCounter & 1L) == 0L && !populatedChunkKeys.isEmpty()) {
+                // 4. Bounded 1 Hz silent-BE-NBT trickle (every 20 ticks, max 1 already-populated HeXie chunk; ZERO empty chunks!).
+                if (populatedSweepDue) {
                     populatedSweepScratch.clear();
                     populatedSweepScratch.addAll(populatedChunkKeys);
                     int total = populatedSweepScratch.size();
-                    int budget = Math.min(2, total);
-                    if (populatedSweepCursor >= total) populatedSweepCursor = 0;
-                    for (int i = 0; i < budget; i++) {
+                    if (total > 0) {
+                        if (populatedSweepCursor >= total) populatedSweepCursor = 0;
                         long key = populatedSweepScratch.get(populatedSweepCursor);
                         populatedSweepCursor++;
                         if (populatedSweepCursor >= total) populatedSweepCursor = 0;
                         int cx = ChunkPos.getX(key);
                         int cz = ChunkPos.getZ(key);
-                        if (cx < minCx || cx > maxCx || cz < minCz || cz > maxCz) {
-                            continue;
-                        }
-                        if (rescanSingleWorldChunk(level, cx, cz, key, chunkScanCache.get(key))) {
-                            anyNonEmptyChunkChanged = true;
+                        if (cx >= minCx && cx <= maxCx && cz >= minCz && cz <= maxCz) {
+                            if (rescanSingleWorldChunk(level, cx, cz, key, chunkScanCache.get(key))) {
+                                anyNonEmptyChunkChanged = true;
+                            }
                         }
                     }
                 }
             }
 
-            List<BogeyAttachmentPayload> attachedBogeys = new ArrayList<>();
-            willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore.collectClientEntriesInRange(
-                    cx0, cz0, radius, attachedBogeys);
-            boolean attachedBogeysChanged = !attachedBogeys.equals(cachedAttachedBogeys);
+            boolean attachedBogeysChanged = false;
+            List<BogeyAttachmentPayload> attachedBogeys = cachedAttachedBogeys;
+            if (firstScan || chunkWindowMoved || bogeyStoreChanged) {
+                List<BogeyAttachmentPayload> nextBogeys = new ArrayList<>();
+                willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore.collectClientEntriesInRange(
+                        cx0, cz0, radius, nextBogeys);
+                attachedBogeysChanged = !nextBogeys.equals(cachedAttachedBogeys);
+                attachedBogeys = nextBogeys;
+            }
 
             if (firstScan || assetChanged || anyNonEmptyChunkChanged || attachedBogeysChanged) {
                 decalRescanNeeded = true;
@@ -817,6 +815,7 @@ public final class NeoForgeWorldRenderBridge {
         if (decalRescanNeeded || (chunkWindowMoved && !StickerClientController.allDecals().isEmpty())) {
             emitWorldSurfaceProjectedDecals(level, cx0, cz0, radius);
         }
+        sablePlotBridge.onClientTick(level, renderConsumer, tickCounter, worldGameTime, curAssetGen, assetChanged, dirtyChunkKeys);
         emitWorldPlacementPreview(mc, level);
     }
 
@@ -1107,12 +1106,6 @@ public final class NeoForgeWorldRenderBridge {
                 if (activeFpChunks.remove(key) != null) {
                     worldFpDirty = true;
                 }
-                for (WorldCell wc : prev.cells()) {
-                    visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
-                }
-                for (WorldFpCell fc : prev.fpCells()) {
-                    visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
-                }
                 return prev.hasNonFpContent();
             }
             return false;
@@ -1120,14 +1113,6 @@ public final class NeoForgeWorldRenderBridge {
         var compiler = renderConsumer != null ? renderConsumer.compiler() : null;
         CachedWorldChunk scanned = scanWorldChunk(level, chunk, tickCounter, compiler);
         chunkScanCache.put(key, scanned);
-        if (prev != null) {
-            for (WorldCell wc : prev.cells()) {
-                visualIndex.unregisterNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()));
-            }
-            for (WorldFpCell fc : prev.fpCells()) {
-                visualIndex.unregisterNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()));
-            }
-        }
         if (scanned.fpCells().isEmpty()) {
             if (activeFpChunks.remove(key) != null) {
                 worldFpDirty = true;
@@ -1144,18 +1129,132 @@ public final class NeoForgeWorldRenderBridge {
             populatedChunkKeys.remove(key);
             return prev != null && prev.hasNonFpContent();
         }
-        for (WorldCell wc : scanned.cells()) {
-            visualIndex.registerNode(BlockPos.asLong(wc.cell().x(), wc.cell().y(), wc.cell().z()), List.of());
-        }
-        for (WorldFpCell fc : scanned.fpCells()) {
-            visualIndex.registerNode(BlockPos.asLong(fc.x(), fc.y(), fc.z()), List.of());
-        }
         populatedChunkKeys.add(key);
         return prev == null ? scanned.hasNonFpContent() : !scanned.sameNonFpContent(prev);
     }
 
     private static final CachedWorldChunk EMPTY_CACHED_CHUNK = new CachedWorldChunk(
             0L, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), null, Map.of());
+
+    WorldVisualEmitter createSubEmitter(String staticSourceId, String animSourceId) {
+        return new WorldVisualEmitter(
+                NeoForgeWorldRenderBridge::isRainingAt,
+                WORLD_HANDLE_LOOKUP,
+                ASSET_AVAILABILITY,
+                renderConsumer != null ? renderConsumer.partTriangleSource() : null,
+                this::resolveMountedDisplayLayout,
+                staticSourceId, animSourceId, false);
+    }
+
+    /** Returns {@code true} if {@code pos} is a static-shell owner currently rendered by HeXie (world or Sable plot). */
+    public static boolean isManagedShellPos(BlockPos pos) {
+        NeoForgeWorldRenderBridge inst = activeInstance;
+        if (inst == null || pos == null) return false;
+        if (inst.sablePlotBridge.isManagedShellPos(pos)) return true;
+        BlockPos sec = new BlockPos(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
+        Map<BlockPos, BlockState> owners = inst.activeShellSections.get(sec);
+        return owners != null && owners.containsKey(pos);
+    }
+
+    static CachedWorldChunk scanWorldChunkBounded(
+            ClientLevel level, LevelChunk chunk, long tick,
+            willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler compiler,
+            int minX, int maxX, int minY, int maxY, int minZ, int maxZ) {
+        Map<BlockPos, BlockEntity> blockEntities = chunk.getBlockEntities();
+        List<WorldCell> cells = null;
+        List<WorldFpCell> fpCells = null;
+        for (BlockEntity be : blockEntities.values()) {
+            if (be.isRemoved()) continue;
+            BlockPos pos = be.getBlockPos();
+            if (pos.getX() < minX || pos.getX() > maxX
+                    || pos.getY() < minY || pos.getY() > maxY
+                    || pos.getZ() < minZ || pos.getZ() > maxZ) {
+                continue;
+            }
+            BlockState state = be.getBlockState();
+            if (state.isAir()) continue;
+            if (!HexieCore.MOD_ID.equals(
+                    state.getBlock().builtInRegistryHolder().key().location().getNamespace())) {
+                continue;
+            }
+            if (be instanceof FreePaintPanelBlockEntity fpBe) {
+                Face facing = state.hasProperty(FreePaintPanelBlock.FACING)
+                        ? NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintPanelBlock.FACING))
+                        : Face.NORTH;
+                if (fpCells == null) fpCells = new ArrayList<>(8);
+                fpCells.add(new WorldFpCell(0, pos.getX(), pos.getY(), pos.getZ(), facing, fpBe.config(), null, false, null));
+                continue;
+            } else if (be instanceof FreePaintRoofBlockEntity frBe) {
+                Face facing = state.hasProperty(FreePaintRoofBlock.FACING)
+                        ? NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintRoofBlock.FACING))
+                        : Face.NORTH;
+                boolean acOpen = state.hasProperty(FreePaintRoofBlock.OPEN) && state.getValue(FreePaintRoofBlock.OPEN);
+                if (fpCells == null) fpCells = new ArrayList<>(8);
+                fpCells.add(new WorldFpCell(1, pos.getX(), pos.getY(), pos.getZ(), facing, null, frBe.config(), acOpen, null));
+                continue;
+            } else if (be instanceof FreePaintOmniBlockEntity foBe) {
+                Face facing = state.hasProperty(FreePaintOmniBlock.FACING)
+                        ? NeoForgeLevelBlockSpace.toFace(state.getValue(FreePaintOmniBlock.FACING))
+                        : Face.NORTH;
+                if (fpCells == null) fpCells = new ArrayList<>(8);
+                fpCells.add(new WorldFpCell(2, pos.getX(), pos.getY(), pos.getZ(), facing, null, null, false, foBe.config()));
+                continue;
+            }
+            BlockStateData stateData = toBlockStateData(level, state, be);
+            if (stateData.isAir()) continue;
+            Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
+            List<WorldBogey> supports = resolveHeadMountedBogey(cell, stateData);
+            if (cells == null) cells = new ArrayList<>(4);
+            cells.add(supports.isEmpty() ? new WorldCell(cell, stateData) : new WorldCell(cell, stateData, supports));
+        }
+
+        Map<BlockPos, Map<BlockPos, BlockState>> shellSections = null;
+        if (compiler != null) {
+            net.minecraft.world.level.chunk.LevelChunkSection[] sections = chunk.getSections();
+            int minSecY = chunk.getMinSection();
+            int chunkMinX = chunk.getPos().getMinBlockX();
+            int chunkMinZ = chunk.getPos().getMinBlockZ();
+            int cx = chunk.getPos().x;
+            int cz = chunk.getPos().z;
+            int lx0 = Math.max(0, minX - chunkMinX), lx1 = Math.min(15, maxX - chunkMinX);
+            int lz0 = Math.max(0, minZ - chunkMinZ), lz1 = Math.min(15, maxZ - chunkMinZ);
+            if (lx0 <= lx1 && lz0 <= lz1) {
+                for (int si = 0; si < sections.length; si++) {
+                    var sec = sections[si];
+                    if (sec == null || sec.hasOnlyAir() || !sec.maybeHas(compiler::isShellOwnerState)) continue;
+                    int sy = minSecY + si;
+                    int baseY = sy << 4;
+                    int ly0 = Math.max(0, minY - baseY), ly1 = Math.min(15, maxY - baseY);
+                    if (ly0 > ly1) continue;
+                    Map<BlockPos, BlockState> owners = null;
+                    for (int ly = ly0; ly <= ly1; ly++) {
+                        for (int lz = lz0; lz <= lz1; lz++) {
+                            for (int lx = lx0; lx <= lx1; lx++) {
+                                BlockState st = sec.getBlockState(lx, ly, lz);
+                                if (compiler.isShellOwnerState(st)) {
+                                    if (owners == null) owners = new LinkedHashMap<>(8);
+                                    owners.put(new BlockPos(chunkMinX + lx, baseY + ly, chunkMinZ + lz), st);
+                                }
+                            }
+                        }
+                    }
+                    if (owners != null) {
+                        if (shellSections == null) shellSections = new LinkedHashMap<>(4);
+                        shellSections.put(new BlockPos(cx, sy, cz), owners);
+                    }
+                }
+            }
+        }
+        if (cells == null && fpCells == null && shellSections == null) {
+            return EMPTY_CACHED_CHUNK;
+        }
+        return new CachedWorldChunk(
+                tick,
+                cells == null ? List.of() : cells,
+                fpCells == null ? List.of() : fpCells,
+                List.of(), List.of(), List.of(), List.of(), null,
+                shellSections == null ? Map.of() : shellSections);
+    }
 
     private static CachedWorldChunk scanWorldChunk(ClientLevel level, LevelChunk chunk, long tick,
                                                    willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler compiler) {
@@ -1310,6 +1409,7 @@ public final class NeoForgeWorldRenderBridge {
         animFrameCounter++;
         worldEmitter.emitAnimatedWorldFrame(animFrameCounter, pt, cameraVec(mc))
                 .ifPresent(HexieCore.renderer()::submit);
+        sablePlotBridge.onRenderFrame(mc.level, frameId, pt);
         if (activeWorkbenchDraftPos != null) {
             emitLiveWorkbenchDraftPreview(activeWorkbenchDraftPos);
         } else if (mc.player != null && mc.player.mayBuild() && mc.screen == null
@@ -1341,6 +1441,10 @@ public final class NeoForgeWorldRenderBridge {
     }
 
     private static List<WorldBogey> resolveHeadMountedBogey(Cell cell, BlockStateData stateData) {
+        if ("crh2a_physical_head".equals(stateData.blockId().path())) {
+            // SimuRail's PhysicalHeadBogeyBlockEntity owns & renders the physical head's bogey.
+            return List.of();
+        }
         if (!(stateData.payload().orElse(null) instanceof HeadCellData.Crh2Head crh2) || !crh2.bogeyEnabled()) {
             return List.of();
         }

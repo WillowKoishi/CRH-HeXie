@@ -199,9 +199,18 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
 
     @Override
     public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
-        UniversalCouplerBlockEntity be = new UniversalCouplerBlockEntity(pos, state);
+        UniversalCouplerBlockEntity be = UniversalCouplerBlockEntity.create(pos, state);
         be.setCouplerModelId(defaultCouplerModelId);
         return be;
+    }
+
+    @Override
+    protected void neighborChanged(BlockState state, Level level, BlockPos pos, Block neighborBlock,
+                                   BlockPos neighborPos, boolean movedByPiston) {
+        super.neighborChanged(state, level, pos, neighborBlock, neighborPos, movedByPiston);
+        if (!level.isClientSide && level.getBlockEntity(pos) instanceof UniversalCouplerBlockEntity coupler) {
+            coupler.onNeighborSignalChanged();
+        }
     }
 
     @Override
@@ -215,7 +224,8 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
         if (level != null && level.isClientSide) {
             return null;
         }
-        if (geometry != null && state.hasProperty(BlockStateProperties.OPEN)) {
+        if ((geometry != null && state.hasProperty(BlockStateProperties.OPEN))
+                || UniversalCouplerBlockEntity.hasPhysicalCouplers()) {
             return (world, pos, blockState, entity) -> {
                 if (entity instanceof UniversalCouplerBlockEntity couplerBe) {
                     couplerBe.tickCoverAnimation();
@@ -356,7 +366,13 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
                 yield InteractionResult.sidedSuccess(level.isClientSide);
             }
             case FAIL -> InteractionResult.FAIL;
-            default -> InteractionResult.PASS;
+            default -> {
+                if (player.isShiftKeyDown() && mainHand.isEmpty() && entity != null
+                        && level.mayInteract(player, pos) && entity.uncouplePhysical()) {
+                    yield InteractionResult.sidedSuccess(level.isClientSide);
+                }
+                yield InteractionResult.PASS;
+            }
         };
     }
 

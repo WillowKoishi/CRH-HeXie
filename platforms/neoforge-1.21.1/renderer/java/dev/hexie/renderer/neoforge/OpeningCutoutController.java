@@ -210,6 +210,7 @@ public final class OpeningCutoutController {
     private final List<Consumer<Set<BlockPos>>> cutChangedListeners = new CopyOnWriteArrayList<>();
     private final Map<BlockGetter, OpeningCutoutController> previewControllers =
             Collections.synchronizedMap(new WeakHashMap<>());
+    private volatile boolean hasPreviewControllers;
 
     public OpeningCutoutController() {}
 
@@ -229,7 +230,7 @@ public final class OpeningCutoutController {
 
     /** Returns an isolated controller for a virtual preview level if registered, otherwise {@code this}. */
     public OpeningCutoutController forLevel(BlockGetter level) {
-        if (level == null || previewControllers.isEmpty()) return this;
+        if (level == null || !hasPreviewControllers) return this;
         OpeningCutoutController preview = previewControllers.get(level);
         return preview != null ? preview : this;
     }
@@ -244,12 +245,17 @@ public final class OpeningCutoutController {
         isolated.setBlockMeshProvider(this.blockMeshProvider);
         isolated.updateWorldOpeningsInternal(openings, Set.of(), false);
         previewControllers.put(previewLevel, isolated);
-        return () -> previewControllers.remove(previewLevel, isolated);
+        hasPreviewControllers = true;
+        return () -> {
+            previewControllers.remove(previewLevel, isolated);
+            hasPreviewControllers = !previewControllers.isEmpty();
+        };
     }
 
     public void unregisterPreviewLevel(BlockGetter previewLevel) {
         if (previewLevel != null) {
             previewControllers.remove(previewLevel);
+            hasPreviewControllers = !previewControllers.isEmpty();
         }
     }
 
@@ -496,6 +502,10 @@ public final class OpeningCutoutController {
     }
 
     // ---- Fast Lock-Free Spatial Queries (safe on chunk-builder worker threads) ----
+
+    public boolean hasAnyOpenings() {
+        return !activeOpeningsSnapshot.isEmpty() || !externallyRenderedCuts.isEmpty();
+    }
 
     public boolean hasWindowCutAt(BlockPos pos) {
         return pos != null && !blockWindows.isEmpty() && blockWindows.containsKey(pos);

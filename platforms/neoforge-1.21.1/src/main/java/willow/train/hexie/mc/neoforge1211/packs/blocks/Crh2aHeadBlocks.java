@@ -71,6 +71,16 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 public final class Crh2aHeadBlocks {
     public static final String BOGEY_ENABLED_KEY = BlockEntityPayloadCodec.KEY_HEAD_BOGEY_ENABLED;
     public static final String BOGEY_DATA_KEY = BlockEntityPayloadCodec.KEY_BOGEY_DATA;
+    public static final String PHYSICAL_BOGEY_DATA_KEY = "PhysicalBogeyData";
+
+    /** Zero-dependency port implemented by SimuRail's {@code PhysicalHeadBogeyBlockEntity}. */
+    public interface HeadController {
+        BlockEntity asBlockEntity();
+        void syncFromHead(Crh2aHeadBlockEntity head);
+        CompoundTag safeSettings();
+        default void beforeMove(BlockPos nextPos) {}
+        default void afterMove() {}
+    }
 
     private Crh2aHeadBlocks() {}
 
@@ -145,13 +155,17 @@ public final class Crh2aHeadBlocks {
         refreshHeadBogey(level, root, true);
     }
 
-    /** Ensures newly placed CRH2A heads start with no integrated default bogey enabled. */
+    /** Ensures newly placed CRH2A heads start with no integrated default bogey enabled (physical heads enable theirs). */
     public static void placedHeadBogey(Level level, BlockPos root) {
         if (!(level instanceof ServerLevel) || !level.hasChunkAt(root)) return;
         BlockState rootState = level.getBlockState(root);
-        if (!(rootState.getBlock() instanceof Crh2aHeadBlock)
+        if (!(rootState.getBlock() instanceof Crh2aHeadBlock headBlock)
                 || !(level.getBlockEntity(root) instanceof Crh2aHeadBlockEntity head)
                 || head.isCarriageView()) {
+            return;
+        }
+        if (headBlock.hasPhysicalBogey()) {
+            refreshHeadBogey(level, root, false);
             return;
         }
         if (head.bogeyEnabled()) {
@@ -162,7 +176,7 @@ public final class Crh2aHeadBlocks {
     public static void refreshHeadBogey(Level level, BlockPos root, boolean preserveMovingState) {
         if (!(level instanceof ServerLevel) || !level.hasChunkAt(root)) return;
         BlockState rootState = level.getBlockState(root);
-        if (!(rootState.getBlock() instanceof Crh2aHeadBlock)
+        if (!(rootState.getBlock() instanceof Crh2aHeadBlock headBlock)
                 || !(level.getBlockEntity(root) instanceof Crh2aHeadBlockEntity head)
                 || head.isCarriageView()) {
             return;
@@ -174,6 +188,14 @@ public final class Crh2aHeadBlocks {
         boolean installed = floor.getBlock() instanceof HeadFloor45Block
                 && floor.getValue(HeadFloor45Block.PART) == HeadLayoutMath.CRH2A_BOGEY_PART
                 && floor.getValue(HeadFloor45Block.FACING) == facing;
+        if (headBlock.hasPhysicalBogey()) {
+            if (head.bogeyEnabled() != installed) {
+                head.updateBogey(installed, head.bogey());
+            } else {
+                headBlock.bogeyChanged(head);
+            }
+            return;
+        }
         if (head.bogeyEnabled() && (!installed || BogeyAttachmentStore.find(level, mount).isPresent())) {
             head.updateBogey(false, head.bogey());
         }
@@ -189,7 +211,7 @@ public final class Crh2aHeadBlocks {
      * </ul>
      */
     @EventBusSubscriber(modid = HexieCore.MOD_ID)
-    public static final class Crh2aHeadBlock extends Block
+    public static class Crh2aHeadBlock extends Block
             implements EntityBlock, PartStructure, StaticPlayerShellBlock {
         public static final DirectionProperty FACING = PackBlockProperties.FACING;
         public static final int PARTS = HeadLayoutMath.HEAD45_PARTS;
@@ -213,6 +235,16 @@ public final class Crh2aHeadBlocks {
         public BlockPlaceContext placementContext(BlockPlaceContext context) {
             return context;
         }
+
+        public boolean hasPhysicalBogey() {
+            return false;
+        }
+
+        public boolean requiresTrackForBogey() {
+            return true;
+        }
+
+        public void bogeyChanged(Crh2aHeadBlockEntity head) {}
 
         @Override
         public BlockState getStateForPlacement(BlockPlaceContext context) {
@@ -439,6 +471,7 @@ public final class Crh2aHeadBlocks {
         public static final String BOGEY_DATA_TAG = BlockEntityPayloadCodec.KEY_BOGEY_DATA;
 
         private HeadCellData.Crh2Head cellData;
+        private CompoundTag physicalBogeyData = new CompoundTag();
         private boolean carriageView;
 
         public Crh2aHeadBlockEntity(BlockPos pos, BlockState state) {
@@ -506,6 +539,20 @@ public final class Crh2aHeadBlocks {
             return root.getCompound(BOGEY_DATA_TAG).copy();
         }
 
+        public CompoundTag physicalBogeyData() {
+            return physicalBogeyData.copy();
+        }
+
+        public void updatePhysicalBogeyData(CompoundTag data) {
+            CompoundTag copy = data == null ? new CompoundTag() : data.copy();
+            if (copy.equals(this.physicalBogeyData)) return;
+            this.physicalBogeyData = copy;
+            setChanged();
+            if (level instanceof ServerLevel && level.getBlockEntity(worldPosition) == this) {
+                sendData();
+            }
+        }
+
         public void updateBogey(boolean enabled, BogeyCellData nextBogey) {
             HeadCellData.Crh2Head next = this.cellData.withBogey(enabled, nextBogey);
             if (Objects.equals(next, this.cellData)) return;
@@ -513,6 +560,9 @@ public final class Crh2aHeadBlocks {
             setChanged();
             if (level instanceof ServerLevel && level.getBlockEntity(worldPosition) == this) {
                 sendData();
+                if (getBlockState().getBlock() instanceof Crh2aHeadBlock headBlock) {
+                    headBlock.bogeyChanged(this);
+                }
             }
         }
 
@@ -525,6 +575,9 @@ public final class Crh2aHeadBlocks {
             setChanged();
             if (level instanceof ServerLevel && level.getBlockEntity(worldPosition) == this) {
                 sendData();
+                if (getBlockState().getBlock() instanceof Crh2aHeadBlock headBlock) {
+                    headBlock.bogeyChanged(this);
+                }
             }
         }
 
@@ -541,18 +594,27 @@ public final class Crh2aHeadBlocks {
         protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
             super.write(tag, registries, clientPacket);
             BlockEntityPayloadCodec.writeCrh2Head(tag, cellData, getBlockState());
+            if (!physicalBogeyData.isEmpty()) {
+                tag.put(PHYSICAL_BOGEY_DATA_KEY, physicalBogeyData.copy());
+            }
         }
 
         @Override
         public void writeSafe(CompoundTag tag, HolderLookup.Provider registries) {
             super.writeSafe(tag, registries);
             BlockEntityPayloadCodec.writeCrh2Head(tag, cellData, getBlockState());
+            if (!physicalBogeyData.isEmpty()) {
+                tag.put(PHYSICAL_BOGEY_DATA_KEY, physicalBogeyData.copy());
+            }
         }
 
         @Override
         protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
             super.read(tag, registries, clientPacket);
             this.cellData = BlockEntityPayloadCodec.readCrh2Head(tag, getBlockState());
+            this.physicalBogeyData = tag.contains(PHYSICAL_BOGEY_DATA_KEY)
+                    ? tag.getCompound(PHYSICAL_BOGEY_DATA_KEY).copy()
+                    : new CompoundTag();
         }
 
         @Override

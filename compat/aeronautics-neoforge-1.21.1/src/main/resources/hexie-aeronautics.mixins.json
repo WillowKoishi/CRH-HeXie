@@ -1,0 +1,24 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "willow.train.hexie.compat.aeronautics.mixin",
+  "plugin": "willow.train.hexie.compat.aeronautics.mixin.AeronauticsCompatMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "sable.MixinSableCouplerCollision",
+    "sable.MixinSablePhysicalHeadCommands",
+    "simurail.MixinSimulatedPhysicalHeadAssembly",
+    "simurail.MixinSimurailBogeyStyleMigration"
+  ],
+  "client": [
+    "client.sable.MixinSableSingleBlockShell",
+    "client.simurail.MixinPhysicalHeadBogeyVisual",
+    "client.simurail.MixinPhysicsBogeyBlockEntity",
+    "client.simurail.MixinPhysicsBogeySuspensionData",
+    "client.simurail.MixinPhysicsBogeySuspensionRenderer",
+    "client.simurail.MixinPhysicsBogeySuspensionVisual"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

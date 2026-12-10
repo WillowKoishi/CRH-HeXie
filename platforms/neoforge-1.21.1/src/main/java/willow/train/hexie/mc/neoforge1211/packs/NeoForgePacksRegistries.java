@@ -285,18 +285,22 @@ public final class NeoForgePacksRegistries {
         Series25PackRegistries.init();
         Ss7dPackRegistries.init();
 
-        BLOCKS.addAlias(
-                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
-                        willow.train.hexie.HexieCore.MOD_ID, "crh2a_physical_head"),
-                Crh2aPackRegistries.CRH2A_HEAD.getId());
+        boolean simurailPhysicalHeadActive = net.neoforged.fml.ModList.get().isLoaded("create")
+                && net.neoforged.fml.ModList.get().isLoaded("simurail");
+        if (!simurailPhysicalHeadActive) {
+            BLOCKS.addAlias(
+                    net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                            willow.train.hexie.HexieCore.MOD_ID, "crh2a_physical_head"),
+                    Crh2aPackRegistries.CRH2A_HEAD.getId());
+            ITEMS.addAlias(
+                    net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
+                            willow.train.hexie.HexieCore.MOD_ID, "crh2a_physical_head"),
+                    Crh2aPackRegistries.CRH2A_HEAD.getId());
+        }
         BLOCKS.addAlias(
                 net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
                         willow.train.hexie.HexieCore.MOD_ID, "crh2a_physical_head_floor"),
                 Crh2aPackRegistries.CRH2A_HEAD_FLOOR.getId());
-        ITEMS.addAlias(
-                net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(
-                        willow.train.hexie.HexieCore.MOD_ID, "crh2a_physical_head"),
-                Crh2aPackRegistries.CRH2A_HEAD.getId());
 
         BLOCKS.register(modBus);
         ITEMS.register(modBus);

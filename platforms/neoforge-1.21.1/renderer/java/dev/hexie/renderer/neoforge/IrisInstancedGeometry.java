@@ -338,7 +338,8 @@ final class IrisInstancedGeometry {
         final int midTexOff, tanOff;
         final PooledMeshArena vboArena;
         final PooledMeshArena iboArena;
-        final Map<CompiledMesh, Map<Integer, SharedSlot>> slots = new WeakHashMap<>();
+        final Map<IrisSlotContentKey, SharedSlot> slotsByContent = new HashMap<>(1024);
+        final Map<CompiledMesh, Map<Integer, SharedSlot>> slots = new IdentityHashMap<>(1024);
         int vao;
         int boundVboGen = -1;
         int boundIboGen = -1;
@@ -382,6 +383,17 @@ final class IrisInstancedGeometry {
             boolean remapWhiteUv = StandardGeometry.isParametricWindowMaterial(sub.material());
             float[] glassBounds = StandardGeometry.isParametricWindowGlass(sub.material())
                     ? StandardGeometry.windowGlassAlphaAtlasBounds() : null;
+            int uvMode = remapWhiteUv ? (glassBounds != null ? 2 : 1) : 0;
+            IrisSlotContentKey contentKey = lod.contentKey != null
+                    ? new IrisSlotContentKey(lod.contentKey.h1(), lod.contentKey.h2(), uvMode)
+                    : null;
+            if (contentKey != null) {
+                SharedSlot contentHit = slotsByContent.get(contentKey);
+                if (contentHit != null) {
+                    byStart.put(sub.start(), contentHit);
+                    return contentHit;
+                }
+            }
             float whiteU = 0f, whiteV = 0f;
             if (remapWhiteUv && glassBounds == null) {
                 float[] uv = StandardGeometry.whiteBlockSpriteUv();
@@ -474,6 +486,9 @@ final class IrisInstancedGeometry {
                     lod.lodIndexOffset, lod.lodIndexCount,
                     lod.minX, lod.minY, lod.minZ, lod.maxX, lod.maxY, lod.maxZ,
                     lod.centerX, lod.centerY, lod.centerZ, lod.radius);
+            if (contentKey != null) {
+                slotsByContent.put(contentKey, slot);
+            }
             byStart.put(sub.start(), slot);
             return slot;
         }
@@ -527,10 +542,13 @@ final class IrisInstancedGeometry {
             boundStyleIdxGen = -1;
             styleIdxEnabled = false;
             slots.clear();
+            slotsByContent.clear();
             vboArena.dispose();
             iboArena.dispose();
         }
     }
+
+    private record IrisSlotContentKey(long h1, long h2, int uvMode) {}
 
     /** Pre-compiled static group (e.g. 1 carriage's rigid parts in a single RenderType/winding/style bucket). */
     private static final class CompiledGroup {
@@ -1223,7 +1241,7 @@ final class IrisInstancedGeometry {
         }
     }
 
-    private record ProgLocs(int locInstanced, int locStyled, int locTint,
+    private record ProgLocs(int locInstanced, int locStyled, int locBlockShade, int locTint,
                             int locLightVol, int locVolOrigin, int locVolSize) {}
 
     private static final Map<VertexFormat, IrisArena> ARENAS = new IdentityHashMap<>();
@@ -2322,13 +2340,15 @@ final class IrisInstancedGeometry {
             long prevStyleStart = 0L;
             long prevStyleSize = 0L;
             try {
-                for (int ai = 0; ai < activeCount; ai++) {
-                    if (activeLocsScratch[ai].locStyled >= 0) {
-                        prevStyleSsbo = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, IrisInstancedPatcher.STYLE_SSBO_BINDING);
-                        prevStyleStart = glGetInteger64i(GL_SHADER_STORAGE_BUFFER_START, IrisInstancedPatcher.STYLE_SSBO_BINDING);
-                        prevStyleSize = glGetInteger64i(GL_SHADER_STORAGE_BUFFER_SIZE, IrisInstancedPatcher.STYLE_SSBO_BINDING);
-                        savedStyleSsbo = true;
-                        break;
+                if (anyStyledDispatched) {
+                    for (int ai = 0; ai < activeCount; ai++) {
+                        if (activeLocsScratch[ai].locStyled >= 0) {
+                            prevStyleSsbo = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, IrisInstancedPatcher.STYLE_SSBO_BINDING);
+                            prevStyleStart = glGetInteger64i(GL_SHADER_STORAGE_BUFFER_START, IrisInstancedPatcher.STYLE_SSBO_BINDING);
+                            prevStyleSize = glGetInteger64i(GL_SHADER_STORAGE_BUFFER_SIZE, IrisInstancedPatcher.STYLE_SSBO_BINDING);
+                            savedStyleSsbo = true;
+                            break;
+                        }
                     }
                 }
                 float volOrigX = boundVol ? (float) (grid.x() - eyeX) : 0f;
@@ -2359,6 +2379,13 @@ final class IrisInstancedGeometry {
                         shader.apply();
                         try {
                             glUniform1i(locs.locInstanced, 1);
+                            if (locs.locBlockShade >= 0) {
+                                boolean isBlockType = bucket.type == RenderType.solid()
+                                        || bucket.type == RenderType.cutoutMipped()
+                                        || bucket.type == RenderType.cutout()
+                                        || bucket.type == RenderType.translucent();
+                                glUniform1i(locs.locBlockShade, isBlockType ? 1 : 0);
+                            }
                             if (locs.locTint >= 0) {
                                 glUniform4f(locs.locTint, 1f, 1f, 1f, 1f);
                             }
@@ -2388,6 +2415,7 @@ final class IrisInstancedGeometry {
                             if (mirrored) glFrontFace(GL_CCW);
                             glUniform1i(locs.locInstanced, 0);
                             if (locs.locStyled >= 0) glUniform1i(locs.locStyled, 0);
+                            if (locs.locBlockShade >= 0) glUniform1i(locs.locBlockShade, 0);
                             if (locs.locTint >= 0) glUniform4f(locs.locTint, 1f, 1f, 1f, 1f);
                             glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
                             VertexBuffer.unbind();
@@ -2533,11 +2561,12 @@ final class IrisInstancedGeometry {
         if (locs == null) {
             int locInst = glGetUniformLocation(prog, "hexie_Instanced");
             int locStyled = locInst >= 0 ? glGetUniformLocation(prog, "hexie_Styled") : -1;
+            int locBlockShade = locInst >= 0 ? glGetUniformLocation(prog, "hexie_BlockShade") : -1;
             int locTint = locInst >= 0 ? glGetUniformLocation(prog, "hexie_Tint") : -1;
             int locVol = locInst >= 0 ? glGetUniformLocation(prog, "hexie_LightVol") : -1;
             int locOrg = locInst >= 0 ? glGetUniformLocation(prog, "hexie_VolOrigin") : -1;
             int locSz = locInst >= 0 ? glGetUniformLocation(prog, "hexie_VolSize") : -1;
-            locs = new ProgLocs(locInst, locStyled, locTint, locVol, locOrg, locSz);
+            locs = new ProgLocs(locInst, locStyled, locBlockShade, locTint, locVol, locOrg, locSz);
             PROG_LOCS.put(prog, locs);
         }
         return locs;

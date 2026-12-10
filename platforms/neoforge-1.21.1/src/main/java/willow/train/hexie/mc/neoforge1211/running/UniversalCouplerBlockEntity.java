@@ -23,7 +23,28 @@ import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
  * ({@code HexieRescueKnuckle*}), and 25G DC600V end-face markings ({@code EndFaceMarkings}) via
  * {@link BlockEntityPayloadCodec}, while advancing client cover &amp; rescue animations lazily on demand.
  */
-public final class UniversalCouplerBlockEntity extends BlockEntity {
+public class UniversalCouplerBlockEntity extends BlockEntity {
+    @FunctionalInterface
+    public interface EntityFactory {
+        UniversalCouplerBlockEntity create(BlockPos pos, BlockState state);
+    }
+
+    private static volatile EntityFactory entityFactory = UniversalCouplerBlockEntity::new;
+    private static volatile boolean physicalCouplersActive;
+
+    public static void setEntityFactory(EntityFactory factory, boolean physicalActive) {
+        entityFactory = factory != null ? factory : UniversalCouplerBlockEntity::new;
+        physicalCouplersActive = physicalActive;
+    }
+
+    public static boolean hasPhysicalCouplers() {
+        return physicalCouplersActive;
+    }
+
+    public static UniversalCouplerBlockEntity create(BlockPos pos, BlockState state) {
+        return entityFactory.create(pos, state);
+    }
+
     /** Implemented by coupler and end-face blocks sharing {@code hexie:coupler} BlockEntityType. */
     public interface CouplerModelSource {
         String defaultCouplerModelId();
@@ -49,13 +70,26 @@ public final class UniversalCouplerBlockEntity extends BlockEntity {
     private long lastClientAnimTick = Long.MIN_VALUE;
 
     public UniversalCouplerBlockEntity(BlockPos pos, BlockState state) {
-        super(NeoForgeRunningRegistries.UNIVERSAL_COUPLER_BE.get(), pos, state);
+        this(NeoForgeRunningRegistries.UNIVERSAL_COUPLER_BE.get(), pos, state);
+    }
+
+    protected UniversalCouplerBlockEntity(
+            net.minecraft.world.level.block.entity.BlockEntityType<?> type, BlockPos pos, BlockState state) {
+        super(type, pos, state);
         String resolved = resolveModelFromState(state);
         if (!resolved.isEmpty()) {
             this.couplerModelId = resolved;
         }
         this.coverProgress = this.previousCoverProgress = coverOpen(state) ? 1.0f : 0.0f;
     }
+
+    /** Optional physical uncoupling toggle implemented by SimuRail's {@code PhysicalCouplerBlockEntity}. */
+    public boolean uncouplePhysical() {
+        return false;
+    }
+
+    /** Optional redstone neighbor-change hook implemented by SimuRail's {@code PhysicalCouplerBlockEntity}. */
+    public void onNeighborSignalChanged() {}
 
     /** Lazily advances client-side cover &amp; rescue animations using gameTime so world couplers need no client ticker. */
     private void syncClientAnimation() {

@@ -1024,6 +1024,10 @@ public final class CarriageCollisionShapeCatalog {
         Face facing = horizontalFacing(state, Face.NORTH);
         boolean open = state.booleanProperty("open", false);
         boolean rightHinge = "right".equalsIgnoreCase(state.propertyOrDefault("hinge", "left"));
+        return vanillaDoorBoxes(facing, open, rightHinge);
+    }
+
+    public static List<AABB> vanillaDoorBoxes(Face facing, boolean open, boolean rightHinge) {
         AABB box = switch (facing) {
             case EAST -> !open ? VANILLA_DOOR_EAST : (rightHinge ? VANILLA_DOOR_NORTH : VANILLA_DOOR_SOUTH);
             case SOUTH -> !open ? VANILLA_DOOR_SOUTH : (rightHinge ? VANILLA_DOOR_EAST : VANILLA_DOOR_WEST);

@@ -209,6 +209,9 @@ public final class HexieClient {
         presentAll(frame, event.getPartialTick().getGameTimeDeltaPartialTick(false));
         timings.presentNs += System.nanoTime() - presStart;
         if (engine().hasPendingImageUpdates()) StandardGeometry.pumpImageUpdates();
+        if (tier == RenderSettings.Tier.FULL) {
+            StandardGeometry.pumpGpuPrewarm(1_500_000L);
+        }
         var snap = engine().snapshot();
         if (level != null && (snap == null || (snap.sections().isEmpty() && snap.frame().lights().isEmpty()))) {
             backend.prepareWorldIfIdle(level, engine().settings());

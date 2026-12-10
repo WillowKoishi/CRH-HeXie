@@ -50,13 +50,14 @@ public final class MeshDiskCache {
             + (long) MAX_VERTICES * IndexedLodMesh.FLOATS_PER_VERTEX * Float.BYTES
             + (long) MAX_INDICES * Integer.BYTES;
 
-    record MeshKey(long h1, long h2) {}
+    public record MeshKey(long h1, long h2) {}
 
     private static volatile Path cacheDir;
+    private static volatile java.util.function.Consumer<CompiledMesh> compiledReadyListener;
     private static final AtomicInteger TMP_SEQ = new AtomicInteger();
     private static final AtomicBoolean PREWARM_STARTED = new AtomicBoolean();
     private static final ConcurrentHashMap<MeshKey, IndexedLodMesh> RAM_CACHE = new ConcurrentHashMap<>(512);
-    private static final ConcurrentHashMap<MeshKey, CompiledMesh> COMPILED_RAM_CACHE = new ConcurrentHashMap<>(256);
+    private static final ConcurrentHashMap<MeshKey, CompiledMesh> COMPILED_RAM_CACHE = new ConcurrentHashMap<>(512);
     private static final ExecutorService IO_POOL = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "HeXie-MeshDiskCacheIO");
         t.setDaemon(true);
@@ -65,6 +66,27 @@ public final class MeshDiskCache {
     });
 
     private MeshDiskCache() {}
+
+    public static void setCompiledReadyListener(java.util.function.Consumer<CompiledMesh> listener) {
+        compiledReadyListener = listener;
+        if (listener != null && !COMPILED_RAM_CACHE.isEmpty()) {
+            for (CompiledMesh mesh : COMPILED_RAM_CACHE.values()) {
+                listener.accept(mesh);
+            }
+        }
+    }
+
+    public static void notifyCompiledReady(CompiledMesh mesh) {
+        if (mesh == null || mesh.isEmpty()) return;
+        java.util.function.Consumer<CompiledMesh> listener = compiledReadyListener;
+        if (listener != null) {
+            listener.accept(mesh);
+        }
+    }
+
+    public static java.util.Collection<CompiledMesh> allPrewarmedCompiled() {
+        return COMPILED_RAM_CACHE.values();
+    }
 
     public static void setCacheDir(Path dir) {
         if (dir != null) {
@@ -103,7 +125,7 @@ public final class MeshDiskCache {
                     if (!name.endsWith(".hxm")) return;
                     MeshKey key = parseKeyFromFilename(name, ".hxm");
                     if (key == null || RAM_CACHE.containsKey(key)) return;
-                    IndexedLodMesh loaded = loadFile(file);
+                    IndexedLodMesh loaded = loadFile(file, key);
                     if (loaded != null) {
                         RAM_CACHE.putIfAbsent(key, loaded);
                     }
@@ -123,7 +145,10 @@ public final class MeshDiskCache {
                     if (key == null || COMPILED_RAM_CACHE.containsKey(key)) return;
                     CompiledMesh loaded = loadCompiledFile(file);
                     if (loaded != null && !loaded.isEmpty()) {
-                        COMPILED_RAM_CACHE.putIfAbsent(key, loaded);
+                        CompiledMesh prev = COMPILED_RAM_CACHE.putIfAbsent(key, loaded);
+                        CompiledMesh canonical = prev != null ? prev : loaded;
+                        IndexedLodMesh.prewarmAsync(canonical);
+                        notifyCompiledReady(canonical);
                     }
                 });
             } catch (Exception ignored) {
@@ -171,6 +196,7 @@ public final class MeshDiskCache {
             CompiledMesh prev = COMPILED_RAM_CACHE.putIfAbsent(key, loaded);
             CompiledMesh canonical = prev != null ? prev : loaded;
             IndexedLodMesh.prewarmAsync(canonical);
+            notifyCompiledReady(canonical);
             return canonical;
         }
         return null;
@@ -181,6 +207,7 @@ public final class MeshDiskCache {
         if (mesh == null || mesh.isEmpty() || mesh.triangles().size() > MAX_COMPILED_TRIS) return;
         MeshKey key = new MeshKey(h1, h2);
         COMPILED_RAM_CACHE.putIfAbsent(key, mesh);
+        notifyCompiledReady(mesh);
         IO_POOL.execute(() -> saveCompiledFile(h1, h2, mesh));
     }
 
@@ -218,7 +245,7 @@ public final class MeshDiskCache {
         IndexedLodMesh ram = RAM_CACHE.get(key);
         if (ram != null) return ram;
         Path file = fileFor(h1, h2);
-        IndexedLodMesh loaded = loadFile(file);
+        IndexedLodMesh loaded = loadFile(file, key);
         if (loaded != null) {
             IndexedLodMesh prev = RAM_CACHE.putIfAbsent(key, loaded);
             return prev != null ? prev : loaded;
@@ -226,7 +253,7 @@ public final class MeshDiskCache {
         return null;
     }
 
-    private static IndexedLodMesh loadFile(Path file) {
+    private static IndexedLodMesh loadFile(Path file, MeshKey contentKey) {
         if (file == null || !Files.isRegularFile(file)) return null;
         try {
             long fileSize = Files.size(file);
@@ -267,7 +294,7 @@ public final class MeshDiskCache {
             for (int idx : inds) {
                 if (idx < 0 || idx >= vertexCount) return null;
             }
-            return new IndexedLodMesh(verts, vertexCount, inds, lodCount, lodOff, lodCnt,
+            return new IndexedLodMesh(contentKey, verts, vertexCount, inds, lodCount, lodOff, lodCnt,
                     minX, minY, minZ, maxX, maxY, maxZ);
         } catch (Exception ignored) {
             return null;

@@ -862,9 +862,9 @@ final class WorldCasters {
                         if (!hasShadowGeometry(sec)) continue;
                         boolean isDeformed = hasDeformed && deformedMap.containsKey(boxedGroup);
                         int groupPrefix = (int) (group >>> 32);
-                        boolean isChunkDynamicWorld = groupPrefix == 0x48584F80
-                                || groupPrefix == 0x48585080
-                                || groupPrefix == 0x48584650;
+                        boolean isChunkDynamicWorld = groupPrefix == 0x48584F80   // DoorGroups settled world chunks
+                                || groupPrefix == 0x48585080                      // CouplerGroups settled world chunks
+                                || groupPrefix == 0x48584650;                     // WorldFreePaint per-chunk groups
                         boolean isStaticWorld = !isDeformed && !isChunkDynamicWorld
                                 && (sec.revision().fixedWorldPose()
                                     || sec.revision().host() instanceof StructureRevision.SurfaceHostId.World)

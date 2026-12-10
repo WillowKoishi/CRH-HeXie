@@ -18,7 +18,9 @@ public abstract class SodiumBlockOcclusionCutMixin {
     private void hexie$exposeFaceBehindCutBlock(
             BlockState selfState, BlockGetter view, BlockPos pos, Direction facing,
             CallbackInfoReturnable<Boolean> cir) {
-        if (OpeningCutoutHost.shouldExposeFaceIntoCut(view, pos, facing, pos.relative(facing))) {
+        var controller = OpeningCutoutHost.forLevel(view);
+        if (controller != null && controller.hasAnyOpenings()
+                && controller.shouldExposeFaceIntoCut(pos, facing, pos.relative(facing))) {
             cir.setReturnValue(true);
         }
     }

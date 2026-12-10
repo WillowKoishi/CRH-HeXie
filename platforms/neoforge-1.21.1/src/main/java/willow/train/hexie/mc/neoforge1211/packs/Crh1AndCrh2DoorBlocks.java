@@ -291,8 +291,6 @@ public final class Crh1AndCrh2DoorBlocks {
             if (!PartInstallation.install(world, partCells(world, root, next),
                     at -> cells.get(at) == world.getBlockState(at), at -> true)) return;
             if (owner.getValue(OPEN) != powered) {
-                world.playSound(null, root, powered ? SoundEvents.IRON_DOOR_OPEN
-                        : SoundEvents.IRON_DOOR_CLOSE, SoundSource.BLOCKS, 1.0f, 0.9f);
                 world.gameEvent(null, powered ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, root);
             }
         }

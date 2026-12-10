@@ -156,9 +156,6 @@ public class OBJRenderableEndFaceBlock extends BaseEntityBlock implements HexieW
         BlockState next = state.cycle(OPEN);
         level.setBlock(pos, next, 10);
         level.gameEvent(player, isOpen(next) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-        level.playSound(player, pos,
-                next.getValue(OPEN) ? SoundEvents.IRON_DOOR_OPEN : SoundEvents.IRON_DOOR_CLOSE,
-                SoundSource.BLOCKS, 10.0f, 10.0f);
         return InteractionResult.sidedSuccess(level.isClientSide);
     }
 

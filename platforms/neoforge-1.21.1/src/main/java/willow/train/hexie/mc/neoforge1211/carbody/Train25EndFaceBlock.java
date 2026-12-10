@@ -122,10 +122,21 @@ public class Train25EndFaceBlock extends TrapDoorBlock implements HexieWrenchabl
         BlockState next = state.cycle(OPEN);
         level.setBlock(pos, next, 10);
         level.gameEvent(player, next.getValue(OPEN) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-        level.playSound(player, pos,
-                next.getValue(OPEN) ? SoundEvents.IRON_DOOR_OPEN : SoundEvents.IRON_DOOR_CLOSE,
-                SoundSource.BLOCKS, 10f, 10f);
         return InteractionResult.sidedSuccess(level.isClientSide);
+    }
+
+    @Override
+    protected void neighborChanged(BlockState state, Level level, BlockPos pos,
+                                   net.minecraft.world.level.block.Block neighborBlock, BlockPos neighborPos, boolean movedByPiston) {
+        if (level.isClientSide) return;
+        boolean powered = level.hasNeighborSignal(pos);
+        if (powered != state.getValue(POWERED)) {
+            if (state.getValue(OPEN) != powered) {
+                state = state.setValue(OPEN, powered);
+                level.gameEvent(null, powered ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
+            }
+            level.setBlock(pos, state.setValue(POWERED, powered), 2);
+        }
     }
 
     @Override

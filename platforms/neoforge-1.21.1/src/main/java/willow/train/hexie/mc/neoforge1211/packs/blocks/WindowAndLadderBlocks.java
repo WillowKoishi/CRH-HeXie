@@ -330,10 +330,21 @@ public final class WindowAndLadderBlocks {
             BlockState next = state.cycle(OPEN);
             level.setBlock(pos, next, 10);
             level.gameEvent(player, isOpen(next) ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
-            level.playSound(player, pos,
-                    next.getValue(OPEN) ? SoundEvents.IRON_DOOR_OPEN : SoundEvents.IRON_DOOR_CLOSE,
-                    SoundSource.BLOCKS, 10.0F, 10.0F);
             return InteractionResult.sidedSuccess(level.isClientSide);
+        }
+
+        @Override
+        protected void neighborChanged(BlockState state, Level level, BlockPos pos,
+                                       Block neighborBlock, BlockPos neighborPos, boolean movedByPiston) {
+            if (level.isClientSide) return;
+            boolean powered = level.hasNeighborSignal(pos);
+            if (powered != state.getValue(POWERED)) {
+                if (state.getValue(OPEN) != powered) {
+                    state = state.setValue(OPEN, powered);
+                    level.gameEvent(null, powered ? GameEvent.BLOCK_OPEN : GameEvent.BLOCK_CLOSE, pos);
+                }
+                level.setBlock(pos, state.setValue(POWERED, powered), 2);
+            }
         }
 
         @Override

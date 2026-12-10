@@ -188,7 +188,7 @@ public final class NeoForgeRunningRegistries {
                         valid.add(b);
                     }
                 }
-                return BlockEntityType.Builder.of(UniversalCouplerBlockEntity::new, valid.toArray(Block[]::new)).build(null);
+                return BlockEntityType.Builder.of(UniversalCouplerBlockEntity::create, valid.toArray(Block[]::new)).build(null);
             });
 
     public static final DeferredHolder<MenuType<?>, MenuType<BogeySelectionMenu>> BOGEY_SELECTION_MENU =

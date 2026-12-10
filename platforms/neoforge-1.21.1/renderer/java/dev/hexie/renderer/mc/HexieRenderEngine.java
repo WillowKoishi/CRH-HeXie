@@ -174,6 +174,7 @@ public final class HexieRenderEngine implements RenderBridge {
             CompiledMesh prev = registeredCompiled.put(geometryId, mesh);
             if (prev != mesh) {
                 IndexedLodMesh.prewarmAsync(mesh);
+                MeshDiskCache.notifyCompiledReady(mesh);
             }
         }
     }

@@ -47,7 +47,7 @@ public final class FlywheelPrograms {
             vec4 lightColor = vec4(1.);
             if (flw_material.useLight) {
                 if (hexieEnabled != 0) {
-                    vec3 hexieAlb = color.rgb / max(diffuseFactor, 0.001);
+                    vec3 hexieAlb = color.rgb;
                     vec2 hexieLight = clamp((flw_fragLight * 16.0 - 0.5) / 15.0, 0.0, 1.0);
                     float hexieNLen2 = dot(flw_vertexNormal, flw_vertexNormal);
                     vec3 hexieNrm = hexieNLen2 > 1e-8
