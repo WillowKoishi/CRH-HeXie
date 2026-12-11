@@ -79,16 +79,7 @@ public class ITrainsItem extends Item {
     }
 
     @Override
-    public InteractionResult onItemUseFirst(ItemStack stack, UseOnContext ctx) {
-        return handleUseOn(ctx);
-    }
-
-    @Override
     public InteractionResult useOn(UseOnContext ctx) {
-        return handleUseOn(ctx);
-    }
-
-    private InteractionResult handleUseOn(UseOnContext ctx) {
         Player player = ctx.getPlayer();
         if (player == null || player.isSpectator() || !player.mayBuild()) {
             return InteractionResult.PASS;

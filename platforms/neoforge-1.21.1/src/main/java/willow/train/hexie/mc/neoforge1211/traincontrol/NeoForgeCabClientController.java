@@ -646,9 +646,6 @@ public final class NeoForgeCabClientController {
         if (!gameplay || blocked) return;
 
         boolean sneaking = mc.player != null && mc.player.isShiftKeyDown();
-        if (willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem.boardHand(mc.player, event.getHand()) != null) {
-            return;
-        }
         if (shouldBypassDirectClick(mc, event.getHand(), sneaking)) {
             return;
         }

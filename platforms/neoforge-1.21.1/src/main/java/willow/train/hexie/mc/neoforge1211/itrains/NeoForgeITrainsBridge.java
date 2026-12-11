@@ -30,10 +30,8 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.jetbrains.annotations.Nullable;
@@ -94,7 +92,6 @@ public final class NeoForgeITrainsBridge {
     private static final int MAX_EXTRA_FACET_ENTRIES = 64;
     private static final int MAX_CONSIST_MSG_ARGS = 8;
 
-    public static final PacketId OPEN_RUNNING_C2S = PacketId.hexie("itrains/open_running");
     public static final PacketId OPEN_SESSION_S2C = PacketId.hexie("itrains/open_session");
     public static final PacketId APPLY_C2S = PacketId.hexie("itrains/apply");
     public static final PacketId APPLY_RESULT_S2C = PacketId.hexie("itrains/apply_result");
@@ -142,7 +139,6 @@ public final class NeoForgeITrainsBridge {
         if (registered) return;
         registered = true;
 
-        registerC2S(OPEN_RUNNING_C2S, NeoForgeITrainsBridge::handleOpenRunning);
         registerC2S(APPLY_C2S, NeoForgeITrainsBridge::handleApply);
         registerC2S(CONSIST_OP_C2S, NeoForgeITrainsBridge::handleConsistOp);
         registerC2S(DRAG_C2S, NeoForgeITrainsBridge::handleDrag);
@@ -155,7 +151,6 @@ public final class NeoForgeITrainsBridge {
         HexieCore.network().register(PacketDirection.S2C, CONSIST_RESULT_S2C,
                 (ctx, payload) -> handleConsistResultClient(payload));
 
-        NeoForge.EVENT_BUS.addListener(EventPriority.HIGH, NeoForgeITrainsBridge::onRightClickBlockOffhand);
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent ev) -> {
             if (ev.getEntity() instanceof ServerPlayer sp) {
                 ACTIVE_SESSIONS.remove(sp.getUUID());
@@ -317,56 +312,9 @@ public final class NeoForgeITrainsBridge {
         return true;
     }
 
-    /**
-     * Prevents interactive static blocks (doors, windows, seats, signs) from consuming an empty
-     * main-hand click before an off-hand {@link ITrainsItem} can open the carriage board.
-     */
-    private static void onRightClickBlockOffhand(PlayerInteractEvent.RightClickBlock event) {
-        var player = event.getEntity();
-        if (player == null || player.isSpectator() || !player.mayBuild()) return;
-        if (event.getHand() != InteractionHand.MAIN_HAND) return;
-        if (!player.getMainHandItem().isEmpty()
-                || !(player.getOffhandItem().getItem() instanceof ITrainsItem)) {
-            return;
-        }
-        var level = event.getLevel();
-        if (level != player.level()) return;
-        event.setCanceled(true);
-        if (level.isClientSide) {
-            event.setCancellationResult(net.minecraft.world.InteractionResult.SUCCESS);
-            return;
-        }
-        if (player instanceof ServerPlayer serverPlayer && level instanceof ServerLevel sl) {
-            boolean opened = openStatic(serverPlayer, sl, event.getPos(), InteractionHand.OFF_HAND);
-            event.setCancellationResult(opened
-                    ? net.minecraft.world.InteractionResult.CONSUME
-                    : net.minecraft.world.InteractionResult.FAIL);
-        } else {
-            event.setCancellationResult(net.minecraft.world.InteractionResult.FAIL);
-        }
-    }
-
     // =========================================================================
     // Client -> Server Senders (Consumed by Z9A-C13 ITrainsScreen & ConsistBar)
     // =========================================================================
-
-    public static void sendOpenRunning(
-            @Nullable UUID trainId,
-            UUID carriageId,
-            @Nullable Cell clickedCell,
-            InteractionHand hand) {
-        if (carriageId == null) return;
-        byte[] payload = encode(buf -> {
-            writeOptionalUuidBuf(buf, trainId);
-            buf.writeUUID(carriageId);
-            buf.writeBoolean(clickedCell != null);
-            if (clickedCell != null) {
-                writeCellBuf(buf, clickedCell);
-            }
-            buf.writeBoolean(hand == InteractionHand.OFF_HAND);
-        });
-        HexieCore.network().sendToServer(OPEN_RUNNING_C2S, payload);
-    }
 
     public static void sendApplySingle(
             int sessionId,
@@ -491,24 +439,6 @@ public final class NeoForgeITrainsBridge {
     // =========================================================================
     // Server C2S Packet Handlers
     // =========================================================================
-
-    private static void handleOpenRunning(ServerPlayer player, byte[] payload) {
-        UUID trainId;
-        UUID carriageId;
-        Cell clickedCell;
-        InteractionHand hand;
-        try {
-            FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(payload));
-            trainId = readOptionalUuidBuf(buf);
-            carriageId = buf.readUUID();
-            clickedCell = buf.readBoolean() ? readCellBuf(buf) : null;
-            hand = buf.readBoolean() ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
-        } catch (RuntimeException ex) {
-            LOGGER.warn("Malformed iTrains open_running packet from {}", player.getGameProfile().getName(), ex);
-            return;
-        }
-        openRunning(player, trainId, carriageId, clickedCell, hand);
-    }
 
     private static void handleApply(ServerPlayer player, byte[] payload) {
         int sessionId;
