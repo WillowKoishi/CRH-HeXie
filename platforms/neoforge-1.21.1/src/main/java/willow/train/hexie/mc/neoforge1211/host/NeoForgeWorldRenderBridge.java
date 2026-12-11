@@ -1472,19 +1472,15 @@ public final class NeoForgeWorldRenderBridge {
             double lx = fc.x() - baseX;
             double ly = fc.y();
             double lz = fc.z() - baseZ;
-            ProceduralMeshSpec cellSpec;
             if (fc.kind() == 0) {
-                cellSpec = CustomSceneEmitter.buildFreePaintPanelMesh(
-                        "", 1L, lx, ly, lz, fc.facing(), fc.panelCfg(), hasTex);
+                CustomSceneEmitter.appendFreePaintPanelTriangles(
+                        lx, ly, lz, fc.facing(), fc.panelCfg(), hasTex, mergedTris);
             } else if (fc.kind() == 1) {
-                cellSpec = CustomSceneEmitter.buildFreePaintRoofMesh(
-                        "", 1L, lx, ly, lz, fc.facing(), fc.roofCfg(), fc.acOpen(), hasTex);
+                CustomSceneEmitter.appendFreePaintRoofTriangles(
+                        lx, ly, lz, fc.facing(), fc.roofCfg(), fc.acOpen(), hasTex, mergedTris);
             } else {
-                cellSpec = CustomSceneEmitter.buildFreePaintOmniMesh(
-                        "", 1L, lx, ly, lz, fc.facing(), fc.omniCfg(), hasTex);
-            }
-            if (cellSpec != null && !cellSpec.isEmpty()) {
-                mergedTris.addAll(cellSpec.triangles());
+                CustomSceneEmitter.appendFreePaintOmniTriangles(
+                        lx, ly, lz, fc.facing(), fc.omniCfg(), hasTex, mergedTris);
             }
         }
         long gid = fpChunkGroupIds.computeIfAbsent(chunkKey, k -> nextWorldFpGroupId.getAndIncrement());

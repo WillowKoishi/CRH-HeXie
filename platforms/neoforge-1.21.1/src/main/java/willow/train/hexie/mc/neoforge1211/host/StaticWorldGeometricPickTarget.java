@@ -51,6 +51,7 @@ import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlock;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlock;
 import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
+import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh1aAndSs7dHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackHeadCollisionGeometry;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlock;
@@ -151,7 +152,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     public static boolean isDoorHit(StaticHitPayload hit) {
         if (hit == null) return false;
         String k = hit.kind();
-        return "door".equals(k) || "carriage25g_endface".equals(k);
+        return "door".equals(k) || "carriage25g_door".equals(k);
     }
 
     /**
@@ -268,6 +269,16 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                                     range.origin().getZ() + b.maxZ()),
                             OUTLINE_COLOR_ARGB, 1.0f, true));
                 }
+            }
+        }
+        if (primitives.isEmpty()) {
+            AABB subPartBox = subPartOutlineBox(level, pos, state, hit.kind());
+            if (subPartBox != null) {
+                AABB worldBox = subPartBox.move(pos);
+                primitives.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(
+                        new Vec(worldBox.minX, worldBox.minY, worldBox.minZ),
+                        new Vec(worldBox.maxX, worldBox.maxY, worldBox.maxZ),
+                        OUTLINE_COLOR_ARGB, 1.0f, true));
             }
         }
         if (primitives.isEmpty()) {
@@ -591,11 +602,110 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                                 end = eye.add(dir.scale(bestDist));
                                 Direction hitFace = Direction.getNearest(h.normal().x(), h.normal().y(), h.normal().z());
                                 BlockPos pos = cursor.immutable();
-                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "carriage25g_endface");
+                                String partKind = PackHeadGeometryCatalog.TAG_DOOR.equals(h.partTag())
+                                        ? "carriage25g_door"
+                                        : (PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(h.partTag())
+                                                ? "carriage25g_coupler"
+                                                : "carriage25g_wall");
+                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, partKind);
                                 best = new Hit(
                                         Category.CARBODY_OPENING,
                                         STATIC_WORLD_UUID,
-                                        "carriage25g_endface@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                        partKind + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                        dist,
+                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                        false,
+                                        payload);
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 2c. Compact protruding coupler/adapter picking for CRH1A/CRH2A end-faces (never a giant end-wall box).
+                    if (block instanceof PackEndFaceBlocks.EndFaceCouplerBlockBase) {
+                        Direction facing = horizontalFacing(state);
+                        boolean hasAdapter = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity u
+                                && u.adapter() != null;
+                        AABB couplerWorld = endFaceCouplerLocalBox(facing, hasAdapter).move(x, y, z);
+                        Optional<Vec3> clip = couplerWorld.clip(eye, end);
+                        if (clip.isPresent()) {
+                            Vec3 hitPt = clip.get();
+                            double dist = hitPt.distanceTo(eye);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                end = eye.add(dir.scale(bestDist));
+                                BlockPos pos = cursor.immutable();
+                                StaticHitPayload payload = new StaticHitPayload(
+                                        pos, nearestFace(couplerWorld, hitPt), hitPt, "endface_coupler");
+                                best = new Hit(
+                                        Category.CARBODY_OPENING,
+                                        STATIC_WORLD_UUID,
+                                        "endface_coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                        dist,
+                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                        false,
+                                        payload);
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 2d. Exact CRH1A nose cover & telescoping Scharfenberg coupler picking (never a giant cab box).
+                    if (block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock) {
+                        Direction facing = horizontalFacing(state);
+                        float progress = level.getBlockEntity(cursor) instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlockEntity be
+                                ? be.animationProgress(partialTick)
+                                : (state.hasProperty(Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock.OPEN)
+                                        && state.getValue(Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock.OPEN) ? 1.0f : 0.0f);
+                        PackHeadCollisionGeometry.Crh1aPickHit noseHit =
+                                PackHeadCollisionGeometry.pickCrh1aHead(cursor, facing, progress, eye, end);
+                        if (noseHit.kind() != PackHeadCollisionGeometry.Crh1aHeadPickKind.NONE) {
+                            Vec3 hitPt = noseHit.point();
+                            double dist = hitPt.distanceTo(eye);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                end = eye.add(dir.scale(bestDist));
+                                Direction hitFace = Direction.getNearest(
+                                        noseHit.normal().x, noseHit.normal().y, noseHit.normal().z);
+                                BlockPos pos = cursor.immutable();
+                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "crh1_nose");
+                                best = new Hit(
+                                        Category.CARBODY_OPENING,
+                                        STATIC_WORLD_UUID,
+                                        "crh1_nose@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                        dist,
+                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                        false,
+                                        payload);
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 2e. Exact SS7D Janney coupler & number-plate picking (never a giant cab box).
+                    if (block instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock) {
+                        Direction facing = horizontalFacing(state);
+                        boolean sidePlates = level.getBlockEntity(cursor) instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlockEntity be
+                                && be.hasSidePlates();
+                        Optional<PackHeadGeometryCatalog.RayHit> ssHit =
+                                PackHeadCollisionGeometry.pickSs7dHead(cursor, facing, sidePlates, eye, end);
+                        if (ssHit.isPresent()) {
+                            PackHeadGeometryCatalog.RayHit h = ssHit.get();
+                            Vec3 hitPt = new Vec3(x + h.point().x(), y + h.point().y(), z + h.point().z());
+                            double dist = hitPt.distanceTo(eye);
+                            if (dist < bestDist) {
+                                bestDist = dist;
+                                end = eye.add(dir.scale(bestDist));
+                                Direction hitFace = Direction.getNearest(h.normal().x(), h.normal().y(), h.normal().z());
+                                BlockPos pos = cursor.immutable();
+                                String partKind = PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(h.partTag())
+                                        ? "ss7d_coupler"
+                                        : "ss7d_plate";
+                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, partKind);
+                                best = new Hit(
+                                        Category.CARBODY_OPENING,
+                                        STATIC_WORLD_UUID,
+                                        partKind + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
                                         dist,
                                         new Vec(hitPt.x, hitPt.y, hitPt.z),
                                         false,
@@ -641,13 +751,11 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                         continue;
                     }
 
-                    // 4. Oversized EMU/loco head shells & mounted passenger display apertures.
+                    // 4. Mounted passenger display apertures (root panel only).
                     TargetSpec spec = oversizedBoundsFor(state);
                     if (spec == null) continue;
 
                     AABB worldBox = spec.localBounds().move(x, y, z);
-                    // Skip enclosing hollow head shell self-hit when the player's eye is inside the cab interior.
-                    if (spec.hollowShell() && worldBox.contains(eye)) continue;
                     Optional<Vec3> clip = worldBox.clip(eye, end);
                     if (clip.isEmpty()) continue;
                     Vec3 hitPt = clip.get();
@@ -683,14 +791,14 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (state == null || state.isAir()) return false;
         return GEOMETRIC_CANDIDATE_CACHE.computeIfAbsent(state.getBlock(), block -> {
             if (block instanceof UniversalCouplerBlock
-                    || block instanceof PackEndFaceBlocks.Carriage25GEndFaceBlock
-                    || isRangePickedDoor(block)) {
+                    || block instanceof PackEndFaceBlocks.EndFaceCouplerBlockBase
+                    || block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock
+                    || block instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock
+                    || isRangePickedDoor(block)
+                    || PassengerDisplayPanel.supports(block)) {
                 return true;
             }
-            if (NeoForgeRayPickBridge.resolveConsoleKind(block.defaultBlockState()) != null) {
-                return true;
-            }
-            return oversizedBoundsFor(block.defaultBlockState()) != null;
+            return NeoForgeRayPickBridge.resolveConsoleKind(block.defaultBlockState()) != null;
         });
     }
 
@@ -870,53 +978,56 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         return out;
     }
 
-    private record TargetSpec(String kind, AABB localBounds, boolean hollowShell) {}
+    private record TargetSpec(String kind, AABB localBounds) {}
 
     private static TargetSpec oversizedBoundsFor(BlockState state) {
         Block block = state.getBlock();
-        Direction facing = horizontalFacing(state);
-        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
-        if (id != null && HexieCore.MOD_ID.equals(id.getNamespace())) {
-            switch (id.getPath()) {
-                case "crh2a_head", "crh2a_physical_head" -> {
-                    return new TargetSpec("crh2_head",
-                            rotateBox(new AABB(-2.0, 0.0, -8.0, 3.0, 4.2, 1.5), facing), true);
-                }
-                case "crh1a_head" -> {
-                    return new TargetSpec("crh1_head",
-                            rotateBox(new AABB(-1.4, 0.0, -3.1, 2.4, 4.0, 1.0), facing), true);
-                }
-                case "ss7d_head" -> {
-                    return new TargetSpec("ss7d_head",
-                            rotateBox(new AABB(-1.5, 0.0, -2.2, 2.5, 4.0, 1.2), facing), true);
-                }
-                case "cr200j_front" -> {
-                    // CR200J nose protrudes into +Z up to +4.625 (verbatim CR200jFrontRenderer).
-                    return new TargetSpec("cr200j_front",
-                            rotateBox(new AABB(-1.5, 0.0, -1.2, 2.5, 4.0, 4.625), facing), true);
-                }
-                case "carriage25g_endface_dc600" -> {
-                    return new TargetSpec("carriage25g_endface",
-                            PackHeadCollisionGeometry.controlBounds(
-                                    PackHeadGeometryCatalog.HeadShellKind.CARRIAGE25G_ENDFACE, facing),
-                            true);
-                }
-                case "crh2a_endface" -> {
-                    return new TargetSpec("crh2a_endface",
-                            rotateBox(new AABB(-19.0 / 16.0, -0.0875, -0.85, 35.0 / 16.0, 3.9125, 1.0), facing), true);
-                }
-                case "crh1a_endface" -> {
-                    return new TargetSpec("crh1a_endface",
-                            rotateBox(new AABB(-18.6 / 16.0, -0.2 / 16.0, -0.90, 34.6 / 16.0, 60.0 / 16.0, 1.0), facing), true);
-                }
-                default -> { }
-            }
-        }
-        if (PassengerDisplayPanel.supports(block) && PanelDisplayMount.get(state) != PanelDisplayMount.NONE) {
+        if (block instanceof PassengerDisplayPanel panel
+                && panel.isDisplayRoot(state)
+                && PanelDisplayMount.get(state) != PanelDisplayMount.NONE) {
+            Direction facing = horizontalFacing(state);
             return new TargetSpec("display_panel",
-                    rotateBox(new AABB(-0.05, 0.45, -0.15, 1.05, 1.05, 0.35), facing), false);
+                    rotateBox(new AABB(-0.05, 0.45, -0.15, 1.05, 1.05, 0.35), facing));
         }
         return null;
+    }
+
+    private static AABB endFaceCouplerLocalBox(Direction facing, boolean hasAdapter) {
+        double minZ = hasAdapter ? -2.20 : -1.40;
+        return rotateBox(new AABB(0.20, 0.30, minZ, 0.80, 0.95, 0.0), facing);
+    }
+
+    private static AABB subPartOutlineBox(ClientLevel level, BlockPos pos, BlockState state, String kind) {
+        if (kind == null) return null;
+        Direction facing = horizontalFacing(state);
+        return switch (kind) {
+            case "carriage25g_door" -> {
+                boolean open = state.hasProperty(PackEndFaceBlocks.Carriage25GEndFaceBlock.OPEN)
+                        && state.getValue(PackEndFaceBlocks.Carriage25GEndFaceBlock.OPEN);
+                AABB local = open
+                        ? new AABB(0.825, 1.0, -1.0640625, 0.95, 3.0, -0.1640625)
+                        : toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_DOOR_LEAF_NORTH);
+                yield rotateBox(local, facing);
+            }
+            case "carriage25g_coupler" -> {
+                boolean hasAdapter = level.getBlockEntity(pos) instanceof UniversalCouplerBlockEntity u
+                        && u.adapter() != null;
+                AABB local = toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_COUPLER_BOX_NORTH);
+                if (hasAdapter) {
+                    local = local.minmax(toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_ADAPTER_BOX_NORTH));
+                }
+                yield rotateBox(local, facing);
+            }
+            case "endface_coupler" -> {
+                boolean hasAdapter = level.getBlockEntity(pos) instanceof UniversalCouplerBlockEntity u
+                        && u.adapter() != null;
+                yield endFaceCouplerLocalBox(facing, hasAdapter);
+            }
+            case "crh1_nose" -> PackHeadCollisionGeometry.controlBounds(
+                    PackHeadGeometryCatalog.HeadShellKind.CRH1A_HEAD, facing);
+            case "ss7d_coupler" -> rotateBox(new AABB(0.20, 0.35, -1.85, 0.80, 0.76, -1.00), facing);
+            default -> null;
+        };
     }
 
     private static AABB mountedAdapterWorldBounds(

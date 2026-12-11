@@ -97,6 +97,7 @@ import willow.train.hexie.mc.neoforge1211.custom.FreePaintBrushItem;
 import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
 import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem;
+import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeBlockLightInspector;
 import willow.train.hexie.mc.neoforge1211.running.HarmonyWrenchItem;
@@ -1342,9 +1343,10 @@ public final class NeoForgeConsistClientBridge {
 
         InteractionHand hand = event.getHand();
         ItemStack held = mc.player.getItemInHand(hand);
-        if (held.getItem() instanceof HarmonyMediaItem || held.getItem() instanceof ITrainsItem) {
+        if (held.getItem() instanceof HarmonyMediaItem) {
             return;
         }
+        InteractionHand iTrainsHand = ITrainsItem.boardHand(mc.player, hand);
 
         float partial = mc.getTimer().getGameTimeDeltaPartialTick(true);
         Vec3 baseEye = mc.player.getEyePosition(partial);
@@ -1354,7 +1356,8 @@ public final class NeoForgeConsistClientBridge {
         Vec worldEye = new Vec(eyeMc.x, eyeMc.y, eyeMc.z);
         Vec worldDir = new Vec(lookMc.x, lookMc.y, lookMc.z);
 
-        double maxDist = Math.max(CLIENT_INTERACT_REACH_M, mc.player.blockInteractionRange());
+        double baseReach = iTrainsHand != null ? 12.0 : CLIENT_INTERACT_REACH_M;
+        double maxDist = Math.max(baseReach, mc.player.blockInteractionRange());
         if (mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK) {
             double blockDist = mc.hitResult.getLocation().distanceTo(eyeMc);
             maxDist = Math.min(maxDist, blockDist);
@@ -1377,6 +1380,16 @@ public final class NeoForgeConsistClientBridge {
                     bestHit = hitOpt.get();
                 }
             }
+        }
+
+        if (iTrainsHand != null) {
+            if (bestHit != null && !mc.player.isSpectator() && mc.player.mayBuild()) {
+                NeoForgeITrainsBridge.sendOpenRunning(
+                        bestHit.trainId(), bestHit.carriageId(), bestHit.localCell(), iTrainsHand);
+                event.setSwingHand(false);
+                event.setCanceled(true);
+            }
+            return;
         }
 
         if (bestHit == null) return;

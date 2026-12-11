@@ -438,12 +438,53 @@ public final class CustomSceneEmitter {
                 InstanceParams.DEFAULT);
     }
 
+    /** Appends FreePaint panel triangles directly into {@code out} without allocating a throwaway {@link ProceduralMeshSpec}. */
+    public static void appendFreePaintPanelTriangles(
+            double ox, double oy, double oz,
+            Face facing, PanelConfig cfg,
+            Predicate<String> hasTexture,
+            List<ProceduralMeshSpec.Tri> out) {
+        PanelConfig safe = cfg != null ? cfg : PanelConfig.DEFAULT;
+        appendFreePaintPanelTrianglesInternal(
+                ox, oy, oz, facing, safe, safe.minAlongNormal(), safe.maxAlongNormal(),
+                hasTexture, 255, false, out);
+    }
+
+    /** Appends FreePaint roof triangles directly into {@code out} without allocating a throwaway {@link ProceduralMeshSpec}. */
+    public static void appendFreePaintRoofTriangles(
+            double ox, double oy, double oz,
+            Face facing, RoofConfig cfg, boolean acOpen,
+            Predicate<String> hasTexture,
+            List<ProceduralMeshSpec.Tri> out) {
+        appendFreePaintRoofTrianglesInternal(ox, oy, oz, facing, cfg, acOpen, hasTexture, 255, false, out);
+    }
+
+    /** Appends FreePaint omni-block triangles directly into {@code out} without allocating a throwaway {@link ProceduralMeshSpec}. */
+    public static void appendFreePaintOmniTriangles(
+            double ox, double oy, double oz,
+            Face facing, OmniConfig cfg,
+            Predicate<String> hasTexture,
+            List<ProceduralMeshSpec.Tri> out) {
+        appendFreePaintOmniTrianglesInternal(ox, oy, oz, facing, cfg, hasTexture, 255, false, out);
+    }
+
     private static ProceduralMeshSpec buildFreePaintOmniMeshInternal(
             String geometryId, long revision,
             double ox, double oy, double oz,
             Face facing, OmniConfig cfg,
             Predicate<String> hasTexture,
             int alpha, boolean translucent) {
+        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(12);
+        appendFreePaintOmniTrianglesInternal(ox, oy, oz, facing, cfg, hasTexture, alpha, translucent, tris);
+        return new ProceduralMeshSpec(geometryId, revision, tris);
+    }
+
+    private static void appendFreePaintOmniTrianglesInternal(
+            double ox, double oy, double oz,
+            Face facing, OmniConfig cfg,
+            Predicate<String> hasTexture,
+            int alpha, boolean translucent,
+            List<ProceduralMeshSpec.Tri> tris) {
         OmniConfig safe = cfg != null ? cfg : OmniConfig.DEFAULT;
         Predicate<String> texPred = hasTexture != null ? hasTexture : h -> false;
         int clampedAlpha = Math.max(0, Math.min(255, alpha));
@@ -451,8 +492,7 @@ public final class CustomSceneEmitter {
         String passSuffix = translucent ? ":translucent" : ":cutout";
 
         List<FreePaintOmniGeometry.Quad> quads = FreePaintOmniGeometry.buildQuads(facing, safe);
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(quads.size() * 2);
-        int fid = 0;
+        int fid = tris.size() >> 1;
         for (FreePaintOmniGeometry.Quad q : quads) {
             PaintFace face = q.face();
             String hash = safe.effectiveHash(face);
@@ -474,7 +514,6 @@ public final class CustomSceneEmitter {
                     ox + q.x3(), oy + q.y3(), oz + q.z3(), q.nx(), q.ny(), q.nz(), q.u3(), q.v3(),
                     mat, texArgb, translucent));
         }
-        return new ProceduralMeshSpec(geometryId, revision, tris);
     }
 
     private static ProceduralMeshSpec buildFreePaintPanelMeshInternal(
@@ -484,6 +523,19 @@ public final class CustomSceneEmitter {
             double minN, double maxN,
             Predicate<String> hasTexture,
             int alpha, boolean translucent) {
+        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(12);
+        appendFreePaintPanelTrianglesInternal(
+                ox, oy, oz, facing, cfg, minN, maxN, hasTexture, alpha, translucent, tris);
+        return new ProceduralMeshSpec(geometryId, revision, tris);
+    }
+
+    private static void appendFreePaintPanelTrianglesInternal(
+            double ox, double oy, double oz,
+            Face facing, PanelConfig cfg,
+            double minN, double maxN,
+            Predicate<String> hasTexture,
+            int alpha, boolean translucent,
+            List<ProceduralMeshSpec.Tri> tris) {
         PanelConfig safe = cfg != null ? cfg : PanelConfig.DEFAULT;
         Face dir = facing != null ? facing : Face.NORTH;
         Predicate<String> texPred = hasTexture != null ? hasTexture : h -> false;
@@ -493,8 +545,7 @@ public final class CustomSceneEmitter {
         int edgeArgb = (clampedAlpha << 24) | (safe.edgeColorRgb() & 0xFFFFFF);
         String passSuffix = translucent ? ":translucent" : ":cutout";
 
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(12);
-        int faceId = 0;
+        int faceId = tris.size() >> 1;
         boolean mirrorBackU = safe.backMode() == PaintBackMode.MIRROR_FRONT;
 
         for (PaintFace pf : PaintFace.values()) {
@@ -537,7 +588,6 @@ public final class CustomSceneEmitter {
                     ox + c[9], oy + c[10], oz + c[11], nx, ny, nz, u1, v0,
                     mat, argb, translucent));
         }
-        return new ProceduralMeshSpec(geometryId, revision, tris);
     }
 
     private static ProceduralMeshSpec buildFreePaintRoofMeshInternal(
@@ -546,6 +596,17 @@ public final class CustomSceneEmitter {
             Face facing, RoofConfig cfg, boolean acOpen,
             Predicate<String> hasTexture,
             int alpha, boolean translucent) {
+        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(16);
+        appendFreePaintRoofTrianglesInternal(ox, oy, oz, facing, cfg, acOpen, hasTexture, alpha, translucent, tris);
+        return new ProceduralMeshSpec(geometryId, revision, tris);
+    }
+
+    private static void appendFreePaintRoofTrianglesInternal(
+            double ox, double oy, double oz,
+            Face facing, RoofConfig cfg, boolean acOpen,
+            Predicate<String> hasTexture,
+            int alpha, boolean translucent,
+            List<ProceduralMeshSpec.Tri> tris) {
         RoofConfig safe = cfg != null ? cfg : RoofConfig.DEFAULT;
         Predicate<String> texPred = hasTexture != null ? hasTexture : h -> false;
 
@@ -556,8 +617,7 @@ public final class CustomSceneEmitter {
         String passSuffix = translucent ? ":translucent" : ":cutout";
 
         List<FreePaintRoofGeometry.Quad> quads = FreePaintRoofGeometry.buildQuads(facing, safe, acOpen);
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(quads.size() * 2);
-        int fid = 0;
+        int fid = tris.size() >> 1;
         for (FreePaintRoofGeometry.Quad q : quads) {
             RoofPaintSlot slot = q.slot();
             String hash = slot != null ? safe.hash(slot) : "";
@@ -588,7 +648,6 @@ public final class CustomSceneEmitter {
                     ox + q.x3(), oy + q.y3(), oz + q.z3(), q.nx(), q.ny(), q.nz(), q.u3(), q.v3(),
                     mat, argb, translucent));
         }
-        return new ProceduralMeshSpec(geometryId, revision, tris);
     }
 
     // =========================================================================

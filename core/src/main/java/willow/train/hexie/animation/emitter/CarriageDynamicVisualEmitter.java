@@ -3186,26 +3186,22 @@ public final class CarriageDynamicVisualEmitter {
                     Cell fc = fe.cell();
                     BlockStateData fb = fe.state();
                     String fpPath = fb.blockId().path();
-                    ProceduralMeshSpec cs;
                     if ("free_paint_panel".equals(fpPath)) {
                         PanelConfig cfg = fb.payloadAs(FreePaintPanelCellData.class)
                                 .map(PanelConfig::fromCellData).orElse(PanelConfig.DEFAULT);
-                        cs = CustomSceneEmitter.buildFreePaintPanelMesh(
-                                "", 1L, fc.x(), fc.y(), fc.z(), fe.facing(), cfg, assets::hasTexture);
+                        CustomSceneEmitter.appendFreePaintPanelTriangles(
+                                fc.x(), fc.y(), fc.z(), fe.facing(), cfg, assets::hasTexture, mergedTris);
                     } else if ("free_paint_roof".equals(fpPath)) {
                         RoofConfig cfg = fb.payloadAs(FreePaintRoofCellData.class)
                                 .map(RoofConfig::fromCellData).orElse(RoofConfig.DEFAULT);
                         boolean acOpen = "true".equalsIgnoreCase(fb.properties().get("open"));
-                        cs = CustomSceneEmitter.buildFreePaintRoofMesh(
-                                "", 1L, fc.x(), fc.y(), fc.z(), fe.facing(), cfg, acOpen, assets::hasTexture);
+                        CustomSceneEmitter.appendFreePaintRoofTriangles(
+                                fc.x(), fc.y(), fc.z(), fe.facing(), cfg, acOpen, assets::hasTexture, mergedTris);
                     } else {
                         OmniConfig cfg = fb.payloadAs(FreePaintOmniCellData.class)
                                 .map(OmniConfig::fromCellData).orElse(OmniConfig.DEFAULT);
-                        cs = CustomSceneEmitter.buildFreePaintOmniMesh(
-                                "", 1L, fc.x(), fc.y(), fc.z(), fe.facing(), cfg, assets::hasTexture);
-                    }
-                    if (cs != null && !cs.isEmpty()) {
-                        mergedTris.addAll(cs.triangles());
+                        CustomSceneEmitter.appendFreePaintOmniTriangles(
+                                fc.x(), fc.y(), fc.z(), fe.facing(), cfg, assets::hasTexture, mergedTris);
                     }
                 }
                 if (!mergedTris.isEmpty()) {
