@@ -12,7 +12,7 @@ public enum AssetKind {
     STICKER_PNG("sticker", ".png", 2 * 1024 * 1024, false),         // 2 MiB (StickerImageStore.MAX_IMAGE_BYTES)
     WORKBENCH_MESH("workbench", ".hxmb", 16 * 1024 * 1024, false),  // 16 MiB (WorkbenchMeshData.MAX_BLOB_BYTES)
     WORKBENCH_PNG("workbench", ".png", 16 * 1024 * 1024, false),    // 16 MiB (WorkbenchMeshData.MAX_BLOB_BYTES)
-    CRH_ARCHIVE("archive", ".crh", 32 * 1024 * 1024, false);        // 32 MiB carriage or full consist .crh pack
+    CRH_ARCHIVE("archive", ".crh", Integer.MAX_VALUE, false);       // Unbounded carriage or full consist .crh pack
 
     private final String subDir;
     private final String extension;

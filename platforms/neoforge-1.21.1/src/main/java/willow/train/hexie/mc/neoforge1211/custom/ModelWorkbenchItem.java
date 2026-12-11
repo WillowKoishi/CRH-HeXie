@@ -3,9 +3,12 @@ package willow.train.hexie.mc.neoforge1211.custom;
 import java.util.List;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.context.BlockPlaceContext;
@@ -13,15 +16,62 @@ import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.properties.Half;
+import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
+import willow.train.hexie.mc.neoforge1211.base.ItemData;
 
-/** Model Workbench ("忘了") tool item: edits existing anchor/collider or places a new anchor and opens studio (1:1 Ref). */
+/** Model Workbench ("忘了") tool item: edits existing anchor/collider or places a new/copied anchor. */
 public class ModelWorkbenchItem extends BlockItem {
+    public static final String COPIED_SCENE_KEY = "WorkbenchCopy";
+    public static final String SRC_FACING_KEY = "wb_src_facing";
+    public static final String SRC_HALF_KEY = "wb_src_half";
+
     public ModelWorkbenchItem(Block block, Properties properties) {
         super(block, properties);
     }
 
+    public static ItemStack withConfig(Item item, SceneConfig config, Direction srcFacing, Half srcHalf) {
+        ItemStack stack = new ItemStack(item);
+        if (config != null && !config.isEmpty()) {
+            CompoundTag copyTag = new CompoundTag();
+            WorkbenchNbtCodec.writeScene(copyTag, config);
+            copyTag.putString(SRC_FACING_KEY, (srcFacing != null ? srcFacing : Direction.NORTH).getName());
+            copyTag.putBoolean(SRC_HALF_KEY, srcHalf == Half.TOP);
+            ItemData.setTagElement(stack, COPIED_SCENE_KEY, copyTag);
+        }
+        return stack;
+    }
+
+    public static boolean hasCopiedScene(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return false;
+        CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
+        return tag != null && !tag.isEmpty();
+    }
+
+    public static SceneConfig readCopiedScene(ItemStack stack) {
+        CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
+        if (tag == null || tag.isEmpty()) return SceneConfig.EMPTY;
+        return WorkbenchNbtCodec.readScene(tag);
+    }
+
+    public static Direction readSourceFacing(ItemStack stack) {
+        CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
+        if (tag == null) return Direction.NORTH;
+        Direction d = Direction.byName(tag.getString(SRC_FACING_KEY));
+        return (d != null && d.getAxis().isHorizontal()) ? d : Direction.NORTH;
+    }
+
+    public static Half readSourceHalf(ItemStack stack) {
+        CompoundTag tag = ItemData.getTagElement(stack, COPIED_SCENE_KEY);
+        return (tag != null && tag.getBoolean(SRC_HALF_KEY)) ? Half.TOP : Half.BOTTOM;
+    }
+
     @Override
     public InteractionResult useOn(UseOnContext ctx) {
+        ItemStack stack = ctx.getItemInHand();
+        if (hasCopiedScene(stack)) {
+            return super.useOn(ctx);
+        }
         Level level = ctx.getLevel();
         BlockPos clicked = ctx.getClickedPos();
         BlockEntity be = level.getBlockEntity(clicked);
@@ -47,6 +97,10 @@ public class ModelWorkbenchItem extends BlockItem {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
+        if (hasCopiedScene(stack)) {
+            SceneConfig cfg = readCopiedScene(stack);
+            tooltip.add(Component.literal("已复制模型 (" + cfg.roots().size() + " 根分组)").withStyle(ChatFormatting.AQUA));
+        }
         tooltip.add(Component.translatable("tooltip.hexie.model_workbench.line1").withStyle(ChatFormatting.GRAY));
         tooltip.add(Component.translatable("tooltip.hexie.model_workbench.line2").withStyle(ChatFormatting.DARK_GRAY));
     }

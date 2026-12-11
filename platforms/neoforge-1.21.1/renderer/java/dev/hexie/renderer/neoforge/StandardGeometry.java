@@ -17,6 +17,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -188,6 +189,8 @@ final class StandardGeometry {
     private static final float[] MAT_PROJ = new float[16];
     private static final float[] MAT_GROUP_ROT = new float[9];
     private static final float[] MAT_GROUP_NORMAL = new float[9];
+    private static final Set<Long> IRIS_DEFORMED_FALLBACK = new HashSet<>(16);
+    private static final List<PassEntry> FULL_FALLBACK_SCRATCH = new ArrayList<>(32);
     private static float[] vertexScratch = new float[0];
     private static float[] posNormScratch = new float[0];
     private static int[] lightPatchScratch = new int[0];
@@ -1098,6 +1101,68 @@ final class StandardGeometry {
         };
     }
 
+    private static List<VanillaPassEntry> vanillaEntriesForOnlyGroups(Pass pass, RendererBackend.Snapshot scene,
+                                                                      Set<Long> onlyGroups, boolean anyTranslucentTint) {
+        List<VanillaPassEntry> out = new ArrayList<>(onlyGroups.size() * 2);
+        var sections = scene.sections();
+        Pass targetBase = switch (pass) {
+            case CUTOUT, SHADOW_CUTOUT -> Pass.CUTOUT;
+            case TRANSLUCENT, SHADOW_TRANSLUCENT -> Pass.TRANSLUCENT;
+            default -> Pass.SOLID;
+        };
+        boolean includeOpaqueForTint = pass == Pass.TRANSLUCENT && anyTranslucentTint;
+        for (Long boxedGroup : onlyGroups) {
+            var section = sections.get(boxedGroup);
+            if (section == null) continue;
+            long group = boxedGroup.longValue();
+            boolean groupTransTint = includeOpaqueForTint && scene.groupStyle(group).isTranslucentTint();
+            var sharedInsts = section.sharedInstances();
+            if (!sharedInsts.isEmpty()) {
+                int isz = sharedInsts.size();
+                Map<String, List<VanillaMeshSlice>> byMat = isz > 1 ? new LinkedHashMap<>() : null;
+                for (int idx = 0; idx < isz; idx++) {
+                    var inst = sharedInsts.get(idx);
+                    CompiledMesh cm = inst.mesh();
+                    Pose lp = inst.localPose();
+                    InstanceStyle instStyle = inst.style();
+                    for (var sub : cm.submeshes()) {
+                        if (sub.start() == sub.end()) continue;
+                        var mesh = new RendererBackend.Submesh(
+                                sub.materialId(), sub.start(), sub.end(), sub.argb(),
+                                sub.translucent() || instStyle.isTranslucentTint(), instStyle);
+                        Pass base = layer(mesh, false);
+                        if (base != targetBase && !(groupTransTint && (base == Pass.SOLID || base == Pass.CUTOUT))) {
+                            continue;
+                        }
+                        if (byMat != null) {
+                            byMat.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
+                        } else {
+                            out.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
+                        }
+                    }
+                }
+                if (byMat != null) {
+                    for (var ve : byMat.entrySet()) {
+                        out.add(new VanillaPassEntry(group, section, ve.getKey(), -1, targetBase.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
+                    }
+                }
+                continue;
+            }
+            CompiledMesh secCompiled = section.compiled();
+            CompiledMesh shared = (secCompiled != null && !secCompiled.isEmpty()
+                    && secCompiled.triangles().size() == section.triangles().size()) ? secCompiled : null;
+            for (var mesh : section.submeshes()) {
+                if (mesh.start() == mesh.end()) continue;
+                Pass base = layer(mesh, false);
+                if (base != targetBase && !(groupTransTint && (base == Pass.SOLID || base == Pass.CUTOUT))) {
+                    continue;
+                }
+                out.add(new VanillaPassEntry(group, section, mesh.material(), 0, mesh.start(), mesh, shared, Pose.IDENTITY, null));
+            }
+        }
+        return out;
+    }
+
     private static List<VanillaPassEntry> vanillaEntriesForPass(Pass pass, RendererBackend.Snapshot scene,
                                                                boolean anyTranslucentTint) {
         ensureVanillaBuckets(scene);
@@ -1329,12 +1394,16 @@ final class StandardGeometry {
             } else if (tier == RenderSettings.Tier.IRIS && GL.getCapabilities().OpenGL43) {
                 Matrix4f activeProj = projection != null ? projection : RenderSystem.getProjectionMatrix();
                 boolean hasFrustum = extractFrustumPlanes(activeProj, modelView, FRUSTUM_PLANES);
+                IRIS_DEFORMED_FALLBACK.clear();
                 if (!IrisInstancedGeometry.draw(view, pass, scene, camera, modelView, projection, volume,
-                        GROUP_BUCKET_CACHE, FRUSTUM_PLANES, hasFrustum)) {
-                    drawVanilla(view, pass, scene, camera, modelView, projection);
+                        GROUP_BUCKET_CACHE, FRUSTUM_PLANES, hasFrustum, IRIS_DEFORMED_FALLBACK)) {
+                    drawVanilla(view, pass, scene, camera, modelView, projection, null);
+                } else if (!IRIS_DEFORMED_FALLBACK.isEmpty()) {
+                    drawVanilla(view, pass, scene, camera, modelView, projection, IRIS_DEFORMED_FALLBACK);
+                    IRIS_DEFORMED_FALLBACK.clear();
                 }
             } else {
-                drawVanilla(view, pass, scene, camera, modelView, projection);
+                drawVanilla(view, pass, scene, camera, modelView, projection, null);
             }
         } finally {
             ClientRenderState.timings.geomDrawNs += System.nanoTime() - start;
@@ -1779,16 +1848,19 @@ final class StandardGeometry {
             float[] fogColor = RenderSystem.getShaderFogColor();
             float fogStart = RenderSystem.getShaderFogStart();
             float fogEnd = RenderSystem.getShaderFogEnd();
-            var fallback = new ArrayList<PassEntry>();
+            float vpH = (mc.getMainRenderTarget() != null && mc.getMainRenderTarget().height > 0)
+                    ? mc.getMainRenderTarget().height : 1080f;
+            float projScalePixels = Math.max(120.0f, Math.abs(projection.m11()) * vpH * 0.5f);
+            FULL_FALLBACK_SCRATCH.clear();
             int sharedSubmitted = FullInstancedGeometry.drawPass(
-                    pass, scene, eye, defaultSky, hasFrustum, FRUSTUM_PLANES,
+                    view, pass, scene, eye, defaultSky, hasFrustum, FRUSTUM_PLANES, projScalePixels,
                     volumeId, volume.grid(), mc.gameRenderer.lightTexture()::turnOnLightLayer,
-                    MAT_MV, MAT_PROJ, fogStart, fogEnd, fogColor, fallback);
+                    MAT_MV, MAT_PROJ, fogStart, fogEnd, fogColor, FULL_FALLBACK_SCRATCH);
             if (sharedSubmitted >= 0) {
                 if (sharedSubmitted > 0) {
                     ownership.recordFastHexieSubmitted(sharedSubmitted);
                 }
-                entries = fallback;
+                entries = FULL_FALLBACK_SCRATCH;
             } else {
                 entries = entriesForPass(pass, scene, false);
             }
@@ -3685,7 +3757,7 @@ final class StandardGeometry {
     }
 
     private static void drawVanilla(Object view, Pass pass, RendererBackend.Snapshot scene, Camera camera,
-                                    Matrix4f modelView, Matrix4f projection) {
+                                    Matrix4f modelView, Matrix4f projection, Set<Long> onlyGroups) {
         var pos = camera.getPosition();
         Vec eye = new Vec(pos.x, pos.y, pos.z);
         var world = Minecraft.getInstance().level;
@@ -3706,7 +3778,9 @@ final class StandardGeometry {
         Matrix4f activeProj = projection != null ? projection : RenderSystem.getProjectionMatrix();
         boolean hasFrustum = extractFrustumPlanes(activeProj, modelView, FRUSTUM_PLANES);
         boolean anyTranslucentTint = hasAnyTranslucentGroupTint(scene);
-        List<VanillaPassEntry> entries = vanillaEntriesForPass(pass, scene, anyTranslucentTint);
+        List<VanillaPassEntry> entries = onlyGroups != null
+                ? vanillaEntriesForOnlyGroups(pass, scene, onlyGroups, anyTranslucentTint)
+                : vanillaEntriesForPass(pass, scene, anyTranslucentTint);
         var worldPoses = scene.world();
         var ownership = engine().ownership();
         boolean fastOwnership = !ownership.hasExternalAssignments();
@@ -3718,6 +3792,7 @@ final class StandardGeometry {
 
         for (int i = 0, sz = entries.size(); i < sz; i++) {
             VanillaPassEntry vpe = entries.get(i);
+            if (onlyGroups != null && !onlyGroups.contains(vpe.group)) continue;
             if (skipOpaqueForTint && scene.groupStyle(vpe.group).isTranslucentTint()) continue;
             Pose groupPose = worldPoses.get(vpe.group);
             if (groupPose == null) continue;

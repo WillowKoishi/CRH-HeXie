@@ -86,6 +86,7 @@ import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
+import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Keyframe;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Node;
@@ -438,6 +439,15 @@ public final class CustomBinaryCodec {
                     cb.minX(), cb.minY(), cb.minZ(),
                     cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
         }
+        int dibLim = Math.min(n.doorInteractBoxes().size(), CustomNetOps.MAX_WORKBENCH_COLLISION_BOXES);
+        List<ModelWorkbenchCellData.CollisionBox> dibs = dibLim == 0 ? List.of() : new ArrayList<>(dibLim);
+        for (int i = 0; i < dibLim; i++) {
+            CollisionBox cb = n.doorInteractBoxes().get(i);
+            dibs.add(new ModelWorkbenchCellData.CollisionBox(
+                    cb.id(), cb.name(),
+                    cb.minX(), cb.minY(), cb.minZ(),
+                    cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
+        }
         List<ModelWorkbenchCellData.WorkbenchNode> children;
         if (depth < Node.MAX_DEPTH && !n.children().isEmpty()) {
             int chLim = Math.min(n.children().size(), Node.MAX_CHILDREN);
@@ -459,7 +469,7 @@ public final class CustomBinaryCodec {
                 n.nodeType() == NodeType.DOOR
                         ? ModelWorkbenchCellData.NodeType.DOOR
                         : ModelWorkbenchCellData.NodeType.STATIC,
-                n.doorDurationTicks(), kfs, cbs);
+                n.doorDurationTicks(), kfs, cbs, dibs);
     }
 
     private static Node fromWorkbenchNode(ModelWorkbenchCellData.WorkbenchNode n, int depth) {
@@ -484,6 +494,15 @@ public final class CustomBinaryCodec {
                     cb.minX(), cb.minY(), cb.minZ(),
                     cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
         }
+        int dibLim = Math.min(n.doorInteractBoxes().size(), CustomNetOps.MAX_WORKBENCH_COLLISION_BOXES);
+        List<CollisionBox> dibs = dibLim == 0 ? List.of() : new ArrayList<>(dibLim);
+        for (int i = 0; i < dibLim; i++) {
+            ModelWorkbenchCellData.CollisionBox cb = n.doorInteractBoxes().get(i);
+            dibs.add(new CollisionBox(
+                    cb.id(), cb.name(),
+                    cb.minX(), cb.minY(), cb.minZ(),
+                    cb.maxX(), cb.maxY(), cb.maxZ(), cb.enabled()));
+        }
         List<Node> children;
         if (!n.children().isEmpty()) {
             int chLim = Math.min(n.children().size(), Node.MAX_CHILDREN);
@@ -503,7 +522,7 @@ public final class CustomBinaryCodec {
                 n.meshHash(), n.textureHash(), n.sourceFormat(),
                 children,
                 n.nodeType() == ModelWorkbenchCellData.NodeType.DOOR ? NodeType.DOOR : NodeType.STATIC,
-                n.doorDurationTicks(), kfs, cbs);
+                n.doorDurationTicks(), kfs, cbs, dibs, WorkbenchModels.AnchorTag.NONE);
     }
 
     // -------------------------------------------------------------------------
@@ -1288,12 +1307,56 @@ public final class CustomBinaryCodec {
         Objects.requireNonNull(msg, "msg");
         return encodeWith(out -> {
             writeCell(out, msg.pos());
-            writeWorkbench(out, msg.config());
+            SceneConfig cfg = msg.config() != null ? msg.config() : SceneConfig.EMPTY;
+            writeWorkbench(out, cfg);
+            // Per-root transient AnchorTag metadata (only sent on editor save -> server split).
+            List<Node> roots = cfg.roots();
+            out.writeInt(roots.size());
+            for (Node r : roots) {
+                WorkbenchModels.AnchorTag tag = r.anchorTag();
+                out.writeBoolean(tag.enabled());
+                if (tag.enabled()) {
+                    out.writeInt(tag.offsetX());
+                    out.writeInt(tag.offsetY());
+                    out.writeInt(tag.offsetZ());
+                    out.writeByte(tag.facing().ordinal());
+                    out.writeBoolean(tag.topHalf());
+                }
+            }
         });
     }
 
     public static WorkbenchApplyMsg decodeWorkbenchApply(byte[] data) {
-        return decodeWith(data, in -> new WorkbenchApplyMsg(readCell(in), readWorkbench(in)));
+        return decodeWith(data, in -> {
+            Cell pos = readCell(in);
+            SceneConfig cfg = readWorkbench(in);
+            int tagCount = readCount(in, SceneConfig.MAX_ROOTS, "WorkbenchApply anchorTags");
+            if (tagCount > 0 && tagCount == cfg.roots().size()) {
+                List<Node> nextRoots = new ArrayList<>(tagCount);
+                Face[] faces = Face.values();
+                boolean anyTagged = false;
+                for (int i = 0; i < tagCount; i++) {
+                    boolean enabled = in.readBoolean();
+                    Node r = cfg.roots().get(i);
+                    if (enabled) {
+                        int ox = in.readInt();
+                        int oy = in.readInt();
+                        int oz = in.readInt();
+                        int fOrd = in.readUnsignedByte();
+                        Face facing = fOrd < faces.length ? faces[fOrd] : Face.NORTH;
+                        boolean topHalf = in.readBoolean();
+                        nextRoots.add(r.withAnchorTag(new WorkbenchModels.AnchorTag(true, ox, oy, oz, facing, topHalf)));
+                        anyTagged = true;
+                    } else {
+                        nextRoots.add(r);
+                    }
+                }
+                if (anyTagged) {
+                    cfg = new SceneConfig(nextRoots, cfg.version());
+                }
+            }
+            return new WorkbenchApplyMsg(pos, cfg);
+        });
     }
 
     public static byte[] encodeAssetChunkUpload(AssetChunkUploadMsg msg) {
@@ -1710,7 +1773,7 @@ public final class CustomBinaryCodec {
         List<ModelWorkbenchCellData.WorkbenchNode> roots =
                 rootCount == 0 ? List.of() : new ArrayList<>(Math.min(rootCount, MAX_PREALLOC_SMALL));
         for (int i = 0; i < rootCount; i++) {
-            roots.add(readWorkbenchNodeBody(in, 0));
+            roots.add(readWorkbenchNodeBody(in, 0, version));
         }
         int offsetCount = readCount(in, ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS, "ModelWorkbench collider offsets");
         List<Cell> offsets =
@@ -1723,6 +1786,11 @@ public final class CustomBinaryCodec {
 
     private static void writeWorkbenchNodeBody(
             DataOutput out, ModelWorkbenchCellData.WorkbenchNode n, int depth) throws IOException {
+        writeWorkbenchNodeBody(out, n, depth, 1);
+    }
+
+    private static void writeWorkbenchNodeBody(
+            DataOutput out, ModelWorkbenchCellData.WorkbenchNode n, int depth, int wireVersion) throws IOException {
         if (depth < 0 || depth > ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH) {
             throw new IllegalArgumentException(
                     "Workbench tree exceeds max depth " + ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH);
@@ -1762,16 +1830,34 @@ public final class CustomBinaryCodec {
             out.writeBoolean(cb.enabled());
         }
 
+        if (wireVersion >= 2) {
+            int dibCount = Math.min(n.doorInteractBoxes().size(), ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES);
+            out.writeInt(dibCount);
+            for (int i = 0; i < dibCount; i++) {
+                ModelWorkbenchCellData.CollisionBox cb = n.doorInteractBoxes().get(i);
+                writeUtf(out, cb.id(), UTF_NODE_ID_BYTES);
+                writeUtf(out, cb.name(), UTF_COLLIDER_NAME_BYTES);
+                out.writeFloat(cb.minX()); out.writeFloat(cb.minY()); out.writeFloat(cb.minZ());
+                out.writeFloat(cb.maxX()); out.writeFloat(cb.maxY()); out.writeFloat(cb.maxZ());
+                out.writeBoolean(cb.enabled());
+            }
+        }
+
         int chCount = depth < ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH
                 ? Math.min(n.children().size(), ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN)
                 : 0;
         out.writeInt(chCount);
         for (int i = 0; i < chCount; i++) {
-            writeWorkbenchNodeBody(out, n.children().get(i), depth + 1);
+            writeWorkbenchNodeBody(out, n.children().get(i), depth + 1, wireVersion);
         }
     }
 
     private static ModelWorkbenchCellData.WorkbenchNode readWorkbenchNodeBody(DataInput in, int depth)
+            throws IOException {
+        return readWorkbenchNodeBody(in, depth, 1);
+    }
+
+    private static ModelWorkbenchCellData.WorkbenchNode readWorkbenchNodeBody(DataInput in, int depth, int wireVersion)
             throws IOException {
         if (depth < 0 || depth > ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH) {
             throw new IllegalArgumentException(
@@ -1815,6 +1901,20 @@ public final class CustomBinaryCodec {
                     in.readBoolean()));
         }
 
+        List<ModelWorkbenchCellData.CollisionBox> dibs = List.of();
+        if (wireVersion >= 2) {
+            int dibCount = readCount(
+                    in, ModelWorkbenchCellData.WorkbenchNode.MAX_COLLISION_BOXES, "WorkbenchNode doorInteractBoxes");
+            dibs = dibCount == 0 ? List.of() : new ArrayList<>(Math.min(dibCount, MAX_PREALLOC_SMALL));
+            for (int i = 0; i < dibCount; i++) {
+                dibs.add(new ModelWorkbenchCellData.CollisionBox(
+                        readUtf(in, UTF_NODE_ID_BYTES), readUtf(in, UTF_COLLIDER_NAME_BYTES),
+                        in.readFloat(), in.readFloat(), in.readFloat(),
+                        in.readFloat(), in.readFloat(), in.readFloat(),
+                        in.readBoolean()));
+            }
+        }
+
         int chCount = readCount(in, ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN, "WorkbenchNode children");
         // CRITICAL [P1-33]: reject immediately if depth >= MAX_DEPTH && chCount > 0 (never recurse past MAX_DEPTH)
         if (depth >= ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH && chCount > 0) {
@@ -1824,14 +1924,14 @@ public final class CustomBinaryCodec {
         List<ModelWorkbenchCellData.WorkbenchNode> children =
                 chCount == 0 ? List.of() : new ArrayList<>(Math.min(chCount, MAX_PREALLOC_SMALL));
         for (int i = 0; i < chCount; i++) {
-            children.add(readWorkbenchNodeBody(in, depth + 1));
+            children.add(readWorkbenchNodeBody(in, depth + 1, wireVersion));
         }
 
         return new ModelWorkbenchCellData.WorkbenchNode(
                 id, name, group, visible, locked,
                 px, py, pz, rx, ry, rz, sx, sy, sz, vx, vy, vz,
                 meshHash, textureHash, sourceFormat,
-                children, nodeType, doorDuration, kfs, cbs);
+                children, nodeType, doorDuration, kfs, cbs, dibs);
     }
 
     private static WorkbenchColliderCellData readWorkbenchColliderBody(DataInput in) throws IOException {

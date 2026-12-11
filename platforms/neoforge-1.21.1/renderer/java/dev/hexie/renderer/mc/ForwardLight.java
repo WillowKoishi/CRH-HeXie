@@ -1165,14 +1165,16 @@ public final class ForwardLight {
             // 3. Analytical Photon Sky-Dome IBL & Clearcoat Reflection (strictly masked by sky visibility indoors!)
             if (effSpec > 0.01 && sky > 0.08) {
                 float camDist2 = dot(fragPos, fragPos);
-                vec3 reflDir = reflect(-viewDir, nn);
-                vec3 envCol = hexieEvalSkyEnv(reflDir, rain);
-                float omv = 1.0 - ndv;
-                float omv2 = omv * omv;
-                float fresnel = 0.03 + (max(1.0 - roughness, 0.04) - 0.03) * (omv2 * omv2 * omv);
-                float wetFade = specStrength >= 0.22 ? 1.0 : (1.0 - smoothstep(52.0 * 52.0, 72.0 * 72.0, camDist2));
-                float reflScale = mix(0.14, 0.42, wetMask * wetFade) * effSpec * smoothstep(0.08, 0.72, sky);
-                linColor += envCol * (fresnel * reflScale);
+                if (specStrength >= 0.22 || camDist2 < 72.0 * 72.0) {
+                    vec3 reflDir = reflect(-viewDir, nn);
+                    vec3 envCol = hexieEvalSkyEnv(reflDir, rain);
+                    float omv = 1.0 - ndv;
+                    float omv2 = omv * omv;
+                    float fresnel = 0.03 + (max(1.0 - roughness, 0.04) - 0.03) * (omv2 * omv2 * omv);
+                    float wetFade = specStrength >= 0.22 ? 1.0 : (1.0 - smoothstep(52.0 * 52.0, 72.0 * 72.0, camDist2));
+                    float reflScale = mix(0.14, 0.42, wetMask * wetFade) * effSpec * smoothstep(0.08, 0.72, sky);
+                    linColor += envCol * (fresnel * reflScale);
+                }
             }
 
             // 4. Exact-Geometry Cubemap-Shadowed Local Point & Ceiling Lamps

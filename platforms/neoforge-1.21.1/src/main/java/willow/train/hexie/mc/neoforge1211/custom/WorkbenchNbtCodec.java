@@ -97,6 +97,12 @@ public final class WorkbenchNbtCodec {
             for (int i = 0; i < cbLimit; i++) cbList.add(writeBox(n.collisionBoxes().get(i)));
             tag.put("cbs", cbList);
         }
+        if (!n.doorInteractBoxes().isEmpty()) {
+            ListTag dibList = new ListTag();
+            int dibLimit = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+            for (int i = 0; i < dibLimit; i++) dibList.add(writeBox(n.doorInteractBoxes().get(i)));
+            tag.put("dibs", dibList);
+        }
         if (!n.children().isEmpty() && depth < Node.MAX_DEPTH) {
             ListTag chList = new ListTag();
             int limit = Math.min(n.children().size(), Node.MAX_CHILDREN);
@@ -144,6 +150,15 @@ public final class WorkbenchNbtCodec {
                 for (int i = 0; i < limit; i++) cbs.add(readBox(list.getCompound(i)));
             }
         }
+        List<CollisionBox> dibs = List.of();
+        if (tag.contains("dibs", Tag.TAG_LIST)) {
+            ListTag list = tag.getList("dibs", Tag.TAG_COMPOUND);
+            int limit = Math.min(list.size(), Node.MAX_COLLISION_BOXES);
+            if (limit > 0) {
+                dibs = new ArrayList<>(limit);
+                for (int i = 0; i < limit; i++) dibs.add(readBox(list.getCompound(i)));
+            }
+        }
         List<Node> ch = List.of();
         if (tag.contains("ch", Tag.TAG_LIST)) {
             ListTag list = tag.getList("ch", Tag.TAG_COMPOUND);
@@ -168,7 +183,7 @@ public final class WorkbenchNbtCodec {
                 tag.getFloat("vx"), tag.getFloat("vy"), tag.getFloat("vz"),
                 tag.getString("mh"), tag.getString("th"), tag.getString("fmt"),
                 ch, NodeType.fromId(tag.getString("type")),
-                tag.contains("dur") ? tag.getInt("dur") : 20, kfs, cbs);
+                tag.contains("dur") ? tag.getInt("dur") : 20, kfs, cbs, dibs, WorkbenchModels.AnchorTag.NONE);
     }
 
     /** Writes spawned cross-block collider world positions under the exact {@code "wb_colliders"} key. */
@@ -473,6 +488,16 @@ public final class WorkbenchNbtCodec {
             buf.writeFloat(cb.maxX()); buf.writeFloat(cb.maxY()); buf.writeFloat(cb.maxZ());
             buf.writeBoolean(cb.enabled());
         }
+        int dibLim = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+        buf.writeVarInt(dibLim);
+        for (int i = 0; i < dibLim; i++) {
+            CollisionBox cb = n.doorInteractBoxes().get(i);
+            buf.writeUtf(cb.id(), 48);
+            buf.writeUtf(cb.name(), 96);
+            buf.writeFloat(cb.minX()); buf.writeFloat(cb.minY()); buf.writeFloat(cb.minZ());
+            buf.writeFloat(cb.maxX()); buf.writeFloat(cb.maxY()); buf.writeFloat(cb.maxZ());
+            buf.writeBoolean(cb.enabled());
+        }
         int chCount = depth < Node.MAX_DEPTH ? Math.min(n.children().size(), Node.MAX_CHILDREN) : 0;
         buf.writeVarInt(chCount);
         for (int i = 0; i < chCount; i++) writeNodeBuf(buf, n.children().get(i), depth + 1);
@@ -517,6 +542,17 @@ public final class WorkbenchNbtCodec {
                     buf.readFloat(), buf.readFloat(), buf.readFloat(),
                     buf.readBoolean()));
         }
+        int dibCount = buf.readVarInt();
+        if (dibCount < 0 || dibCount > Node.MAX_COLLISION_BOXES) {
+            throw new IllegalArgumentException("Invalid workbench door interact box count: " + dibCount);
+        }
+        List<CollisionBox> dibs = dibCount == 0 ? List.of() : new ArrayList<>(dibCount);
+        for (int i = 0; i < dibCount; i++) {
+            dibs.add(new CollisionBox(buf.readUtf(48), buf.readUtf(96),
+                    buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                    buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                    buf.readBoolean()));
+        }
         int chCount = buf.readVarInt();
         if (chCount < 0 || chCount > Node.MAX_CHILDREN) {
             throw new IllegalArgumentException("Invalid workbench child count: " + chCount);
@@ -530,6 +566,6 @@ public final class WorkbenchNbtCodec {
             ch.add(readNodeBuf(buf, depth + 1));
         }
         return new Node(id, name, grp, vis, lck, px, py, pz, rx, ry, rz, sx, sy, sz, vx, vy, vz,
-                mh, th, fmt, ch, type, dur, kfs, cbs);
+                mh, th, fmt, ch, type, dur, kfs, cbs, dibs, WorkbenchModels.AnchorTag.NONE);
     }
 }

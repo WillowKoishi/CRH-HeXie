@@ -791,12 +791,14 @@ public final class CellPayloadBinaryCodec {
     // -------------------------------------------------------------------------
 
     private static void writeModelWorkbench(DataOutput out, ModelWorkbenchCellData w) throws IOException {
-        out.writeInt(w.version());
+        boolean hasDibs = hasAnyDoorInteractBoxes(w.roots(), 0);
+        int wireVersion = hasDibs ? Math.max(2, w.version()) : w.version();
+        out.writeInt(wireVersion);
         out.writeBoolean(w.doorOpen());
         int rootCount = Math.min(w.roots().size(), ModelWorkbenchCellData.MAX_ROOTS);
         out.writeInt(rootCount);
         for (int i = 0; i < rootCount; i++) {
-            writeWorkbenchNode(out, w.roots().get(i), 0);
+            writeWorkbenchNode(out, w.roots().get(i), 0, wireVersion);
         }
         int offsetCount = Math.min(w.spawnedColliderOffsets().size(), ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS);
         out.writeInt(offsetCount);
@@ -808,13 +810,22 @@ public final class CellPayloadBinaryCodec {
         }
     }
 
+    private static boolean hasAnyDoorInteractBoxes(List<WorkbenchNode> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
+        for (WorkbenchNode n : nodes) {
+            if (!n.doorInteractBoxes().isEmpty()) return true;
+            if (hasAnyDoorInteractBoxes(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
     private static ModelWorkbenchCellData readModelWorkbench(DataInput in) throws IOException {
         int version = in.readInt();
         boolean doorOpen = in.readBoolean();
         int rootCount = readCount(in, ModelWorkbenchCellData.MAX_ROOTS, "ModelWorkbench roots");
         List<WorkbenchNode> roots = new ArrayList<>(rootCount);
         for (int i = 0; i < rootCount; i++) {
-            roots.add(readWorkbenchNode(in, 0));
+            roots.add(readWorkbenchNode(in, 0, version));
         }
         int offsetCount = readCount(in, ModelWorkbenchCellData.MAX_SPAWNED_COLLIDERS, "ModelWorkbench collider offsets");
         List<Cell> offsets = new ArrayList<>(offsetCount);
@@ -824,7 +835,7 @@ public final class CellPayloadBinaryCodec {
         return new ModelWorkbenchCellData(roots, version, doorOpen, offsets);
     }
 
-    private static void writeWorkbenchNode(DataOutput out, WorkbenchNode n, int depth) throws IOException {
+    private static void writeWorkbenchNode(DataOutput out, WorkbenchNode n, int depth, int wireVersion) throws IOException {
         if (depth > WorkbenchNode.MAX_DEPTH) {
             throw new IOException("WorkbenchNode depth exceeded: " + depth);
         }
@@ -867,6 +878,21 @@ public final class CellPayloadBinaryCodec {
             out.writeBoolean(cb.enabled());
         }
 
+        if (wireVersion >= 2) {
+            List<CollisionBox> doorInteractBoxes = n.doorInteractBoxes();
+            if (doorInteractBoxes.size() > WorkbenchNode.MAX_COLLISION_BOXES) {
+                throw new IOException("WorkbenchNode doorInteractBoxes count exceeded: " + doorInteractBoxes.size());
+            }
+            out.writeInt(doorInteractBoxes.size());
+            for (CollisionBox cb : doorInteractBoxes) {
+                writeUtf(out, cb.id(), 192);
+                writeUtf(out, cb.name(), 512);
+                out.writeFloat(cb.minX()); out.writeFloat(cb.minY()); out.writeFloat(cb.minZ());
+                out.writeFloat(cb.maxX()); out.writeFloat(cb.maxY()); out.writeFloat(cb.maxZ());
+                out.writeBoolean(cb.enabled());
+            }
+        }
+
         List<WorkbenchNode> children = n.children();
         if (children.size() > WorkbenchNode.MAX_CHILDREN) {
             throw new IOException("WorkbenchNode children count exceeded: " + children.size());
@@ -876,11 +902,11 @@ public final class CellPayloadBinaryCodec {
         }
         out.writeInt(children.size());
         for (WorkbenchNode child : children) {
-            writeWorkbenchNode(out, child, depth + 1);
+            writeWorkbenchNode(out, child, depth + 1, wireVersion);
         }
     }
 
-    private static WorkbenchNode readWorkbenchNode(DataInput in, int depth) throws IOException {
+    private static WorkbenchNode readWorkbenchNode(DataInput in, int depth, int wireVersion) throws IOException {
         if (depth > WorkbenchNode.MAX_DEPTH) {
             throw new IOException("WorkbenchNode depth exceeded: " + depth);
         }
@@ -918,20 +944,33 @@ public final class CellPayloadBinaryCodec {
                     in.readBoolean()));
         }
 
+        List<CollisionBox> dibs = List.of();
+        if (wireVersion >= 2) {
+            int dibCount = readCount(in, WorkbenchNode.MAX_COLLISION_BOXES, "WorkbenchNode doorInteractBoxes");
+            dibs = dibCount == 0 ? List.of() : new ArrayList<>(dibCount);
+            for (int i = 0; i < dibCount; i++) {
+                dibs.add(new CollisionBox(
+                        readUtf(in, 192), readUtf(in, 512),
+                        in.readFloat(), in.readFloat(), in.readFloat(),
+                        in.readFloat(), in.readFloat(), in.readFloat(),
+                        in.readBoolean()));
+            }
+        }
+
         int chCount = readCount(in, WorkbenchNode.MAX_CHILDREN, "WorkbenchNode children");
         if (depth >= WorkbenchNode.MAX_DEPTH && chCount > 0) {
             throw new IOException("WorkbenchNode children exceed max depth " + WorkbenchNode.MAX_DEPTH);
         }
         List<WorkbenchNode> children = new ArrayList<>(chCount);
         for (int i = 0; i < chCount; i++) {
-            children.add(readWorkbenchNode(in, depth + 1));
+            children.add(readWorkbenchNode(in, depth + 1, wireVersion));
         }
 
         return new WorkbenchNode(
                 id, name, group, visible, locked,
                 px, py, pz, rx, ry, rz, sx, sy, sz, vx, vy, vz,
                 meshHash, textureHash, sourceFormat,
-                children, nodeType, doorDuration, kfs, cbs);
+                children, nodeType, doorDuration, kfs, cbs, dibs);
     }
 
     // -------------------------------------------------------------------------

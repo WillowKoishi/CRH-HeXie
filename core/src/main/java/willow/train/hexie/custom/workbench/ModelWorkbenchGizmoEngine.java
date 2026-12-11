@@ -239,6 +239,7 @@ public final class ModelWorkbenchGizmoEngine {
         }
         if (draft != null) {
             appendCollisionBoxes(prims, draft, anchor.x(), anchor.y(), anchor.z(), selectedCollisionBoxId);
+            appendAnchorTags(prims, draft, anchor.x(), anchor.y(), anchor.z());
         }
         if (selectedWorldBounds != null && selectedWorldBounds.length >= 6) {
             appendSelectionBounds(prims, selectedWorldBounds);
@@ -291,6 +292,7 @@ public final class ModelWorkbenchGizmoEngine {
         }
         if (draft != null) {
             appendCollisionBoxes(prims, draft, -0.5, 0.0, -0.5, selectedCollisionBoxId);
+            appendAnchorTags(prims, draft, -0.5, 0.0, -0.5);
         }
         if (selectedLocalBounds != null && selectedLocalBounds.length >= 6) {
             appendSelectionBounds(prims, selectedLocalBounds);
@@ -326,6 +328,14 @@ public final class ModelWorkbenchGizmoEngine {
         out.add(GizmoPrimitive.line(new Vec(ox, ay, oz - half), new Vec(ox, ay, oz + half), COLOR_GRID_AXIS_Z, 1.5f, true));
     }
 
+    private static final int COLOR_DOOR_INTERACT_FILL = 0x3622D3EE;
+    private static final int COLOR_DOOR_INTERACT_WIRE = 0xEE22D3EE;
+    private static final int COLOR_DOOR_INTERACT_SEL_FILL = 0x55FFD84D;
+    private static final int COLOR_DOOR_INTERACT_SEL_WIRE = 0xFFFFD84D;
+    private static final int COLOR_ANCHOR_TAG_WIRE = 0xFF9B5DE5;
+    private static final int COLOR_ANCHOR_TAG_FACE = 0x409B5DE5;
+    private static final int COLOR_ANCHOR_TAG_ARROW = 0xFFFFD166;
+
     private static void appendCollisionBoxes(List<GizmoPrimitive> out, SceneConfig cfg,
                                              double baseX, double baseY, double baseZ,
                                              String selectedBoxId) {
@@ -341,7 +351,12 @@ public final class ModelWorkbenchGizmoEngine {
             boolean sel = cb.id().equals(selectedBoxId);
             Vec mn = new Vec(baseX + cb.minX(), baseY + cb.minY(), baseZ + cb.minZ());
             Vec mx = new Vec(baseX + cb.maxX(), baseY + cb.maxY(), baseZ + cb.maxZ());
-            int fillCol = sel ? COLOR_BOX_SEL_FILL : (ref.door() ? COLOR_BOX_DOOR_FILL : COLOR_BOX_STATIC_FILL);
+            int fillCol;
+            if (ref.doorInteract()) {
+                fillCol = sel ? COLOR_DOOR_INTERACT_SEL_FILL : COLOR_DOOR_INTERACT_FILL;
+            } else {
+                fillCol = sel ? COLOR_BOX_SEL_FILL : (ref.door() ? COLOR_BOX_DOOR_FILL : COLOR_BOX_STATIC_FILL);
+            }
             out.add(GizmoPrimitive.filledBox(mn, mx, fillCol, true));
         }
 
@@ -351,19 +366,75 @@ public final class ModelWorkbenchGizmoEngine {
             boolean sel = cb.id().equals(selectedBoxId);
             Vec mn = new Vec(baseX + cb.minX(), baseY + cb.minY(), baseZ + cb.minZ());
             Vec mx = new Vec(baseX + cb.maxX(), baseY + cb.maxY(), baseZ + cb.maxZ());
-            int wireCol = sel ? COLOR_BOX_SEL_WIRE : (ref.door() ? COLOR_BOX_DOOR_WIRE : COLOR_BOX_STATIC_WIRE);
+            int wireCol;
+            if (ref.doorInteract()) {
+                wireCol = sel ? COLOR_DOOR_INTERACT_SEL_WIRE : COLOR_DOOR_INTERACT_WIRE;
+            } else {
+                wireCol = sel ? COLOR_BOX_SEL_WIRE : (ref.door() ? COLOR_BOX_DOOR_WIRE : COLOR_BOX_STATIC_WIRE);
+            }
             out.add(GizmoPrimitive.wireframeBox(mn, mx, wireCol, sel ? 2.0f : 1.2f, true));
         }
     }
 
-    private record CollisionBoxEntryRef(CollisionBox box, boolean door) {}
+    private static void appendAnchorTags(List<GizmoPrimitive> out, SceneConfig cfg,
+                                         double baseX, double baseY, double baseZ) {
+        for (Node root : cfg.roots()) {
+            if (!root.group()) continue;
+            WorkbenchModels.AnchorTag tag = root.anchorTag();
+            if (!tag.enabled()) continue;
+            double x0 = baseX + tag.offsetX();
+            double y0 = baseY + tag.offsetY();
+            double z0 = baseZ + tag.offsetZ();
+            double x1 = x0 + 1.0, y1 = y0 + 1.0, z1 = z0 + 1.0;
+
+            // Whole-block anchor wireframe cube
+            out.add(GizmoPrimitive.wireframeBox(new Vec(x0, y0, z0), new Vec(x1, y1, z1),
+                    COLOR_ANCHOR_TAG_WIRE, 2.0f, true));
+            // Highlight TOP or BOTTOM half slab indicator inside the anchor block
+            if (tag.topHalf()) {
+                out.add(GizmoPrimitive.filledBox(new Vec(x0 + 0.02, y0 + 0.85, z0 + 0.02),
+                        new Vec(x1 - 0.02, y1 - 0.01, z1 - 0.02), COLOR_ANCHOR_TAG_FACE, true));
+            } else {
+                out.add(GizmoPrimitive.filledBox(new Vec(x0 + 0.02, y0 + 0.01, z0 + 0.02),
+                        new Vec(x1 - 0.02, y0 + 0.15, z1 - 0.02), COLOR_ANCHOR_TAG_FACE, true));
+            }
+            // Facing arrow pointing in tag.facing() (NORTH=-Z, EAST=+X, SOUTH=+Z, WEST=-X)
+            double cx = x0 + 0.5;
+            double cy = tag.topHalf() ? (y0 + 0.92) : (y0 + 0.08);
+            double cz = z0 + 0.5;
+            double fx = 0.0, fz = 0.0;
+            switch (tag.facing()) {
+                case EAST -> fx = 1.0;
+                case SOUTH -> fz = 1.0;
+                case WEST -> fx = -1.0;
+                default -> fz = -1.0; // NORTH
+            }
+            double rx = -fz, rz = fx;
+            Vec tip = new Vec(cx + fx * 0.45, cy, cz + fz * 0.45);
+            Vec base = new Vec(cx - fx * 0.20, cy, cz - fz * 0.20);
+            Vec wingL = new Vec(cx + fx * 0.22 + rx * 0.18, cy, cz + fz * 0.22 + rz * 0.18);
+            Vec wingR = new Vec(cx + fx * 0.22 - rx * 0.18, cy, cz + fz * 0.22 - rz * 0.18);
+            out.add(GizmoPrimitive.line(base, tip, COLOR_ANCHOR_TAG_ARROW, 2.2f, false));
+            out.add(GizmoPrimitive.line(tip, wingL, COLOR_ANCHOR_TAG_ARROW, 2.0f, false));
+            out.add(GizmoPrimitive.line(tip, wingR, COLOR_ANCHOR_TAG_ARROW, 2.0f, false));
+        }
+    }
+
+    private record CollisionBoxEntryRef(CollisionBox box, boolean door, boolean doorInteract) {}
 
     private static void collectCollisionBoxRefs(Node node, boolean ancestorDoor, int depth,
                                                 List<CollisionBoxEntryRef> out) {
         boolean isDoor = ancestorDoor || node.nodeType() == NodeType.DOOR;
         for (CollisionBox cb : node.collisionBoxes()) {
             if (cb.enabled()) {
-                out.add(new CollisionBoxEntryRef(cb, isDoor));
+                out.add(new CollisionBoxEntryRef(cb, isDoor, false));
+            }
+        }
+        if (node.nodeType() == NodeType.DOOR) {
+            for (CollisionBox cb : node.doorInteractBoxes()) {
+                if (cb.enabled()) {
+                    out.add(new CollisionBoxEntryRef(cb, true, true));
+                }
             }
         }
         if (depth >= Node.MAX_DEPTH) return;

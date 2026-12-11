@@ -2,6 +2,7 @@ package willow.train.hexie.mc.neoforge1211.custom;
 
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
@@ -9,6 +10,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
@@ -17,7 +19,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -46,6 +50,24 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
     }
 
     @Override
+    public ItemStack getCloneItemStack(BlockState state, HitResult target, LevelReader level, BlockPos pos, Player player) {
+        if (level.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy) {
+            BlockPos anchor = proxy.anchorPos();
+            if (anchor != null && level.getBlockEntity(anchor) instanceof ModelWorkbenchBlockEntity be
+                    && !be.config().isEmpty()) {
+                BlockState aState = level.getBlockState(anchor);
+                Direction facing = aState.hasProperty(ModelWorkbenchBlock.FACING)
+                        ? aState.getValue(ModelWorkbenchBlock.FACING) : Direction.NORTH;
+                Half half = aState.hasProperty(ModelWorkbenchBlock.HALF)
+                        ? aState.getValue(ModelWorkbenchBlock.HALF) : Half.BOTTOM;
+                return ModelWorkbenchItem.withConfig(
+                        NeoForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get(), be.config(), facing, half);
+            }
+        }
+        return new ItemStack(NeoForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get());
+    }
+
+    @Override
     protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         if (level.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity be) {
             return be.collisionShape(state.getValue(OPEN));
@@ -66,6 +88,7 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hit) {
         if (stack.is(NeoForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get())
+                && !ModelWorkbenchItem.hasCopiedScene(stack)
                 && level.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy) {
             BlockPos anchor = proxy.anchorPos();
             if (anchor != null) {
@@ -84,7 +107,8 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
                 BlockState aState = level.getBlockState(anchor);
                 if (aState.getBlock() instanceof ModelWorkbenchBlock
                         && level.getBlockEntity(anchor) instanceof ModelWorkbenchBlockEntity be
-                        && be.config().hasDoorRoots()) {
+                        && be.config().hasDoorRoots()
+                        && !be.config().hasManualDoorInteractBoxes()) {
                     if (!level.isClientSide) {
                         ModelWorkbenchBlock.toggleOpen(level, anchor, aState, !aState.getValue(ModelWorkbenchBlock.OPEN));
                     }

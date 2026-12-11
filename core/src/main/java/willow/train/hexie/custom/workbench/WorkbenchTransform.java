@@ -241,6 +241,7 @@ public final class WorkbenchTransform {
 
         List<Keyframe> nextKfs = rotateKeyframes(root.doorKeyframes(), s);
         List<CollisionBox> nextBoxes = rotateCollisionBoxes(root.collisionBoxes(), s);
+        List<CollisionBox> nextInteractBoxes = rotateCollisionBoxes(root.doorInteractBoxes(), s);
 
         return new Node(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -250,7 +251,87 @@ public final class WorkbenchTransform {
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
                 root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes);
+                nextKfs, nextBoxes, nextInteractBoxes, root.anchorTag());
+    }
+
+    /**
+     * Translates a top-level root node and all its anchor-space boxes by {@code (dx, dy, dz)}
+     * and strips its transient {@link WorkbenchModels.AnchorTag}. Used when splitting an anchor-tagged
+     * root group into a new {@code model_workbench} block at {@code origPos + (-dx, -dy, -dz)}.
+     */
+    public static Node translateNodeRoot(Node root, float dx, float dy, float dz) {
+        Objects.requireNonNull(root, "root");
+        List<CollisionBox> nextBoxes = translateCollisionBoxes(root.collisionBoxes(), dx, dy, dz);
+        List<CollisionBox> nextInteract = translateCollisionBoxes(root.doorInteractBoxes(), dx, dy, dz);
+        return new Node(
+                root.id(), root.name(), root.group(), root.visible(), root.locked(),
+                cleanZero(root.posX() + dx), cleanZero(root.posY() + dy), cleanZero(root.posZ() + dz),
+                root.rotX(), root.rotY(), root.rotZ(),
+                root.scaleX(), root.scaleY(), root.scaleZ(),
+                root.pivotX(), root.pivotY(), root.pivotZ(),
+                root.meshHash(), root.textureHash(), root.sourceFormat(),
+                root.children(), root.nodeType(), root.doorDurationTicks(),
+                root.doorKeyframes(), nextBoxes, nextInteract, WorkbenchModels.AnchorTag.NONE);
+    }
+
+    private static List<CollisionBox> translateCollisionBoxes(List<CollisionBox> boxes, float dx, float dy, float dz) {
+        if (boxes == null || boxes.isEmpty()) return List.of();
+        List<CollisionBox> out = new ArrayList<>(boxes.size());
+        for (CollisionBox cb : boxes) out.add(cb.translated(dx, dy, dz));
+        return out;
+    }
+
+    /**
+     * Vertically flips an entire {@link SceneConfig} around block mid-plane {@code y = 0.5}
+     * ({@code y' = 1 - y}), used when placing a copied workbench block with opposite {@code HALF} (TOP vs BOTTOM).
+     */
+    public static SceneConfig flipVertical(SceneConfig scene) {
+        if (scene == null || scene.roots().isEmpty()) return scene == null ? SceneConfig.EMPTY : scene;
+        List<Node> nextRoots = new ArrayList<>(scene.roots().size());
+        for (Node r : scene.roots()) nextRoots.add(flipVerticalNodeRoot(r));
+        return new SceneConfig(nextRoots, scene.version());
+    }
+
+    public static Node flipVerticalNodeRoot(Node root) {
+        Objects.requireNonNull(root, "root");
+        // F_Y = T(0, 1, 0) * diag(1, -1, 1):
+        // F_Y * T(pos+piv) * Rz(rz) Ry(ry) Rx(rx) * S(sx,sy,sz) * T(-piv)
+        //   = T(px+vx, 1 - py - vy, pz+vz) * Rz(-rz) Ry(+ry) Rx(-rx) * S(sx, -sy, sz) * T(-piv)
+        float nextPosY = cleanZero(1.0f - root.posY() - 2.0f * root.pivotY());
+        float nextRx = cleanZero(-root.rotX());
+        float nextRy = cleanZero(root.rotY());
+        float nextRz = cleanZero(-root.rotZ());
+        float nextSy = cleanZero(-root.scaleY());
+
+        List<Keyframe> nextKfs = root.doorKeyframes().isEmpty() ? List.of() : new ArrayList<>(root.doorKeyframes().size());
+        for (Keyframe kf : root.doorKeyframes()) {
+            nextKfs.add(new Keyframe(kf.time(),
+                    cleanZero(kf.posX()), cleanZero(-kf.posY()), cleanZero(kf.posZ()),
+                    cleanZero(-kf.rotX()), cleanZero(kf.rotY()), cleanZero(-kf.rotZ())));
+        }
+        List<CollisionBox> nextBoxes = flipVerticalCollisionBoxes(root.collisionBoxes());
+        List<CollisionBox> nextInteract = flipVerticalCollisionBoxes(root.doorInteractBoxes());
+
+        return new Node(
+                root.id(), root.name(), root.group(), root.visible(), root.locked(),
+                root.posX(), nextPosY, root.posZ(),
+                nextRx, nextRy, nextRz,
+                root.scaleX(), nextSy, root.scaleZ(),
+                root.pivotX(), root.pivotY(), root.pivotZ(),
+                root.meshHash(), root.textureHash(), root.sourceFormat(),
+                root.children(), root.nodeType(), root.doorDurationTicks(),
+                nextKfs, nextBoxes, nextInteract, WorkbenchModels.AnchorTag.NONE);
+    }
+
+    private static List<CollisionBox> flipVerticalCollisionBoxes(List<CollisionBox> boxes) {
+        if (boxes == null || boxes.isEmpty()) return List.of();
+        List<CollisionBox> out = new ArrayList<>(boxes.size());
+        for (CollisionBox cb : boxes) {
+            out.add(new CollisionBox(cb.id(), cb.name(),
+                    cb.minX(), cleanZero(1.0f - cb.maxY()), cb.minZ(),
+                    cb.maxX(), cleanZero(1.0f - cb.minY()), cb.maxZ(), cb.enabled()));
+        }
+        return out;
     }
 
     /**
@@ -292,6 +373,7 @@ public final class WorkbenchTransform {
 
         List<Keyframe> nextKfs = mirrorKeyframes(root.doorKeyframes(), mirror);
         List<CollisionBox> nextBoxes = mirrorCollisionBoxes(root.collisionBoxes(), mirror);
+        List<CollisionBox> nextInteractBoxes = mirrorCollisionBoxes(root.doorInteractBoxes(), mirror);
 
         return new Node(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -301,7 +383,7 @@ public final class WorkbenchTransform {
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
                 root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes);
+                nextKfs, nextBoxes, nextInteractBoxes, root.anchorTag());
     }
 
     public static Keyframe rotateKeyframe(Keyframe kf, int cwQuarterTurns) {
@@ -493,6 +575,15 @@ public final class WorkbenchTransform {
                 nextBoxes.add(cb.rotateCW(s));
             }
         }
+        List<ModelWorkbenchCellData.CollisionBox> nextInteract;
+        if (root.doorInteractBoxes().isEmpty()) {
+            nextInteract = List.of();
+        } else {
+            nextInteract = new ArrayList<>(root.doorInteractBoxes().size());
+            for (ModelWorkbenchCellData.CollisionBox cb : root.doorInteractBoxes()) {
+                nextInteract.add(cb.rotateCW(s));
+            }
+        }
 
         return new ModelWorkbenchCellData.WorkbenchNode(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -502,7 +593,7 @@ public final class WorkbenchTransform {
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
                 root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes);
+                nextKfs, nextBoxes, nextInteract);
     }
 
     private static ModelWorkbenchCellData.WorkbenchNode mirrorCellNodeRoot(
@@ -548,6 +639,7 @@ public final class WorkbenchTransform {
         }
 
         List<ModelWorkbenchCellData.CollisionBox> nextBoxes = mirrorCellCollisionBoxes(root.collisionBoxes(), mirror);
+        List<ModelWorkbenchCellData.CollisionBox> nextInteract = mirrorCellCollisionBoxes(root.doorInteractBoxes(), mirror);
 
         return new ModelWorkbenchCellData.WorkbenchNode(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -557,7 +649,7 @@ public final class WorkbenchTransform {
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
                 root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes);
+                nextKfs, nextBoxes, nextInteract);
     }
 
     private static List<ModelWorkbenchCellData.CollisionBox> mirrorCellCollisionBoxes(

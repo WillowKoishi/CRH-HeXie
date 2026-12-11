@@ -243,6 +243,35 @@ final class SablePlotRenderBridge {
             rebuildManagedShellSet();
             emitAllStaticPlots(worldGameTime, renderConsumer, compiler);
         }
+
+        // Emit 20Hz animated world blocks (doors, couplers, consoles, end-faces) inside plots (renderer interpolates at 240 FPS!)
+        boolean anyAnimChanged = false;
+        boolean anyAnimPresent = false;
+        animFrameSeq++;
+        for (ActivePlot plot : activePlots.values()) {
+            if (!plot.hasAnimatedBlocks) continue;
+            Optional<RenderSubmission> opt = plot.emitter.emitAnimatedWorldTick(animFrameSeq, null);
+            if (opt.isPresent()) {
+                plot.cachedAnimSub = opt.get();
+                anyAnimChanged = true;
+            }
+            if (plot.cachedAnimSub != null && !plot.cachedAnimSub.groups().isEmpty()) {
+                anyAnimPresent = true;
+            }
+        }
+        if (anyAnimChanged) {
+            RenderSubmission.Builder ab = RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, animFrameSeq, 1.0f);
+            for (ActivePlot plot : activePlots.values()) {
+                if (plot.cachedAnimSub != null) {
+                    appendReparented(plot, plot.cachedAnimSub, ab, 0L);
+                }
+            }
+            animSubmitted = anyAnimPresent;
+            HexieCore.renderer().submit(ab.build());
+        } else if (!anyAnimPresent && animSubmitted) {
+            animSubmitted = false;
+            HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, animFrameSeq, 1.0f).build());
+        }
     }
 
     private boolean scanPlotChunks(ClientLevel level, ClientPlotSnapshot snap, ActivePlot plot,
@@ -291,7 +320,13 @@ final class SablePlotRenderBridge {
     }
 
     private static boolean hasAnyAnimatedCells(List<WorldCell> cells) {
-        return cells != null && !cells.isEmpty();
+        if (cells == null || cells.isEmpty()) return false;
+        for (int i = 0, n = cells.size(); i < n; i++) {
+            if (WorldVisualEmitter.isAnimatedState(cells.get(i).state())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void emitAllStaticPlots(long worldGameTime, HexieV3NeoForgeRenderConsumer renderConsumer,
@@ -458,14 +493,15 @@ final class SablePlotRenderBridge {
         HexieCore.renderer().submit(sb.build());
     }
 
-    /** Per-render-frame smooth plot pose update + animated world blocks inside Sable plots. */
+    /** Per-render-frame smooth Sable plot pose update (only submits PoseBatch when a plot actually moved). */
     void onRenderFrame(ClientLevel level, long frameId, float partialTick) {
         if (activePlots.isEmpty() || !SableCompatHooks.hasClientPlotProvider()) return;
         framePlotsScratch.clear();
         SableCompatHooks.collectActiveClientPlots(level, partialTick, framePlotsScratch);
         if (framePlotsScratch.isEmpty()) return;
 
-        // 1. Publish zero-allocation PoseBatch for every active Sable plot parent group!
+        // Publish zero-allocation PoseBatch ONLY when at least one plot moved (avoids 240 FPS batch overlay on parked plots)
+        boolean anyPoseChanged = false;
         plotPoseBatch.reset(frameId, level.getGameTime());
         for (int i = 0, n = framePlotsScratch.size(); i < n; i++) {
             ClientPlotSnapshot snap = framePlotsScratch.get(i);
@@ -481,40 +517,14 @@ final class SablePlotRenderBridge {
                 Vec worldDelta = pose.rotation().rotate(localDelta);
                 pose = RenderPose.scaled(pose.translation().add(worldDelta), pose.rotation(), sc);
             }
+            if (!pose.equals(plot.lastPose)) {
+                anyPoseChanged = true;
+            }
             plot.lastPose = pose;
             plotPoseBatch.addPose(plot.parentGroupId, ActionGroupFrame.ROOT_PARENT, pose);
         }
-        if (plotPoseBatch.count() > 0) {
+        if (anyPoseChanged && plotPoseBatch.count() > 0) {
             SceneTxnQueue.submitPoseBatch(plotPoseBatch);
-        }
-
-        // 2. Emit animated world blocks (doors, couplers, consoles, end-faces, etc.) inside plots
-        boolean anyAnimChanged = false;
-        boolean anyAnimPresent = false;
-        animFrameSeq++;
-        for (ActivePlot plot : activePlots.values()) {
-            if (!plot.hasAnimatedBlocks) continue;
-            Optional<RenderSubmission> opt = plot.emitter.emitAnimatedWorldFrame(animFrameSeq, partialTick, null);
-            if (opt.isPresent()) {
-                plot.cachedAnimSub = opt.get();
-                anyAnimChanged = true;
-            }
-            if (plot.cachedAnimSub != null && !plot.cachedAnimSub.groups().isEmpty()) {
-                anyAnimPresent = true;
-            }
-        }
-        if (anyAnimChanged) {
-            RenderSubmission.Builder ab = RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, animFrameSeq, partialTick);
-            for (ActivePlot plot : activePlots.values()) {
-                if (plot.cachedAnimSub != null) {
-                    appendReparented(plot, plot.cachedAnimSub, ab, 0L);
-                }
-            }
-            animSubmitted = anyAnimPresent;
-            HexieCore.renderer().submit(ab.build());
-        } else if (!anyAnimPresent && animSubmitted) {
-            animSubmitted = false;
-            HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_SABLE_PLOTS_ANIM, animFrameSeq, partialTick).build());
         }
     }
 

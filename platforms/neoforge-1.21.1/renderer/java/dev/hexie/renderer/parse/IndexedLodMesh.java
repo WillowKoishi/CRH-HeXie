@@ -94,7 +94,7 @@ public final class IndexedLodMesh {
         if (cached != null) return cached;
 
         int triCount = end - start;
-        long[] hash = triCount > 0 ? MeshDiskCache.contentHash(compiled.triangles(), start, end) : null;
+        long[] hash = triCount >= 64 ? MeshDiskCache.contentHash(compiled.triangles(), start, end) : null;
         if (hash != null) {
             IndexedLodMesh ramHit = MeshDiskCache.getRam(hash[0], hash[1]);
             if (ramHit != null) {

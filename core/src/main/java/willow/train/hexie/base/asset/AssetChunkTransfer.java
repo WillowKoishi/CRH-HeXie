@@ -104,7 +104,7 @@ public final class AssetChunkTransfer {
             throw new IllegalArgumentException("Asset size " + bytes.length + " outside (0, " + kind.maxBytes() + "]");
         }
         AssetHash hash = AssetHash.ofBytes(bytes);
-        int totalChunks = (bytes.length + chunkSize - 1) / chunkSize;
+        int totalChunks = (int) (((long) bytes.length + (long) chunkSize - 1L) / (long) chunkSize);
         List<Chunk> chunks = new ArrayList<>(totalChunks);
         for (int i = 0; i < totalChunks; i++) {
             int offset = i * chunkSize;
@@ -130,7 +130,7 @@ public final class AssetChunkTransfer {
             if (pending.size() >= MAX_PENDING_TRANSFERS) {
                 throw new IllegalStateException("Too many concurrent asset transfers");
             }
-            int expectedTotalChunks = (chunk.totalSize() + chunkSize - 1) / chunkSize;
+            int expectedTotalChunks = (int) (((long) chunk.totalSize() + (long) chunkSize - 1L) / (long) chunkSize);
             if (chunk.totalChunks() != expectedTotalChunks) {
                 throw new IllegalArgumentException("Chunk count mismatch: expected " + expectedTotalChunks + ", got " + chunk.totalChunks());
             }

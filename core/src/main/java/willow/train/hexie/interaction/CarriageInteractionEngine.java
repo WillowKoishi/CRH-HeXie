@@ -1707,9 +1707,6 @@ public final class CarriageInteractionEngine {
         if (req.msg().offhand() || req.msg().sneaking()) {
             return InteractOutcome.NoOp.PASS;
         }
-        if (!req.mayBuild()) {
-            return InteractOutcome.NoOp.rejected("no_build_permission");
-        }
 
         Cell anchorCell = resolveWorkbenchAnchor(space, localCell, state);
         if (anchorCell == null) {
@@ -1721,6 +1718,9 @@ public final class CarriageInteractionEngine {
         }
         ModelWorkbenchCellData wbData = anchorState.payloadAs(ModelWorkbenchCellData.class).orElse(null);
         if (wbData == null || !wbData.hasDoorRoots()) {
+            return InteractOutcome.NoOp.PASS;
+        }
+        if (wbData.hasManualDoorInteractBoxes() && req.msg().subPart() != PickSubPart.DOOR_LEAF) {
             return InteractOutcome.NoOp.PASS;
         }
 

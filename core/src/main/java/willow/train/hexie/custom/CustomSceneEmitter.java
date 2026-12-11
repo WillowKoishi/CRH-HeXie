@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -763,18 +764,35 @@ public final class CustomSceneEmitter {
                                                         WorkbenchModels.SceneConfig cfg, float doorProgress,
                                                         Function<String, WorkbenchMeshData> meshLookup,
                                                         Predicate<String> hasTexture) {
+        return buildWorkbenchMesh(geometryId, revision, cfg, doorProgress, meshLookup, hasTexture, null, 1.0f);
+    }
+
+    /**
+     * Editor preview overload supporting per-node dimming of unselected parts via {@code unselectedOpacity}
+     * ({@code 0.0..1.0}). When {@code selectedNodeIds} is null/empty or {@code unselectedOpacity >= 0.995f},
+     * emits identical opaque/translucent triangles to normal world rendering.
+     */
+    public static ProceduralMeshSpec buildWorkbenchMesh(String geometryId, long revision,
+                                                        WorkbenchModels.SceneConfig cfg, float doorProgress,
+                                                        Function<String, WorkbenchMeshData> meshLookup,
+                                                        Predicate<String> hasTexture,
+                                                        Set<String> selectedNodeIds, float unselectedOpacity) {
         if (cfg == null || cfg.roots().isEmpty()) {
             return buildEmptyWorkbenchAnchorMesh(geometryId, revision);
         }
         Function<String, WorkbenchMeshData> safeLookup = meshLookup != null ? meshLookup : h -> null;
         Predicate<String> safeHasTex = hasTexture != null ? hasTexture : h -> false;
+        boolean dimUnselected = selectedNodeIds != null && !selectedNodeIds.isEmpty()
+                && Float.isFinite(unselectedOpacity) && unselectedOpacity < 0.995f;
+        float clampedUnselected = dimUnselected ? Math.max(0.0f, Math.min(1.0f, unselectedOpacity)) : 1.0f;
 
         List<ProceduralMeshSpec.Tri> tris = new ArrayList<>();
         int[] faceId = {0};
         // Matches original ModelWorkbenchGroups.java:264-265: workbench local origin is block center (0.5, 0, 0.5)
         Mat4 rootOrigin = Mat4.translation(0.5, 0.0, 0.5);
         for (WorkbenchModels.Node root : cfg.roots()) {
-            collectWorkbenchNode(root, rootOrigin, doorProgress, true, 0, safeLookup, safeHasTex, tris, faceId);
+            collectWorkbenchNode(root, rootOrigin, doorProgress, true, 0, safeLookup, safeHasTex,
+                    dimUnselected ? selectedNodeIds : null, false, clampedUnselected, tris, faceId);
         }
         return new ProceduralMeshSpec(geometryId, revision, tris);
     }
@@ -864,7 +882,7 @@ public final class CustomSceneEmitter {
         List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(mesh.triangles().size());
         int[] faceId = {0};
         appendWorkbenchMeshTriangles(mesh, nodeName, textureOverrideHash,
-                Mat4.scale(scaleX, scaleY, scaleZ), safeHasTex, tris, faceId);
+                Mat4.scale(scaleX, scaleY, scaleZ), safeHasTex, 1.0f, tris, faceId);
         return new ProceduralMeshSpec(geometryId, revision, tris);
     }
 
@@ -957,26 +975,39 @@ public final class CustomSceneEmitter {
                                              Function<String, WorkbenchMeshData> meshLookup,
                                              Predicate<String> hasTexture,
                                              List<ProceduralMeshSpec.Tri> out, int[] faceId) {
+        collectWorkbenchNode(node, parentMat, doorProg, applyDoorAnimation, depth, meshLookup, hasTexture,
+                null, true, 1.0f, out, faceId);
+    }
+
+    private static void collectWorkbenchNode(WorkbenchModels.Node node, Mat4 parentMat,
+                                             float doorProg, boolean applyDoorAnimation, int depth,
+                                             Function<String, WorkbenchMeshData> meshLookup,
+                                             Predicate<String> hasTexture,
+                                             Set<String> selectedNodeIds, boolean parentSelected,
+                                             float unselectedOpacity,
+                                             List<ProceduralMeshSpec.Tri> out, int[] faceId) {
         if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) {
             return;
         }
+        boolean isSelected = selectedNodeIds == null || parentSelected || selectedNodeIds.contains(node.id());
+        float opacityMul = isSelected ? 1.0f : unselectedOpacity;
         Mat4 anim = (applyDoorAnimation && node.nodeType() == WorkbenchModels.NodeType.DOOR)
                 ? node.doorAnimationMatrix(doorProg)
                 : Mat4.IDENTITY;
         Mat4 world = parentMat.mul(anim).mul(node.localMatrix());
 
-        if (!node.group() && !node.meshHash().isEmpty()) {
+        if (!node.group() && !node.meshHash().isEmpty() && opacityMul > 0.005f) {
             WorkbenchMeshData mesh = WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(node.meshHash())
                     ? WorkbenchMeshData.BUILTIN_CUBE
                     : meshLookup.apply(node.meshHash());
             if (mesh != null && !mesh.isEmpty()) {
-                appendWorkbenchMeshTriangles(mesh, node.name(), node.textureHash(), world, hasTexture, out, faceId);
+                appendWorkbenchMeshTriangles(mesh, node.name(), node.textureHash(), world, hasTexture, opacityMul, out, faceId);
             }
         }
         if (depth < WorkbenchModels.Node.MAX_DEPTH) {
             for (WorkbenchModels.Node child : node.children()) {
                 collectWorkbenchNode(child, world, doorProg, applyDoorAnimation, depth + 1,
-                        meshLookup, hasTexture, out, faceId);
+                        meshLookup, hasTexture, selectedNodeIds, isSelected, unselectedOpacity, out, faceId);
             }
         }
     }
@@ -984,9 +1015,11 @@ public final class CustomSceneEmitter {
     private static void appendWorkbenchMeshTriangles(WorkbenchMeshData mesh, String nodeName,
                                                      String textureOverrideHash, Mat4 world,
                                                      Predicate<String> hasTexture,
+                                                     float opacityMul,
                                                      List<ProceduralMeshSpec.Tri> out, int[] faceId) {
         boolean hasOverride = textureOverrideHash != null && !textureOverrideHash.isEmpty();
         boolean flips = world.determinant3x3() < 0.0;
+        boolean forceFade = opacityMul < 0.995f;
         // Verbatim to ModelWorkbenchGroups.java:536: protect legacy v1 non-glass meshes from accidental translucency.
         boolean legacyV1NonGlass = mesh.formatVersion() <= 1 && !ExternalModelImporter.isGlassName(nodeName);
         List<WorkbenchMeshData.MaterialGroup> mats = mesh.materials();
@@ -999,7 +1032,12 @@ public final class CustomSceneEmitter {
                     : (mg != null && mg.textureHash() != null ? mg.textureHash() : "");
             String effectiveHash = (!chosenHash.isEmpty() && hasTexture.test(chosenHash)) ? chosenHash : "";
             int argb = mg != null ? mg.argb() : 0xFFFFFFFF;
-            boolean trans = mg != null && mg.translucent() && !legacyV1NonGlass;
+            boolean trans = (mg != null && mg.translucent() && !legacyV1NonGlass) || forceFade;
+            if (forceFade) {
+                int baseAlpha = (argb >>> 24) & 0xFF;
+                int fadedAlpha = Math.max(1, Math.min(255, Math.round(baseAlpha * opacityMul)));
+                argb = (fadedAlpha << 24) | (argb & 0x00FFFFFF);
+            }
             String matId = !effectiveHash.isEmpty()
                     ? workbenchSmoothMaterialId(effectiveHash, trans)
                     : (trans ? "hexie:window_glass" : "solid");

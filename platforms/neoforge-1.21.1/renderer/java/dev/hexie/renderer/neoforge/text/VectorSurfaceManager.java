@@ -394,6 +394,8 @@ public final class VectorSurfaceManager {
         }
 
         long clearGen = engine.clearGeneration();
+        it.unimi.dsi.fastutil.longs.LongSet primitiveLiveParents =
+                (liveParentGroupIds instanceof it.unimi.dsi.fastutil.longs.LongSet ls) ? ls : null;
         for (SurfaceEntry entry : surfaces.values()) {
             synchronized (entry) {
                 if (entry.removed) continue;
@@ -413,98 +415,101 @@ public final class VectorSurfaceManager {
                 boolean contentChanged = entry.uploadedContentRevision != spec.revision();
                 boolean groupChanged = entry.hasRegisteredGroup && entry.registeredGroupId != spec.groupId();
                 boolean engineReset = entry.registeredClearGen != clearGen || groupChanged;
-                boolean atlasBlocked = entry.atlasFallbackRevision == spec.revision()
-                        && entry.atlasFallbackFontGen == fontGen;
-                boolean wantAtlas;
-                if (entry.cachedWantAtlasRev == spec.revision()
-                        && entry.cachedWantAtlasFontGen == fontGen
-                        && entry.cachedWantAtlasBlocked == atlasBlocked) {
-                    wantAtlas = entry.cachedWantAtlas;
-                } else {
-                    wantAtlas = !atlasBlocked && canUseSignAtlas(spec);
-                    entry.cachedWantAtlasRev = spec.revision();
-                    entry.cachedWantAtlasFontGen = fontGen;
-                    entry.cachedWantAtlasBlocked = atlasBlocked;
-                    entry.cachedWantAtlas = wantAtlas;
-                }
-                boolean geometryChanged = entry.uploadedContentRevision == Long.MIN_VALUE
-                        || entry.usingAtlas != wantAtlas
-                        || entry.registeredParentId != spec.attachParentId()
-                        || entry.meshWidthMeters != spec.widthMeters()
-                        || entry.meshHeightMeters != spec.heightMeters()
-                        || entry.meshDoubleSided != spec.doubleSided()
-                        || entry.meshOpaque != spec.opaque()
-                        || entry.meshEmissive != spec.emissive()
-                        || !Objects.equals(entry.meshDepthProfile, spec.verticalDepthProfile());
-
-                // FAST PATH (20 Hz DMI / scrolling PIS):
-                // Update existing PixelImageSource in-place via publishOwned + markImageDirty
-                // -> StandardGeometry uploads via glTexSubImage2D with ZERO engine.structure() / ZERO sectionsVersion++!
-                if (!wantAtlas && !engineReset && !geometryChanged
-                        && entry.imageSource != null && !entry.imageSource.isRemoved()
-                        && entry.imageSource.isDynamicSurface() == spec.dynamicSurface() && entry.imageId != null) {
-                    if (contentChanged) {
-                        int slot = entry.rgbaRingIdx & 1;
-                        entry.rgbaRingIdx = slot ^ 1;
-                        int needed = spec.pixelWidth() * spec.pixelHeight() * 4;
-                        byte[] rgba = entry.rgbaRing[slot];
-                        if (rgba == null || rgba.length != needed) {
-                            rgba = new byte[needed];
-                            entry.rgbaRing[slot] = rgba;
-                        }
-                        rasterizeRgbaInto(spec, rgba);
-                        entry.imageSource.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rgba);
-                        engine.markImageDirty(entry.imageId);
-                        entry.texWidth = spec.pixelWidth();
-                        entry.texHeight = spec.pixelHeight();
-                        entry.uploadedContentRevision = spec.revision();
-                    }
-                } else if (wantAtlas && (engineReset || geometryChanged || contentChanged)) {
-                    Set<ResourceLocation> newRetained = new HashSet<>(4);
-                    CompiledMesh atlasMesh = buildAtlasMeshInternal(spec, newRetained);
-                    if (atlasMesh != null && !atlasMesh.isEmpty()) {
-                        entry.atlasFallbackRevision = Long.MIN_VALUE;
-                        entry.atlasFallbackFontGen = Long.MIN_VALUE;
-                        // Retain new atlas textures BEFORE releasing old ones so refcounts never drop prematurely.
-                        for (ResourceLocation loc : newRetained) {
-                            SignTextTextures.retain(loc);
-                        }
-                        for (ResourceLocation old : entry.retainedAtlasTextures) {
-                            SignTextTextures.release(old);
-                        }
-                        entry.retainedAtlasTextures.clear();
-                        entry.retainedAtlasTextures.addAll(newRetained);
-
-                        // Release any previous PixelImageSource VRAM when switching raster -> atlas.
-                        releaseRasterImage(entry, engine);
-
-                        String primaryMat = atlasMesh.submeshes().isEmpty()
-                                ? WHITE_TEX_MATERIAL
-                                : atlasMesh.submeshes().get(0).materialId();
-                        publishStructure(engine, entry, spec, atlasMesh, primaryMat, clearGen, true);
-                    } else if (atlasMesh != null) {
-                        // Blank / zero-alpha static sign: tear down prior geometry/VRAM without allocating
-                        // a PixelImageSource or registering an empty engine group.
-                        teardownEntry(entry, engine);
-                        entry.uploadedContentRevision = spec.revision();
-                        entry.registeredClearGen = clearGen;
-                        entry.usingAtlas = true;
-                        entry.registeredParentId = spec.attachParentId();
-                        entry.meshWidthMeters = spec.widthMeters();
-                        entry.meshHeightMeters = spec.heightMeters();
-                        entry.meshDoubleSided = spec.doubleSided();
-                        entry.meshOpaque = spec.opaque();
-                        entry.meshEmissive = spec.emissive();
-                        entry.meshDepthProfile = spec.verticalDepthProfile();
+                if (contentChanged || engineReset || entry.uploadedContentRevision == Long.MIN_VALUE
+                        || !entry.hasRegisteredGroup) {
+                    boolean atlasBlocked = entry.atlasFallbackRevision == spec.revision()
+                            && entry.atlasFallbackFontGen == fontGen;
+                    boolean wantAtlas;
+                    if (entry.cachedWantAtlasRev == spec.revision()
+                            && entry.cachedWantAtlasFontGen == fontGen
+                            && entry.cachedWantAtlasBlocked == atlasBlocked) {
+                        wantAtlas = entry.cachedWantAtlas;
                     } else {
-                        // Record fallback for this (revision, fontGen) so we don't retry atlas every frame.
-                        entry.atlasFallbackRevision = spec.revision();
-                        entry.atlasFallbackFontGen = fontGen;
+                        wantAtlas = !atlasBlocked && canUseSignAtlas(spec);
+                        entry.cachedWantAtlasRev = spec.revision();
+                        entry.cachedWantAtlasFontGen = fontGen;
+                        entry.cachedWantAtlasBlocked = atlasBlocked;
+                        entry.cachedWantAtlas = wantAtlas;
+                    }
+                    boolean geometryChanged = entry.uploadedContentRevision == Long.MIN_VALUE
+                            || entry.usingAtlas != wantAtlas
+                            || entry.registeredParentId != spec.attachParentId()
+                            || entry.meshWidthMeters != spec.widthMeters()
+                            || entry.meshHeightMeters != spec.heightMeters()
+                            || entry.meshDoubleSided != spec.doubleSided()
+                            || entry.meshOpaque != spec.opaque()
+                            || entry.meshEmissive != spec.emissive()
+                            || !Objects.equals(entry.meshDepthProfile, spec.verticalDepthProfile());
+
+                    // FAST PATH (20 Hz DMI / scrolling PIS):
+                    // Update existing PixelImageSource in-place via publishOwned + markImageDirty
+                    // -> StandardGeometry uploads via glTexSubImage2D with ZERO engine.structure() / ZERO sectionsVersion++!
+                    if (!wantAtlas && !engineReset && !geometryChanged
+                            && entry.imageSource != null && !entry.imageSource.isRemoved()
+                            && entry.imageSource.isDynamicSurface() == spec.dynamicSurface() && entry.imageId != null) {
+                        if (contentChanged) {
+                            int slot = entry.rgbaRingIdx & 1;
+                            entry.rgbaRingIdx = slot ^ 1;
+                            int needed = spec.pixelWidth() * spec.pixelHeight() * 4;
+                            byte[] rgba = entry.rgbaRing[slot];
+                            if (rgba == null || rgba.length != needed) {
+                                rgba = new byte[needed];
+                                entry.rgbaRing[slot] = rgba;
+                            }
+                            rasterizeRgbaInto(spec, rgba);
+                            entry.imageSource.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rgba);
+                            engine.markImageDirty(entry.imageId);
+                            entry.texWidth = spec.pixelWidth();
+                            entry.texHeight = spec.pixelHeight();
+                            entry.uploadedContentRevision = spec.revision();
+                        }
+                    } else if (wantAtlas && (engineReset || geometryChanged || contentChanged)) {
+                        Set<ResourceLocation> newRetained = new HashSet<>(4);
+                        CompiledMesh atlasMesh = buildAtlasMeshInternal(spec, newRetained);
+                        if (atlasMesh != null && !atlasMesh.isEmpty()) {
+                            entry.atlasFallbackRevision = Long.MIN_VALUE;
+                            entry.atlasFallbackFontGen = Long.MIN_VALUE;
+                            // Retain new atlas textures BEFORE releasing old ones so refcounts never drop prematurely.
+                            for (ResourceLocation loc : newRetained) {
+                                SignTextTextures.retain(loc);
+                            }
+                            for (ResourceLocation old : entry.retainedAtlasTextures) {
+                                SignTextTextures.release(old);
+                            }
+                            entry.retainedAtlasTextures.clear();
+                            entry.retainedAtlasTextures.addAll(newRetained);
+
+                            // Release any previous PixelImageSource VRAM when switching raster -> atlas.
+                            releaseRasterImage(entry, engine);
+
+                            String primaryMat = atlasMesh.submeshes().isEmpty()
+                                    ? WHITE_TEX_MATERIAL
+                                    : atlasMesh.submeshes().get(0).materialId();
+                            publishStructure(engine, entry, spec, atlasMesh, primaryMat, clearGen, true);
+                        } else if (atlasMesh != null) {
+                            // Blank / zero-alpha static sign: tear down prior geometry/VRAM without allocating
+                            // a PixelImageSource or registering an empty engine group.
+                            teardownEntry(entry, engine);
+                            entry.uploadedContentRevision = spec.revision();
+                            entry.registeredClearGen = clearGen;
+                            entry.usingAtlas = true;
+                            entry.registeredParentId = spec.attachParentId();
+                            entry.meshWidthMeters = spec.widthMeters();
+                            entry.meshHeightMeters = spec.heightMeters();
+                            entry.meshDoubleSided = spec.doubleSided();
+                            entry.meshOpaque = spec.opaque();
+                            entry.meshEmissive = spec.emissive();
+                            entry.meshDepthProfile = spec.verticalDepthProfile();
+                        } else {
+                            // Record fallback for this (revision, fontGen) so we don't retry atlas every frame.
+                            entry.atlasFallbackRevision = spec.revision();
+                            entry.atlasFallbackFontGen = fontGen;
+                            uploadRasterFull(engine, entry, spec, clearGen);
+                        }
+                    } else if (!wantAtlas && (engineReset || geometryChanged || contentChanged
+                            || entry.imageSource == null || entry.imageSource.isRemoved())) {
                         uploadRasterFull(engine, entry, spec, clearGen);
                     }
-                } else if (!wantAtlas && (engineReset || geometryChanged || contentChanged
-                        || entry.imageSource == null || entry.imageSource.isRemoved())) {
-                    uploadRasterFull(engine, entry, spec, clearGen);
                 }
 
                 if (outPoses != null && entry.hasRegisteredGroup
@@ -512,7 +517,9 @@ public final class VectorSurfaceManager {
                         && entry.registeredClearGen == clearGen) {
                     long parentId = spec.attachParentId();
                     boolean parentPresent = parentId == GroupPose.ROOT
-                            || (liveParentGroupIds != null ? liveParentGroupIds.contains(parentId) : engine.hasGroup(parentId));
+                            || (primitiveLiveParents != null
+                                    ? primitiveLiveParents.contains(parentId)
+                                    : (liveParentGroupIds != null ? liveParentGroupIds.contains(parentId) : engine.hasGroup(parentId)));
                     if (parentPresent) {
                         // Emissive is carried on ModelRef.style(), keeping GroupPose.style() = DEFAULT
                         // so FullInstancedGeometry's fixedFast path is never globally disabled.
@@ -576,7 +583,8 @@ public final class VectorSurfaceManager {
                         new UUID(0L, spec.attachParentId()), new StructureRevision.Cell(0, 0, 0));
         long nextStructRev = Math.max(entry.structureRevision + 1L, Math.max(1L, spec.revision()));
         engine.structure(new StructureRevision(
-                spec.groupId(), nextStructRev, host, List.of(modelRef), List.of(), false));
+                spec.groupId(), nextStructRev, host, List.of(modelRef), List.of(),
+                spec.attachParentId() == GroupPose.ROOT));
 
         entry.hasRegisteredGroup = true;
         entry.registeredGroupId = spec.groupId();

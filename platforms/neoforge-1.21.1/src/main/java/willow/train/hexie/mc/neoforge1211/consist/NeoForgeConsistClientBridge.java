@@ -273,6 +273,16 @@ public final class NeoForgeConsistClientBridge {
     private static long frameCounter = 0L;
     private static long audioTickCounter = 0L;
     private static boolean hadActiveConsist = false;
+    private static volatile long consistSnapshotVersion = 1L;
+    private static long lastEmittedSnapshotVersion = Long.MIN_VALUE;
+    private static long lastEmittedAudioTick = Long.MIN_VALUE;
+    private static long lastEmittedAssetGen = Long.MIN_VALUE;
+    private static boolean lastEmittedLights = false;
+    private static long lastEmittedCamChunk = Long.MIN_VALUE;
+
+    private static void markConsistSnapshotDirty() {
+        consistSnapshotVersion++;
+    }
 
     private NeoForgeConsistClientBridge() {}
 
@@ -384,6 +394,7 @@ public final class NeoForgeConsistClientBridge {
                 for (TrainComposition tc : msg.changed()) {
                     COMPOSITIONS_BY_TRAIN.put(tc.trainId(), tc);
                     orch.setComposition(tc);
+                    markConsistSnapshotDirty();
                 }
             }
             for (SyncMessage.GetBody req : BODY_CACHE.receive(msg)) {
@@ -448,6 +459,7 @@ public final class NeoForgeConsistClientBridge {
             PREFETCH_IN_FLIGHT.remove(carId);
             boolean isNewVehicle = !BODY_CACHE.hasPersistentBody(carId);
             if (BODY_CACHE.receive(body)) {
+                markConsistSnapshotDirty();
                 PICK_VOLUME_CACHE.remove(carId);
                 scheduleAsyncBake(carId, body.interestSeq(), body.contentRevision(), isPriorityCarriage(carId));
                 if (isNewVehicle) {
@@ -466,6 +478,7 @@ public final class NeoForgeConsistClientBridge {
             Optional<CarriageBody<CarriageCollisionVolume>> beforeBody = BODY_CACHE.body(patch.carriageId());
             boolean consolePayloadOnly = isConsolePayloadOnlyPatch(beforeBody.orElse(null), patch);
             Optional<SyncMessage.GetBody> resync = BODY_CACHE.receive(patch);
+            markConsistSnapshotDirty();
             if (resync.isPresent()) {
                 PREFETCH_IN_FLIGHT.put(patch.carriageId(), audioTickCounter);
                 sendGetBody(resync.get());
@@ -487,6 +500,7 @@ public final class NeoForgeConsistClientBridge {
             SESSION_ATTACHMENTS.put(carId, msg);
             synchronized (ORCHESTRATOR_LOCK) {
                 orchestrator().setAttachments(carId, msg.attachments());
+                markConsistSnapshotDirty();
             }
             // Attachments (stickers/signage/bogey metadata) contribute zero solid collision boxes,
             // so never trigger redundant CarriageCollisionBaker.bake() work on ATTACHMENTS_S2C.
@@ -498,6 +512,7 @@ public final class NeoForgeConsistClientBridge {
         var rc = HexieNeoForgeClientInit.renderConsumer();
         if (rc != null) {
             rc.registerFrameCollector(NeoForgeConsistClientBridge::onRenderFrame);
+            rc.setCarriageUuidResolver(NeoForgeConsistClientBridge::findCarriageIdForBodyGroup);
             rc.setCarriageBodyPartsProvider((bodyGroupId, structureRev, anchorWorldPos) -> {
                 UUID carId = findCarriageIdForBodyGroup(bodyGroupId);
                 if (carId == null) return null;
@@ -548,10 +563,9 @@ public final class NeoForgeConsistClientBridge {
                 DISPLAY_GLASS_CACHE.put(carId, cached);
             }
             if (cached.cells().isEmpty()) continue;
-            var poseOpt = interpolatedRenderPose(carId, partialTick);
-            if (poseOpt.isEmpty()) continue;
             if (result == null) result = new ArrayList<>();
-            result.add(new PassengerPanelGlassOverlay.MovingCarriage(carId, poseOpt.get(), cached.cells()));
+            long bodyGid = willow.train.hexie.animation.graph.ActionGroupId.forMovingPart(carId, "body");
+            result.add(new PassengerPanelGlassOverlay.MovingCarriage(carId, bodyGid, cached.cells()));
         }
         return result == null ? List.of() : result;
     }
@@ -624,6 +638,11 @@ public final class NeoForgeConsistClientBridge {
             }
         }
         hadActiveConsist = false;
+        lastEmittedSnapshotVersion = Long.MIN_VALUE;
+        lastEmittedAudioTick = Long.MIN_VALUE;
+        lastEmittedAssetGen = Long.MIN_VALUE;
+        lastEmittedCamChunk = Long.MIN_VALUE;
+        markConsistSnapshotDirty();
         ClientCarriagePhysicsController.clear();
     }
 
@@ -685,6 +704,7 @@ public final class NeoForgeConsistClientBridge {
             synchronized (ORCHESTRATOR_LOCK) {
                 if (expectedGen == SESSION_GENERATION.get()) {
                     orchestrator().setAttachments(carriageId, att.attachments());
+                    markConsistSnapshotDirty();
                 }
             }
         });
@@ -1097,6 +1117,7 @@ public final class NeoForgeConsistClientBridge {
                     ? mcClock.level.getGameTime()
                     : poseTickCounter;
             orch.tick(poseTickCounter, worldGameTime);
+            markConsistSnapshotDirty();
             PREV_PLAYED_FRAMES.clear();
             CURR_PLAYED_FRAMES.clear();
             for (UUID carId : CURR_POSES.keySet()) {
@@ -1565,7 +1586,6 @@ public final class NeoForgeConsistClientBridge {
             double carDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
             if (carDistSq > 112.0 * 112.0) continue;
             boolean withinSparks = carDistSq <= 48.0 * 48.0;
-            boolean withinAudio = carDistSq <= 64.0 * 64.0;
             boolean withinChuff = carDistSq <= 96.0 * 96.0;
             for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
                 double deltaDeg = b.wheelRpm() * 6.0 * TICK_DT;
@@ -1612,17 +1632,60 @@ public final class NeoForgeConsistClientBridge {
         float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
         var rc = HexieNeoForgeClientInit.renderConsumer();
         boolean emitLights = rc == null || rc.needsPointLights();
-        Optional<RenderSubmission> submission;
-        synchronized (ORCHESTRATOR_LOCK) {
-            frameCounter++;
-            submission = orchestrator().emitStreamingFrame(frameCounter, pt, cameraVec(), emitLights);
+        long curVer = consistSnapshotVersion;
+        long curAudioTick = audioTickCounter;
+        long curAssetGen = CustomClientAssetCache.generation();
+
+        boolean needTickSnapshot = curVer != lastEmittedSnapshotVersion
+                || curAudioTick != lastEmittedAudioTick
+                || curAssetGen != lastEmittedAssetGen
+                || emitLights != lastEmittedLights;
+
+        Vec cam = null;
+        long curCamChunk = 0L;
+        if (emitLights || needTickSnapshot) {
+            cam = cameraVec();
+            if (emitLights) {
+                curCamChunk = ((((long) ((int) Math.floor(cam.x()) >> 4)) & 0x3FFFFFL) << 42)
+                        | ((((long) ((int) Math.floor(cam.z()) >> 4)) & 0x3FFFFFL) << 20)
+                        | (((long) ((int) Math.floor(cam.y()) >> 4)) & 0xFFFFFL);
+                if (curCamChunk != lastEmittedCamChunk) {
+                    needTickSnapshot = true;
+                }
+            }
         }
-        if (submission.isPresent()) {
-            RenderSubmission sub = submission.get();
+
+        if (needTickSnapshot) {
+            RenderSubmission sub;
+            ConsistVisualOrchestrator orch = orchestrator();
+            synchronized (ORCHESTRATOR_LOCK) {
+                frameCounter++;
+                sub = orch.emitTickSnapshot(frameCounter, cam, emitLights);
+            }
+            lastEmittedSnapshotVersion = curVer;
+            lastEmittedAudioTick = curAudioTick;
+            lastEmittedAssetGen = curAssetGen;
+            lastEmittedLights = emitLights;
+            lastEmittedCamChunk = curCamChunk;
             HexieCore.renderer().submit(sub);
             hadActiveConsist = !sub.groups().isEmpty() || !CURR_POSES.isEmpty();
-        } else {
-            hadActiveConsist = true;
+            // Apply fast-wheel sub-tick override on this frame too ONLY if any train has fast-spinning wheels
+            if (orch.hasFastSpinBogeys()) {
+                synchronized (ORCHESTRATOR_LOCK) {
+                    orch.emitFastWheelOverrides(frameCounter, pt);
+                }
+            }
+            return;
+        }
+
+        // Intermediate render frames within the same 20Hz game tick:
+        // ZERO :core consist/dynamic traversal & ZERO lock when no wheels spin > ~45 deg/tick!
+        ConsistVisualOrchestrator orch = orchestrator();
+        if (orch.hasFastSpinBogeys()) {
+            synchronized (ORCHESTRATOR_LOCK) {
+                frameCounter++;
+                orch.emitFastWheelOverrides(frameCounter, pt);
+            }
         }
     }
 

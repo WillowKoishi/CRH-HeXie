@@ -819,11 +819,29 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                     || !wbBe.config().hasDoorRoots()) {
                 return null;
             }
+            if (wbBe.config().hasManualDoorInteractBoxes()) {
+                List<willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox> dibs =
+                        wbBe.config().doorInteractBoxes();
+                List<willow.train.hexie.base.spatial.model.AABB> boxes = new ArrayList<>(dibs.size());
+                for (var cb : dibs) {
+                    boxes.add(cb.toLocalAabb());
+                }
+                return boxes.isEmpty() ? null : new DoorPickRange(pos.immutable(), state, boxes);
+            }
             List<willow.train.hexie.base.spatial.model.AABB> boxes = voxelShapeToCoreBoxes(
                     state.getShape(level, pos, CollisionContext.empty()));
             return boxes.isEmpty() ? null : new DoorPickRange(pos.immutable(), state, boxes);
         }
         if (block instanceof ModelWorkbenchColliderBlock) {
+            if (level.getBlockEntity(pos) instanceof willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlockEntity proxy) {
+                BlockPos anchor = proxy.anchorPos();
+                if (anchor != null && NeoForgeRayPickBridge.isChunkLoaded(level, anchor)
+                        && level.getBlockEntity(anchor) instanceof ModelWorkbenchBlockEntity wbBe) {
+                    if (!wbBe.config().hasDoorRoots() || wbBe.config().hasManualDoorInteractBoxes()) {
+                        return null;
+                    }
+                }
+            }
             List<willow.train.hexie.base.spatial.model.AABB> boxes = voxelShapeToCoreBoxes(
                     state.getShape(level, pos, CollisionContext.empty()));
             return boxes.isEmpty() ? null : new DoorPickRange(pos.immutable(), state, boxes);

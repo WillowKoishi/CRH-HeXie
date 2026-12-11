@@ -27,7 +27,7 @@ public record Viewport3DRequest(
         double orthoHalfHeight
 ) {
     public enum Target { HELD_ITEM, GUI_SLOT, GUI_VIEWPORT }
-    public enum LightingPreset { STUDIO, DAYLIGHT, NIGHT_CAB, FLAT_UI }
+    public enum LightingPreset { STUDIO, DAYLIGHT, NIGHT_CAB, FLAT_UI, MC_GUI }
 
     public Viewport3DRequest(
             String requestId,

@@ -247,7 +247,7 @@ public final class CreateTrackGraphBridge {
         tickCounter++;
         int currentVersion = railways.version;
         boolean versionChanged = (currentVersion != lastObservedRailwaysVersion);
-        if (!versionChanged && lastGraphDigest != Long.MIN_VALUE && (tickCounter % DIGEST_CHECK_INTERVAL_TICKS) != 0) {
+        if (!versionChanged && lastGraphDigest != Long.MIN_VALUE && (tickCounter % 100) != 0) {
             return;
         }
         long currentDigest = computeGraphDigest(railways);

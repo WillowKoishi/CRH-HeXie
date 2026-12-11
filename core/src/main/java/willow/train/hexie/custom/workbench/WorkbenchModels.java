@@ -19,6 +19,7 @@ import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.spatial.model.Face;
 
 /**
  * Z9 Model Workbench ("忘了") pure-Java hierarchical scene graph, cross-block collision boxes
@@ -237,6 +238,66 @@ public final class WorkbenchModels {
         private static float clampAng(float v) { return Float.isFinite(v) ? Math.max(-720f, Math.min(720f, v)) : 0f; }
     }
 
+    /**
+     * Root-group anchor block tag ("基准块标签"): specifies an integer world-block offset,
+     * horizontal facing (NORTH/EAST/SOUTH/WEST), and vertical half (BOTTOM/TOP).
+     * On save, any root group with {@code enabled == true} spawns a new {@code model_workbench}
+     * ("忘了") block at {@code originPos + (offsetX, offsetY, offsetZ)} with that facing &amp; half.
+     */
+    public record AnchorTag(
+            boolean enabled,
+            int offsetX,
+            int offsetY,
+            int offsetZ,
+            Face facing,
+            boolean topHalf
+    ) {
+        public static final int MAX_OFFSET = 16;
+        public static final AnchorTag NONE = new AnchorTag(false, 0, 0, 0, Face.NORTH, false);
+
+        public AnchorTag {
+            offsetX = Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, offsetX));
+            offsetY = Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, offsetY));
+            offsetZ = Math.max(-MAX_OFFSET, Math.min(MAX_OFFSET, offsetZ));
+            facing = normalizeHorizontal(facing);
+        }
+
+        public static Face normalizeHorizontal(Face f) {
+            if (f == Face.EAST || f == Face.SOUTH || f == Face.WEST) return f;
+            return Face.NORTH;
+        }
+
+        public static AnchorTag enabledDefault() {
+            return new AnchorTag(true, 0, 0, 0, Face.NORTH, false);
+        }
+
+        public AnchorTag withEnabled(boolean next) {
+            return new AnchorTag(next, offsetX, offsetY, offsetZ, facing, topHalf);
+        }
+
+        public AnchorTag withOffset(int x, int y, int z) {
+            return new AnchorTag(enabled, x, y, z, facing, topHalf);
+        }
+
+        public AnchorTag withFacing(Face next) {
+            return new AnchorTag(enabled, offsetX, offsetY, offsetZ, next, topHalf);
+        }
+
+        public AnchorTag nextFacing() {
+            Face next = switch (facing) {
+                case NORTH -> Face.EAST;
+                case EAST -> Face.SOUTH;
+                case SOUTH -> Face.WEST;
+                default -> Face.NORTH;
+            };
+            return withFacing(next);
+        }
+
+        public AnchorTag withTopHalf(boolean next) {
+            return new AnchorTag(enabled, offsetX, offsetY, offsetZ, facing, next);
+        }
+    }
+
     /** Verbatim pure-Java port of {@code WorkbenchNode} using {@link Mat4} (zero JOML/MC). */
     public record Node(
             String id, String name, boolean group, boolean visible, boolean locked,
@@ -246,7 +307,8 @@ public final class WorkbenchModels {
             float pivotX, float pivotY, float pivotZ,
             String meshHash, String textureHash, String sourceFormat,
             List<Node> children, NodeType nodeType, int doorDurationTicks,
-            List<Keyframe> doorKeyframes, List<CollisionBox> collisionBoxes
+            List<Keyframe> doorKeyframes, List<CollisionBox> collisionBoxes,
+            List<CollisionBox> doorInteractBoxes, AnchorTag anchorTag
     ) {
         public static final String BUILTIN_CUBE_HASH = "builtin:cube";
         public static final float MAX_POS = 32.0f;
@@ -255,6 +317,20 @@ public final class WorkbenchModels {
         public static final int MAX_CHILDREN = 256;
         public static final int MAX_KEYFRAMES = 64;
         public static final int MAX_COLLISION_BOXES = 64;
+
+        public Node(
+                String id, String name, boolean group, boolean visible, boolean locked,
+                float posX, float posY, float posZ,
+                float rotX, float rotY, float rotZ,
+                float scaleX, float scaleY, float scaleZ,
+                float pivotX, float pivotY, float pivotZ,
+                String meshHash, String textureHash, String sourceFormat,
+                List<Node> children, NodeType nodeType, int doorDurationTicks,
+                List<Keyframe> doorKeyframes, List<CollisionBox> collisionBoxes) {
+            this(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
+                    scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, List.of(), AnchorTag.NONE);
+        }
 
         public Node {
             id = (id == null || id.isBlank()) ? newId(group ? "grp_" : "mdl_") : id;
@@ -271,6 +347,8 @@ public final class WorkbenchModels {
             doorDurationTicks = Math.max(2, Math.min(200, doorDurationTicks <= 0 ? 20 : doorDurationTicks));
             doorKeyframes = doorKeyframes == null ? List.of() : List.copyOf(doorKeyframes);
             collisionBoxes = collisionBoxes == null ? List.of() : List.copyOf(collisionBoxes);
+            doorInteractBoxes = doorInteractBoxes == null ? List.of() : List.copyOf(doorInteractBoxes);
+            anchorTag = anchorTag == null ? AnchorTag.NONE : anchorTag;
         }
 
         public static Node createGroup(String name) {
@@ -295,55 +373,56 @@ public final class WorkbenchModels {
         public Node withName(String next) {
             return new Node(id, next, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withVisible(boolean next) {
             return new Node(id, name, group, next, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withLocked(boolean next) {
             return new Node(id, name, group, visible, next, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withPos(float x, float y, float z) {
             return new Node(id, name, group, visible, locked, x, y, z, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withRot(float rx, float ry, float rz) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rx, ry, rz,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withScale(float sx, float sy, float sz) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     sx, sy, sz, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withPivot(float x, float y, float z) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, x, y, z, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withTextureHash(String nextTexHash) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, nextTexHash == null ? "" : nextTexHash,
-                    sourceFormat, children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    sourceFormat, children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes,
+                    doorInteractBoxes, anchorTag);
         }
 
         public Node withChildren(List<Node> nextChildren) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    nextChildren, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes);
+                    nextChildren, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withNodeType(NodeType nextType) {
@@ -351,25 +430,38 @@ public final class WorkbenchModels {
                     ? Keyframe.defaultDoor() : doorKeyframes;
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nextType, doorDurationTicks, kfs, collisionBoxes);
+                    children, nextType, doorDurationTicks, kfs, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withDoorDurationTicks(int ticks) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, ticks, doorKeyframes, collisionBoxes);
+                    children, nodeType, ticks, doorKeyframes, collisionBoxes, doorInteractBoxes, anchorTag);
         }
 
         public Node withDoorKeyframes(List<Keyframe> nextKeyframes) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, Keyframe.sorted(nextKeyframes), collisionBoxes);
+                    children, nodeType, doorDurationTicks, Keyframe.sorted(nextKeyframes), collisionBoxes,
+                    doorInteractBoxes, anchorTag);
         }
 
         public Node withCollisionBoxes(List<CollisionBox> nextBoxes) {
             return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
                     scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
-                    children, nodeType, doorDurationTicks, doorKeyframes, nextBoxes);
+                    children, nodeType, doorDurationTicks, doorKeyframes, nextBoxes, doorInteractBoxes, anchorTag);
+        }
+
+        public Node withDoorInteractBoxes(List<CollisionBox> nextBoxes) {
+            return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
+                    scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, nextBoxes, anchorTag);
+        }
+
+        public Node withAnchorTag(AnchorTag nextTag) {
+            return new Node(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
+                    scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, doorInteractBoxes, nextTag);
         }
 
         public Node duplicateWithNewIds() {
@@ -377,9 +469,12 @@ public final class WorkbenchModels {
             for (Node c : children) dupChildren.add(c.duplicateWithNewIds());
             List<CollisionBox> dupBoxes = new ArrayList<>(collisionBoxes.size());
             for (CollisionBox b : collisionBoxes) dupBoxes.add(b.duplicate());
+            List<CollisionBox> dupInteract = new ArrayList<>(doorInteractBoxes.size());
+            for (CollisionBox b : doorInteractBoxes) dupInteract.add(b.duplicate());
             return new Node(newId(group ? "grp_" : "mdl_"), name + "_copy", group, visible, false,
                     posX, posY, posZ, rotX, rotY, rotZ, scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ,
-                    meshHash, textureHash, sourceFormat, dupChildren, nodeType, doorDurationTicks, doorKeyframes, dupBoxes);
+                    meshHash, textureHash, sourceFormat, dupChildren, nodeType, doorDurationTicks, doorKeyframes,
+                    dupBoxes, dupInteract, AnchorTag.NONE);
         }
 
         public Mat4 localMatrix() {
@@ -586,6 +681,36 @@ public final class WorkbenchModels {
             return out;
         }
 
+        public List<CollisionBox> doorInteractBoxes() {
+            List<CollisionBox> out = new ArrayList<>();
+            for (Node r : roots) {
+                if (r.nodeType() == NodeType.DOOR) {
+                    for (CollisionBox cb : r.doorInteractBoxes()) {
+                        if (cb.enabled()) out.add(cb);
+                    }
+                }
+            }
+            return out;
+        }
+
+        public boolean hasManualDoorInteractBoxes() {
+            for (Node r : roots) {
+                if (r.nodeType() == NodeType.DOOR) {
+                    for (CollisionBox cb : r.doorInteractBoxes()) {
+                        if (cb.enabled()) return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public boolean hasAnchorTaggedRoots() {
+            for (Node r : roots) {
+                if (r.group() && r.anchorTag().enabled()) return true;
+            }
+            return false;
+        }
+
         public Set<String> referencedAssetHashes() {
             Set<String> out = new LinkedHashSet<>();
             for (Node r : roots) r.collectAssetHashes(out);
@@ -772,6 +897,16 @@ public final class WorkbenchModels {
                 cbs.add(toCellCollisionBox(n.collisionBoxes().get(i)));
             }
         }
+        List<ModelWorkbenchCellData.CollisionBox> dibs;
+        if (n.doorInteractBoxes().isEmpty()) {
+            dibs = List.of();
+        } else {
+            int limit = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+            dibs = new ArrayList<>(limit);
+            for (int i = 0; i < limit; i++) {
+                dibs.add(toCellCollisionBox(n.doorInteractBoxes().get(i)));
+            }
+        }
         return new ModelWorkbenchCellData.WorkbenchNode(
                 n.id(), n.name(), n.group(), n.visible(), n.locked(),
                 n.posX(), n.posY(), n.posZ(),
@@ -779,7 +914,7 @@ public final class WorkbenchModels {
                 n.scaleX(), n.scaleY(), n.scaleZ(),
                 n.pivotX(), n.pivotY(), n.pivotZ(),
                 n.meshHash(), n.textureHash(), n.sourceFormat(),
-                ch, toCellNodeType(n.nodeType()), n.doorDurationTicks(), kfs, cbs);
+                ch, toCellNodeType(n.nodeType()), n.doorDurationTicks(), kfs, cbs, dibs);
     }
 
     public static Node fromCellNode(ModelWorkbenchCellData.WorkbenchNode node) {
@@ -818,6 +953,16 @@ public final class WorkbenchModels {
                 cbs.add(fromCellCollisionBox(n.collisionBoxes().get(i)));
             }
         }
+        List<CollisionBox> dibs;
+        if (n.doorInteractBoxes().isEmpty()) {
+            dibs = List.of();
+        } else {
+            int limit = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+            dibs = new ArrayList<>(limit);
+            for (int i = 0; i < limit; i++) {
+                dibs.add(fromCellCollisionBox(n.doorInteractBoxes().get(i)));
+            }
+        }
         return new Node(
                 n.id(), n.name(), n.group(), n.visible(), n.locked(),
                 n.posX(), n.posY(), n.posZ(),
@@ -825,7 +970,7 @@ public final class WorkbenchModels {
                 n.scaleX(), n.scaleY(), n.scaleZ(),
                 n.pivotX(), n.pivotY(), n.pivotZ(),
                 n.meshHash(), n.textureHash(), n.sourceFormat(),
-                ch, fromCellNodeType(n.nodeType()), n.doorDurationTicks(), kfs, cbs);
+                ch, fromCellNodeType(n.nodeType()), n.doorDurationTicks(), kfs, cbs, dibs, AnchorTag.NONE);
     }
 
     public static ModelWorkbenchCellData.DoorKeyframe toCellKeyframe(Keyframe kf) {

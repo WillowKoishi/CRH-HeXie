@@ -343,7 +343,6 @@ public final class NeoForgeWorldRenderBridge {
     private int lastWorldScanCz = Integer.MIN_VALUE;
     private int lastWorldScanRadius = -1;
     private long lastWorldScanTick = Long.MIN_VALUE;
-    private long lastFullWorldRefreshTick = Long.MIN_VALUE;
     private long lastWorldScanSectionRev = Long.MIN_VALUE;
     private long lastWorldScanAssetGen = Long.MIN_VALUE;
     private List<WorldCell> cachedWorldSnapshot = List.of();
@@ -427,7 +426,6 @@ public final class NeoForgeWorldRenderBridge {
         populatedChunkKeys.clear();
         dirtyChunkKeys.clear();
         populatedSweepCursor = 0;
-        lastFullWorldRefreshTick = Long.MIN_VALUE;
         lastWorldScanTick = Long.MIN_VALUE;
         worldDecalChunks.clear();
         activeShellSections.clear();
@@ -484,7 +482,6 @@ public final class NeoForgeWorldRenderBridge {
         lastWorldScanCz = Integer.MIN_VALUE;
         lastWorldScanRadius = -1;
         lastWorldScanTick = Long.MIN_VALUE;
-        lastFullWorldRefreshTick = Long.MIN_VALUE;
         cachedWorldSnapshot = List.of();
         cachedFreePaintStickers = List.of();
         cachedAttachedBogeys = List.of();
@@ -612,7 +609,7 @@ public final class NeoForgeWorldRenderBridge {
         boolean bogeyStoreChanged = curBogeyStoreRev != lastBogeyStoreRev;
 
         boolean staticWorldContentChanged = false;
-        boolean decalRescanNeeded = firstScan || assetChanged || sectionChanged || hasDirtyChunks;
+        boolean decalRescanNeeded = firstScan || assetChanged || hasDirtyChunks;
         int minCx = cx0 - radius;
         int maxCx = cx0 + radius;
         int minCz = cz0 - radius;
@@ -628,9 +625,6 @@ public final class NeoForgeWorldRenderBridge {
             lastWorldScanSectionRev = curSectionRev;
             lastWorldScanTick = tickCounter;
             lastBogeyStoreRev = curBogeyStoreRev;
-            if (fullInteriorRefresh) {
-                lastFullWorldRefreshTick = tickCounter;
-            }
 
             // 1. Unbind chunk scene slots that left the active render-distance window (shared GPU/disk assets stay resident!).
             if (chunkWindowMoved && !chunkScanCache.isEmpty()) {
@@ -790,8 +784,8 @@ public final class NeoForgeWorldRenderBridge {
         // Use level.getGameTime() so timestamped world animations (crh1a_head nose cover, rescue knuckles)
         // match the exact world epoch stamped by server/world BlockEntities!
         long worldGameTime = level.getGameTime();
+        Vec camera = cameraVec(mc);
         if (staticWorldContentChanged) {
-            Vec camera = cameraVec(mc);
             HexieCore.renderer().submit(worldEmitter.emitStaticWorldTick(
                     worldGameTime, cachedWorldSnapshot, cachedFreePaintStickers, cachedAttachedBogeys, cachedBenchGizmos, camera));
             if (StickerClientController.hasAnyWorldWindows()) {
@@ -801,6 +795,10 @@ public final class NeoForgeWorldRenderBridge {
             // Still advance 20 Hz animation chasers for world doors, couplers, wipers, consoles & fence doors every tick!
             worldEmitter.tickAnimatedWorldBlocks(worldGameTime);
         }
+        // Emit 20 Hz animated world tick snapshot (prevPose, currPose) so renderer interpolates at 120-240 FPS!
+        animFrameCounter++;
+        worldEmitter.emitAnimatedWorldTick(animFrameCounter, camera)
+                .ifPresent(HexieCore.renderer()::submit);
         if (worldFpDirty || firstScan || assetChanged) {
             worldFpDirty = false;
             emitWorldFreePaintChunks(worldGameTime, curAssetGen, assetChanged);
@@ -1151,6 +1149,7 @@ public final class NeoForgeWorldRenderBridge {
         NeoForgeWorldRenderBridge inst = activeInstance;
         if (inst == null || pos == null) return false;
         if (inst.sablePlotBridge.isManagedShellPos(pos)) return true;
+        if (inst.activeShellSections.isEmpty()) return false;
         BlockPos sec = new BlockPos(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
         Map<BlockPos, BlockState> owners = inst.activeShellSections.get(sec);
         return owners != null && owners.containsKey(pos);
@@ -1401,14 +1400,11 @@ public final class NeoForgeWorldRenderBridge {
                 shellSections == null ? Map.of() : shellSections);
     }
 
-    /** Per-render-frame smooth partialTick emission; forwards empty {@code SOURCE_WORLD_ANIM} flushes (D3-03). */
+    /** Per-render-frame Sable plot pose &amp; live editor/sticker preview updates (world animations run at 20Hz). */
     private void onRenderFrame(long frameId, float partialTick) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || worldEmitter == null) return;
         float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
-        animFrameCounter++;
-        worldEmitter.emitAnimatedWorldFrame(animFrameCounter, pt, cameraVec(mc))
-                .ifPresent(HexieCore.renderer()::submit);
         sablePlotBridge.onRenderFrame(mc.level, frameId, pt);
         if (activeWorkbenchDraftPos != null) {
             emitLiveWorkbenchDraftPreview(activeWorkbenchDraftPos);
@@ -1476,6 +1472,17 @@ public final class NeoForgeWorldRenderBridge {
         }
         float previewDoor = ModelWorkbenchScreen.activeEditorDoorPreview(pos);
         float doorProg = Float.isFinite(previewDoor) && previewDoor >= 0.0f ? previewDoor : 0.0f;
+        float unselectedOpacity = ModelWorkbenchScreen.activeEditorUnselectedOpacity(pos);
+        java.util.Set<String> selectedIds = ModelWorkbenchScreen.activeEditorSelectedNodeIds(pos);
+        int selHash = selectedIds.hashCode();
+        long rev = Math.max(1L, liveDraft.renderSignature() * 31L
+                + Float.floatToIntBits(doorProg) * 17L
+                + Float.floatToIntBits(unselectedOpacity) * 13L
+                + selHash * 7L
+                + CustomClientAssetCache.generation());
+        if (rev == lastDraftMeshRev && previewActive) {
+            return;
+        }
         RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, ++animFrameCounter, 0.0f);
         for (String h : liveDraft.referencedAssetHashes()) {
             queueWorkbenchSmoothPair(pb, h);
@@ -1487,14 +1494,11 @@ public final class NeoForgeWorldRenderBridge {
             }
         }
         String geomId = "hexie:ghost_wb_draft:" + pos.asLong();
-        long rev = Math.max(1L, liveDraft.renderSignature() * 31L
-                + Float.floatToIntBits(doorProg) * 17L + CustomClientAssetCache.generation());
-        if (rev != lastDraftMeshRev) {
-            pb.addProceduralMesh(CustomSceneEmitter.buildWorkbenchMesh(
-                    geomId, rev, liveDraft, doorProg, CustomClientAssetCache::meshForHash,
-                    h -> CustomClientAssetCache.rgbaForHash(h) != null));
-            lastDraftMeshRev = rev;
-        }
+        pb.addProceduralMesh(CustomSceneEmitter.buildWorkbenchMesh(
+                geomId, rev, liveDraft, doorProg, CustomClientAssetCache::meshForHash,
+                h -> CustomClientAssetCache.rgbaForHash(h) != null,
+                selectedIds, unselectedOpacity));
+        lastDraftMeshRev = rev;
         pb.addGroup(new ActionGroupFrame(
                 GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 rev, RenderPose.translated(pos.getX(), pos.getY(), pos.getZ()), Optional.empty(),

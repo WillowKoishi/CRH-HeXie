@@ -163,12 +163,31 @@ public final class FreePlaceClientController {
                 NeoForgeLevelBlockSpace.toFace(mc.player.getDirection()),
                 Screen.hasControlDown());
 
-        return solved.map(corePreview -> new PlacementPreview(
-                clickedPos.immutable(),
-                NeoForgeLevelBlockSpace.toDirection(corePreview.surfaceFace()),
-                NeoForgeLevelBlockSpace.toBlockPos(corePreview.placeCell()),
-                corePreview
-        )).orElse(null);
+        Optional<FreePlaceConfig> copiedOpt = FreePlaceNbtCodec.readCopiedConfig(stack);
+        boolean ctrlDown = Screen.hasControlDown();
+        return solved.map(corePreview -> {
+            FreePlacePlacementController.PlacementPreview effective = corePreview;
+            if (copiedOpt.isPresent()) {
+                FreePlaceConfig baseCfg = corePreview.config();
+                FreePlaceConfig merged = FreePlaceNbtCodec.applyCopiedPoseForPlacement(
+                        copiedOpt.get().withModel(modelId),
+                        baseCfg.yaw(),
+                        baseCfg.offsetX(), baseCfg.offsetY(), baseCfg.offsetZ(),
+                        ctrlDown);
+                effective = new FreePlacePlacementController.PlacementPreview(
+                        corePreview.placeCell(),
+                        corePreview.surfaceFace(),
+                        corePreview.hitPos(),
+                        corePreview.surfacePatch(),
+                        merged,
+                        corePreview.fineGrid());
+            }
+            return new PlacementPreview(
+                    clickedPos.immutable(),
+                    NeoForgeLevelBlockSpace.toDirection(effective.surfaceFace()),
+                    NeoForgeLevelBlockSpace.toBlockPos(effective.placeCell()),
+                    effective);
+        }).orElse(null);
     }
 
     /** Delegates Channel E 16×16 fine-grid + perimeter + yellow crosshair emission directly to {@code :core}. */

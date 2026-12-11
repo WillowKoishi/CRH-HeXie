@@ -96,6 +96,7 @@ final class WorldLightVolume {
     private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
     private Vec lastFocus;
     private long lastFocusNs;
+    private long lastUpdatedFrameId = Long.MIN_VALUE;
     private double smoothVelX, smoothVelY, smoothVelZ;
 
     private void pruneIfSectionsChanged(Snapshot scene) {
@@ -256,6 +257,11 @@ final class WorldLightVolume {
 
     int update(ClientLevel world, Snapshot scene, Vec focus) {
         if (world == null) return 0;
+        long curFrame = ClientRenderState.engine().route().frameId();
+        if (level == world && texture != 0 && grid != null && curFrame == lastUpdatedFrameId) {
+            return texture;
+        }
+        lastUpdatedFrameId = curFrame;
         if (focus == null) {
             Geometry geometry = bounds(scene);
             if (geometry == null) return 0;
@@ -700,6 +706,7 @@ final class WorldLightVolume {
         locals.clear();
         worldGroupBounds.clear();
         lastPrunedSectionsVer = Long.MIN_VALUE;
+        lastUpdatedFrameId = Long.MIN_VALUE;
         lastFocus = null;
         smoothVelX = smoothVelY = smoothVelZ = 0.0;
         contentRevision++;

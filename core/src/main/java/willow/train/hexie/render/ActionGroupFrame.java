@@ -30,10 +30,10 @@ public record ActionGroupFrame(
         CARRIAGE_BODY(true),
         /** Train-motion bogey group attached to carriage or world. Renderer may interpolate. */
         BOGEY(true),
-        /** Coupler / gangway / cable group evaluated per frame in Z4. Never motion-interpolated. */
-        COUPLER(false),
-        /** Doors, windows, wipers, pantographs, covers, workbench doors evaluated per frame in Z4. */
-        DOOR_OR_MOVING_PART(false),
+        /** Coupler / gangway / cable group (supports 20Hz renderer relative-motion interpolation). */
+        COUPLER(true),
+        /** Doors, windows, wipers, pantographs, covers, workbench doors (supports 20Hz renderer relative-motion interpolation). */
+        DOOR_OR_MOVING_PART(true),
         /** Static or custom attachment owned by a carriage (FreePaint, FreeSticker, FreePlace, Signage). */
         ATTACHMENT(false),
         /** World-anchored static structure group (Assembly Bench preview, Station structures). */

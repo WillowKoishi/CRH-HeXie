@@ -2,16 +2,18 @@ package willow.train.hexie.mc.neoforge1211.custom;
 
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
-import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
@@ -20,27 +22,88 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.world.level.block.state.properties.DirectionProperty;
+import net.minecraft.world.level.block.state.properties.EnumProperty;
+import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
+import willow.train.hexie.custom.workbench.WorkbenchTransform;
 
 /** Model Workbench ("忘了") anchor block supporting redstone/click door toggle &amp; cross-block colliders. */
 public class ModelWorkbenchBlock extends Block implements EntityBlock {
     public static final BooleanProperty OPEN = BlockStateProperties.OPEN;
     public static final BooleanProperty POWERED = BlockStateProperties.POWERED;
+    public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
+    public static final EnumProperty<Half> HALF = BlockStateProperties.HALF;
     private static final VoxelShape DEFAULT_INTERACT_SHAPE = Block.box(3, 3, 3, 13, 13, 13);
 
     public ModelWorkbenchBlock(Properties properties) {
         super(properties);
         this.registerDefaultState(this.stateDefinition.any()
                 .setValue(OPEN, false)
-                .setValue(POWERED, false));
+                .setValue(POWERED, false)
+                .setValue(FACING, Direction.NORTH)
+                .setValue(HALF, Half.BOTTOM));
     }
 
     @Override
     protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-        builder.add(OPEN, POWERED);
+        builder.add(OPEN, POWERED, FACING, HALF);
+    }
+
+    @Override
+    public BlockState getStateForPlacement(BlockPlaceContext ctx) {
+        Direction facing = ctx.getHorizontalDirection().getOpposite();
+        Direction clicked = ctx.getClickedFace();
+        Half half = (clicked == Direction.DOWN
+                || (clicked != Direction.UP && ctx.getClickLocation().y - ctx.getClickedPos().getY() > 0.5))
+                ? Half.TOP : Half.BOTTOM;
+        return this.defaultBlockState()
+                .setValue(FACING, facing)
+                .setValue(HALF, half);
+    }
+
+    @Override
+    public void setPlacedBy(Level level, BlockPos pos, BlockState state, @Nullable LivingEntity placer, ItemStack stack) {
+        super.setPlacedBy(level, pos, state, placer, stack);
+        if (level.isClientSide || !ModelWorkbenchItem.hasCopiedScene(stack)) return;
+        if (!(level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be)) return;
+        SceneConfig copied = ModelWorkbenchItem.readCopiedScene(stack);
+        if (copied == null || copied.isEmpty()) return;
+        Direction srcFacing = ModelWorkbenchItem.readSourceFacing(stack);
+        Half srcHalf = ModelWorkbenchItem.readSourceHalf(stack);
+        Direction dstFacing = state.hasProperty(FACING) ? state.getValue(FACING) : Direction.NORTH;
+        Half dstHalf = state.hasProperty(HALF) ? state.getValue(HALF) : Half.BOTTOM;
+        int cwSteps = (facingToCwIndex(dstFacing) - facingToCwIndex(srcFacing)) & 3;
+        SceneConfig transformed = cwSteps != 0 ? WorkbenchTransform.rotate(copied, cwSteps) : copied;
+        if (dstHalf != srcHalf) {
+            transformed = WorkbenchTransform.flipVertical(transformed);
+        }
+        be.setConfig(transformed);
+    }
+
+    @Override
+    public ItemStack getCloneItemStack(BlockState state, HitResult target, LevelReader level, BlockPos pos, Player player) {
+        if (level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be && !be.config().isEmpty()) {
+            Direction facing = state.hasProperty(FACING) ? state.getValue(FACING) : Direction.NORTH;
+            Half half = state.hasProperty(HALF) ? state.getValue(HALF) : Half.BOTTOM;
+            return ModelWorkbenchItem.withConfig(asItem(), be.config(), facing, half);
+        }
+        return super.getCloneItemStack(state, target, level, pos, player);
+    }
+
+    public static int facingToCwIndex(Direction dir) {
+        if (dir == null) return 0;
+        return switch (dir) {
+            case EAST -> 1;
+            case SOUTH -> 2;
+            case WEST -> 3;
+            default -> 0;
+        };
     }
 
     @Override
@@ -72,7 +135,8 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
     @Override
     protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hit) {
-        if (stack.is(NeoForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get())) {
+        if (stack.is(NeoForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get())
+                && !ModelWorkbenchItem.hasCopiedScene(stack)) {
             if (level.isClientSide) CustomClientHooks.openWorkbenchEditor(pos);
             return ItemInteractionResult.sidedSuccess(level.isClientSide);
         }
@@ -82,10 +146,29 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
         if (level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be && be.config().hasDoorRoots()) {
+            if (be.config().hasManualDoorInteractBoxes() && hit != null && !hitsManualDoorInteractBox(pos, be, hit)) {
+                return InteractionResult.PASS;
+            }
             if (!level.isClientSide) toggleOpen(level, pos, state, !state.getValue(OPEN));
             return InteractionResult.sidedSuccess(level.isClientSide);
         }
         return InteractionResult.PASS;
+    }
+
+    private static boolean hitsManualDoorInteractBox(BlockPos pos, ModelWorkbenchBlockEntity be, BlockHitResult hit) {
+        net.minecraft.world.phys.Vec3 loc = hit.getLocation();
+        double lx = loc.x - pos.getX();
+        double ly = loc.y - pos.getY();
+        double lz = loc.z - pos.getZ();
+        double pad = 0.15;
+        for (var cb : be.config().doorInteractBoxes()) {
+            if (lx >= cb.minX() - pad && lx <= cb.maxX() + pad
+                    && ly >= cb.minY() - pad && ly <= cb.maxY() + pad
+                    && lz >= cb.minZ() - pad && lz <= cb.maxZ() + pad) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

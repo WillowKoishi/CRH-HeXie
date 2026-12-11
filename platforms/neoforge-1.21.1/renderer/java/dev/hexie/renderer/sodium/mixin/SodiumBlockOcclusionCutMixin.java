@@ -19,7 +19,7 @@ public abstract class SodiumBlockOcclusionCutMixin {
             BlockState selfState, BlockGetter view, BlockPos pos, Direction facing,
             CallbackInfoReturnable<Boolean> cir) {
         var controller = OpeningCutoutHost.forLevel(view);
-        if (controller != null && controller.hasAnyOpenings()
+        if (controller != null && controller.mayExposeFaceInSection(pos)
                 && controller.shouldExposeFaceIntoCut(pos, facing, pos.relative(facing))) {
             cir.setReturnValue(true);
         }

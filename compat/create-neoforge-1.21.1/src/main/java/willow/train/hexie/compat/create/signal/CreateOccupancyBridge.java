@@ -258,6 +258,9 @@ public final class CreateOccupancyBridge {
         if (level == null || level.isClientSide() || level.dimension() != Level.OVERWORLD) {
             return;
         }
+        if (OCCUPIED_GROUPS_BY_TRAIN.isEmpty() && RESERVED_GROUPS_BY_TRAIN.isEmpty() && !hadActiveMarkersLastTick) {
+            return;
+        }
         GlobalRailwayManager railways = Create.RAILWAYS;
         if (railways == null || railways.signalEdgeGroups == null) {
             return;

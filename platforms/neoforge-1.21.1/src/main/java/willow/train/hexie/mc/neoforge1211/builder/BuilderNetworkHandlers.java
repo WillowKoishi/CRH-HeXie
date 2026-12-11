@@ -1,18 +1,26 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -23,14 +31,15 @@ import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.asset.AssetChunkTransfer;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.asset.ContentAssetStore;
+import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.builder.archive.CrhArchive;
@@ -61,8 +70,12 @@ public final class BuilderNetworkHandlers {
     public static final PacketId BLUEPRINT_LIST_S2C = new PacketId(HexieCore.MOD_ID, "builder/blueprint_list_s2c");
     public static final PacketId BLUEPRINT_EXPORT_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_export_c2s");
     public static final PacketId BLUEPRINT_IMPORT_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_import_c2s");
+    public static final PacketId BLUEPRINT_UPLOAD_INIT_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_upload_init_c2s");
     public static final PacketId BLUEPRINT_UPLOAD_CHUNK_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_upload_chunk_c2s");
+    public static final PacketId BLUEPRINT_DOWNLOAD_INIT_S2C = new PacketId(HexieCore.MOD_ID, "builder/blueprint_download_init_s2c");
     public static final PacketId BLUEPRINT_DOWNLOAD_CHUNK_S2C = new PacketId(HexieCore.MOD_ID, "builder/blueprint_download_chunk_s2c");
+    public static final PacketId BLUEPRINT_TRANSFER_ACK_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_transfer_ack_c2s");
+    public static final PacketId BLUEPRINT_TRANSFER_ACK_S2C = new PacketId(HexieCore.MOD_ID, "builder/blueprint_transfer_ack_s2c");
     public static final PacketId BUILDER_STATUS_S2C = new PacketId(HexieCore.MOD_ID, "builder/status_s2c");
 
     public static final PacketId BENCH_CONFIG_C2S = new PacketId(HexieCore.MOD_ID, "builder/bench_config_c2s");
@@ -71,17 +84,167 @@ public final class BuilderNetworkHandlers {
     public static final PacketId BENCH_STATE_S2C = new PacketId(HexieCore.MOD_ID, "builder/bench_state_s2c");
     public static final PacketId MEDIA_FLIP_DEPLOY_C2S = new PacketId(HexieCore.MOD_ID, "builder/media_flip_deploy_c2s");
 
+    /** 256 KiB per streaming chunk (4x below NetworkChannel 1 MiB frame limit, ~10.6x fewer packets than 24 KiB). */
+    public static final int STREAM_CHUNK_BYTES = 256 * 1024;
+    private static final int WINDOW_CHUNKS = 4;       // <= 1 MiB in flight per peer
+    private static final int ACK_INTERVAL = 2;        // ACK every 2 chunks to keep sliding window saturated
+    private static final int MAX_CHUNKS_PER_TICK = 4; // <= 1 MiB/tick (~20 MiB/s smooth, no Netty buffer blowup)
+    private static final long TRANSFER_IDLE_TIMEOUT_MS = 60_000L;
+
     public interface ClientSink {
         void onBlueprintList(List<BlueprintEntry> entries);
         void onStatusMessage(boolean success, Component message);
         default void onBlueprintDownloaded(String fileName, byte[] rawCrhBytes) {}
+        default void onBlueprintDownloadedFile(String fileName) {}
         default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
                                   String title, int floorHeight, int widthX, int heightY, int lengthZ) {}
     }
 
-    private static final Map<UUID, AssetChunkTransfer> SERVER_UPLOAD_TRANSFERS = new ConcurrentHashMap<>();
-    private static final AssetChunkTransfer CLIENT_DOWNLOAD_TRANSFER = new AssetChunkTransfer();
-    private static final AssetChunkTransfer CHUNK_SPLITTER = new AssetChunkTransfer();
+    /** Server-side incoming C2S upload stream (backed by temp file + incremental SHA-256, ~256 KiB RAM). */
+    private static final class IncomingFileTransfer {
+        final long transferId;
+        final int containerId;
+        final String fileName;
+        final AssetHash expectedHash;
+        final long totalSize;
+        final int chunkSize;
+        final int totalChunks;
+        final Path tempFile;
+        final OutputStream out;
+        final MessageDigest sha256;
+        int nextExpectedChunk;
+        long bytesWritten;
+        long lastActivityMs;
+
+        IncomingFileTransfer(long transferId, int containerId, String fileName, AssetHash expectedHash,
+                             long totalSize, int chunkSize, int totalChunks, Path tempFile) throws IOException {
+            this.transferId = transferId;
+            this.containerId = containerId;
+            this.fileName = fileName;
+            this.expectedHash = expectedHash;
+            this.totalSize = totalSize;
+            this.chunkSize = chunkSize;
+            this.totalChunks = totalChunks;
+            this.tempFile = tempFile;
+            this.out = new BufferedOutputStream(Files.newOutputStream(tempFile, StandardOpenOption.WRITE), 64 * 1024);
+            this.sha256 = AssetHash.newSha256();
+            this.nextExpectedChunk = 0;
+            this.bytesWritten = 0L;
+            this.lastActivityMs = System.currentTimeMillis();
+        }
+
+        void closeQuietly(boolean deleteTemp) {
+            try {
+                out.close();
+            } catch (IOException ignored) {}
+            if (deleteTemp) {
+                try {
+                    Files.deleteIfExists(tempFile);
+                } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    /** Outgoing streaming sender reading 256 KiB slices lazily from disk (or byte[]) within receiver ACK window. */
+    private static final class OutgoingFileTransfer {
+        final long transferId;
+        final String fileName;
+        final AssetHash hash;
+        final long totalSize;
+        final int chunkSize;
+        final int totalChunks;
+        final Path sourceFile;
+        final FileChannel channel;
+        final byte[] memoryFallback;
+        final boolean deleteSourceOnClose;
+        int nextChunkToSend;
+        int ackedNextChunk;
+        int windowChunks;
+        boolean started;
+        long lastActivityMs;
+
+        OutgoingFileTransfer(long transferId, String fileName, AssetHash hash, long totalSize,
+                             int chunkSize, Path sourceFile, boolean deleteSourceOnClose) throws IOException {
+            this.transferId = transferId;
+            this.fileName = fileName;
+            this.hash = hash;
+            this.totalSize = totalSize;
+            this.chunkSize = chunkSize;
+            this.totalChunks = (int) ((totalSize + (long) chunkSize - 1L) / (long) chunkSize);
+            this.sourceFile = sourceFile;
+            this.channel = FileChannel.open(sourceFile, StandardOpenOption.READ);
+            this.memoryFallback = null;
+            this.deleteSourceOnClose = deleteSourceOnClose;
+            this.nextChunkToSend = 0;
+            this.ackedNextChunk = 0;
+            this.windowChunks = 0;
+            this.started = false;
+            this.lastActivityMs = System.currentTimeMillis();
+        }
+
+        OutgoingFileTransfer(long transferId, String fileName, AssetHash hash, int chunkSize, byte[] bytes) {
+            this.transferId = transferId;
+            this.fileName = fileName;
+            this.hash = hash;
+            this.totalSize = bytes.length;
+            this.chunkSize = chunkSize;
+            this.totalChunks = (int) (((long) bytes.length + (long) chunkSize - 1L) / (long) chunkSize);
+            this.sourceFile = null;
+            this.channel = null;
+            this.memoryFallback = bytes;
+            this.deleteSourceOnClose = false;
+            this.nextChunkToSend = 0;
+            this.ackedNextChunk = 0;
+            this.windowChunks = 0;
+            this.started = false;
+            this.lastActivityMs = System.currentTimeMillis();
+        }
+
+        boolean canSendMore() {
+            return started
+                    && nextChunkToSend < totalChunks
+                    && nextChunkToSend < ackedNextChunk + windowChunks;
+        }
+
+        byte[] readChunk(int chunkIdx) throws IOException {
+            long offset = (long) chunkIdx * (long) chunkSize;
+            int len = (int) Math.min((long) chunkSize, totalSize - offset);
+            byte[] buf = new byte[len];
+            if (channel != null) {
+                ByteBuffer bb = ByteBuffer.wrap(buf);
+                long pos = offset;
+                while (bb.hasRemaining()) {
+                    int n = channel.read(bb, pos);
+                    if (n < 0) throw new IOException("Unexpected EOF while reading blueprint chunk " + chunkIdx);
+                    pos += n;
+                }
+            } else {
+                System.arraycopy(memoryFallback, (int) offset, buf, 0, len);
+            }
+            return buf;
+        }
+
+        void closeQuietly() {
+            if (channel != null) {
+                try {
+                    channel.close();
+                } catch (IOException ignored) {}
+            }
+            if (deleteSourceOnClose && sourceFile != null) {
+                try {
+                    Files.deleteIfExists(sourceFile);
+                } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private static final AtomicLong NEXT_TRANSFER_ID = new AtomicLong(1L);
+    private static final Map<UUID, IncomingFileTransfer> SERVER_INCOMING_UPLOADS = new ConcurrentHashMap<>();
+    private static final Map<UUID, OutgoingFileTransfer> SERVER_OUTGOING_DOWNLOADS = new ConcurrentHashMap<>();
+    private static final Object CLIENT_TRANSFER_LOCK = new Object();
+    private static IncomingFileTransfer clientIncomingDownload;
+    private static OutgoingFileTransfer clientOutgoingUpload;
+    private static int serverTickCounter = 0;
 
     private static final ClientSink NOOP_SINK = new ClientSink() {
         @Override public void onBlueprintList(List<BlueprintEntry> entries) {}
@@ -102,26 +265,39 @@ public final class BuilderNetworkHandlers {
         }
     }
 
-    /** Clears transient upload staging for one departing player (called on logout, NEVER chunk unload). */
+    /** Clears transient upload/download staging for one departing player (called on logout, NEVER chunk unload). */
     public static void clearPlayerUploadStaging(UUID playerId) {
         if (playerId == null) return;
-        AssetChunkTransfer transfer = SERVER_UPLOAD_TRANSFERS.remove(playerId);
-        if (transfer != null) {
-            transfer.clear();
-        }
+        IncomingFileTransfer in = SERVER_INCOMING_UPLOADS.remove(playerId);
+        if (in != null) in.closeQuietly(true);
+        OutgoingFileTransfer out = SERVER_OUTGOING_DOWNLOADS.remove(playerId);
+        if (out != null) out.closeQuietly();
     }
 
-    /** Clears all transient server-side upload staging (called on server stop, NEVER chunk unload). */
+    /** Clears all transient server-side upload/download staging (called on server stop, NEVER chunk unload). */
     public static void clearAllServerUploadStaging() {
-        for (AssetChunkTransfer transfer : SERVER_UPLOAD_TRANSFERS.values()) {
-            transfer.clear();
+        for (IncomingFileTransfer in : SERVER_INCOMING_UPLOADS.values()) {
+            in.closeQuietly(true);
         }
-        SERVER_UPLOAD_TRANSFERS.clear();
+        SERVER_INCOMING_UPLOADS.clear();
+        for (OutgoingFileTransfer out : SERVER_OUTGOING_DOWNLOADS.values()) {
+            out.closeQuietly();
+        }
+        SERVER_OUTGOING_DOWNLOADS.clear();
     }
 
-    /** Clears transient client-side download staging and resets sink (called on client disconnect, NEVER chunk unload). */
+    /** Clears transient client-side staging and resets sink (called on client disconnect, NEVER chunk unload). */
     public static void clearClientDownloadStaging() {
-        CLIENT_DOWNLOAD_TRANSFER.clear();
+        synchronized (CLIENT_TRANSFER_LOCK) {
+            if (clientIncomingDownload != null) {
+                clientIncomingDownload.closeQuietly(true);
+                clientIncomingDownload = null;
+            }
+            if (clientOutgoingUpload != null) {
+                clientOutgoingUpload.closeQuietly();
+                clientOutgoingUpload = null;
+            }
+        }
         clientSink = NOOP_SINK;
     }
 
@@ -132,7 +308,9 @@ public final class BuilderNetworkHandlers {
         registerC2S(BLUEPRINT_LIST_C2S, (player, payload) -> sendBlueprintList(player));
         registerC2S(BLUEPRINT_EXPORT_C2S, BuilderNetworkHandlers::handleBlueprintExport);
         registerC2S(BLUEPRINT_IMPORT_C2S, BuilderNetworkHandlers::handleBlueprintImport);
+        registerC2S(BLUEPRINT_UPLOAD_INIT_C2S, BuilderNetworkHandlers::handleBlueprintUploadInit);
         registerC2S(BLUEPRINT_UPLOAD_CHUNK_C2S, BuilderNetworkHandlers::handleBlueprintUploadChunk);
+        registerC2S(BLUEPRINT_TRANSFER_ACK_C2S, BuilderNetworkHandlers::handleDownloadAckFromClient);
         registerC2S(BENCH_CONFIG_C2S, BuilderNetworkHandlers::handleBenchConfig);
         registerC2S(BENCH_EJECT_C2S, BuilderNetworkHandlers::handleBenchEject);
         registerC2S(BENCH_CLEAR_CONFLICTS_C2S, BuilderNetworkHandlers::handleBenchClearConflicts);
@@ -141,8 +319,14 @@ public final class BuilderNetworkHandlers {
             List<BlueprintEntry> entries = decodeBlueprintList(payload);
             clientSink.onBlueprintList(entries);
         });
+        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_DOWNLOAD_INIT_S2C, (ctx, payload) -> {
+            handleBlueprintDownloadInitClient(payload);
+        });
         HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_DOWNLOAD_CHUNK_S2C, (ctx, payload) -> {
             handleBlueprintDownloadChunkClient(payload);
+        });
+        HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_TRANSFER_ACK_S2C, (ctx, payload) -> {
+            handleUploadAckFromServer(payload);
         });
         HexieCore.network().register(PacketDirection.S2C, BUILDER_STATUS_S2C, (ctx, payload) -> {
             try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
@@ -205,8 +389,9 @@ public final class BuilderNetworkHandlers {
             }
         });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent ev) -> clearAllServerUploadStaging());
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post ev) -> tickServerTransfers());
         if (FMLEnvironment.dist == Dist.CLIENT) {
-            ClientSideHooks.installDisconnectHook();
+            ClientSideHooks.installClientHooks();
         }
     }
 
@@ -235,28 +420,65 @@ public final class BuilderNetworkHandlers {
     }
 
     /**
-     * Streams a client-local {@code hexie_blueprints/*.crh} file to the server in verified 24 KiB chunks
-     * via Z0 {@link AssetChunkTransfer} so dedicated-server players can write local blueprints onto media.
+     * Streams a client-local {@code hexie_blueprints/*.crh} file directly from disk to the server
+     * using SHA-256 deduplication handshake + ACK-windowed 256 KiB chunked transfer (~256 KiB RAM).
      */
+    public static void uploadLocalBlueprintFile(int containerId, String fileName, Path file) throws IOException {
+        if (file == null || !Files.isRegularFile(file)) {
+            throw new IOException("Blueprint file does not exist");
+        }
+        long size = Files.size(file);
+        if (size <= 0L) {
+            throw new IOException("Blueprint file is empty");
+        }
+        AssetHash hash = AssetHash.ofFile(file);
+        long transferId = NEXT_TRANSFER_ID.getAndIncrement();
+        String safeName = (fileName == null || fileName.isBlank()) ? file.getFileName().toString() : fileName.trim();
+        OutgoingFileTransfer next = new OutgoingFileTransfer(
+                transferId, safeName, hash, size, STREAM_CHUNK_BYTES, file, false);
+        synchronized (CLIENT_TRANSFER_LOCK) {
+            if (clientOutgoingUpload != null) {
+                clientOutgoingUpload.closeQuietly();
+            }
+            clientOutgoingUpload = next;
+        }
+        sendToServer(BLUEPRINT_UPLOAD_INIT_C2S, out -> {
+            out.writeLong(transferId);
+            out.writeInt(containerId);
+            out.writeUTF(safeName);
+            out.writeUTF(hash.hex());
+            out.writeLong(size);
+            out.writeInt(STREAM_CHUNK_BYTES);
+            out.writeInt(next.totalChunks);
+        });
+    }
+
+    /** Backwards-compatible byte[] entry point delegating to ACK-windowed chunked upload. */
     public static void uploadLocalBlueprintChunked(int containerId, String fileName, byte[] rawBytes) {
-        if (rawBytes == null || rawBytes.length == 0 || rawBytes.length > AssetKind.CRH_ARCHIVE.maxBytes()) {
+        if (rawBytes == null || rawBytes.length == 0) {
             clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.file_too_large"));
             return;
         }
-        List<AssetChunkTransfer.Chunk> chunks = CHUNK_SPLITTER.split(AssetKind.CRH_ARCHIVE, rawBytes);
-        for (AssetChunkTransfer.Chunk c : chunks) {
-            sendToServer(BLUEPRINT_UPLOAD_CHUNK_C2S, out -> {
-                out.writeInt(containerId);
-                out.writeUTF(fileName == null ? "upload.crh" : fileName.trim());
-                out.writeUTF(c.expectedHash().hex());
-                out.writeInt(c.totalSize());
-                out.writeInt(c.chunkIndex());
-                out.writeInt(c.totalChunks());
-                byte[] slice = c.data();
-                out.writeInt(slice.length);
-                out.write(slice);
-            });
+        AssetHash hash = AssetHash.ofBytes(rawBytes);
+        long transferId = NEXT_TRANSFER_ID.getAndIncrement();
+        String safeName = (fileName == null || fileName.isBlank()) ? "upload.crh" : fileName.trim();
+        OutgoingFileTransfer next = new OutgoingFileTransfer(
+                transferId, safeName, hash, STREAM_CHUNK_BYTES, rawBytes);
+        synchronized (CLIENT_TRANSFER_LOCK) {
+            if (clientOutgoingUpload != null) {
+                clientOutgoingUpload.closeQuietly();
+            }
+            clientOutgoingUpload = next;
         }
+        sendToServer(BLUEPRINT_UPLOAD_INIT_C2S, out -> {
+            out.writeLong(transferId);
+            out.writeInt(containerId);
+            out.writeUTF(safeName);
+            out.writeUTF(hash.hex());
+            out.writeLong(next.totalSize);
+            out.writeInt(STREAM_CHUNK_BYTES);
+            out.writeInt(next.totalChunks);
+        });
     }
 
     public static void sendBenchConfig(int containerId, BlockPos pos, String title,
@@ -367,9 +589,8 @@ public final class BuilderNetworkHandlers {
                     ? BlueprintTableBlock.sanitizeDefaultFileName(ref.title(), ref.archiveHash().hex())
                     : requestedName;
             Path outPath = NeoForgeHexieServerState.blueprintService().exportToFile(ref, fileName, store);
-            // Stream verified .crh bytes back to client via chunked AssetChunkTransfer for client-local saving
-            byte[] rawBytes = Files.readAllBytes(outPath);
-            sendBlueprintDownloadChunks(player, outPath.getFileName().toString(), rawBytes);
+            // Stream verified .crh directly from disk back to client via ACK-windowed 256 KiB transfer
+            sendBlueprintDownloadFile(player, outPath.getFileName().toString(), outPath);
             sendStatusKey(player, true, "message.hexie.builder.export_ok", outPath.getFileName().toString());
             sendBlueprintList(player);
         } catch (Exception ex) {
@@ -378,33 +599,76 @@ public final class BuilderNetworkHandlers {
     }
 
     /**
-     * Streams verified {@code .crh} archive bytes to {@code player} in 24 KiB SHA-256-verified chunks
-     * over {@link #BLUEPRINT_DOWNLOAD_CHUNK_S2C} for client-local {@code hexie_blueprints/} saving
-     * (used by both {@link BlueprintTableMenu} GUI export and {@link BlueprintTableBlock} Shift+RMB sneak-export).
+     * Streams a {@code .crh} file directly from disk to {@code player} using SHA-256 deduplication
+     * handshake + ACK-windowed 256 KiB chunks (zero full-file heap allocation, no Netty buffer flood).
      */
-    public static void sendBlueprintDownloadChunks(ServerPlayer player, String fileName, byte[] rawBytes) {
-        if (player == null || fileName == null || fileName.isBlank()
-                || rawBytes == null || rawBytes.length == 0 || rawBytes.length > AssetKind.CRH_ARCHIVE.maxBytes()) {
+    public static void sendBlueprintDownloadFile(ServerPlayer player, String fileName, Path file) {
+        if (player == null || fileName == null || fileName.isBlank() || file == null || !Files.isRegularFile(file)) {
             return;
         }
-        List<AssetChunkTransfer.Chunk> chunks = CHUNK_SPLITTER.split(AssetKind.CRH_ARCHIVE, rawBytes);
-        for (AssetChunkTransfer.Chunk c : chunks) {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(c.data().length + 96);
-            try (DataOutputStream out = new DataOutputStream(baos)) {
-                out.writeUTF(fileName);
-                out.writeUTF(c.expectedHash().hex());
-                out.writeInt(c.totalSize());
-                out.writeInt(c.chunkIndex());
-                out.writeInt(c.totalChunks());
-                byte[] slice = c.data();
-                out.writeInt(slice.length);
-                out.write(slice);
-                HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_DOWNLOAD_CHUNK_S2C, baos.toByteArray());
-            } catch (IOException ex) {
-                LOGGER.warn("Failed sending blueprint download chunk {}", fileName, ex);
-                return;
-            }
+        try {
+            long size = Files.size(file);
+            if (size <= 0L) return;
+            AssetHash hash = AssetHash.ofFile(file);
+            long transferId = NEXT_TRANSFER_ID.getAndIncrement();
+            OutgoingFileTransfer transfer = new OutgoingFileTransfer(
+                    transferId, fileName, hash, size, STREAM_CHUNK_BYTES, file, false);
+            OutgoingFileTransfer prev = SERVER_OUTGOING_DOWNLOADS.put(player.getUUID(), transfer);
+            if (prev != null) prev.closeQuietly();
+            sendDownloadInit(player, transfer);
+        } catch (IOException ex) {
+            LOGGER.warn("Failed starting blueprint download '{}'", fileName, ex);
         }
+    }
+
+    /** Backwards-compatible byte[] download entry point using ACK-windowed 256 KiB streaming. */
+    public static void sendBlueprintDownloadChunks(ServerPlayer player, String fileName, byte[] rawBytes) {
+        if (player == null || fileName == null || fileName.isBlank()
+                || rawBytes == null || rawBytes.length == 0) {
+            return;
+        }
+        AssetHash hash = AssetHash.ofBytes(rawBytes);
+        long transferId = NEXT_TRANSFER_ID.getAndIncrement();
+        OutgoingFileTransfer transfer = new OutgoingFileTransfer(
+                transferId, fileName, hash, STREAM_CHUNK_BYTES, rawBytes);
+        OutgoingFileTransfer prev = SERVER_OUTGOING_DOWNLOADS.put(player.getUUID(), transfer);
+        if (prev != null) prev.closeQuietly();
+        sendDownloadInit(player, transfer);
+    }
+
+    private static void sendDownloadInit(ServerPlayer player, OutgoingFileTransfer transfer) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(160);
+        try (DataOutputStream out = new DataOutputStream(baos)) {
+            out.writeLong(transfer.transferId);
+            out.writeUTF(transfer.fileName);
+            out.writeUTF(transfer.hash.hex());
+            out.writeLong(transfer.totalSize);
+            out.writeInt(transfer.chunkSize);
+            out.writeInt(transfer.totalChunks);
+            HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_DOWNLOAD_INIT_S2C, baos.toByteArray());
+        } catch (IOException ex) {
+            LOGGER.warn("Failed sending blueprint download init {}", transfer.fileName, ex);
+            SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), transfer);
+            transfer.closeQuietly();
+        }
+    }
+
+    private static void sendAckToPlayer(ServerPlayer player, long transferId, int nextChunk, int windowChunks) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(24);
+        try (DataOutputStream out = new DataOutputStream(baos)) {
+            out.writeLong(transferId);
+            out.writeInt(nextChunk);
+            out.writeInt(windowChunks);
+            HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_TRANSFER_ACK_S2C, baos.toByteArray());
+        } catch (IOException ignored) {}
+    }
+
+    private static void sendAckToServer(long transferId, int nextChunk, int windowChunks) {
+        sendToServer(BLUEPRINT_TRANSFER_ACK_C2S, out -> {
+            out.writeLong(transferId);
+            out.writeInt(nextChunk);
+            out.writeInt(windowChunks);
+        });
     }
 
     private static void handleBlueprintImport(ServerPlayer player, byte[] payload) {
@@ -436,105 +700,475 @@ public final class BuilderNetworkHandlers {
         }
     }
 
-    private static void handleBlueprintUploadChunk(ServerPlayer player, byte[] payload) {
+    private static void handleBlueprintUploadInit(ServerPlayer player, byte[] payload) {
         // Pre-authenticate containerMenu instanceof BlueprintTableMenu && stillValid && !isSpectator
-        // strictly BEFORE decoding chunk payload or allocating per-player upload staging!
+        // strictly BEFORE allocating temp staging files!
         if (requireBlueprintMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            long transferId = in.readLong();
             int containerId = in.readInt();
             BlueprintTableMenu menu = requireBlueprintMenu(player, containerId);
-            if (menu == null) return;
+            if (menu == null) {
+                sendAckToPlayer(player, transferId, -1, 0);
+                return;
+            }
             ItemStack mediaStack = menu.mediaStack();
             if (!(mediaStack.getItem() instanceof HarmonyMediaItem mediaItem)) {
                 sendStatusKey(player, false, "message.hexie.builder.insert_media");
+                sendAckToPlayer(player, transferId, -1, 0);
                 return;
             }
             Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
             if (storeOpt.isEmpty()) {
                 sendStatusKey(player, false, "message.hexie.builder.upload_failed", "Asset store unavailable");
+                sendAckToPlayer(player, transferId, -1, 0);
                 return;
             }
             ContentAssetStore store = storeOpt.get();
-
             String fileName = in.readUTF();
             String hashHex = in.readUTF();
-            if (!AssetHash.isValidHex(hashHex)) return;
-            AssetHash expectedHash = new AssetHash(hashHex);
-            int totalSize = in.readInt();
-            int chunkIdx = in.readInt();
-            int totalChunks = in.readInt();
-            int sliceLen = in.readInt();
-            if (totalSize <= 0 || totalSize > AssetKind.CRH_ARCHIVE.maxBytes()) return;
-            if (sliceLen <= 0 || sliceLen > AssetChunkTransfer.DEFAULT_CHUNK_BYTES) return;
-            byte[] slice = in.readNBytes(sliceLen);
-            if (slice.length != sliceLen) return;
-
-            AssetChunkTransfer transfer = SERVER_UPLOAD_TRANSFERS.computeIfAbsent(
-                    player.getUUID(), id -> new AssetChunkTransfer());
-            Optional<AssetChunkTransfer.CompletedAsset> done = transfer.accept(
-                    new AssetChunkTransfer.Chunk(AssetKind.CRH_ARCHIVE, expectedHash, totalSize, chunkIdx, totalChunks, slice));
-            if (done.isEmpty()) return;
-
-            byte[] raw = done.get().bytes();
-            CrhArchive archive = CrhArchiveCodec.decode(raw);
-            if (mediaItem.mediaKind() == StorageMediaRef.MediaKind.FLOPPY && archive.kind() != CrhArchive.Kind.CARRIAGE) {
-                sendStatusKey(player, false, "message.hexie.builder.floppy_carriage_only");
+            if (!AssetHash.isValidHex(hashHex)) {
+                sendAckToPlayer(player, transferId, -1, 0);
                 return;
             }
-            List<AssetHash> retained = new ArrayList<>();
-            try {
-                for (var e : archive.embeddedAssets().entrySet()) {
-                    store.putVerified(e.getValue().kind(), e.getKey(), e.getValue().bytes());
-                    store.retain(e.getKey());
-                    retained.add(e.getKey());
-                }
-                AssetHash hash = store.put(AssetKind.CRH_ARCHIVE, raw);
-                store.retain(hash);
-                retained.add(hash);
-                StorageMediaRef ref = StorageMediaRef.fromArchive(mediaItem.mediaKind(), hash, archive);
-                mediaItem.writeRef(mediaStack, ref);
-                menu.setMediaStack(mediaStack);
-                menu.broadcastChanges();
-                sendStatusKey(player, true, "message.hexie.builder.upload_ok", ref.title().isBlank() ? fileName : ref.title());
-            } catch (Exception inner) {
-                store.releaseAll(retained);
-                throw inner;
+            AssetHash expectedHash = new AssetHash(hashHex);
+            long totalSize = in.readLong();
+            int chunkSize = in.readInt();
+            int totalChunks = in.readInt();
+            int maxChunk = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
+            if (totalSize <= 0L || chunkSize <= 0 || chunkSize > maxChunk) {
+                sendAckToPlayer(player, transferId, -1, 0);
+                return;
             }
+            long expectedChunks = (totalSize + (long) chunkSize - 1L) / (long) chunkSize;
+            if (expectedChunks <= 0L || expectedChunks > Integer.MAX_VALUE || totalChunks != (int) expectedChunks) {
+                sendAckToPlayer(player, transferId, -1, 0);
+                return;
+            }
+
+            // SHA-256 deduplication: if server already stores this exact .crh blob, bind immediately (0 bytes transferred!)
+            if (store.exists(expectedHash)) {
+                try {
+                    CrhArchive archive;
+                    Optional<Path> existingFile = store.blobFilePath(expectedHash);
+                    if (existingFile.isPresent()) {
+                        archive = CrhArchiveCodec.decode(existingFile.get());
+                    } else {
+                        Optional<byte[]> existingBytes = store.get(expectedHash);
+                        archive = existingBytes.isPresent() ? CrhArchiveCodec.decode(existingBytes.get()) : null;
+                    }
+                    if (archive != null) {
+                        if (mediaItem.mediaKind() == StorageMediaRef.MediaKind.FLOPPY
+                                && archive.kind() != CrhArchive.Kind.CARRIAGE) {
+                            sendStatusKey(player, false, "message.hexie.builder.floppy_carriage_only");
+                            sendAckToPlayer(player, transferId, -1, 0);
+                            return;
+                        }
+                        for (var e : archive.embeddedAssets().entrySet()) {
+                            store.putVerified(e.getValue().kind(), e.getKey(), e.getValue().bytes());
+                            store.retain(e.getKey());
+                        }
+                        store.retain(expectedHash);
+                        StorageMediaRef ref = StorageMediaRef.fromArchive(mediaItem.mediaKind(), expectedHash, archive);
+                        mediaItem.writeRef(mediaStack, ref);
+                        menu.setMediaStack(mediaStack);
+                        menu.broadcastChanges();
+                        sendStatusKey(player, true, "message.hexie.builder.upload_ok",
+                                ref.title().isBlank() ? fileName : ref.title());
+                        sendAckToPlayer(player, transferId, -1, 0);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    // Fall through to fresh upload if existing blob could not be decoded
+                }
+            }
+
+            Path tempFile = Files.createTempFile("hexie-bp-up-", ".part");
+            IncomingFileTransfer incoming = new IncomingFileTransfer(
+                    transferId, containerId, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile);
+            IncomingFileTransfer prev = SERVER_INCOMING_UPLOADS.put(player.getUUID(), incoming);
+            if (prev != null) prev.closeQuietly(true);
+            sendAckToPlayer(player, transferId, 0, WINDOW_CHUNKS);
         } catch (Exception ex) {
             sendStatusKey(player, false, "message.hexie.builder.upload_failed", safeMsg(ex));
         }
     }
 
-    private static void handleBlueprintDownloadChunkClient(byte[] payload) {
+    private static void handleBlueprintUploadChunk(ServerPlayer player, byte[] payload) {
+        if (requireBlueprintMenu(player) == null) return;
+        IncomingFileTransfer incoming = SERVER_INCOMING_UPLOADS.get(player.getUUID());
+        if (incoming == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            String fileName = in.readUTF();
-            String hashHex = in.readUTF();
-            if (!AssetHash.isValidHex(hashHex)) return;
-            AssetHash expectedHash = new AssetHash(hashHex);
-            int totalSize = in.readInt();
+            long transferId = in.readLong();
+            if (transferId != incoming.transferId) return;
+            BlueprintTableMenu menu = requireBlueprintMenu(player, incoming.containerId);
+            if (menu == null) {
+                SERVER_INCOMING_UPLOADS.remove(player.getUUID(), incoming);
+                incoming.closeQuietly(true);
+                sendAckToPlayer(player, transferId, -1, 0);
+                return;
+            }
             int chunkIdx = in.readInt();
-            int totalChunks = in.readInt();
             int sliceLen = in.readInt();
-            if (totalSize <= 0 || totalSize > AssetKind.CRH_ARCHIVE.maxBytes()) return;
-            if (sliceLen <= 0 || sliceLen > AssetChunkTransfer.DEFAULT_CHUNK_BYTES) return;
+            if (chunkIdx != incoming.nextExpectedChunk) {
+                throw new IOException("Out-of-order upload chunk " + chunkIdx + " != " + incoming.nextExpectedChunk);
+            }
+            long expectedLen = Math.min((long) incoming.chunkSize, incoming.totalSize - incoming.bytesWritten);
+            if (sliceLen <= 0 || sliceLen != expectedLen) {
+                throw new IOException("Invalid upload chunk size " + sliceLen + " != " + expectedLen);
+            }
             byte[] slice = in.readNBytes(sliceLen);
-            if (slice.length != sliceLen) return;
+            if (slice.length != sliceLen) {
+                throw new IOException("Truncated upload chunk payload");
+            }
 
-            Optional<AssetChunkTransfer.CompletedAsset> done = CLIENT_DOWNLOAD_TRANSFER.accept(
-                    new AssetChunkTransfer.Chunk(AssetKind.CRH_ARCHIVE, expectedHash, totalSize, chunkIdx, totalChunks, slice));
-            if (done.isEmpty()) return;
-            byte[] rawBytes = done.get().bytes();
-            CrhArchiveCodec.decode(rawBytes);
-            ClientSink sink = clientSink;
-            if (sink == NOOP_SINK) {
-                if (FMLEnvironment.dist == Dist.CLIENT) {
-                    ClientSideHooks.saveLocalBlueprint(fileName, rawBytes);
+            incoming.out.write(slice);
+            incoming.sha256.update(slice);
+            incoming.bytesWritten += sliceLen;
+            incoming.nextExpectedChunk++;
+            incoming.lastActivityMs = System.currentTimeMillis();
+
+            if (incoming.nextExpectedChunk < incoming.totalChunks) {
+                if (incoming.nextExpectedChunk % ACK_INTERVAL == 0
+                        || incoming.totalChunks - incoming.nextExpectedChunk <= WINDOW_CHUNKS) {
+                    sendAckToPlayer(player, transferId, incoming.nextExpectedChunk, WINDOW_CHUNKS);
                 }
-            } else {
-                sink.onBlueprintDownloaded(fileName, rawBytes);
+                return;
+            }
+
+            // Final chunk received: flush, verify SHA-256, decode & store from disk without full-file byte[]!
+            SERVER_INCOMING_UPLOADS.remove(player.getUUID(), incoming);
+            incoming.out.close();
+            try {
+                if (incoming.bytesWritten != incoming.totalSize) {
+                    throw new IOException("Size mismatch: " + incoming.bytesWritten + " != " + incoming.totalSize);
+                }
+                AssetHash actual = AssetHash.ofDigest(incoming.sha256);
+                if (!actual.equals(incoming.expectedHash)) {
+                    throw new IOException("SHA-256 mismatch: expected " + incoming.expectedHash + ", got " + actual);
+                }
+                ItemStack mediaStack = menu.mediaStack();
+                if (!(mediaStack.getItem() instanceof HarmonyMediaItem mediaItem)) {
+                    sendStatusKey(player, false, "message.hexie.builder.insert_media");
+                    return;
+                }
+                Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
+                if (storeOpt.isEmpty()) {
+                    sendStatusKey(player, false, "message.hexie.builder.upload_failed", "Asset store unavailable");
+                    return;
+                }
+                CrhArchive archive = CrhArchiveCodec.decode(incoming.tempFile);
+                if (mediaItem.mediaKind() == StorageMediaRef.MediaKind.FLOPPY
+                        && archive.kind() != CrhArchive.Kind.CARRIAGE) {
+                    sendStatusKey(player, false, "message.hexie.builder.floppy_carriage_only");
+                    return;
+                }
+                ContentAssetStore store = storeOpt.get();
+                List<AssetHash> retained = new ArrayList<>();
+                try {
+                    for (var e : archive.embeddedAssets().entrySet()) {
+                        store.putVerified(e.getValue().kind(), e.getKey(), e.getValue().bytes());
+                        store.retain(e.getKey());
+                        retained.add(e.getKey());
+                    }
+                    AssetHash hash = store.putFromFile(AssetKind.CRH_ARCHIVE, incoming.expectedHash, incoming.tempFile);
+                    store.retain(hash);
+                    retained.add(hash);
+                    StorageMediaRef ref = StorageMediaRef.fromArchive(mediaItem.mediaKind(), hash, archive);
+                    mediaItem.writeRef(mediaStack, ref);
+                    menu.setMediaStack(mediaStack);
+                    menu.broadcastChanges();
+                    sendStatusKey(player, true, "message.hexie.builder.upload_ok",
+                            ref.title().isBlank() ? incoming.fileName : ref.title());
+                } catch (Exception inner) {
+                    store.releaseAll(retained);
+                    throw inner;
+                }
+            } finally {
+                Files.deleteIfExists(incoming.tempFile);
             }
         } catch (Exception ex) {
+            SERVER_INCOMING_UPLOADS.remove(player.getUUID(), incoming);
+            incoming.closeQuietly(true);
+            sendAckToPlayer(player, incoming.transferId, -1, 0);
+            sendStatusKey(player, false, "message.hexie.builder.upload_failed", safeMsg(ex));
+        }
+    }
+
+    private static void handleDownloadAckFromClient(ServerPlayer player, byte[] payload) {
+        OutgoingFileTransfer out = SERVER_OUTGOING_DOWNLOADS.get(player.getUUID());
+        if (out == null) return;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            long transferId = in.readLong();
+            int nextChunk = in.readInt();
+            int window = in.readInt();
+            if (transferId != out.transferId) return;
+            if (nextChunk < 0 || window <= 0) {
+                SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), out);
+                out.closeQuietly();
+                return;
+            }
+            out.started = true;
+            out.ackedNextChunk = Math.max(out.ackedNextChunk, nextChunk);
+            out.windowChunks = Math.min(WINDOW_CHUNKS, window);
+            out.lastActivityMs = System.currentTimeMillis();
+            pumpServerDownload(player, out);
+        } catch (IOException ignored) {}
+    }
+
+    private static void tickServerTransfers() {
+        MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+        if (server == null) return;
+        long now = System.currentTimeMillis();
+
+        if (!SERVER_OUTGOING_DOWNLOADS.isEmpty()) {
+            for (var entry : SERVER_OUTGOING_DOWNLOADS.entrySet()) {
+                UUID playerId = entry.getKey();
+                OutgoingFileTransfer out = entry.getValue();
+                if (now - out.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
+                    if (SERVER_OUTGOING_DOWNLOADS.remove(playerId, out)) {
+                        out.closeQuietly();
+                    }
+                    continue;
+                }
+                ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+                if (player == null) {
+                    if (SERVER_OUTGOING_DOWNLOADS.remove(playerId, out)) {
+                        out.closeQuietly();
+                    }
+                    continue;
+                }
+                pumpServerDownload(player, out);
+            }
+        }
+
+        if (++serverTickCounter >= 20) {
+            serverTickCounter = 0;
+            for (var entry : SERVER_INCOMING_UPLOADS.entrySet()) {
+                IncomingFileTransfer in = entry.getValue();
+                if (now - in.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
+                    if (SERVER_INCOMING_UPLOADS.remove(entry.getKey(), in)) {
+                        in.closeQuietly(true);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void pumpServerDownload(ServerPlayer player, OutgoingFileTransfer out) {
+        int sent = 0;
+        while (sent < MAX_CHUNKS_PER_TICK && out.canSendMore()) {
+            int idx = out.nextChunkToSend;
+            try {
+                byte[] slice = out.readChunk(idx);
+                ByteArrayOutputStream baos = new ByteArrayOutputStream(slice.length + 24);
+                try (DataOutputStream dos = new DataOutputStream(baos)) {
+                    dos.writeLong(out.transferId);
+                    dos.writeInt(idx);
+                    dos.writeInt(slice.length);
+                    dos.write(slice);
+                }
+                HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_DOWNLOAD_CHUNK_S2C, baos.toByteArray());
+                out.nextChunkToSend++;
+                out.lastActivityMs = System.currentTimeMillis();
+                sent++;
+            } catch (IOException ex) {
+                LOGGER.warn("Failed sending blueprint download chunk {} of {}", idx, out.fileName, ex);
+                SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), out);
+                out.closeQuietly();
+                return;
+            }
+        }
+        if (out.nextChunkToSend >= out.totalChunks) {
+            SERVER_OUTGOING_DOWNLOADS.remove(player.getUUID(), out);
+            out.closeQuietly();
+        }
+    }
+
+    private static void handleUploadAckFromServer(byte[] payload) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            long transferId = in.readLong();
+            int nextChunk = in.readInt();
+            int window = in.readInt();
+            synchronized (CLIENT_TRANSFER_LOCK) {
+                OutgoingFileTransfer out = clientOutgoingUpload;
+                if (out == null || out.transferId != transferId) return;
+                if (nextChunk < 0 || window <= 0) {
+                    out.closeQuietly();
+                    clientOutgoingUpload = null;
+                    return;
+                }
+                out.started = true;
+                out.ackedNextChunk = Math.max(out.ackedNextChunk, nextChunk);
+                out.windowChunks = Math.min(WINDOW_CHUNKS, window);
+                out.lastActivityMs = System.currentTimeMillis();
+            }
+            tickClientTransfers();
+        } catch (IOException ignored) {}
+    }
+
+    private static void tickClientTransfers() {
+        long now = System.currentTimeMillis();
+        synchronized (CLIENT_TRANSFER_LOCK) {
+            if (clientIncomingDownload != null
+                    && now - clientIncomingDownload.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
+                clientIncomingDownload.closeQuietly(true);
+                clientIncomingDownload = null;
+            }
+            OutgoingFileTransfer out = clientOutgoingUpload;
+            if (out == null) return;
+            if (now - out.lastActivityMs > TRANSFER_IDLE_TIMEOUT_MS) {
+                out.closeQuietly();
+                clientOutgoingUpload = null;
+                return;
+            }
+            int sent = 0;
+            while (sent < MAX_CHUNKS_PER_TICK && out.canSendMore()) {
+                int idx = out.nextChunkToSend;
+                try {
+                    byte[] slice = out.readChunk(idx);
+                    sendToServer(BLUEPRINT_UPLOAD_CHUNK_C2S, dos -> {
+                        dos.writeLong(out.transferId);
+                        dos.writeInt(idx);
+                        dos.writeInt(slice.length);
+                        dos.write(slice);
+                    });
+                    out.nextChunkToSend++;
+                    out.lastActivityMs = now;
+                    sent++;
+                } catch (IOException ex) {
+                    LOGGER.warn("Failed reading local blueprint chunk {} of {}", idx, out.fileName, ex);
+                    out.closeQuietly();
+                    clientOutgoingUpload = null;
+                    clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.local_read_failed",
+                            safeMsg(ex)));
+                    return;
+                }
+            }
+            if (out.nextChunkToSend >= out.totalChunks) {
+                out.closeQuietly();
+                clientOutgoingUpload = null;
+            }
+        }
+    }
+
+    private static void handleBlueprintDownloadInitClient(byte[] payload) {
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            long transferId = in.readLong();
+            String fileName = in.readUTF();
+            String hashHex = in.readUTF();
+            if (!AssetHash.isValidHex(hashHex)) {
+                sendAckToServer(transferId, -1, 0);
+                return;
+            }
+            AssetHash expectedHash = new AssetHash(hashHex);
+            long totalSize = in.readLong();
+            int chunkSize = in.readInt();
+            int totalChunks = in.readInt();
+            int maxChunk = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
+            if (totalSize <= 0L || chunkSize <= 0 || chunkSize > maxChunk) {
+                sendAckToServer(transferId, -1, 0);
+                return;
+            }
+            long expectedChunks = (totalSize + (long) chunkSize - 1L) / (long) chunkSize;
+            if (expectedChunks <= 0L || expectedChunks > Integer.MAX_VALUE || totalChunks != (int) expectedChunks) {
+                sendAckToServer(transferId, -1, 0);
+                return;
+            }
+
+            // Local SHA-256 deduplication: skip transfer if client already has the exact file locally
+            if (FMLEnvironment.dist == Dist.CLIENT
+                    && ClientSideHooks.hasMatchingLocalBlueprint(fileName, totalSize, expectedHash)) {
+                sendAckToServer(transferId, -1, 0);
+                clientSink.onBlueprintDownloadedFile(fileName);
+                return;
+            }
+
+            Path tempFile = Files.createTempFile("hexie-bp-dl-", ".part");
+            IncomingFileTransfer incoming = new IncomingFileTransfer(
+                    transferId, -1, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile);
+            synchronized (CLIENT_TRANSFER_LOCK) {
+                if (clientIncomingDownload != null) {
+                    clientIncomingDownload.closeQuietly(true);
+                }
+                clientIncomingDownload = incoming;
+            }
+            sendAckToServer(transferId, 0, WINDOW_CHUNKS);
+        } catch (Exception ex) {
+            LOGGER.warn("Failed handling blueprint download init", ex);
+        }
+    }
+
+    private static void handleBlueprintDownloadChunkClient(byte[] payload) {
+        IncomingFileTransfer incoming;
+        synchronized (CLIENT_TRANSFER_LOCK) {
+            incoming = clientIncomingDownload;
+        }
+        if (incoming == null) return;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            long transferId = in.readLong();
+            if (transferId != incoming.transferId) return;
+            int chunkIdx = in.readInt();
+            int sliceLen = in.readInt();
+            if (chunkIdx != incoming.nextExpectedChunk) {
+                throw new IOException("Out-of-order download chunk " + chunkIdx + " != " + incoming.nextExpectedChunk);
+            }
+            long expectedLen = Math.min((long) incoming.chunkSize, incoming.totalSize - incoming.bytesWritten);
+            if (sliceLen <= 0 || sliceLen != expectedLen) {
+                throw new IOException("Invalid download chunk size " + sliceLen + " != " + expectedLen);
+            }
+            byte[] slice = in.readNBytes(sliceLen);
+            if (slice.length != sliceLen) {
+                throw new IOException("Truncated download chunk payload");
+            }
+
+            incoming.out.write(slice);
+            incoming.sha256.update(slice);
+            incoming.bytesWritten += sliceLen;
+            incoming.nextExpectedChunk++;
+            incoming.lastActivityMs = System.currentTimeMillis();
+
+            if (incoming.nextExpectedChunk < incoming.totalChunks) {
+                if (incoming.nextExpectedChunk % ACK_INTERVAL == 0
+                        || incoming.totalChunks - incoming.nextExpectedChunk <= WINDOW_CHUNKS) {
+                    sendAckToServer(transferId, incoming.nextExpectedChunk, WINDOW_CHUNKS);
+                }
+                return;
+            }
+
+            synchronized (CLIENT_TRANSFER_LOCK) {
+                if (clientIncomingDownload == incoming) {
+                    clientIncomingDownload = null;
+                }
+            }
+            incoming.out.close();
+            try {
+                if (incoming.bytesWritten != incoming.totalSize) {
+                    throw new IOException("Download size mismatch: " + incoming.bytesWritten + " != " + incoming.totalSize);
+                }
+                AssetHash actual = AssetHash.ofDigest(incoming.sha256);
+                if (!actual.equals(incoming.expectedHash)) {
+                    throw new IOException("Download SHA-256 mismatch: expected " + incoming.expectedHash + ", got " + actual);
+                }
+                CrhArchiveCodec.readHeader(incoming.tempFile);
+                if (FMLEnvironment.dist == Dist.CLIENT) {
+                    ClientSideHooks.moveLocalBlueprint(incoming.fileName, incoming.tempFile);
+                }
+                clientSink.onBlueprintDownloadedFile(incoming.fileName);
+            } finally {
+                Files.deleteIfExists(incoming.tempFile);
+            }
+        } catch (Exception ex) {
+            synchronized (CLIENT_TRANSFER_LOCK) {
+                if (clientIncomingDownload == incoming) {
+                    clientIncomingDownload = null;
+                }
+            }
+            incoming.closeQuietly(true);
+            sendAckToServer(incoming.transferId, -1, 0);
             LOGGER.warn("Failed decoding blueprint download chunk", ex);
+            clientSink.onStatusMessage(false, Component.translatable("message.hexie.builder.local_save_failed",
+                    safeMsg(ex)));
         }
     }
 
@@ -751,21 +1385,40 @@ public final class BuilderNetworkHandlers {
     private static final class ClientSideHooks {
         private ClientSideHooks() {}
 
-        static void installDisconnectHook() {
+        static void installClientHooks() {
             NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut ev) ->
                     clearClientDownloadStaging());
+            NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.ClientTickEvent.Post ev) ->
+                    tickClientTransfers());
         }
 
-        static void saveLocalBlueprint(String fileName, byte[] rawCrhBytes) {
+        private static BlueprintTableService localService() {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            Path dir = (mc != null && mc.gameDirectory != null) ? mc.gameDirectory.toPath() : Path.of(".");
+            return new BlueprintTableService(dir);
+        }
+
+        static boolean hasMatchingLocalBlueprint(String fileName, long expectedSize, AssetHash expectedHash) {
             try {
-                net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-                Path dir = (mc != null && mc.gameDirectory != null) ? mc.gameDirectory.toPath() : Path.of(".");
-                BlueprintTableService local = new BlueprintTableService(dir);
-                Files.createDirectories(local.blueprintsDirectory());
-                Path out = local.resolveSafeFile(fileName);
-                Files.write(out, rawCrhBytes);
-            } catch (Exception ex) {
-                LOGGER.warn("Failed saving downloaded blueprint '{}' locally", fileName, ex);
+                Path target = localService().resolveSafeFile(fileName);
+                if (!Files.isRegularFile(target) || Files.size(target) != expectedSize) {
+                    return false;
+                }
+                return AssetHash.ofFile(target).equals(expectedHash);
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        static void moveLocalBlueprint(String fileName, Path tempFile) throws IOException {
+            BlueprintTableService local = localService();
+            Files.createDirectories(local.blueprintsDirectory());
+            Path out = local.resolveSafeFile(fileName);
+            try {
+                Files.move(tempFile, out, StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException moveFailed) {
+                Files.copy(tempFile, out, StandardCopyOption.REPLACE_EXISTING);
+                Files.deleteIfExists(tempFile);
             }
         }
     }

@@ -42,6 +42,8 @@ import java.util.stream.Stream;
  */
 public final class ContentAssetStore implements AutoCloseable {
     public static final int DEFAULT_MEMORY_CACHE_ENTRIES = 256;
+    /** Blobs larger than this stay on disk when {@code rootDir != null} instead of pinning large arrays in RAM. */
+    public static final int MAX_MEM_CACHE_BLOB_BYTES = 4 * 1024 * 1024;
     public static final long DEFAULT_GC_GRACE_MS = 5L * 60L * 1000L; // 5 minutes (PaintLimits.GC_GRACE_PERIOD_MS)
 
     public static final String MANIFEST_V2_FILENAME = "manifest.v2";
@@ -273,7 +275,7 @@ public final class ContentAssetStore implements AutoCloseable {
                 existing.unreferencedSinceMs = 0L;
                 stateChanged = true;
             }
-            if (!memCache.containsKey(actual)) {
+            if (!memCache.containsKey(actual) && shouldCacheInMemory(bytes.length)) {
                 memCache.put(actual, bytes.clone());
             }
             if (stateChanged) {
@@ -284,11 +286,93 @@ public final class ContentAssetStore implements AutoCloseable {
         if (rootDir != null) {
             writeBlobAppendOnly(blobPath(kind, actual), bytes);
         }
-        memCache.put(actual, bytes.clone());
+        if (shouldCacheInMemory(bytes.length)) {
+            memCache.put(actual, bytes.clone());
+        }
         MutableMeta created = new MutableMeta(kind, bytes.length, now);
         metadata.put(actual, created);
         manifestVersion++;
         persistManifestBestEffort();
+    }
+
+    /**
+     * Streams a blob directly from {@code sourceFile} into the content-addressed store after verifying
+     * its SHA-256 digest matches {@code expectedHash} (or computes it when {@code expectedHash == null}),
+     * avoiding full-file {@code byte[]} heap allocations for large {@code .crh} archives.
+     */
+    public synchronized AssetHash putFromFile(AssetKind kind, AssetHash expectedHash, Path sourceFile) throws IOException {
+        requireOpen();
+        Objects.requireNonNull(kind, "kind");
+        Objects.requireNonNull(sourceFile, "sourceFile");
+        long size = Files.size(sourceFile);
+        if (size <= 0L || size > kind.maxBytes()) {
+            throw new IllegalArgumentException(
+                    "Asset size " + size + " outside (0, " + kind.maxBytes() + "] for " + kind);
+        }
+        if (rootDir == null) {
+            byte[] bytes = Files.readAllBytes(sourceFile);
+            AssetHash actual = AssetHash.ofBytes(bytes);
+            if (expectedHash != null && !actual.equals(expectedHash)) {
+                throw new IllegalArgumentException("SHA-256 mismatch: expected " + expectedHash + ", got " + actual);
+            }
+            putVerified(kind, actual, bytes);
+            return actual;
+        }
+        AssetHash actual = AssetHash.ofFile(sourceFile);
+        if (expectedHash != null && !actual.equals(expectedHash)) {
+            throw new IllegalArgumentException("SHA-256 mismatch: expected " + expectedHash + ", got " + actual);
+        }
+        long now = clockMs.getAsLong();
+        MutableMeta existing = metadata.get(actual);
+        if (existing != null) {
+            boolean stateChanged = false;
+            existing.lastTouchedMs = now;
+            if (!kind.gcEligible() && (existing.kind.gcEligible() || existing.gcEligible)) {
+                if (existing.kind.gcEligible()) {
+                    copyBlobAppendOnly(blobPath(kind, actual), sourceFile);
+                    existing.kind = kind;
+                }
+                existing.gcEligible = false;
+                existing.unreferencedSinceMs = 0L;
+                stateChanged = true;
+            }
+            if (existing.explicitlyReleased || existing.unreferencedSinceMs != 0L) {
+                existing.explicitlyReleased = false;
+                existing.unreferencedSinceMs = 0L;
+                stateChanged = true;
+            }
+            if (stateChanged) {
+                persistManifestBestEffort();
+            }
+            return actual;
+        }
+        copyBlobAppendOnly(blobPath(kind, actual), sourceFile);
+        MutableMeta created = new MutableMeta(kind, (int) size, now);
+        metadata.put(actual, created);
+        manifestVersion++;
+        persistManifestBestEffort();
+        return actual;
+    }
+
+    /** Returns the immutable on-disk blob path for {@code hash} when backed by disk storage. */
+    public synchronized Optional<Path> blobFilePath(AssetHash hash) {
+        requireOpen();
+        if (hash == null || rootDir == null) {
+            return Optional.empty();
+        }
+        MutableMeta m = metadata.get(hash);
+        if (m == null) {
+            m = probeDiskForHashLocked(hash, true);
+        }
+        if (m == null) {
+            return Optional.empty();
+        }
+        Path p = blobPath(m.kind, hash);
+        return Files.isRegularFile(p) ? Optional.of(p) : Optional.empty();
+    }
+
+    private boolean shouldCacheInMemory(int sizeBytes) {
+        return rootDir == null || sizeBytes <= MAX_MEM_CACHE_BLOB_BYTES;
     }
 
     public synchronized boolean exists(AssetHash hash) {
@@ -346,8 +430,11 @@ public final class ContentAssetStore implements AutoCloseable {
         if (!AssetHash.ofBytes(diskBytes).equals(hash)) {
             throw new IOException("Corrupt asset blob on disk for hash " + hash);
         }
-        memCache.put(hash, diskBytes);
-        return Optional.of(diskBytes.clone());
+        if (shouldCacheInMemory(diskBytes.length)) {
+            memCache.put(hash, diskBytes);
+            return Optional.of(diskBytes.clone());
+        }
+        return Optional.of(diskBytes);
     }
 
     /** Alias for {@link #get(AssetHash)} matching Z0-C05 Contract 3 naming. */
@@ -982,6 +1069,33 @@ public final class ContentAssetStore implements AutoCloseable {
             }
         } catch (FileAlreadyExistsException ignored) {
             // Strictly append-only: concurrent creator already materialized this immutable digest.
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void copyBlobAppendOnly(Path target, Path source) throws IOException {
+        if (Files.exists(target)) {
+            return;
+        }
+        Path parent = target.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Path tmpDir = parent != null ? parent : Path.of(".");
+        Path tmp = tmpDir.resolve(".tmp-" + UUID.randomUUID() + ".blob");
+        try {
+            Files.copy(source, tmp);
+            if (Files.exists(target)) {
+                return;
+            }
+            try {
+                Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException ignored) {
+                Files.move(tmp, target);
+            }
+        } catch (FileAlreadyExistsException ignored) {
+            // Strictly append-only
         } finally {
             Files.deleteIfExists(tmp);
         }

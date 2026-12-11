@@ -176,12 +176,35 @@ public final class EndFaceDeformEmitter {
             Set<Long> liveChildren,
             LongBinaryOperator nextRevFn
     ) {
+        emitCarriageEndFace(builder, triangleSource, carId, bodyGid, cell, path, facing, variant, doorProgress,
+                partnerInBlockFrame, partnerCarId, partnerPath, partnerVariant, liveChildren, nextRevFn, true);
+    }
+
+    /** Emits textured bellows, coupled cables, and optionally the swinging 25G end door. */
+    public static void emitCarriageEndFace(
+            RenderSubmission.Builder builder,
+            PartTriangleSource triangleSource,
+            UUID carId,
+            long bodyGid,
+            Cell cell,
+            String path,
+            Face facing,
+            String variant,
+            float doorProgress,
+            BellowsDeformation.PartnerMount partnerInBlockFrame,
+            UUID partnerCarId,
+            String partnerPath,
+            String partnerVariant,
+            Set<Long> liveChildren,
+            LongBinaryOperator nextRevFn,
+            boolean emitDoor
+    ) {
         BellowsDeformation.Parameters bParams = partnerInBlockFrame != null
                 ? new BellowsDeformation.Parameters(true, partnerInBlockFrame, 0.0, 0.0, 0.0)
                 : new BellowsDeformation.Parameters(false, null, 0.0, 0.0, 0.0);
         emitCarriageEndFaceWithParameters(
                 builder, triangleSource, carId, bodyGid, cell, path, facing, variant, doorProgress,
-                bParams, partnerCarId, partnerPath, partnerVariant, liveChildren, nextRevFn);
+                bParams, partnerCarId, partnerPath, partnerVariant, liveChildren, nextRevFn, emitDoor);
     }
 
     /**
@@ -204,6 +227,28 @@ public final class EndFaceDeformEmitter {
             String partnerVariant,
             Set<Long> liveChildren,
             LongBinaryOperator nextRevFn
+    ) {
+        emitCarriageEndFaceWithParameters(builder, triangleSource, carId, bodyGid, cell, path, facing, variant,
+                doorProgress, bellowsParameters, partnerCarId, partnerPath, partnerVariant, liveChildren, nextRevFn, true);
+    }
+
+    private static void emitCarriageEndFaceWithParameters(
+            RenderSubmission.Builder builder,
+            PartTriangleSource triangleSource,
+            UUID carId,
+            long bodyGid,
+            Cell cell,
+            String path,
+            Face facing,
+            String variant,
+            float doorProgress,
+            BellowsDeformation.Parameters bellowsParameters,
+            UUID partnerCarId,
+            String partnerPath,
+            String partnerVariant,
+            Set<Long> liveChildren,
+            LongBinaryOperator nextRevFn,
+            boolean emitDoor
     ) {
         Objects.requireNonNull(builder, "builder");
         Objects.requireNonNull(cell, "cell");
@@ -248,7 +293,10 @@ public final class EndFaceDeformEmitter {
                     && Math.abs(bParams.pitchRad()) < 1e-6
                     && Math.abs(bParams.extension()) < 1e-6;
             if (restFree) {
-                if (emitDeformedBellowsPart(builder, source, gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT,
+                ActionGroupFrame.GroupKind bellowsKind = bodyGid == ActionGroupFrame.ROOT_PARENT
+                        ? ActionGroupFrame.GroupKind.STATIC_WORLD
+                        : ActionGroupFrame.GroupKind.ATTACHMENT;
+                if (emitDeformedBellowsPart(builder, source, gid, bodyGid, bellowsKind,
                         cellFacingPose, spec.modelId(),
                         () -> BellowsDeformation.free(spec.baseZ(), spec.frontZ(), spec.maxThickness()).withContactSpan(span),
                         1L) && liveChildren != null) {
@@ -272,7 +320,7 @@ public final class EndFaceDeformEmitter {
         }
 
         // 25G DC600V outward-swinging end door (Carriage25EndFaceRenderer.java:133-143)
-        if (CARRIAGE25G_ENDFACE_PATH.equals(normPath)) {
+        if (emitDoor && CARRIAGE25G_ENDFACE_PATH.equals(normPath)) {
             long dGid = endFaceGroupId(carId, "ef_door:" + cellKey);
             if (liveChildren != null) liveChildren.add(dGid);
             RenderPose doorPose = cellFacingPose.compose(RenderPose.fromMat4(carriage25DoorLocalMatrix(doorProgress)));
@@ -407,16 +455,6 @@ public final class EndFaceDeformEmitter {
     private static final java.util.concurrent.ConcurrentHashMap<SharedDeformKey, SharedDeformGeometry> SHARED_GEOMETRY_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    private static volatile boolean gpuBellowsEnabled = false;
-
-    public static void setGpuBellowsEnabled(boolean enabled) {
-        gpuBellowsEnabled = enabled;
-    }
-
-    public static boolean isGpuBellowsEnabled() {
-        return gpuBellowsEnabled;
-    }
-
     public static void clearDeformCache() {
         DEFORM_SUBMISSION_CACHE.clear();
         SHARED_GEOMETRY_CACHE.clear();
@@ -430,45 +468,12 @@ public final class EndFaceDeformEmitter {
         return (h <= 1L) ? 2L : h;
     }
 
-    private static final InstanceParams BELLOWS_GPU_PARAMS =
-            InstanceParams.DEFAULT.withShaderParams(java.util.Map.of("bellows_gpu", 1.0f));
-
     private static boolean emitDeformedBellowsPart(
             RenderSubmission.Builder builder, PartTriangleSource source,
             long gid, long parentGid, ActionGroupFrame.GroupKind kind,
             RenderPose groupPose, String modelId,
             java.util.function.Supplier<BellowsDeformation> defSupplier, long deformRev
     ) {
-        if (gpuBellowsEnabled) {
-            // Analytic GPU vertex-shader bellows path: streams 8 floats directly via SceneTxn.SetBellowsDeform
-            // with ZERO Map.of allocation, ZERO CPU vertex loop, ZERO StaticBatch upload, 100% GPU MDI!
-            BellowsDeformation def = defSupplier.get();
-            BellowsDeformation.ContactSpan span = def.contactSpan();
-            float lowerY = span != null ? (float) span.lowerY() : 0.0f;
-            float upperY = span != null ? (float) span.upperY() : -1.0f;
-            willow.train.hexie.render.scene.SceneTxnQueue.submitTransaction(
-                    new willow.train.hexie.render.scene.SceneTxn(
-                            0L,
-                            "bellows",
-                            deformRev,
-                            0L,
-                            0L,
-                            List.of(new willow.train.hexie.render.scene.SceneTxn.SetBellowsDeform(
-                                    gid,
-                                    (float) def.baseZ(),
-                                    (float) def.frontZ(),
-                                    (float) def.maxThickness(),
-                                    (float) def.deltaAtOrigin(),
-                                    (float) def.slopeX(),
-                                    (float) def.slopeY(),
-                                    lowerY,
-                                    upperY))));
-            builder.addGroup(new ActionGroupFrame(
-                    gid, parentGid, kind, 1L, groupPose, Optional.empty(),
-                    List.of(ModelPartRef.of(modelId, "cutout")),
-                    BELLOWS_GPU_PARAMS));
-            return true;
-        }
         List<PartTriangleSource.TriangleVertex> verts = source.trianglesFor(modelId, "cutout");
         if (verts == null || verts.isEmpty() || verts.size() % 3 != 0) return false;
         builder.addGroup(new ActionGroupFrame(

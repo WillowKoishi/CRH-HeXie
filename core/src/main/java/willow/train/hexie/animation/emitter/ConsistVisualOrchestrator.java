@@ -68,7 +68,18 @@ public final class ConsistVisualOrchestrator {
         List<List<ModelPartRef>> identityParts = List.of();
         RenderPose cachedFramesSupport;
         ActionGroupFrame[] cachedFrames = new ActionGroupFrame[0];
+        boolean cachedFramesHasInterp;
     }
+
+    private record FastSpinBogey(
+            CachedBogeyEval eval,
+            String modelId,
+            boolean reversed,
+            double prevAngle,
+            double currAngle,
+            boolean farLod,
+            double signedSpeedBpt,
+            long bodyGid) {}
 
     private static final class Car {
         final long bodyGroupId;
@@ -79,6 +90,7 @@ public final class ConsistVisualOrchestrator {
         List<ModelPartRef> bodyParts = List.of();
         long cachedBodyFrameRev = Long.MIN_VALUE;
         RenderPose cachedBodyFramePose;
+        RenderPose cachedBodyFramePrevPose;
         List<ModelPartRef> cachedBodyFrameParts;
         ActionGroupFrame cachedBodyFrame;
         final Map<UUID, CachedBogeyEval> bogeyEvalCache = new HashMap<>();
@@ -114,19 +126,24 @@ public final class ConsistVisualOrchestrator {
     private final Map<String, DynamicTextureSpec> scratchTextures = new LinkedHashMap<>(16);
     private final Map<UUID, RenderPose> scratchBasePoses = new LinkedHashMap<>(16);
     private final Map<UUID, RenderPose> scratchInterpPoses = new LinkedHashMap<>(16);
+    private final Map<UUID, RenderPose> scratchPrevBodyPoses = new LinkedHashMap<>(16);
     private final Map<UUID, CarriagePoseInterpolation.Window<Motion>> scratchWindows = new HashMap<>(16);
+    private final Map<UUID, CarriagePoseInterpolation.Window<Motion>> scratchPrevWindows = new HashMap<>(16);
     private final Map<UUID, HuntingFrame> scratchHunting = new HashMap<>(16);
+    private final Map<UUID, HuntingFrame> scratchPrevHunting = new HashMap<>(16);
     private final Map<UUID, CarriageBody<?>> scratchBodies = new HashMap<>(16);
+    private final List<FastSpinBogey> fastSpinBogeys = new ArrayList<>(16);
+    private volatile boolean hasFastSpinBogeys;
+    private boolean fastWheelBatchActive;
 
-    // Steady-state PoseBatch streaming state (zero RenderSubmission rebuilds on 350 km/h cruise frames)
     private final RenderSubmission.Builder streamingBuilder =
             RenderSubmission.builder(RenderSubmission.SOURCE_CONSIST, 0L, 0.0f);
     private final willow.train.hexie.render.scene.PoseBatch consistPoseBatch =
             new willow.train.hexie.render.scene.PoseBatch(0L, RenderSubmission.SOURCE_CONSIST, 0L, 64);
-    private boolean lastStructureValid;
-    private boolean lastEmitLights;
-    private long lastStructuralSig;
-    private int lastGroupCount;
+
+    public boolean hasFastSpinBogeys() {
+        return hasFastSpinBogeys;
+    }
 
     public ConsistVisualOrchestrator(SyncClientCache<?> cache, BlockLightInspector inspector,
                                      RainProbe rain, HandleLookup handles, AssetAvailability assets,
@@ -309,53 +326,87 @@ public final class ConsistVisualOrchestrator {
     }
 
     /**
-     * Streams steady-structure motion frames directly into {@link willow.train.hexie.render.scene.SceneTxnQueue}
-     * via double-precision {@link willow.train.hexie.render.scene.PoseBatch} (returning {@code Optional.empty()}
-     * with ZERO {@link RenderSubmission} allocation), and emits a full structural {@link RenderSubmission}
-     * ONLY when group topology, structure revisions, lights, textures, or CPU deformed meshes change.
+     * 20Hz Tick Snapshot: emits the full consist parent-child tree ONCE per game tick with
+     * {@code (prevPose, currPose)} on every moving parent &amp; child subgroup so the renderer's
+     * {@code GroupPose.localAt(partialTick)} performs all 120-240 FPS display interpolation with
+     * ZERO per-render-frame {@code :core} consist/dynamic traversal.
      */
-    public Optional<RenderSubmission> emitStreamingFrame(long frameId, float partialTick, Vec camera, boolean emitLights) {
-        streamingBuilder.reset(frameId, partialTick);
-        populateConsistBuilder(streamingBuilder, partialTick, camera, emitLights);
-
-        List<ActionGroupFrame> groups = streamingBuilder.groups();
-        int gCount = groups.size();
-        boolean canPoseStream = lastStructureValid
-                && lastEmitLights == emitLights
-                && gCount > 0
-                && gCount == lastGroupCount;
-        long sig = computeStructuralSignature(streamingBuilder);
-        if (canPoseStream && sig == lastStructuralSig) {
-            consistPoseBatch.reset(frameId, gameTick);
-            for (int i = 0; i < gCount; i++) {
-                ActionGroupFrame g = groups.get(i);
-                consistPoseBatch.addPose(g.groupId(), g.parentGroupId(), g.currentPose());
-            }
-            willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(consistPoseBatch);
-            return Optional.empty();
+    public RenderSubmission emitTickSnapshot(long frameId, Vec camera, boolean emitLights) {
+        fastSpinBogeys.clear();
+        if (fastWheelBatchActive) {
+            willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
+            fastWheelBatchActive = false;
         }
-
-        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
-        lastStructureValid = true;
-        lastEmitLights = emitLights;
-        lastStructuralSig = sig;
-        lastGroupCount = gCount;
-        return Optional.of(streamingBuilder.build());
+        streamingBuilder.reset(frameId, 1.0f);
+        dynamics.setTickInterpolationMode(true);
+        try {
+            populateConsistBuilderTick(streamingBuilder, camera, emitLights);
+        } finally {
+            dynamics.setTickInterpolationMode(false);
+        }
+        hasFastSpinBogeys = !fastSpinBogeys.isEmpty();
+        return streamingBuilder.build();
     }
 
-    /** A complete replacement of the single consist stream, including when the last train disappears. */
-    public RenderSubmission emitFrame(long frameId, float partialTick, Vec camera) {
-        return emitFrame(frameId, partialTick, camera, true);
+    /**
+     * Ultra-lightweight render-frame fast path for wheels spinning faster than ~45 deg/tick
+     * (where shortest-arc quaternion slerp would wrap): updates ONLY those trailing wheel
+     * bogey-local poses via {@link willow.train.hexie.render.scene.PoseBatch}. When trains are
+     * parked or moving slowly, this method returns immediately in O(1) with ZERO allocations.
+     */
+    public void emitFastWheelOverrides(long frameId, float partialTick) {
+        int n = fastSpinBogeys.size();
+        if (n == 0) {
+            if (fastWheelBatchActive) {
+                willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
+                fastWheelBatchActive = false;
+            }
+            return;
+        }
+        float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
+        consistPoseBatch.reset(frameId, gameTick);
+        for (int i = 0; i < n; i++) {
+            FastSpinBogey fsb = fastSpinBogeys.get(i);
+            CachedBogeyEval eval = fsb.eval();
+            double rawAngle = fsb.prevAngle() + (fsb.currAngle() - fsb.prevAngle()) * pt;
+            double angle = fsb.farLod() ? Math.rint(rawAngle / 3.0) * 3.0 : rawAngle;
+            int updated = BogeyRenderEmitter.updateWheelPartsInPlace(
+                    fsb.modelId(), eval.parts, angle, fsb.reversed(), !fsb.farLod(), false);
+            if (updated > 0 && eval.mergedFrame) {
+                int mc = eval.wheelCount;
+                int startMi = Math.max(0, mc - updated);
+                for (int mi = startMi; mi < mc; mi++) {
+                    ModelPartRef pr = eval.parts.get(1 + mi);
+                    consistPoseBatch.addPose(eval.partGroupIds[mi], eval.frameGroupId, pr.localPose());
+                }
+            } else if (updated < 0 && eval.mergedFrame) {
+                // QJ steam running gear or custom animator
+                List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(
+                        fsb.modelId(), angle, fsb.reversed(),
+                        eval.bodyInBogey != null ? eval.bodyInBogey : Mat4.IDENTITY,
+                        !fsb.farLod(), fsb.signedSpeedBpt(), QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
+                int mc = Math.min(eval.wheelCount, parts.size() - 1);
+                for (int mi = 0; mi < mc; mi++) {
+                    consistPoseBatch.addPose(eval.partGroupIds[mi], eval.frameGroupId, parts.get(1 + mi).localPose());
+                }
+            } else if (!eval.mergedFrame && updated > 0) {
+                int pn = eval.parts.size();
+                int startWheel = Math.max(0, pn - updated);
+                RenderPose sup = eval.cachedFramesSupport != null ? eval.cachedFramesSupport : RenderPose.IDENTITY;
+                for (int pi = startWheel; pi < pn; pi++) {
+                    ModelPartRef pr = eval.parts.get(pi);
+                    RenderPose pPose = pr.localPose().equals(RenderPose.IDENTITY) ? sup : sup.compose(pr.localPose());
+                    consistPoseBatch.addPose(eval.partGroupIds[pi], fsb.bodyGid(), pPose);
+                }
+            }
+        }
+        if (consistPoseBatch.count() > 0) {
+            willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(consistPoseBatch);
+            fastWheelBatchActive = true;
+        }
     }
 
-    /** Emits a frame with optional point-light collection (pass {@code false} on IRIS tier). */
-    public RenderSubmission emitFrame(long frameId, float partialTick, Vec camera, boolean emitLights) {
-        var out = RenderSubmission.builder(RenderSubmission.SOURCE_CONSIST, frameId, partialTick);
-        populateConsistBuilder(out, partialTick, camera, emitLights);
-        return out.build();
-    }
-
-    private void populateConsistBuilder(RenderSubmission.Builder out, float partialTick, Vec camera, boolean emitLights) {
+    private void populateConsistBuilderTick(RenderSubmission.Builder out, Vec camera, boolean emitLights) {
         List<CarriageLightingEmitter.CarriageLightInput> lamps = null;
         if (emitLights) {
             scratchLamps.clear();
@@ -363,7 +414,7 @@ public final class ConsistVisualOrchestrator {
         }
         scratchTextures.clear();
         for (TrainComposition train : compositions.values()) {
-            emitConsist(train, partialTick, camera, out, lamps, scratchTextures);
+            emitConsistTick(train, camera, out, lamps, scratchTextures);
         }
         if (emitLights && lamps != null && !lamps.isEmpty()) {
             lighting.collectLights(camera, lamps, inspector).forEach(out::addLight);
@@ -377,208 +428,179 @@ public final class ConsistVisualOrchestrator {
         }
     }
 
-    private static long computeStructuralSignature(RenderSubmission.Builder b) {
-        List<ActionGroupFrame> groups = b.groups();
-        long h = 0x9E3779B97F4A7C15L ^ groups.size();
-        for (int i = 0, n = groups.size(); i < n; i++) {
-            ActionGroupFrame g = groups.get(i);
-            h = h * 31L + g.groupId();
-            h = h * 31L + g.parentGroupId();
-            h = h * 31L + g.kind().ordinal();
-            h = h * 31L + g.structureRevision();
-            h = h * 31L + g.parts().size();
-            h = h * 31L + g.groupParams().hashCode();
-        }
-        List<LightSubmission> lights = b.lights();
-        h = h * 31L + lights.size();
-        for (int i = 0, n = lights.size(); i < n; i++) {
-            h = h * 31L + lights.get(i).hashCode();
-        }
-        List<DynamicTextureSpec> texs = b.dynamicTextures();
-        h = h * 31L + texs.size();
-        for (int i = 0, n = texs.size(); i < n; i++) {
-            DynamicTextureSpec t = texs.get(i);
-            h = h * 31L + t.textureId().hashCode();
-            h = h * 31L + t.revision();
-        }
-        List<VectorTextSurface> surfaces = b.vectorTextSurfaces();
-        h = h * 31L + surfaces.size();
-        for (int i = 0, n = surfaces.size(); i < n; i++) {
-            h = h * 31L + surfaces.get(i).hashCode();
-        }
-        List<OpeningCutoutSubmission> openings = b.openings();
-        h = h * 31L + openings.size();
-        for (int i = 0, n = openings.size(); i < n; i++) {
-            h = h * 31L + openings.get(i).hashCode();
-        }
-        List<ProceduralMeshSpec> proc = b.proceduralMeshes();
-        h = h * 31L + proc.size();
-        for (int i = 0, n = proc.size(); i < n; i++) {
-            ProceduralMeshSpec p = proc.get(i);
-            h = h * 31L + p.geometryId().hashCode();
-            h = h * 31L + p.revision();
-        }
-        List<GizmoOverlaySubmission> gizmos = b.gizmoOverlays();
-        h = h * 31L + gizmos.size();
-        for (int i = 0, n = gizmos.size(); i < n; i++) {
-            h = h * 31L + gizmos.get(i).hashCode();
-        }
-        List<Viewport3DRequest> vps = b.viewport3DRequests();
-        h = h * 31L + vps.size();
-        for (int i = 0, n = vps.size(); i < n; i++) {
-            h = h * 31L + vps.get(i).hashCode();
-        }
-        var deforms = b.deformedMeshes();
-        h = h * 31L + deforms.size();
-        for (int i = 0, n = deforms.size(); i < n; i++) {
-            var dm = deforms.get(i);
-            h = h * 31L + dm.groupId();
-            h = h * 31L + dm.poseRevision();
-            h = h * 31L + dm.vertices().size();
-        }
-        h = h * 31L + b.removedGroupIds().size();
-        return h;
-    }
-
-    private void emitConsist(TrainComposition train, float partial, Vec camera,
-                             RenderSubmission.Builder out, List<CarriageLightingEmitter.CarriageLightInput> lamps,
-                             Map<String, DynamicTextureSpec> textures) {
+    private void emitConsistTick(TrainComposition train, Vec camera,
+                                 RenderSubmission.Builder out, List<CarriageLightingEmitter.CarriageLightInput> lamps,
+                                 Map<String, DynamicTextureSpec> textures) {
         Map<UUID, RenderPose> baseAllPoses = scratchBasePoses;
         Map<UUID, RenderPose> interpolatedAllPoses = scratchInterpPoses;
+        Map<UUID, RenderPose> prevBodyPoses = scratchPrevBodyPoses;
         Map<UUID, CarriagePoseInterpolation.Window<Motion>> windows = scratchWindows;
+        Map<UUID, CarriagePoseInterpolation.Window<Motion>> prevWindows = scratchPrevWindows;
         Map<UUID, HuntingFrame> huntingByCar = scratchHunting;
+        Map<UUID, HuntingFrame> prevHuntingByCar = scratchPrevHunting;
         Map<UUID, CarriageBody<?>> bodies = scratchBodies;
         baseAllPoses.clear();
         interpolatedAllPoses.clear();
+        prevBodyPoses.clear();
         windows.clear();
+        prevWindows.clear();
         huntingByCar.clear();
+        prevHuntingByCar.clear();
         bodies.clear();
+
         for (UUID id : train.orderedCarriages()) {
             var car = cars.get(id);
             if (car == null || !train.trainId().equals(car.train) || !car.playback.initialized()) continue;
-            var w = car.playback.window(partial);
-            windows.put(id, w);
-            HuntingFrame hf = sampleHunting(w);
-            huntingByCar.put(id, hf);
-            RenderPose basePose = pose(w);
-            baseAllPoses.put(id, basePose);
-            interpolatedAllPoses.put(id, CarriageDynamicVisualEmitter.applyHuntingToBodyPose(basePose, hf));
+            var wPrev = car.playback.window(0.0f);
+            var wCurr = car.playback.window(1.0f);
+            prevWindows.put(id, wPrev);
+            windows.put(id, wCurr);
+            HuntingFrame hfPrev = sampleHunting(wPrev);
+            HuntingFrame hfCurr = sampleHunting(wCurr);
+            prevHuntingByCar.put(id, hfPrev);
+            huntingByCar.put(id, hfCurr);
+            RenderPose prevBase = pose(wPrev);
+            RenderPose currBase = pose(wCurr);
+            baseAllPoses.put(id, currBase);
+            prevBodyPoses.put(id, CarriageDynamicVisualEmitter.applyHuntingToBodyPose(prevBase, hfPrev));
+            interpolatedAllPoses.put(id, CarriageDynamicVisualEmitter.applyHuntingToBodyPose(currBase, hfCurr));
             cache.body(id).ifPresent(body -> bodies.put(id, body));
         }
+
         for (int i = 0; i < train.orderedCarriages().size(); i++) {
             UUID id = train.orderedCarriages().get(i);
             var body = bodies.get(id);
             if (body == null) continue;
             var car = cars.get(id);
-            var w = windows.get(id);
-            var hunting = huntingByCar.getOrDefault(id, HuntingFrame.ZERO);
-            var bodyPose = interpolatedAllPoses.get(id);
+            var wPrev = prevWindows.get(id);
+            var wCurr = windows.get(id);
+            var huntingPrev = prevHuntingByCar.getOrDefault(id, HuntingFrame.ZERO);
+            var huntingCurr = huntingByCar.getOrDefault(id, HuntingFrame.ZERO);
+            var prevBodyPose = prevBodyPoses.get(id);
+            var currBodyPose = interpolatedAllPoses.get(id);
             long gid = car.bodyGroupId;
-            List<ModelPartRef> carBodyParts = bodyParts(car, body.cells());
-            long bodyRev = body.contentRevision();
+
+            // Merge ALL static carriage attachments (FreePaint, workbench static roots, static door frames,
+            // SS7D side plates, coupler static bases, bogey bolsters, FreePlace) directly into ONE bodyGid group!
+            CarriageRigidMerge rigidMerge = dynamics.resolveCarriageRigidParts(
+                    id, gid, body.cells(), car.attachments, assets, out);
+            List<ModelPartRef> carBodyParts = mergeBodyAndRigidParts(bodyParts(car, body.cells()), rigidMerge.parts());
+            long bodyRev = rigidMerge.signature() == 0L
+                    ? body.contentRevision()
+                    : (body.contentRevision() * 31L ^ rigidMerge.signature());
+            Optional<RenderPose> prevBodyOpt = (prevBodyPose != null && !prevBodyPose.equals(currBodyPose))
+                    ? Optional.of(prevBodyPose) : Optional.empty();
             ActionGroupFrame bodyFrame = car.cachedBodyFrame;
             if (bodyFrame == null
                     || car.cachedBodyFrameRev != bodyRev
                     || car.cachedBodyFrameParts != carBodyParts
-                    || !bodyPose.equals(car.cachedBodyFramePose)) {
+                    || !currBodyPose.equals(car.cachedBodyFramePose)
+                    || !Objects.equals(prevBodyOpt.orElse(null), car.cachedBodyFramePrevPose)) {
                 bodyFrame = new ActionGroupFrame(gid, ActionGroupFrame.ROOT_PARENT,
-                        ActionGroupFrame.GroupKind.CARRIAGE_BODY, bodyRev, bodyPose,
-                        Optional.empty(), carBodyParts, InstanceParams.DEFAULT);
+                        ActionGroupFrame.GroupKind.CARRIAGE_BODY, bodyRev, currBodyPose,
+                        prevBodyOpt, carBodyParts, InstanceParams.DEFAULT);
                 car.cachedBodyFrame = bodyFrame;
                 car.cachedBodyFrameRev = bodyRev;
                 car.cachedBodyFrameParts = carBodyParts;
-                car.cachedBodyFramePose = bodyPose;
+                car.cachedBodyFramePose = currBodyPose;
+                car.cachedBodyFramePrevPose = prevBodyOpt.orElse(null);
             }
             out.addGroup(bodyFrame);
 
             boolean farLod = false;
             if (camera != null) {
-                Vec bp = bodyPose.translation();
+                Vec bp = currBodyPose.translation();
                 double dx = bp.x() - camera.x();
                 double dy = bp.y() - camera.y();
                 double dz = bp.z() - camera.z();
                 farLod = (dx * dx + dy * dy + dz * dz) > BOGEY_DETAIL_LOD_DIST_SQ;
             }
 
-            Motion a = w.from().payload(), b = w.to().payload();
-            double t = w.fraction();
-            double speedMps = a.speedMps() + (b.speedMps() - a.speedMps()) * t;
+            Motion ma = wPrev.from().payload(), mb = wCurr.to().payload();
+            double speedMps = mb.speedMps();
             double signedSpeedBpt = BogeyRenderEmitter.signedSpeedBpt(speedMps, train.reversed().get(i));
-            var selected = t < 1.0 ? a.bogeys() : b.bogeys();
+            var selected = mb.bogeys();
             int bogeyIndex = 0;
             for (var entry : selected.entrySet()) {
                 UUID bogeyId = entry.getKey();
-                BogeySample sample = entry.getValue();
-                var first = a.bogeys().getOrDefault(bogeyId, sample);
-                var last = b.bogeys().getOrDefault(bogeyId, sample);
-                var support = (t <= 0.0 || first.support().equals(last.support()))
-                        ? first.support() : rigidLerp(first.support(), last.support(), t);
-                var presentedSupport = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(support, hunting, bogeyIndex++);
-                var mount = (t <= 0.0 || first.bodyMount().equals(last.bodyMount()))
-                        ? first.bodyMount() : rigidLerp(first.bodyMount(), last.bodyMount(), t);
-                double rawAngle = first.wheelDegrees() + (last.wheelDegrees() - first.wheelDegrees()) * t;
-                double angle = farLod ? Math.rint(rawAngle / 3.0) * 3.0 : rawAngle;
+                BogeySample currSample = entry.getValue();
+                BogeySample prevSample = ma.bogeys().getOrDefault(bogeyId, currSample);
+
+                RenderPose prevSupportRaw = (wPrev.fraction() <= 0.0f || wPrev.from() == wPrev.to())
+                        ? prevSample.support()
+                        : rigidLerp(prevSample.support(), currSample.support(), wPrev.fraction());
+                RenderPose currSupportRaw = (wCurr.fraction() >= 1.0f || wCurr.from() == wCurr.to())
+                        ? currSample.support()
+                        : rigidLerp(prevSample.support(), currSample.support(), wCurr.fraction());
+                RenderPose prevSupport = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(prevSupportRaw, huntingPrev, bogeyIndex);
+                RenderPose currSupport = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(currSupportRaw, huntingCurr, bogeyIndex);
+                bogeyIndex++;
+
+                RenderPose currMount = (wCurr.fraction() >= 1.0f || prevSample.bodyMount().equals(currSample.bodyMount()))
+                        ? currSample.bodyMount()
+                        : rigidLerp(prevSample.bodyMount(), currSample.bodyMount(), wCurr.fraction());
+                double prevAngleRaw = prevSample.wheelDegrees() + (currSample.wheelDegrees() - prevSample.wheelDegrees()) * wPrev.fraction();
+                double currAngleRaw = prevSample.wheelDegrees() + (currSample.wheelDegrees() - prevSample.wheelDegrees()) * wCurr.fraction();
+                double angle = farLod ? Math.rint(currAngleRaw / 3.0) * 3.0 : currAngleRaw;
 
                 CachedBogeyEval eval = car.bogeyEvalCache.computeIfAbsent(bogeyId, ignored -> new CachedBogeyEval());
-                // Compute track-geometry bodyInBogey from un-hunted support pose so sub-millimeter hunting sway
-                // on straight track NEVER triggers suspension rebuilds / sectionsVersion++ storms!
                 boolean sameSupportAndMount = eval.lastSupport != null
-                        && eval.lastSupport.equals(support)
+                        && eval.lastSupport.equals(currSupportRaw)
                         && eval.lastMount != null
-                        && eval.lastMount.equals(mount);
+                        && eval.lastMount.equals(currMount);
 
                 Mat4 bodyInBogey;
                 if (farLod) {
                     bodyInBogey = Mat4.IDENTITY;
                 } else if (sameSupportAndMount && eval.bodyInBogey != null) {
                     bodyInBogey = eval.bodyInBogey;
-                } else if (support.isRigidUnitScale() && mount.isRigidUnitScale()) {
-                    Quat invQ = support.rotation().conjugate();
-                    Quat relQ = invQ.mul(mount.rotation()).normalize();
-                    Vec relT = invQ.rotate(mount.translation().subtract(support.translation()));
+                } else if (currSupportRaw.isRigidUnitScale() && currMount.isRigidUnitScale()) {
+                    Quat invQ = currSupportRaw.rotation().conjugate();
+                    Quat relQ = invQ.mul(currMount.rotation()).normalize();
+                    Vec relT = invQ.rotate(currMount.translation().subtract(currSupportRaw.translation()));
                     bodyInBogey = Mat4.fromTRS(relT, relQ, new Vec(1.0, 1.0, 1.0));
                 } else {
-                    bodyInBogey = support.toMat4().invertAffine().mul(mount.toMat4());
+                    bodyInBogey = currSupportRaw.toMat4().invertAffine().mul(currMount.toMat4());
                 }
 
                 boolean sameStructural = !eval.parts.isEmpty()
-                        && Objects.equals(eval.modelId, sample.modelId())
-                        && eval.reversed == sample.reversed()
+                        && Objects.equals(eval.modelId, currSample.modelId())
+                        && eval.reversed == currSample.reversed()
                         && bodyInBogeyClose(eval.bodyInBogey, bodyInBogey);
-                boolean speedMatters = "qj".equals(BogeyRenderEmitter.normalizeKey(sample.modelId()))
-                        || "qj_backward".equals(BogeyRenderEmitter.normalizeKey(sample.modelId()));
+                boolean isQj = "qj".equals(BogeyRenderEmitter.normalizeKey(currSample.modelId()))
+                        || "qj_backward".equals(BogeyRenderEmitter.normalizeKey(currSample.modelId()));
                 boolean angleChanged = Double.compare(eval.angle, angle) != 0;
-                boolean speedChanged = speedMatters && Double.compare(eval.signedSpeedBpt, signedSpeedBpt) != 0;
+                boolean speedChanged = isQj && Double.compare(eval.signedSpeedBpt, signedSpeedBpt) != 0;
 
+                // Snapshot previous tick's bogey-local part poses BEFORE updating eval.parts in-place
+                ActionGroupFrame[] prevFrames = eval.cachedFrames;
                 int wheelOnlyUpdated = -1;
                 if (sameStructural && !speedChanged && !angleChanged) {
-                    eval.lastSupport = support;
-                    eval.lastMount = mount;
+                    eval.lastSupport = currSupportRaw;
+                    eval.lastMount = currMount;
                 } else if (sameStructural && !speedChanged && angleChanged) {
                     wheelOnlyUpdated = BogeyRenderEmitter.updateWheelPartsInPlace(
-                            sample.modelId(), eval.parts, angle, sample.reversed(), !farLod, false);
+                            currSample.modelId(), eval.parts, angle, currSample.reversed(), !farLod, false);
                     if (wheelOnlyUpdated > 0) {
                         eval.angle = angle;
-                        eval.lastSupport = support;
-                        eval.lastMount = mount;
+                        eval.lastSupport = currSupportRaw;
+                        eval.lastMount = currMount;
                     }
                 }
                 if (!(sameStructural && !speedChanged && (!angleChanged || wheelOnlyUpdated > 0))) {
-                    List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(sample.modelId(), angle, sample.reversed(),
+                    List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(currSample.modelId(), angle, currSample.reversed(),
                             bodyInBogey, !farLod, signedSpeedBpt, QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
-                    eval.modelId = sample.modelId();
+                    eval.modelId = currSample.modelId();
                     eval.angle = angle;
-                    eval.reversed = sample.reversed();
+                    eval.reversed = currSample.reversed();
                     eval.bodyInBogey = bodyInBogey;
                     eval.signedSpeedBpt = signedSpeedBpt;
-                    eval.lastSupport = support;
-                    eval.lastMount = mount;
+                    eval.lastSupport = currSupportRaw;
+                    eval.lastMount = currMount;
                     eval.parts = parts;
                     eval.cachedFramesSupport = null;
                     int pn = parts.size();
-                    int trailingWheels = BogeyRenderEmitter.trailingWheelPartCount(sample.modelId());
-                    // Keep ONLY static bogey frame (part 0) in bogey:frame when suspension parts articulate on curves,
-                    // emitting suspension links + wheels as pose-only groups -> ZERO engine.structure() / sectionsVersion++ on curves!
+                    int trailingWheels = BogeyRenderEmitter.trailingWheelPartCount(currSample.modelId());
                     boolean canMergeFrame = trailingWheels > 0 && pn > trailingWheels;
                     eval.mergedFrame = canMergeFrame;
                     int movingCount = canMergeFrame ? (pn - 1) : 0;
@@ -642,70 +664,90 @@ public final class ConsistVisualOrchestrator {
                         }
                     }
                 }
-                // Reuse cached ActionGroupFrame[] when pose & parts unchanged; for standard bogeys,
-                // emit 1 immutable bogey:frame group + pose-only moving suspension/wheel groups (ZERO structure rebuilds!).
+
+                // True 2-level parent-child bogey hierarchy:
+                //   bogey:frame (parent = bodyGid) carries carriage-local support (prevSupport -> currSupport);
+                //   suspension links & wheels (parent = bogey:frame) carry PURE bogey-local (prevLocal -> currLocal)!
                 int pn = eval.parts.size();
+                Optional<RenderPose> prevSupOpt = !prevSupport.equals(currSupport)
+                        ? Optional.of(prevSupport) : Optional.empty();
+                boolean fastSpin = Math.abs(currAngleRaw - prevAngleRaw) > 45.0
+                        || (isQj && Math.abs(speedMps) > 0.08);
+                if (fastSpin) {
+                    fastSpinBogeys.add(new FastSpinBogey(
+                            eval, currSample.modelId(), currSample.reversed(),
+                            prevAngleRaw, currAngleRaw, farLod, signedSpeedBpt, gid));
+                }
+
                 if (eval.mergedFrame) {
-                    int mc = eval.wheelCount; // pn - 1 moving parts (suspension links + trailing wheels)
+                    int mc = eval.wheelCount;
                     int frameCount = 1 + mc;
-                    boolean supportSame = eval.cachedFramesSupport != null
-                            && eval.cachedFramesSupport.equals(presentedSupport)
-                            && eval.cachedFrames.length == frameCount;
-                    if (supportSame && wheelOnlyUpdated > 0) {
-                        int startMi = Math.max(0, mc - wheelOnlyUpdated);
-                        for (int mi = startMi; mi < mc; mi++) {
-                            ModelPartRef pr = eval.parts.get(1 + mi);
-                            RenderPose partPose = presentedSupport.compose(pr.localPose());
-                            eval.cachedFrames[1 + mi] = new ActionGroupFrame(
-                                    eval.partGroupIds[mi], gid, ActionGroupFrame.GroupKind.BOGEY, eval.partRevs[mi],
-                                    partPose, Optional.empty(), eval.identityParts.get(mi), InstanceParams.DEFAULT);
-                        }
-                    } else if (!supportSame) {
-                        ActionGroupFrame[] frames = eval.cachedFrames.length == frameCount
-                                ? eval.cachedFrames : new ActionGroupFrame[frameCount];
+                    boolean stationaryTick = eval.cachedFramesSupport != null
+                            && eval.cachedFramesSupport.equals(currSupport)
+                            && prevSupOpt.isEmpty()
+                            && !angleChanged && !speedChanged
+                            && eval.cachedFrames.length == frameCount
+                            && !eval.cachedFramesHasInterp;
+                    if (!stationaryTick) {
+                        ActionGroupFrame[] frames = new ActionGroupFrame[frameCount];
+                        boolean anyInterp = prevSupOpt.isPresent();
                         frames[0] = new ActionGroupFrame(
                                 eval.frameGroupId, gid, ActionGroupFrame.GroupKind.BOGEY, eval.frameRev,
-                                presentedSupport, Optional.empty(), eval.frameParts, InstanceParams.DEFAULT);
+                                currSupport, prevSupOpt, eval.frameParts, InstanceParams.DEFAULT);
                         for (int mi = 0; mi < mc; mi++) {
                             ModelPartRef pr = eval.parts.get(1 + mi);
-                            RenderPose partPose = presentedSupport.compose(pr.localPose());
+                            RenderPose localPose = pr.localPose();
+                            Optional<RenderPose> prevLocalOpt = Optional.empty();
+                            if (!fastSpin && prevFrames != null && (1 + mi) < prevFrames.length) {
+                                ActionGroupFrame pf = prevFrames[1 + mi];
+                                if (pf != null && pf.groupId() == eval.partGroupIds[mi]
+                                        && pf.parentGroupId() == eval.frameGroupId
+                                        && !pf.currentPose().equals(localPose)) {
+                                    prevLocalOpt = Optional.of(pf.currentPose());
+                                    anyInterp = true;
+                                }
+                            }
                             frames[1 + mi] = new ActionGroupFrame(
-                                    eval.partGroupIds[mi], gid, ActionGroupFrame.GroupKind.BOGEY, eval.partRevs[mi],
-                                    partPose, Optional.empty(), eval.identityParts.get(mi), InstanceParams.DEFAULT);
+                                    eval.partGroupIds[mi], eval.frameGroupId, ActionGroupFrame.GroupKind.BOGEY, eval.partRevs[mi],
+                                    localPose, prevLocalOpt, eval.identityParts.get(mi), InstanceParams.DEFAULT);
                         }
                         eval.cachedFrames = frames;
-                        eval.cachedFramesSupport = presentedSupport;
+                        eval.cachedFramesSupport = currSupport;
+                        eval.cachedFramesHasInterp = anyInterp;
                     }
                     for (int fi = 0; fi < frameCount; fi++) {
                         out.addGroup(eval.cachedFrames[fi]);
                     }
                 } else {
-                    boolean supportSame = eval.cachedFramesSupport != null
-                            && eval.cachedFramesSupport.equals(presentedSupport)
-                            && eval.cachedFrames.length == pn;
-                    if (supportSame && wheelOnlyUpdated > 0) {
-                        int startWheel = pn - wheelOnlyUpdated;
-                        for (int pi = startWheel; pi < pn; pi++) {
-                            ModelPartRef pr = eval.parts.get(pi);
-                            RenderPose partPose = presentedSupport.compose(pr.localPose());
-                            eval.cachedFrames[pi] = new ActionGroupFrame(
-                                    eval.partGroupIds[pi], gid, ActionGroupFrame.GroupKind.BOGEY, eval.partRevs[pi],
-                                    partPose, Optional.empty(), eval.identityParts.get(pi), InstanceParams.DEFAULT);
-                        }
-                    } else if (!supportSame) {
-                        ActionGroupFrame[] frames = eval.cachedFrames.length == pn
-                                ? eval.cachedFrames : new ActionGroupFrame[pn];
+                    boolean stationaryTick = eval.cachedFramesSupport != null
+                            && eval.cachedFramesSupport.equals(currSupport)
+                            && prevSupOpt.isEmpty()
+                            && !angleChanged && !speedChanged
+                            && eval.cachedFrames.length == pn
+                            && !eval.cachedFramesHasInterp;
+                    if (!stationaryTick) {
+                        ActionGroupFrame[] frames = new ActionGroupFrame[pn];
+                        boolean anyInterp = false;
                         for (int pi = 0; pi < pn; pi++) {
                             ModelPartRef pr = eval.parts.get(pi);
                             RenderPose partPose = pr.localPose().equals(RenderPose.IDENTITY)
-                                    ? presentedSupport
-                                    : presentedSupport.compose(pr.localPose());
+                                    ? currSupport : currSupport.compose(pr.localPose());
+                            Optional<RenderPose> prevPartOpt = Optional.empty();
+                            if (!fastSpin && prevFrames != null && pi < prevFrames.length) {
+                                ActionGroupFrame pf = prevFrames[pi];
+                                if (pf != null && pf.groupId() == eval.partGroupIds[pi]
+                                        && !pf.currentPose().equals(partPose)) {
+                                    prevPartOpt = Optional.of(pf.currentPose());
+                                    anyInterp = true;
+                                }
+                            }
                             frames[pi] = new ActionGroupFrame(
                                     eval.partGroupIds[pi], gid, ActionGroupFrame.GroupKind.BOGEY, eval.partRevs[pi],
-                                    partPose, Optional.empty(), eval.identityParts.get(pi), InstanceParams.DEFAULT);
+                                    partPose, prevPartOpt, eval.identityParts.get(pi), InstanceParams.DEFAULT);
                         }
                         eval.cachedFrames = frames;
-                        eval.cachedFramesSupport = presentedSupport;
+                        eval.cachedFramesSupport = currSupport;
+                        eval.cachedFramesHasInterp = anyInterp;
                     }
                     for (int pi = 0; pi < pn; pi++) {
                         out.addGroup(eval.cachedFrames[pi]);
@@ -713,17 +755,26 @@ public final class ConsistVisualOrchestrator {
                 }
             }
 
-            var velocity = lerp(vec(w.from().velocity()), vec(w.to().velocity()), t);
-            dynamics.emitCarriageDynamics(new CarriageEmitContext(train.trainId(), id, gid, bodyPose, velocity,
+            var velocity = vec(wCurr.to().velocity());
+            dynamics.emitCarriageDynamics(new CarriageEmitContext(train.trainId(), id, gid, currBodyPose, velocity,
                     body.cells(), car.attachments, speedMps, train, interpolatedAllPoses, baseAllPoses,
                     partner -> bodies.containsKey(partner) ? bodies.get(partner).cells() : Map.of(),
-                    gameTick, partial, camera, triangles, handles, assets, layouts,
-                    willow.train.hexie.traincontrol.cab.CabDmiClientState::forTrain, hunting), out, textures);
+                    gameTick, 1.0f, camera, triangles, handles, assets, layouts,
+                    willow.train.hexie.traincontrol.cab.CabDmiClientState::forTrain, huntingCurr), out, textures);
             if (lamps != null) {
                 lamps.add(new CarriageLightingEmitter.CarriageLightInput(id, gid, body.contentRevision(),
-                        bodyPose, body.cells()));
+                        currBodyPose, body.cells()));
             }
         }
+    }
+
+    private static List<ModelPartRef> mergeBodyAndRigidParts(List<ModelPartRef> bodyParts, List<ModelPartRef> rigidParts) {
+        if (rigidParts == null || rigidParts.isEmpty()) return bodyParts;
+        if (bodyParts == null || bodyParts.isEmpty()) return rigidParts;
+        List<ModelPartRef> combined = new ArrayList<>(bodyParts.size() + rigidParts.size());
+        combined.addAll(bodyParts);
+        combined.addAll(rigidParts);
+        return List.copyOf(combined);
     }
 
     private static boolean bodyInBogeyClose(Mat4 a, Mat4 b) {
@@ -765,7 +816,6 @@ public final class ConsistVisualOrchestrator {
         }
         lighting.invalidateCarriage(id);
         dynamics.removeCarriage(id, null);
-        lastStructureValid = false;
     }
 
     public void removeConsist(UUID train) {
@@ -773,7 +823,6 @@ public final class ConsistVisualOrchestrator {
         for (UUID id : List.copyOf(cars.keySet())) {
             if (train.equals(cars.get(id).train)) removeCarriage(id);
         }
-        lastStructureValid = false;
     }
 
     public void clear() {
@@ -782,8 +831,9 @@ public final class ConsistVisualOrchestrator {
         timelines.clear();
         dynamics.clear();
         lighting.clear();
-        lastStructureValid = false;
-        lastGroupCount = 0;
+        fastSpinBogeys.clear();
+        hasFastSpinBogeys = false;
+        fastWheelBatchActive = false;
         willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
     }
 }

@@ -186,6 +186,7 @@ public final class NeoForgeRayPickBridge {
         if (held == null || held.isEmpty()) return false;
         if (FreePlaceBlockType.fromItem(held) != null) return true;
         if (held.getItem() instanceof CustomStickerItem) return true;
+        if (held.getItem() instanceof willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchItem) return true;
         ResourceLocation id = BuiltInRegistries.ITEM.getKey(held.getItem());
         return id != null && StickerData.StickerMode.fromItemId(id.toString()) != null;
     }

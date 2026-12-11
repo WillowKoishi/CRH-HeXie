@@ -349,12 +349,11 @@ public final class DrivingConsoleVisualEmitter {
     }
 
     /**
-     * Emits animated 3D console parts directly from {@link CabConsoleGeometry#surface(ConsoleKind)}
-     * (verbatim {@code DrivingConsoleRenderer.visitModels}), guaranteeing rendered poses and ray-picked
-     * poses are 100% identical at every detent and animation tick.
+     * Emits ONLY the static 3D console sub-parts (unposed buttons such as CRH1A direction/door buttons and
+     * mounted rigid DMI housing shells such as {@link #DMI_SHELL_GREY}) so callers can merge them directly
+     * into the carriage's single static {@code bodyGid} group or a fixed {@code STATIC_WORLD} group.
      */
-    public static List<ModelPartRef> emitConsoleParts(
-            ConsoleKind kind, Face facing, ControlState controls, ControlSurface.Animation animation) {
+    public static List<ModelPartRef> emitConsoleStaticParts(ConsoleKind kind, Face facing) {
         if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
             return List.of();
         }
@@ -362,15 +361,11 @@ public final class DrivingConsoleVisualEmitter {
         if (surface.parts().isEmpty() && surface.mounts().isEmpty()) {
             return List.of();
         }
-        ControlState state = controls != null ? controls : ControlState.EMPTY;
-        ControlSurface.Animation anim = animation != null ? animation : ControlSurface.Animation.AT_TARGET;
         Mat4 orient = ControlSurface.orientMatrix(facing);
-
-        List<ModelPartRef> out = new ArrayList<>(surface.parts().size() + surface.mounts().size());
+        List<ModelPartRef> out = new ArrayList<>(4);
         for (ControlSurface.Part part : surface.parts()) {
-            if (part.model() == null) continue;
-            Mat4 transform = part.pose() == null ? orient : orient.mul(part.pose().at(state, anim));
-            out.add(new ModelPartRef(part.model().toString(), "cutout", RenderPose.fromMat4(transform), InstanceParams.DEFAULT));
+            if (part.model() == null || part.pose() != null) continue;
+            out.add(new ModelPartRef(part.model().toString(), "cutout", RenderPose.fromMat4(orient), InstanceParams.DEFAULT));
         }
         for (ControlSurface.Mount mount : surface.mounts()) {
             if (mount.module() == Ctcs2Panel.INSTANCE && kind != ConsoleKind.CRH1A) {
@@ -378,6 +373,62 @@ public final class DrivingConsoleVisualEmitter {
                 out.add(new ModelPartRef(DMI_SHELL_GREY, "solid", RenderPose.fromMat4(shellMat), InstanceParams.DEFAULT));
             }
         }
+        return out;
+    }
+
+    /**
+     * Emits ONLY the genuinely moving 3D console controls (handles/levers/domes with non-null pose functions)
+     * in block-local space from a {@link HandleState}, excluding static buttons and DMI housings.
+     */
+    public static List<ModelPartRef> emitConsoleMovingParts(ConsoleKind kind, Face facing, HandleState state) {
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
+            return List.of();
+        }
+        HandleState s = state != null ? state : HandleState.NEUTRAL;
+        return emitConsoleMovingParts(kind, facing, s.toControlState(kind), s.toAnimation());
+    }
+
+    /**
+     * Emits ONLY the genuinely moving 3D console controls directly from {@link CabConsoleGeometry#surface(ConsoleKind)}.
+     */
+    public static List<ModelPartRef> emitConsoleMovingParts(
+            ConsoleKind kind, Face facing, ControlState controls, ControlSurface.Animation animation) {
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
+            return List.of();
+        }
+        ControlSurface surface = CabConsoleGeometry.surface(kind);
+        if (surface.parts().isEmpty()) {
+            return List.of();
+        }
+        ControlState state = controls != null ? controls : ControlState.EMPTY;
+        ControlSurface.Animation anim = animation != null ? animation : ControlSurface.Animation.AT_TARGET;
+        Mat4 orient = ControlSurface.orientMatrix(facing);
+
+        List<ModelPartRef> out = new ArrayList<>(surface.parts().size());
+        for (ControlSurface.Part part : surface.parts()) {
+            if (part.model() == null || part.pose() == null) continue;
+            Mat4 transform = orient.mul(part.pose().at(state, anim));
+            out.add(new ModelPartRef(part.model().toString(), "cutout", RenderPose.fromMat4(transform), InstanceParams.DEFAULT));
+        }
+        return out;
+    }
+
+    /**
+     * Emits all 3D console parts (both moving handles and static buttons/DMI housing) directly from
+     * {@link CabConsoleGeometry#surface(ConsoleKind)} for compatibility callers and tests.
+     */
+    public static List<ModelPartRef> emitConsoleParts(
+            ConsoleKind kind, Face facing, ControlState controls, ControlSurface.Animation animation) {
+        if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
+            return List.of();
+        }
+        List<ModelPartRef> moving = emitConsoleMovingParts(kind, facing, controls, animation);
+        List<ModelPartRef> rigid = emitConsoleStaticParts(kind, facing);
+        if (rigid.isEmpty()) return moving;
+        if (moving.isEmpty()) return rigid;
+        List<ModelPartRef> out = new ArrayList<>(moving.size() + rigid.size());
+        out.addAll(moving);
+        out.addAll(rigid);
         return out;
     }
 

@@ -93,9 +93,8 @@ public final class BlueprintTableBlock extends HorizontalDirectionalBlock {
                     Path exported = NeoForgeHexieServerState.blueprintService().exportToFile(
                             ref, baseName, assetStore);
                     if (player instanceof ServerPlayer serverPlayer) {
-                        byte[] rawBytes = Files.readAllBytes(exported);
-                        BuilderNetworkHandlers.sendBlueprintDownloadChunks(
-                                serverPlayer, exported.getFileName().toString(), rawBytes);
+                        BuilderNetworkHandlers.sendBlueprintDownloadFile(
+                                serverPlayer, exported.getFileName().toString(), exported);
                     }
                     player.displayClientMessage(Component.literal("Exported .crh -> " + exported.getFileName())
                             .withStyle(ChatFormatting.GREEN), true);

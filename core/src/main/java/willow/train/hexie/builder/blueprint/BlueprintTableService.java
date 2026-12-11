@@ -3,10 +3,12 @@ package willow.train.hexie.builder.blueprint;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import willow.train.hexie.base.asset.AssetHash;
@@ -38,7 +40,7 @@ public final class BlueprintTableService {
         return blueprintsDir;
     }
 
-    /** Lists valid {@code .crh} blueprints inside {@code hexie_blueprints/}. */
+    /** Lists valid {@code .crh} blueprints inside {@code hexie_blueprints/} via header-only reads. */
     public List<BlueprintEntry> listBlueprints() throws IOException {
         if (!Files.isDirectory(blueprintsDir)) return List.of();
         List<BlueprintEntry> entries = new ArrayList<>();
@@ -48,10 +50,10 @@ public final class BlueprintTableService {
                 String name = path.getFileName().toString();
                 if (!name.endsWith(CrhArchiveCodec.FILE_EXTENSION)) continue;
                 try {
-                    byte[] raw = Files.readAllBytes(path);
-                    CrhArchive archive = CrhArchiveCodec.decode(raw);
-                    entries.add(new BlueprintEntry(name, archive.kind(), archive.title(),
-                            archive.carriages().size(), raw.length));
+                    long fileSize = Files.size(path);
+                    CrhArchiveCodec.HeaderSummary hdr = CrhArchiveCodec.readHeader(path);
+                    entries.add(new BlueprintEntry(name, hdr.kind(), hdr.title(),
+                            hdr.carriageCount(), fileSize));
                 } catch (IOException ex) {
                     LOG.log(Level.FINE, "Skipping unreadable blueprint archive: " + name, ex);
                 }
@@ -63,7 +65,7 @@ public final class BlueprintTableService {
 
     /**
      * Exports a loaded Harmony Floppy (single carriage) or Harmony Hard Drive (whole consist)
-     * to {@code hexie_blueprints/<sanitizedName>.crh}.
+     * to {@code hexie_blueprints/<sanitizedName>.crh} using zero-copy disk streaming when available.
      */
     public Path exportToFile(StorageMediaRef media, String requestedFileName,
                              ContentAssetStore assetStore) throws IOException {
@@ -72,13 +74,18 @@ public final class BlueprintTableService {
         if (media.isEmpty()) {
             throw new IllegalStateException("Cannot export empty storage media");
         }
+        Path target = resolveSafeFile(requestedFileName);
+        Files.createDirectories(blueprintsDir);
+        Optional<Path> blobFile = assetStore.blobFilePath(media.archiveHash());
+        if (blobFile.isPresent()) {
+            CrhArchiveCodec.readHeader(blobFile.get());
+            Files.copy(blobFile.get(), target, StandardCopyOption.REPLACE_EXISTING);
+            return target;
+        }
         byte[] raw = assetStore.get(media.archiveHash())
                 .orElseThrow(() -> new IOException("Missing .crh archive bytes in store: " + media.archiveHash()));
         // Verify integrity before writing out to disk
         CrhArchiveCodec.decode(raw);
-
-        Path target = resolveSafeFile(requestedFileName);
-        Files.createDirectories(blueprintsDir);
         Files.write(target, raw);
         return target;
     }
@@ -96,8 +103,20 @@ public final class BlueprintTableService {
         if (!Files.isRegularFile(source)) {
             throw new IOException("Blueprint file does not exist: " + source.getFileName());
         }
-        byte[] raw = Files.readAllBytes(source);
-        CrhArchive archive = CrhArchiveCodec.decode(raw);
+        return importFromPath(source, null, targetMedia, assetStore);
+    }
+
+    /**
+     * Streams a {@code .crh} file from disk into {@code ContentAssetStore} and produces a
+     * lightweight {@link StorageMediaRef} without loading the full archive bytes into RAM.
+     */
+    public static StorageMediaRef importFromPath(Path source, AssetHash expectedHash,
+                                                 StorageMediaRef.MediaKind targetMedia,
+                                                 ContentAssetStore assetStore) throws IOException {
+        Objects.requireNonNull(source, "source");
+        Objects.requireNonNull(targetMedia, "targetMedia");
+        Objects.requireNonNull(assetStore, "assetStore");
+        CrhArchive archive = CrhArchiveCodec.decode(source);
 
         if (targetMedia == StorageMediaRef.MediaKind.FLOPPY && archive.kind() != CrhArchive.Kind.CARRIAGE) {
             throw new IOException("Cannot import a multi-carriage CONSIST pack onto a Harmony Floppy; use Harmony Hard Drive");
@@ -108,7 +127,7 @@ public final class BlueprintTableService {
             assetStore.putVerified(e.getValue().kind(), e.getKey(), e.getValue().bytes());
             assetStore.retain(e.getKey());
         }
-        AssetHash archiveHash = assetStore.put(AssetKind.CRH_ARCHIVE, raw);
+        AssetHash archiveHash = assetStore.putFromFile(AssetKind.CRH_ARCHIVE, expectedHash, source);
         assetStore.retain(archiveHash);
         return StorageMediaRef.fromArchive(targetMedia, archiveHash, archive);
     }

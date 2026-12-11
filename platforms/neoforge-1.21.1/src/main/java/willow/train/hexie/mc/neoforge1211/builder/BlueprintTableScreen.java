@@ -126,12 +126,11 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                 try {
                     Path file = localBlueprintService().resolveSafeFile(entry.fileName());
                     long size = Files.size(file);
-                    if (size <= 0L || size > AssetKind.CRH_ARCHIVE.maxBytes()) {
-                        showStatus(false, Component.translatable("message.hexie.builder.file_too_large"));
+                    if (size <= 0L) {
+                        showStatus(false, Component.translatable("message.hexie.builder.local_read_failed", "Empty file"));
                         return;
                     }
-                    byte[] raw = Files.readAllBytes(file);
-                    BuilderNetworkHandlers.uploadLocalBlueprintChunked(menu.containerId, entry.fileName(), raw);
+                    BuilderNetworkHandlers.uploadLocalBlueprintFile(menu.containerId, entry.fileName(), file);
                 } catch (Exception ex) {
                     showStatus(false, Component.translatable("message.hexie.builder.local_read_failed",
                             ex.getMessage() == null ? "" : ex.getMessage()));
@@ -155,6 +154,12 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
             @Override
             public void onStatusMessage(boolean success, Component message) {
                 showStatus(success, message);
+            }
+
+            @Override
+            public void onBlueprintDownloadedFile(String fileName) {
+                refreshLocalList();
+                refreshActionButtons();
             }
 
             @Override

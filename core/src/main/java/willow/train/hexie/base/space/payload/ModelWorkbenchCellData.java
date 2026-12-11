@@ -142,6 +142,30 @@ public record ModelWorkbenchCellData(
         return out;
     }
 
+    /** Enabled manual door interaction boxes configured on {@link NodeType#DOOR} root groups. */
+    public List<CollisionBox> doorInteractBoxes() {
+        List<CollisionBox> out = new ArrayList<>();
+        for (WorkbenchNode r : roots) {
+            if (r.nodeType() == NodeType.DOOR) {
+                for (CollisionBox cb : r.doorInteractBoxes()) {
+                    if (cb.enabled()) out.add(cb);
+                }
+            }
+        }
+        return out;
+    }
+
+    public boolean hasManualDoorInteractBoxes() {
+        for (WorkbenchNode r : roots) {
+            if (r.nodeType() == NodeType.DOOR) {
+                for (CollisionBox cb : r.doorInteractBoxes()) {
+                    if (cb.enabled()) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @Override
     public Set<AssetHash> referencedAssets() {
         if (roots.isEmpty()) return Set.of();
@@ -344,7 +368,8 @@ public record ModelWorkbenchCellData(
             NodeType nodeType,
             int doorDurationTicks,
             List<DoorKeyframe> doorKeyframes,
-            List<CollisionBox> collisionBoxes
+            List<CollisionBox> collisionBoxes,
+            List<CollisionBox> doorInteractBoxes
     ) {
         public static final String BUILTIN_CUBE_HASH = "builtin:cube";
         public static final float MAX_POS = 32.0f;
@@ -353,6 +378,20 @@ public record ModelWorkbenchCellData(
         public static final int MAX_CHILDREN = 256;
         public static final int MAX_KEYFRAMES = 64;
         public static final int MAX_COLLISION_BOXES = 64;
+
+        public WorkbenchNode(
+                String id, String name, boolean group, boolean visible, boolean locked,
+                float posX, float posY, float posZ,
+                float rotX, float rotY, float rotZ,
+                float scaleX, float scaleY, float scaleZ,
+                float pivotX, float pivotY, float pivotZ,
+                String meshHash, String textureHash, String sourceFormat,
+                List<WorkbenchNode> children, NodeType nodeType, int doorDurationTicks,
+                List<DoorKeyframe> doorKeyframes, List<CollisionBox> collisionBoxes) {
+            this(id, name, group, visible, locked, posX, posY, posZ, rotX, rotY, rotZ,
+                    scaleX, scaleY, scaleZ, pivotX, pivotY, pivotZ, meshHash, textureHash, sourceFormat,
+                    children, nodeType, doorDurationTicks, doorKeyframes, collisionBoxes, List.of());
+        }
 
         public WorkbenchNode {
             id = (id == null || id.isBlank()) ? newId(group ? "grp_" : "mdl_") : id;
@@ -377,6 +416,7 @@ public record ModelWorkbenchCellData(
             doorDurationTicks = MathClamp.clamp(doorDurationTicks <= 0 ? 20 : doorDurationTicks, 2, 200);
             doorKeyframes = doorKeyframes == null ? List.of() : List.copyOf(doorKeyframes);
             collisionBoxes = collisionBoxes == null ? List.of() : List.copyOf(collisionBoxes);
+            doorInteractBoxes = doorInteractBoxes == null ? List.of() : List.copyOf(doorInteractBoxes);
         }
 
         /**
@@ -415,6 +455,16 @@ public record ModelWorkbenchCellData(
                 }
             }
 
+            List<CollisionBox> nextInteractBoxes;
+            if (doorInteractBoxes.isEmpty()) {
+                nextInteractBoxes = List.of();
+            } else {
+                nextInteractBoxes = new ArrayList<>(doorInteractBoxes.size());
+                for (CollisionBox cb : doorInteractBoxes) {
+                    nextInteractBoxes.add(cb.rotateCW(s));
+                }
+            }
+
             return new WorkbenchNode(
                     id, name, group, visible, locked,
                     nextPosX, nextPosY, nextPosZ,
@@ -423,7 +473,7 @@ public record ModelWorkbenchCellData(
                     pivotX, pivotY, pivotZ,
                     meshHash, textureHash, sourceFormat,
                     children, nodeType, doorDurationTicks,
-                    nextKeyframes, nextBoxes);
+                    nextKeyframes, nextBoxes, nextInteractBoxes);
         }
 
         public void collectAssetHashes(Set<AssetHash> out) {

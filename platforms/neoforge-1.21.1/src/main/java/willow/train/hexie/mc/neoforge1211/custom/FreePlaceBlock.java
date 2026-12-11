@@ -110,7 +110,13 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
             String modelId = FreePlaceNbtCodec.readItemModelId(stack);
             float yaw = FreePlaceConfig.initialYawForPlacement(
                     Face.UP, NeoForgeLevelBlockSpace.toFace(placer.getDirection()));
-            be.setConfig(new FreePlaceConfig(modelId, yaw, 0f, 0f, 0f, 0f, 0f));
+            var copied = FreePlaceNbtCodec.readCopiedConfig(stack);
+            if (copied.isPresent()) {
+                be.setConfig(normalizeConfig(FreePlaceNbtCodec.applyCopiedPoseForPlacement(
+                        copied.get().withModel(modelId), yaw, 0f, 0f, 0f, false)));
+            } else {
+                be.setConfig(normalizeConfig(new FreePlaceConfig(modelId, yaw, 0f, 0f, 0f, 0f, 0f)));
+            }
         }
     }
 
@@ -133,9 +139,13 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
     @Override
     public ItemStack getCloneItemStack(BlockState state, HitResult target,
                                        LevelReader level, BlockPos pos, Player player) {
-        FreePlaceModel model = level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be
-                ? be.config().model()
-                : FreePlaceModel.fromId(defaultModelId());
+        if (level.getBlockEntity(pos) instanceof FreePlaceBlockEntity be) {
+            FreePlaceConfig cfg = be.config();
+            ItemStack out = new ItemStack(BuiltInRegistries.ITEM.get(toResourceLocation(cfg.model().itemId())));
+            FreePlaceNbtCodec.writeCopiedConfig(out, cfg);
+            return out;
+        }
+        FreePlaceModel model = FreePlaceModel.fromId(defaultModelId());
         return new ItemStack(BuiltInRegistries.ITEM.get(toResourceLocation(model.itemId())));
     }
 

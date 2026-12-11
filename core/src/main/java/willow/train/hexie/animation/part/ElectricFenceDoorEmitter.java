@@ -64,14 +64,26 @@ public final class ElectricFenceDoorEmitter {
                 Math.max(skyLight, aboveSkyLight));
     }
 
-    /** Emits one sliding door {@link ActionGroupFrame} evaluated in Z4 (non-motion -> no renderer interpolation). */
+    /** Emits one sliding door {@link ActionGroupFrame} at a static/single offset. */
     public static ActionGroupFrame buildFrame(long groupId, Cell cell, Face facing, boolean rightHinge, float slideOffset) {
-        return buildFrame(groupId, cell, facing, rightHinge, slideOffset, InstanceParams.DEFAULT);
+        return buildFrame(groupId, cell, facing, rightHinge, slideOffset, slideOffset, InstanceParams.DEFAULT);
+    }
+
+    /** Emits one sliding door {@link ActionGroupFrame} with 20Hz {@code (prevOffset, currOffset)} interpolation. */
+    public static ActionGroupFrame buildFrame(long groupId, Cell cell, Face facing, boolean rightHinge,
+                                              float prevSlideOffset, float slideOffset) {
+        return buildFrame(groupId, cell, facing, rightHinge, prevSlideOffset, slideOffset, InstanceParams.DEFAULT);
     }
 
     /** Emits one sliding door {@link ActionGroupFrame} with explicit {@link InstanceParams}. */
     public static ActionGroupFrame buildFrame(long groupId, Cell cell, Face facing, boolean rightHinge, float slideOffset,
                                               InstanceParams params) {
+        return buildFrame(groupId, cell, facing, rightHinge, slideOffset, slideOffset, params);
+    }
+
+    /** Emits one sliding door {@link ActionGroupFrame} with 20Hz {@code (prevSlideOffset, slideOffset)} interpolation. */
+    public static ActionGroupFrame buildFrame(long groupId, Cell cell, Face facing, boolean rightHinge,
+                                              float prevSlideOffset, float slideOffset, InstanceParams params) {
         double yRotDeg = -oppositeYRotDeg(facing) + 180.0;
         RenderPose rootPose = RenderPose.rigid(
                 new Vec(cell.x() + 0.5, cell.y() - 0.5, cell.z() + 0.5),
@@ -79,15 +91,18 @@ public final class ElectricFenceDoorEmitter {
         RenderPose mirrorPose = rightHinge
                 ? RenderPose.mirrored(new Vec(0.0, 0.0, 0.0), Quat.IDENTITY, true, false, false)
                 : RenderPose.IDENTITY;
-        RenderPose slidePose = RenderPose.translated(slideOffset, 0.0, 0.0);
-        RenderPose worldPose = rootPose.compose(mirrorPose).compose(slidePose);
+        RenderPose basePose = rootPose.compose(mirrorPose);
+        RenderPose worldPose = basePose.compose(RenderPose.translated(slideOffset, 0.0, 0.0));
+        Optional<RenderPose> prevOpt = Math.abs(slideOffset - prevSlideOffset) > 1e-6f
+                ? Optional.of(basePose.compose(RenderPose.translated(prevSlideOffset, 0.0, 0.0)))
+                : Optional.empty();
         return new ActionGroupFrame(
                 groupId,
                 ActionGroupFrame.ROOT_PARENT,
                 ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART,
                 1L,
                 worldPose,
-                Optional.empty(),
+                prevOpt,
                 List.of(ModelPartRef.of(GEOMETRY_ID, MATERIAL_ID)),
                 params != null ? params : InstanceParams.DEFAULT);
     }

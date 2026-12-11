@@ -335,9 +335,7 @@ public final class ClientRenderState {
         markDirtyWorldChunk(secX, secZ);
         if (trackingActive && secX >= minSectionX && secX <= maxSectionX
                 && secY >= minSectionY && secY <= maxSectionY && secZ >= minSectionZ && secZ <= maxSectionZ) {
-            synchronized (SECTION_REVISION_COUNTER) {
-                sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
-            }
+            sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
             long key = packSectionKey(secX, secY, secZ);
             DIRTY_CASTER_SECTIONS.add(key);
             DIRTY_VOLUME_SECTIONS.add(key);
@@ -351,9 +349,7 @@ public final class ClientRenderState {
         long key = packSectionKey(secX, secY, secZ);
         DIRTY_CASTER_SECTIONS.add(key);
         DIRTY_VOLUME_SECTIONS.add(key);
-        synchronized (SECTION_REVISION_COUNTER) {
-            sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
-        }
+        sectionRevision = SECTION_REVISION_COUNTER.incrementAndGet();
     }
 
     public static HexieRenderEngine engine() { return demo.engine(); }

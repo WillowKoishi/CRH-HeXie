@@ -1,5 +1,9 @@
 package willow.train.hexie.base.asset;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -17,14 +21,35 @@ public record AssetHash(String hex) {
         }
     }
 
-    public static AssetHash ofBytes(byte[] bytes) {
-        Objects.requireNonNull(bytes, "bytes");
+    public static MessageDigest newSha256() {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
-            return new AssetHash(HexFormat.of().formatHex(digest));
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
+    }
+
+    public static AssetHash ofDigest(MessageDigest digest) {
+        Objects.requireNonNull(digest, "digest");
+        return new AssetHash(HexFormat.of().formatHex(digest.digest()));
+    }
+
+    public static AssetHash ofBytes(byte[] bytes) {
+        Objects.requireNonNull(bytes, "bytes");
+        return new AssetHash(HexFormat.of().formatHex(newSha256().digest(bytes)));
+    }
+
+    public static AssetHash ofFile(Path path) throws IOException {
+        Objects.requireNonNull(path, "path");
+        MessageDigest md = newSha256();
+        byte[] buf = new byte[64 * 1024];
+        try (InputStream in = Files.newInputStream(path)) {
+            int n;
+            while ((n = in.read(buf)) >= 0) {
+                if (n > 0) md.update(buf, 0, n);
+            }
+        }
+        return ofDigest(md);
     }
 
     public static boolean isValidHex(String raw) {

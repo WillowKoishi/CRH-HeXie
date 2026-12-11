@@ -1,12 +1,19 @@
 package willow.train.hexie.builder.archive;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -75,18 +82,7 @@ public final class CrhArchiveCodec {
     public static final BlockId LEGACY_V30_SECTION_KIND = BlockId.hexie("legacy_v3_section");
 
     public static final int MAX_ARCHIVE_BYTES = AssetKind.CRH_ARCHIVE.maxBytes();
-    private static final int MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
-    private static final int MAX_CARRIAGES = 64;
-    private static final int MAX_BLOCKS_PER_CARRIAGE = 131_072;
-    private static final int MAX_TOTAL_BLOCKS = 524_288;
-    private static final int MAX_PROPERTIES_PER_STATE = 128;
-    private static final int MAX_BOGEYS_PER_CARRIAGE = 32;
-    private static final int MAX_COUPLERS_PER_CARRIAGE = 16;
-    private static final int MAX_SECTIONS_PER_CARRIAGE = 128;
-    private static final int MAX_ATTACHMENT_CELLS_PER_SECTION = 65_536;
-    private static final int MAX_ATTACHMENTS_PER_CELL = 1_024;
-    private static final int MAX_ATTACHMENTS_PER_SECTION = 65_536;
-    private static final int MAX_EMBEDDED_ASSETS = 4_096;
+    private static final int STREAM_BUFFER_BYTES = 64 * 1024;
 
     private static final int MAX_TITLE_BYTES = 256;
     private static final int MAX_AUTHOR_BYTES = 128;
@@ -101,11 +97,14 @@ public final class CrhArchiveCodec {
     private static final int MAX_SECTION_ID_BYTES = 128;
     private static final int MAX_HASH_BYTES = 64;
 
-    private static final int MAX_LEGACY_BE_BYTES = 1024 * 1024;
+    private static final int MAX_LEGACY_BE_BYTES = 16 * 1024 * 1024;
     private static final int MAX_LEGACY_SECTION_BYTES = OpaqueAttachmentPayload.MAX_BYTES;
 
     private static final int INITIAL_COLLECTION_CAP = 256;
     private static final int INITIAL_SMALL_CAP = 16;
+
+    /** Lightweight header metadata extracted without decompressing the full archive body. */
+    public record HeaderSummary(CrhArchive.Kind kind, String title, int carriageCount, int floorHeight) {}
 
     private CrhArchiveCodec() {}
 
@@ -114,75 +113,13 @@ public final class CrhArchiveCodec {
         if (archive == null) {
             throw new IllegalArgumentException("archive is null");
         }
-        if (archive.carriages().size() > MAX_CARRIAGES) {
-            throw new IOException("Carriage count exceeds limit: " + archive.carriages().size());
-        }
-        if (archive.couplings().size() > MAX_CARRIAGES * 2) {
-            throw new IOException("Coupling count exceeds limit: " + archive.couplings().size());
-        }
-        if (archive.embeddedAssets().size() > MAX_EMBEDDED_ASSETS) {
-            throw new IOException("Embedded asset count exceeds limit: " + archive.embeddedAssets().size());
-        }
 
-        // Serialize uncompressed v3.1 typed body
-        ByteArrayOutputStream rawBody = new ByteArrayOutputStream(4096);
-        try (DataOutputStream out = new DataOutputStream(rawBody)) {
-            out.writeByte(archive.kind().wireId());
-            writeUtf(out, archive.title(), MAX_TITLE_BYTES);
-            writeUtf(out, archive.author(), MAX_AUTHOR_BYTES);
-            out.writeLong(archive.createdAtMs());
-            writeUtf(out, archive.modVersion(), MAX_MOD_VERSION_BYTES);
-            out.writeInt(archive.floorHeight());
-
-            // Carriages
-            int totalBlocks = 0;
-            out.writeInt(archive.carriages().size());
-            for (CrhArchive.CarriageEntry car : archive.carriages()) {
-                totalBlocks += car.blocks().size();
-                if (totalBlocks > MAX_TOTAL_BLOCKS) {
-                    throw new IOException("Total archive block count exceeds limit: " + totalBlocks);
-                }
-                writeCarriageV31(out, car);
-            }
-
-            // Couplings
-            out.writeInt(archive.couplings().size());
-            for (CrhArchive.CouplingSpec c : archive.couplings()) {
-                out.writeInt(c.frontCarriageIndex());
-                out.writeInt(c.rearCarriageIndex());
-                writeUtf(out, c.kind().name(), MAX_ENUM_BYTES);
-            }
-
-            // Embedded deduplicated assets
-            long totalAssetBytes = 0L;
-            out.writeInt(archive.embeddedAssets().size());
-            for (Map.Entry<AssetHash, CrhArchive.EmbeddedAsset> entry : archive.embeddedAssets().entrySet()) {
-                AssetKind assetKind = entry.getValue().kind();
-                byte[] blob = entry.getValue().bytes();
-                if (blob.length <= 0 || blob.length > assetKind.maxBytes()) {
-                    throw new IOException("Invalid embedded asset length " + blob.length + " for " + assetKind);
-                }
-                totalAssetBytes += blob.length;
-                if (totalAssetBytes > MAX_DECOMPRESSED_BYTES) {
-                    throw new IOException("Total embedded asset bytes exceed limit: " + totalAssetBytes);
-                }
-                writeUtf(out, entry.getKey().hex(), MAX_HASH_BYTES);
-                writeUtf(out, assetKind.name(), MAX_ENUM_BYTES);
-                out.writeInt(blob.length);
-                out.write(blob);
-            }
-        }
-
-        byte[] uncompressed = rawBody.toByteArray();
-        if (uncompressed.length > MAX_DECOMPRESSED_BYTES) {
-            throw new IOException("Uncompressed .crh body exceeds safety bound: "
-                    + uncompressed.length + " > " + MAX_DECOMPRESSED_BYTES);
-        }
-
-        // Gzip compress payload
-        ByteArrayOutputStream gzOut = new ByteArrayOutputStream(Math.min(uncompressed.length, 65_536));
-        try (GZIPOutputStream gz = new GZIPOutputStream(gzOut)) {
-            gz.write(uncompressed);
+        // Stream-compress directly into GZIPOutputStream without materializing an uncompressed body byte[].
+        ByteArrayOutputStream gzOut = new ByteArrayOutputStream(65_536);
+        try (GZIPOutputStream gz = new GZIPOutputStream(gzOut, STREAM_BUFFER_BYTES);
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gz, STREAM_BUFFER_BYTES))) {
+            writeArchiveBodyV31(out, archive);
+            out.flush();
         }
         byte[] compressed = gzOut.toByteArray();
 
@@ -206,17 +143,121 @@ public final class CrhArchiveCodec {
         full[beforeCrc.length + 1] = (byte) ((crcVal >>> 16) & 0xFF);
         full[beforeCrc.length + 2] = (byte) ((crcVal >>> 8) & 0xFF);
         full[beforeCrc.length + 3] = (byte) (crcVal & 0xFF);
-
-        if (full.length > MAX_ARCHIVE_BYTES) {
-            throw new IOException("Encoded .crh archive exceeds limit: " + full.length + " > " + MAX_ARCHIVE_BYTES);
-        }
         return full;
+    }
+
+    private static void writeArchiveBodyV31(DataOutputStream out, CrhArchive archive) throws IOException {
+        out.writeByte(archive.kind().wireId());
+        writeUtf(out, archive.title(), MAX_TITLE_BYTES);
+        writeUtf(out, archive.author(), MAX_AUTHOR_BYTES);
+        out.writeLong(archive.createdAtMs());
+        writeUtf(out, archive.modVersion(), MAX_MOD_VERSION_BYTES);
+        out.writeInt(archive.floorHeight());
+
+        // Carriages
+        out.writeInt(archive.carriages().size());
+        for (CrhArchive.CarriageEntry car : archive.carriages()) {
+            writeCarriageV31(out, car);
+        }
+
+        // Couplings
+        out.writeInt(archive.couplings().size());
+        for (CrhArchive.CouplingSpec c : archive.couplings()) {
+            out.writeInt(c.frontCarriageIndex());
+            out.writeInt(c.rearCarriageIndex());
+            writeUtf(out, c.kind().name(), MAX_ENUM_BYTES);
+        }
+
+        // Embedded deduplicated assets
+        out.writeInt(archive.embeddedAssets().size());
+        for (Map.Entry<AssetHash, CrhArchive.EmbeddedAsset> entry : archive.embeddedAssets().entrySet()) {
+            AssetKind assetKind = entry.getValue().kind();
+            byte[] blob = entry.getValue().bytes();
+            if (blob.length <= 0) {
+                throw new IOException("Invalid embedded asset length " + blob.length + " for " + assetKind);
+            }
+            writeUtf(out, entry.getKey().hex(), MAX_HASH_BYTES);
+            writeUtf(out, assetKind.name(), MAX_ENUM_BYTES);
+            out.writeInt(blob.length);
+            out.write(blob);
+        }
+    }
+
+    /**
+     * Quickly reads only the archive header metadata ({@code kind}, {@code title}, {@code carriageCount})
+     * from a {@code .crh} file on disk without decompressing blocks or embedded assets.
+     */
+    public static HeaderSummary readHeader(Path file) throws IOException {
+        Objects.requireNonNull(file, "file");
+        long fileSize = Files.size(file);
+        if (fileSize < 14L) {
+            throw new IOException("Truncated .crh archive");
+        }
+        try (InputStream rawIn = new BufferedInputStream(Files.newInputStream(file), 8192);
+             DataInputStream headerIn = new DataInputStream(rawIn)) {
+            byte[] magic = new byte[4];
+            headerIn.readFully(magic);
+            for (int i = 0; i < 4; i++) {
+                if (magic[i] != MAGIC[i]) {
+                    throw new IOException("Invalid .crh v3 magic header");
+                }
+            }
+            int version = headerIn.readUnsignedByte();
+            if (version != FORMAT_VERSION) {
+                throw new IOException("Unsupported .crh version: " + version);
+            }
+            int flags = headerIn.readUnsignedByte();
+            if ((flags & ~KNOWN_FLAGS_MASK) != 0) {
+                throw new IOException("Unsupported .crh flags: 0x" + Integer.toHexString(flags));
+            }
+            boolean hasGzip = (flags & FLAG_GZIP) != 0;
+            boolean hasCrc32 = (flags & FLAG_CRC32) != 0;
+            boolean isTypedV31 = (flags & FLAG_TYPED_V31) != 0;
+            int payloadLen = headerIn.readInt();
+            long expectedPayloadLen = fileSize - 10L - (hasCrc32 ? 4L : 0L);
+            if (payloadLen < 0 || payloadLen != expectedPayloadLen) {
+                throw new IOException("Invalid .crh payload length: " + payloadLen + " (available=" + expectedPayloadLen + ")");
+            }
+            InputStream limited = new BoundedInputStream(rawIn, payloadLen);
+            InputStream bodyStream = hasGzip ? new GZIPInputStream(limited, 8192) : limited;
+            try (DataInputStream in = new DataInputStream(new BufferedInputStream(bodyStream, 8192))) {
+                CrhArchive.Kind kind = CrhArchive.Kind.fromWireId(in.readUnsignedByte());
+                String title = readUtf(in, MAX_TITLE_BYTES);
+                readUtf(in, MAX_AUTHOR_BYTES);
+                in.readLong();
+                readUtf(in, MAX_MOD_VERSION_BYTES);
+                int headerFloorHeight = in.readInt();
+                if (isTypedV31 && !BogeyTuning.validHeight(headerFloorHeight)) {
+                    throw new IOException("Header floorHeight out of range [10, 30]: " + headerFloorHeight);
+                }
+                int carriageCount = in.readInt();
+                if (carriageCount < 1) {
+                    throw new IOException("Invalid carriage count in .crh archive: " + carriageCount);
+                }
+                return new HeaderSummary(kind, title, carriageCount, CrhArchive.clampFloorHeight(headerFloorHeight));
+            }
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid .crh archive header: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Strictly decodes a {@code .crh} v3.1 (or legacy v3.0) archive directly from disk without
+     * materializing full compressed or decompressed {@code byte[]} copies in RAM.
+     */
+    public static CrhArchive decode(Path file) throws IOException {
+        return decodeFileInternal(file, null);
+    }
+
+    public static CrhArchive decode(Path file, MissingBlockMigration.BlockCapabilities capabilities) throws IOException {
+        Objects.requireNonNull(capabilities, "capabilities");
+        return decodeFileInternal(file, capabilities);
     }
 
     /**
      * Strictly decodes a {@code .crh} v3.1 (or legacy v3.0) archive container without mutating
-     * block states, rejecting checksum mismatches, out-of-bounds counts, malformed payloads,
-     * SHA-256 asset mismatches, and trailing bytes.
+     * block states, rejecting checksum mismatches, malformed payloads, SHA-256 asset mismatches,
+     * and trailing bytes.
      */
     public static CrhArchive decode(byte[] raw) throws IOException {
         return decodeInternal(raw, null);
@@ -232,14 +273,81 @@ public final class CrhArchiveCodec {
         return decodeInternal(raw, capabilities);
     }
 
+    private static CrhArchive decodeFileInternal(
+            Path file,
+            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+        Objects.requireNonNull(file, "file");
+        long fileSize = Files.size(file);
+        if (fileSize < 14L) {
+            throw new IOException("Truncated .crh archive");
+        }
+        int flags;
+        int payloadLen;
+        try (InputStream rawIn = new BufferedInputStream(Files.newInputStream(file), STREAM_BUFFER_BYTES)) {
+            byte[] hdr = rawIn.readNBytes(10);
+            if (hdr.length < 10) {
+                throw new IOException("Truncated .crh archive");
+            }
+            for (int i = 0; i < 4; i++) {
+                if (hdr[i] != MAGIC[i]) {
+                    throw new IOException("Invalid .crh v3 magic header");
+                }
+            }
+            int version = hdr[4] & 0xFF;
+            if (version != FORMAT_VERSION) {
+                throw new IOException("Unsupported .crh version: " + version);
+            }
+            flags = hdr[5] & 0xFF;
+            if ((flags & ~KNOWN_FLAGS_MASK) != 0) {
+                throw new IOException("Unsupported .crh flags: 0x" + Integer.toHexString(flags));
+            }
+            payloadLen = ((hdr[6] & 0xFF) << 24) | ((hdr[7] & 0xFF) << 16)
+                    | ((hdr[8] & 0xFF) << 8) | (hdr[9] & 0xFF);
+            boolean hasCrc32 = (flags & FLAG_CRC32) != 0;
+            long expectedPayloadLen = fileSize - 10L - (hasCrc32 ? 4L : 0L);
+            if (payloadLen < 0 || payloadLen != expectedPayloadLen) {
+                throw new IOException("Invalid .crh payload length: " + payloadLen + " (available=" + expectedPayloadLen + ")");
+            }
+            if (hasCrc32) {
+                CRC32 crc = new CRC32();
+                crc.update(hdr, 0, 10);
+                byte[] buf = new byte[STREAM_BUFFER_BYTES];
+                long remaining = payloadLen;
+                while (remaining > 0L) {
+                    int toRead = (int) Math.min(buf.length, remaining);
+                    int n = rawIn.read(buf, 0, toRead);
+                    if (n < 0) throw new IOException("Truncated .crh archive payload");
+                    crc.update(buf, 0, n);
+                    remaining -= n;
+                }
+                byte[] trailer = rawIn.readNBytes(4);
+                if (trailer.length < 4) throw new IOException("Truncated .crh CRC32 trailer");
+                long expected = ((long) (trailer[0] & 0xFF) << 24)
+                        | ((long) (trailer[1] & 0xFF) << 16)
+                        | ((long) (trailer[2] & 0xFF) << 8)
+                        | ((long) (trailer[3] & 0xFF));
+                if (crc.getValue() != expected) {
+                    throw new IOException(".crh archive CRC32 checksum mismatch");
+                }
+            }
+        }
+        boolean hasGzip = (flags & FLAG_GZIP) != 0;
+        boolean isTypedV31 = (flags & FLAG_TYPED_V31) != 0;
+        try (InputStream rawIn = new BufferedInputStream(Files.newInputStream(file), STREAM_BUFFER_BYTES)) {
+            skipFully(rawIn, 10L);
+            InputStream limited = new BoundedInputStream(rawIn, payloadLen);
+            InputStream bodyStream = hasGzip ? new GZIPInputStream(limited, STREAM_BUFFER_BYTES) : limited;
+            try (DataInputStream in = new DataInputStream(new BufferedInputStream(bodyStream, STREAM_BUFFER_BYTES))) {
+                return readArchiveBody(in, isTypedV31, migrationCapabilities);
+            }
+        }
+    }
+
     private static CrhArchive decodeInternal(
             byte[] raw,
             MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
         if (raw == null || raw.length < 14) {
             throw new IOException("Truncated .crh archive");
-        }
-        if (raw.length > MAX_ARCHIVE_BYTES) {
-            throw new IOException("Archive exceeds max allowed size: " + raw.length);
         }
         for (int i = 0; i < 4; i++) {
             if (raw[i] != MAGIC[i]) {
@@ -271,24 +379,25 @@ public final class CrhArchiveCodec {
             }
         }
 
-        int payloadLen;
-        byte[] payload;
-        try (DataInputStream headerIn = new DataInputStream(new ByteArrayInputStream(raw, 6, raw.length - 6))) {
-            payloadLen = headerIn.readInt();
-            int available = raw.length - 10 - (hasCrc32 ? 4 : 0);
-            if (payloadLen < 0 || payloadLen != available) {
-                throw new IOException("Invalid .crh payload length: " + payloadLen + " (available=" + available + ")");
-            }
-            payload = new byte[payloadLen];
-            headerIn.readFully(payload);
+        int payloadLen = ((raw[6] & 0xFF) << 24) | ((raw[7] & 0xFF) << 16)
+                | ((raw[8] & 0xFF) << 8) | (raw[9] & 0xFF);
+        int available = raw.length - 10 - (hasCrc32 ? 4 : 0);
+        if (payloadLen < 0 || payloadLen != available) {
+            throw new IOException("Invalid .crh payload length: " + payloadLen + " (available=" + available + ")");
         }
 
-        byte[] bodyBytes = hasGzip ? gunzipBounded(payload) : payload;
-        if (bodyBytes.length > MAX_DECOMPRESSED_BYTES) {
-            throw new IOException("Decompressed .crh archive exceeds safety bound");
+        InputStream payloadStream = new ByteArrayInputStream(raw, 10, payloadLen);
+        InputStream bodyStream = hasGzip ? new GZIPInputStream(payloadStream, STREAM_BUFFER_BYTES) : payloadStream;
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(bodyStream, STREAM_BUFFER_BYTES))) {
+            return readArchiveBody(in, isTypedV31, migrationCapabilities);
         }
+    }
 
-        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bodyBytes))) {
+    private static CrhArchive readArchiveBody(
+            DataInputStream in,
+            boolean isTypedV31,
+            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+        try {
             CrhArchive.Kind kind = CrhArchive.Kind.fromWireId(in.readUnsignedByte());
             String title = readUtf(in, MAX_TITLE_BYTES);
             String author = readUtf(in, MAX_AUTHOR_BYTES);
@@ -300,23 +409,16 @@ public final class CrhArchiveCodec {
             }
             int normalizedHeaderFloorHeight = CrhArchive.clampFloorHeight(headerFloorHeight);
 
-            int carriageCount = readBoundedCount(in, MAX_CARRIAGES, isTypedV31 ? 53 : 49, "carriages");
+            int carriageCount = readNonNegativeCount(in, "carriages");
             if (carriageCount < 1) {
                 throw new IOException("Invalid carriage count in .crh archive: " + carriageCount);
             }
             List<CrhArchive.CarriageEntry> carriages = new ArrayList<>(Math.min(carriageCount, INITIAL_SMALL_CAP));
-            int totalBlocks = 0;
             for (int i = 0; i < carriageCount; i++) {
-                CrhArchive.CarriageEntry car = readCarriage(
-                        in, isTypedV31, normalizedHeaderFloorHeight, migrationCapabilities);
-                totalBlocks += car.blocks().size();
-                if (totalBlocks > MAX_TOTAL_BLOCKS) {
-                    throw new IOException("Total archive block count exceeds limit: " + totalBlocks);
-                }
-                carriages.add(car);
+                carriages.add(readCarriage(in, isTypedV31, normalizedHeaderFloorHeight, migrationCapabilities));
             }
 
-            int couplingCount = readBoundedCount(in, MAX_CARRIAGES * 2, 12, "couplings");
+            int couplingCount = readNonNegativeCount(in, "couplings");
             List<CrhArchive.CouplingSpec> couplings = new ArrayList<>(Math.min(couplingCount, INITIAL_SMALL_CAP));
             for (int i = 0; i < couplingCount; i++) {
                 int front = in.readInt();
@@ -325,11 +427,10 @@ public final class CrhArchiveCodec {
                 couplings.add(new CrhArchive.CouplingSpec(front, rear, ck));
             }
 
-            int assetCount = readBoundedCount(in, MAX_EMBEDDED_ASSETS, 77, "embedded assets");
+            int assetCount = readNonNegativeCount(in, "embedded assets");
             Map<AssetHash, CrhArchive.EmbeddedAsset> assets = assetCount == 0
                     ? Map.of()
                     : new LinkedHashMap<>(Math.min(assetCount, INITIAL_COLLECTION_CAP));
-            long totalAssetBytes = 0L;
             for (int i = 0; i < assetCount; i++) {
                 AssetHash expectedHash = new AssetHash(readUtf(in, MAX_HASH_BYTES));
                 if (assets.containsKey(expectedHash)) {
@@ -337,12 +438,8 @@ public final class CrhArchiveCodec {
                 }
                 AssetKind assetKind = AssetKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
                 int len = in.readInt();
-                if (len <= 0 || len > assetKind.maxBytes() || len > in.available()) {
+                if (len <= 0) {
                     throw new IOException("Invalid embedded asset length " + len + " for " + assetKind);
-                }
-                totalAssetBytes += len;
-                if (totalAssetBytes > MAX_DECOMPRESSED_BYTES) {
-                    throw new IOException("Total embedded asset bytes exceed safety bound: " + totalAssetBytes);
                 }
                 byte[] blob = new byte[len];
                 in.readFully(blob);
@@ -370,20 +467,6 @@ public final class CrhArchiveCodec {
     // -------------------------------------------------------------------------
 
     private static void writeCarriageV31(DataOutputStream out, CrhArchive.CarriageEntry car) throws IOException {
-        if (car.blocks().size() > MAX_BLOCKS_PER_CARRIAGE) {
-            throw new IOException("Carriage block count exceeds limit: " + car.blocks().size());
-        }
-        if (car.bogeys().size() > MAX_BOGEYS_PER_CARRIAGE) {
-            throw new IOException("Carriage bogey count exceeds limit: " + car.bogeys().size());
-        }
-        if (car.couplers().size() > MAX_COUPLERS_PER_CARRIAGE) {
-            throw new IOException("Carriage coupler count exceeds limit: " + car.couplers().size());
-        }
-        if (car.participantSections().size() > MAX_SECTIONS_PER_CARRIAGE) {
-            throw new IOException("Carriage participant section count exceeds limit: "
-                    + car.participantSections().size());
-        }
-
         out.writeInt(car.sizeX());
         out.writeInt(car.sizeY());
         out.writeInt(car.sizeZ());
@@ -450,7 +533,7 @@ public final class CrhArchiveCodec {
 
         Map<Cell, BlockStateData> blocks = readBlockMapWithPalette(in, isTypedV31, migrationCapabilities);
 
-        int bogeyCount = readBoundedCount(in, MAX_BOGEYS_PER_CARRIAGE, 49, "bogeys");
+        int bogeyCount = readNonNegativeCount(in, "bogeys");
         List<CrhArchive.BogeySnapshot> bogeys = new ArrayList<>(Math.min(bogeyCount, INITIAL_SMALL_CAP));
         for (int i = 0; i < bogeyCount; i++) {
             String modelId = readUtf(in, MAX_MODEL_ID_BYTES);
@@ -462,7 +545,7 @@ public final class CrhArchiveCodec {
             bogeys.add(new CrhArchive.BogeySnapshot(modelId, longitudinal, mountType, localPos, lateralLimit, rev));
         }
 
-        int couplerCount = readBoundedCount(in, MAX_COUPLERS_PER_CARRIAGE, 60, "couplers");
+        int couplerCount = readNonNegativeCount(in, "couplers");
         List<CrhArchive.CouplerSnapshot> couplers = new ArrayList<>(Math.min(couplerCount, INITIAL_SMALL_CAP));
         for (int i = 0; i < couplerCount; i++) {
             CouplingFacing facing = CouplingFacing.valueOf(readUtf(in, MAX_FACING_BYTES));
@@ -475,7 +558,7 @@ public final class CrhArchiveCodec {
             couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId));
         }
 
-        int secCount = readBoundedCount(in, MAX_SECTIONS_PER_CARRIAGE, isTypedV31 ? 20 : 8, "participant sections");
+        int secCount = readNonNegativeCount(in, "participant sections");
         Map<String, ArchiveParticipant.SectionData> sections = secCount == 0
                 ? Map.of()
                 : new LinkedHashMap<>(Math.min(secCount, INITIAL_SMALL_CAP));
@@ -520,10 +603,6 @@ public final class CrhArchiveCodec {
 
     private static void writeBlockMapWithPalette(DataOutputStream out, Map<Cell, BlockStateData> blocks)
             throws IOException {
-        if (blocks.size() > MAX_BLOCKS_PER_CARRIAGE) {
-            throw new IOException("Block count exceeds limit: " + blocks.size());
-        }
-
         List<BlockStateData> palette = new ArrayList<>(Math.min(blocks.size(), INITIAL_COLLECTION_CAP));
         Map<BlockStateData, Integer> paletteIndex = new LinkedHashMap<>(Math.min(blocks.size(), INITIAL_COLLECTION_CAP));
         for (BlockStateData state : blocks.values()) {
@@ -538,9 +617,6 @@ public final class CrhArchiveCodec {
         for (BlockStateData s : palette) {
             writeUtf(out, s.blockId().toString(), MAX_BLOCK_ID_BYTES);
             Map<String, String> props = s.properties();
-            if (props.size() > MAX_PROPERTIES_PER_STATE) {
-                throw new IOException("Blockstate property count exceeds limit: " + props.size());
-            }
             out.writeInt(props.size());
             for (Map.Entry<String, String> prop : props.entrySet()) {
                 writeUtf(out, prop.getKey(), MAX_PROP_KEY_BYTES);
@@ -563,13 +639,13 @@ public final class CrhArchiveCodec {
             DataInputStream in,
             boolean isTypedV31,
             MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
-        int paletteSize = readBoundedCount(in, MAX_BLOCKS_PER_CARRIAGE, isTypedV31 ? 9 : 12, "palette");
+        int paletteSize = readNonNegativeCount(in, "palette");
         List<BlockStateData> palette = new ArrayList<>(Math.min(paletteSize, INITIAL_COLLECTION_CAP));
-        boolean[] migratedToAir = migrationCapabilities == null ? null : new boolean[paletteSize];
+        BitSet migratedToAir = migrationCapabilities == null ? null : new BitSet();
 
         for (int i = 0; i < paletteSize; i++) {
             String rawBlockId = readUtf(in, MAX_BLOCK_ID_BYTES);
-            int propCount = readBoundedCount(in, MAX_PROPERTIES_PER_STATE, 8, "blockstate properties");
+            int propCount = readNonNegativeCount(in, "blockstate properties");
             Map<String, String> props = propCount == 0
                     ? Map.of()
                     : new LinkedHashMap<>(Math.min(propCount, INITIAL_SMALL_CAP));
@@ -599,12 +675,12 @@ public final class CrhArchiveCodec {
                         rawBlockId, props, payload, migrationCapabilities);
                 palette.add(report.migrated());
                 if (report.changed() && report.migrated().isAir()) {
-                    migratedToAir[i] = true;
+                    migratedToAir.set(i);
                 }
             }
         }
 
-        int blockCount = readBoundedCount(in, MAX_BLOCKS_PER_CARRIAGE, 16, "blocks");
+        int blockCount = readNonNegativeCount(in, "blocks");
         if (blockCount == 0) {
             return Map.of();
         }
@@ -621,7 +697,7 @@ public final class CrhArchiveCodec {
             if (seenCells != null && !seenCells.add(cell)) {
                 throw new IOException("Duplicate cell position in carriage blocks: " + cell);
             }
-            if (migratedToAir != null && migratedToAir[pIdx]) {
+            if (migratedToAir != null && migratedToAir.get(pIdx)) {
                 continue;
             }
             if (blocks.putIfAbsent(cell, palette.get(pIdx)) != null) {
@@ -645,21 +721,10 @@ public final class CrhArchiveCodec {
         writeBlockMapWithPalette(out, section.blocks());
 
         Map<Cell, List<AttachmentData>> attachments = section.attachments();
-        if (attachments.size() > MAX_ATTACHMENT_CELLS_PER_SECTION) {
-            throw new IOException("Section attachment cell count exceeds limit: " + attachments.size());
-        }
         out.writeInt(attachments.size());
-        int totalAttachments = 0;
         for (Map.Entry<Cell, List<AttachmentData>> entry : attachments.entrySet()) {
             Cell cell = entry.getKey();
             List<AttachmentData> list = entry.getValue();
-            if (list.size() > MAX_ATTACHMENTS_PER_CELL) {
-                throw new IOException("Cell attachment count exceeds limit: " + list.size());
-            }
-            totalAttachments += list.size();
-            if (totalAttachments > MAX_ATTACHMENTS_PER_SECTION) {
-                throw new IOException("Section total attachment count exceeds limit: " + totalAttachments);
-            }
             out.writeInt(cell.x());
             out.writeInt(cell.y());
             out.writeInt(cell.z());
@@ -673,9 +738,6 @@ public final class CrhArchiveCodec {
         }
 
         Set<AssetHash> refs = section.referencedAssets();
-        if (refs.size() > MAX_EMBEDDED_ASSETS) {
-            throw new IOException("Section referenced asset count exceeds limit: " + refs.size());
-        }
         out.writeInt(refs.size());
         for (AssetHash hash : refs) {
             writeUtf(out, hash.hex(), MAX_HASH_BYTES);
@@ -687,24 +749,19 @@ public final class CrhArchiveCodec {
             MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
         Map<Cell, BlockStateData> blocks = readBlockMapWithPalette(in, true, migrationCapabilities);
 
-        int attCellCount = readBoundedCount(in, MAX_ATTACHMENT_CELLS_PER_SECTION, 16, "section attachment cells");
+        int attCellCount = readNonNegativeCount(in, "section attachment cells");
         Map<Cell, List<AttachmentData>> attachments = attCellCount == 0
                 ? Map.of()
                 : new LinkedHashMap<>(Math.min(attCellCount, INITIAL_COLLECTION_CAP));
         Set<Cell> seenAttCells = attCellCount == 0
                 ? Set.of()
                 : new LinkedHashSet<>(Math.min(attCellCount, INITIAL_COLLECTION_CAP));
-        int totalAttachments = 0;
         for (int i = 0; i < attCellCount; i++) {
             Cell cell = new Cell(in.readInt(), in.readInt(), in.readInt());
             if (!seenAttCells.add(cell)) {
                 throw new IOException("Duplicate attachment cell in section: " + cell);
             }
-            int attCount = readBoundedCount(in, MAX_ATTACHMENTS_PER_CELL, 21, "cell attachments");
-            totalAttachments += attCount;
-            if (totalAttachments > MAX_ATTACHMENTS_PER_SECTION) {
-                throw new IOException("Section total attachment count exceeds limit: " + totalAttachments);
-            }
+            int attCount = readNonNegativeCount(in, "cell attachments");
             List<AttachmentData> list = new ArrayList<>(Math.min(attCount, INITIAL_SMALL_CAP));
             for (int j = 0; j < attCount; j++) {
                 UUID attId = new UUID(in.readLong(), in.readLong());
@@ -717,7 +774,7 @@ public final class CrhArchiveCodec {
             }
         }
 
-        int refCount = readBoundedCount(in, MAX_EMBEDDED_ASSETS, 68, "section referenced assets");
+        int refCount = readNonNegativeCount(in, "section referenced assets");
         Set<AssetHash> refs = refCount == 0
                 ? Set.of()
                 : new LinkedHashSet<>(Math.min(refCount, INITIAL_COLLECTION_CAP));
@@ -732,23 +789,53 @@ public final class CrhArchiveCodec {
     }
 
     // -------------------------------------------------------------------------
-    // Bounded Decompression & Primitive I/O Helpers
+    // Streaming Primitive I/O Helpers
     // -------------------------------------------------------------------------
 
-    private static byte[] gunzipBounded(byte[] gzBytes) throws IOException {
-        try (GZIPInputStream gz = new GZIPInputStream(new ByteArrayInputStream(gzBytes));
-             ByteArrayOutputStream out = new ByteArrayOutputStream(4096)) {
-            byte[] buf = new byte[4096];
-            int total = 0;
-            int n;
-            while ((n = gz.read(buf)) >= 0) {
-                total += n;
-                if (total > MAX_DECOMPRESSED_BYTES) {
-                    throw new IOException("Decompressed .crh archive exceeds safety bound");
+    private static void skipFully(InputStream in, long bytes) throws IOException {
+        long remaining = bytes;
+        while (remaining > 0L) {
+            long skipped = in.skip(remaining);
+            if (skipped > 0L) {
+                remaining -= skipped;
+            } else {
+                if (in.read() < 0) {
+                    throw new IOException("Truncated .crh archive");
                 }
-                out.write(buf, 0, n);
+                remaining--;
             }
-            return out.toByteArray();
+        }
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream delegate;
+        private long remaining;
+
+        BoundedInputStream(InputStream delegate, long limit) {
+            this.delegate = delegate;
+            this.remaining = limit;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0L) return -1;
+            int b = delegate.read();
+            if (b >= 0) remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (remaining <= 0L) return -1;
+            int toRead = (int) Math.min(len, remaining);
+            int n = delegate.read(b, off, toRead);
+            if (n > 0) remaining -= n;
+            return n;
+        }
+
+        @Override
+        public int available() throws IOException {
+            return (int) Math.min(delegate.available(), remaining);
         }
     }
 
@@ -759,17 +846,10 @@ public final class CrhArchiveCodec {
         throw new IOException("Invalid boolean byte for " + field + ": 0x" + Integer.toHexString(raw));
     }
 
-    private static int readBoundedCount(
-            DataInputStream in, int maxCount, int minBytesPerEntry, String label) throws IOException {
+    private static int readNonNegativeCount(DataInputStream in, String label) throws IOException {
         int count = in.readInt();
-        if (count < 0 || count > maxCount) {
-            throw new IOException("Invalid " + label + " count: " + count + " (max=" + maxCount + ")");
-        }
-        long requiredBytes = (long) count * (long) minBytesPerEntry;
-        if (requiredBytes > in.available()) {
-            throw new IOException("Truncated .crh archive: " + label + " claims " + count
-                    + " entries requiring at least " + requiredBytes
-                    + " bytes, but only " + in.available() + " bytes remain");
+        if (count < 0) {
+            throw new IOException("Invalid " + label + " count: " + count);
         }
         return count;
     }
@@ -787,9 +867,8 @@ public final class CrhArchiveCodec {
 
     private static String readUtf(DataInputStream in, int maxBytes) throws IOException {
         int len = in.readInt();
-        if (len < 0 || len > maxBytes || len > in.available()) {
-            throw new IOException("String byte length out of range: " + len
-                    + " (max=" + maxBytes + ", remaining=" + in.available() + ")");
+        if (len < 0 || len > maxBytes) {
+            throw new IOException("String byte length out of range: " + len + " (max=" + maxBytes + ")");
         }
         if (len == 0) {
             return "";
@@ -801,9 +880,8 @@ public final class CrhArchiveCodec {
 
     private static byte[] readBytes(DataInputStream in, int maxBytes, String label) throws IOException {
         int len = in.readInt();
-        if (len < 0 || len > maxBytes || len > in.available()) {
-            throw new IOException("Invalid " + label + " length: " + len
-                    + " (max=" + maxBytes + ", remaining=" + in.available() + ")");
+        if (len < 0 || len > maxBytes) {
+            throw new IOException("Invalid " + label + " length: " + len + " (max=" + maxBytes + ")");
         }
         if (len == 0) {
             return new byte[0];

@@ -43,6 +43,9 @@ public abstract class MixinShadowGlobalRailwayManager {
 
     @Inject(method = "tickTrains", at = @At("HEAD"))
     private void hexie$preventUnauthorizedInvalidEviction(Level level, CallbackInfo ci) {
+        if (!willow.train.hexie.compat.create.shadow.CreateShadowTrainManager.hasActiveShadows()) {
+            return;
+        }
         clearUnauthorizedInvalid(trains != null ? trains.values() : null);
         clearUnauthorizedInvalid(movingTrains);
         clearUnauthorizedInvalid(waitingTrains);

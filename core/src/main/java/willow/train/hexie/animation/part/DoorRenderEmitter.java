@@ -77,19 +77,35 @@ public final class DoorRenderEmitter {
 
     /** Verbatim pure-Java port of {@code CRH1DoorRenderer.drawParts}. */
     public static List<ModelPartRef> emitCrh1aDoor(Face facing, boolean rightHinge, float progress) {
+        List<ModelPartRef> out = new ArrayList<>(4);
+        out.addAll(emitCrh1aDoorFrame(facing, rightHinge));
+        out.addAll(emitCrh1aDoorLeaf(facing, rightHinge, progress));
+        return out;
+    }
+
+    /** Static CRH1A door frame layers (body + glass) suitable for rigid carriage/world batching. */
+    public static List<ModelPartRef> emitCrh1aDoorFrame(Face facing, boolean rightHinge) {
+        String side = rightHinge ? "_right" : "_left";
+        RenderPose basePose = RenderPose.fromMat4(blockCenterFacingYaw(facing));
+        return List.of(
+                new ModelPartRef("hexie:block/crh1a/doors/crh1a_psg_door_frame" + side + "_body",
+                        "cutout", basePose, InstanceParams.DEFAULT),
+                new ModelPartRef("hexie:block/crh1a/doors/crh1a_psg_door_frame" + side + "_glass",
+                        "translucent", basePose, InstanceParams.DEFAULT)
+        );
+    }
+
+    /** Animated CRH1A door leaf layers (body + glass) driven solely by {@code progress}. */
+    public static List<ModelPartRef> emitCrh1aDoorLeaf(Face facing, boolean rightHinge, float progress) {
         String side = rightHinge ? "_right" : "_left";
         Mat4 base = blockCenterFacingYaw(facing);
         Vec offset = DoorKinematics.crh1Offset(progress, rightHinge);
-        Mat4 leaf = base.mul(Mat4.translation(offset));
+        RenderPose leafPose = RenderPose.fromMat4(base.mul(Mat4.translation(offset)));
         return List.of(
-                new ModelPartRef("hexie:block/crh1a/doors/crh1a_psg_door_frame" + side + "_body",
-                        "cutout", RenderPose.fromMat4(base), InstanceParams.DEFAULT),
-                new ModelPartRef("hexie:block/crh1a/doors/crh1a_psg_door_frame" + side + "_glass",
-                        "translucent", RenderPose.fromMat4(base), InstanceParams.DEFAULT),
                 new ModelPartRef("hexie:block/crh1a/doors/crh1a_psg_door" + side + "_body",
-                        "cutout", RenderPose.fromMat4(leaf), InstanceParams.DEFAULT),
+                        "cutout", leafPose, InstanceParams.DEFAULT),
                 new ModelPartRef("hexie:block/crh1a/doors/crh1a_psg_door" + side + "_glass",
-                        "translucent", RenderPose.fromMat4(leaf), InstanceParams.DEFAULT)
+                        "translucent", leafPose, InstanceParams.DEFAULT)
         );
     }
 
@@ -97,17 +113,45 @@ public final class DoorRenderEmitter {
     public static List<ModelPartRef> emitCrh2aDoor(DoorKinematics.Crh2DoorType type, Face facing,
                                                    boolean leftSide, boolean hasPassengerFrame,
                                                    boolean reverseSlide, float progress) {
+        List<ModelPartRef> out = new ArrayList<>(3);
+        out.addAll(emitCrh2aDoorFrame(type, facing, leftSide, hasPassengerFrame));
+        out.addAll(emitCrh2aDoorLeaf(type, facing, leftSide, reverseSlide, progress));
+        return out;
+    }
+
+    /** Static CRH2A passenger/wide door frame (empty for cab door) suitable for rigid batching. */
+    public static List<ModelPartRef> emitCrh2aDoorFrame(DoorKinematics.Crh2DoorType type, Face facing,
+                                                        boolean leftSide, boolean hasPassengerFrame) {
+        if (type == DoorKinematics.Crh2DoorType.CAB) {
+            return List.of();
+        }
+        boolean mirrored = !leftSide;
+        RenderPose basePose = RenderPose.fromMat4(blockCenterFacingYaw(facing));
+        String frameModel = crh2PassengerDoorFrame(type, hasPassengerFrame, mirrored);
+        return List.of(new ModelPartRef(frameModel, "cutout", basePose, InstanceParams.DEFAULT));
+    }
+
+    /** Animated CRH2A door leaf layers (body + glass) driven solely by {@code progress}. */
+    public static List<ModelPartRef> emitCrh2aDoorLeaf(DoorKinematics.Crh2DoorType type, Face facing,
+                                                       boolean leftSide, boolean reverseSlide, float progress) {
         boolean mirrored = !leftSide;
         Mat4 base = blockCenterFacingYaw(facing);
-        List<ModelPartRef> out = new ArrayList<>(3);
-        if (type != DoorKinematics.Crh2DoorType.CAB) {
-            String frameModel = crh2PassengerDoorFrame(type, hasPassengerFrame, mirrored);
-            out.add(new ModelPartRef(frameModel, "cutout", RenderPose.fromMat4(base), InstanceParams.DEFAULT));
-        }
-        Mat4 leaf = base.mul(DoorKinematics.crh2LeafTransform(type, mirrored, reverseSlide, progress));
-        out.add(new ModelPartRef(crh2DoorLayer(type, mirrored, false), "cutout", RenderPose.fromMat4(leaf), InstanceParams.DEFAULT));
-        out.add(new ModelPartRef(crh2DoorLayer(type, mirrored, true), "translucent", RenderPose.fromMat4(leaf), InstanceParams.DEFAULT));
-        return out;
+        RenderPose leafPose = RenderPose.fromMat4(
+                base.mul(DoorKinematics.crh2LeafTransform(type, mirrored, reverseSlide, progress)));
+        return List.of(
+                new ModelPartRef(crh2DoorLayer(type, mirrored, false), "cutout", leafPose, InstanceParams.DEFAULT),
+                new ModelPartRef(crh2DoorLayer(type, mirrored, true), "translucent", leafPose, InstanceParams.DEFAULT)
+        );
+    }
+
+    /** Shared rigid-leaf pose for a legacy two-part sliding/hinged door (lower at IDENTITY, upper at +1Y). */
+    public static RenderPose legacyTwoPartDoorPose(Face facing, boolean leftSide, boolean slideDoor, float progress) {
+        double yawDeg = -oppositeYRot(facing) - 180.0;
+        Mat4 base = Mat4.translation(0.5, 0.0, 0.5)
+                .mul(Mat4.rotationY(Math.toRadians(yawDeg)))
+                .mul(Mat4.translation(leftSide ? 0.5 : -0.5, 0.0, -0.5))
+                .mul(DoorKinematics.legacyTwoPartDoorTransform(slideDoor, leftSide, progress));
+        return RenderPose.fromMat4(base);
     }
 
     /** Verbatim pure-Java port of legacy two-part door branch in {@code CarriageDoorParts.drawParts}. */

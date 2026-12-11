@@ -25,8 +25,54 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
  */
 public final class FreePlaceNbtCodec {
     public static final String ITEM_MODEL_TAG = FreePlaceConfig.ITEM_MODEL_TAG;
+    public static final String COPIED_CONFIG_TAG = "FreePlaceCopy";
 
     private FreePlaceNbtCodec() {}
+
+    public static void writeCopiedConfig(ItemStack stack, FreePlaceConfig cfg) {
+        if (stack == null || stack.isEmpty() || cfg == null) return;
+        CompoundTag copy = new CompoundTag();
+        writeNbt(copy, cfg);
+        CustomData.update(DataComponents.CUSTOM_DATA, stack, tag -> {
+            tag.putString(ITEM_MODEL_TAG, cfg.modelId());
+            tag.put(COPIED_CONFIG_TAG, copy);
+        });
+    }
+
+    public static java.util.Optional<FreePlaceConfig> readCopiedConfig(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return java.util.Optional.empty();
+        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
+        if (data == null) return java.util.Optional.empty();
+        CompoundTag tag = data.copyTag();
+        if (!tag.contains(COPIED_CONFIG_TAG, net.minecraft.nbt.Tag.TAG_COMPOUND)) return java.util.Optional.empty();
+        return java.util.Optional.of(readNbt(tag.getCompound(COPIED_CONFIG_TAG)));
+    }
+
+    /**
+     * Applies copied pitch, roll, and offset rotated to match {@code placementYaw} (vanilla placement facing),
+     * optionally preserving fine-grid offset when Ctrl snapping is active.
+     */
+    public static FreePlaceConfig applyCopiedPoseForPlacement(FreePlaceConfig copied, float placementYaw,
+                                                              float fallbackOx, float fallbackOy, float fallbackOz,
+                                                              boolean preserveGridOffset) {
+        if (copied == null) {
+            return new FreePlaceConfig(FreePlaceModel.HARD_SEAT.id(), placementYaw, 0f, 0f, fallbackOx, fallbackOy, fallbackOz);
+        }
+        float ox, oy, oz;
+        if (preserveGridOffset) {
+            ox = fallbackOx;
+            oy = fallbackOy;
+            oz = fallbackOz;
+        } else {
+            double deltaRad = Math.toRadians(placementYaw - copied.yaw());
+            double cos = Math.cos(deltaRad);
+            double sin = Math.sin(deltaRad);
+            ox = (float) (copied.offsetX() * cos - copied.offsetZ() * sin);
+            oy = copied.offsetY();
+            oz = (float) (copied.offsetX() * sin + copied.offsetZ() * cos);
+        }
+        return new FreePlaceConfig(copied.modelId(), placementYaw, copied.pitch(), copied.roll(), ox, oy, oz);
+    }
 
     public static void writeNbt(CompoundTag tag, FreePlaceConfig cfg) {
         FreePlaceConfig c = cfg != null ? cfg : FreePlaceConfig.DEFAULT;

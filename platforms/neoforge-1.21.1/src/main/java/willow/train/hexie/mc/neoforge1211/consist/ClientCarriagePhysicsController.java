@@ -110,8 +110,8 @@ public final class ClientCarriagePhysicsController {
 
     public static boolean isEntityGroundedOnCarriage(Entity e) {
         if (e == null) return false;
-        if (GROUNDED_ON_CARRIAGE.contains(e.getId())) return true;
-        if (RESOLVED_IN_MOVE.contains(e.getId())) return false;
+        if (!GROUNDED_ON_CARRIAGE.isEmpty() && GROUNDED_ON_CARRIAGE.contains(e.getId())) return true;
+        if (!RESOLVED_IN_MOVE.isEmpty() && RESOLVED_IN_MOVE.contains(e.getId())) return false;
         if (e instanceof LocalPlayer && ENGINE.isLocalGroundedOnCarriage()) return true;
         if (!ENGINE.hasActiveCarriages()
                 || !ENGINE.isNearAnyActiveCarriage(e.getX(), e.getY(), e.getZ(), e.getBbWidth() + 2.0)) {
@@ -134,7 +134,7 @@ public final class ClientCarriagePhysicsController {
     public static boolean isLocalPlayerGroundedOnCarriage() {
         Minecraft mc = Minecraft.getInstance();
         return ENGINE.isLocalGroundedOnCarriage()
-                || (mc.player != null && GROUNDED_ON_CARRIAGE.contains(mc.player.getId()));
+                || (mc.player != null && !GROUNDED_ON_CARRIAGE.isEmpty() && GROUNDED_ON_CARRIAGE.contains(mc.player.getId()));
     }
 
     public static float localWalkSpeedForAnimation(LivingEntity e) {
@@ -323,7 +323,7 @@ public final class ClientCarriagePhysicsController {
      * </ul>
      */
     public static void finishInEntityMove(Entity e) {
-        if (e == null || e.level() == null || !e.level().isClientSide) return;
+        if (ACTIVE_MOVE_CTX.isEmpty() || e == null || e.level() == null || !e.level().isClientSide) return;
         ActiveMoveContext ctx = ACTIVE_MOVE_CTX.remove(e.getId());
         if (ctx == null) return;
         if (ctx.anyCollided()) {
@@ -473,22 +473,28 @@ public final class ClientCarriagePhysicsController {
         ACTIVE_MOVE_CTX.clear();
         NeoForgeConsistClientBridge.advanceClientTickPoses();
         LocalPlayer p = mc.player;
-        TickPreResult preResult = ENGINE.tickPre(snapshotLocal(p), collectActiveCarriages(), touchesStaticWorld(p), d -> checkStaticWorldFree(p, d));
+        List<ActiveCarriageView> activeCarriages = collectActiveCarriages();
+        if (activeCarriages.isEmpty() && !ENGINE.hasActiveCarriages() && !ENGINE.isLocalAttachedOrPending()) {
+            return;
+        }
+        TickPreResult preResult = ENGINE.tickPre(snapshotLocal(p), activeCarriages, touchesStaticWorld(p), d -> checkStaticWorldFree(p, d));
         applyTickPre(p, preResult);
         if (preResult.setOnGround() && preResult.onGroundValue()) {
             GROUNDED_ON_CARRIAGE.add(p.getId());
         }
-        double px = p.getX(), py = p.getY(), pz = p.getZ();
-        List<net.minecraft.world.phys.AABB> clusters = computeNearbyCarriageClusters(ENGINE.activeCarriages(), px, py, pz);
-        for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
-            for (Entity e : mc.level.getEntities((Entity) null, clusters.get(ci), ClientCarriagePhysicsController::isCandidate)) {
-                if (intersectsAnyActiveCarriageQuery(ENGINE.activeCarriages(), e)) {
-                    PRE_POS.putIfAbsent(e.getId(), toVec(e.position()));
-                    PRE_GROUND.putIfAbsent(e.getId(), e.onGround());
+        if (ENGINE.hasActiveCarriages()) {
+            double px = p.getX(), py = p.getY(), pz = p.getZ();
+            List<net.minecraft.world.phys.AABB> clusters = computeNearbyCarriageClusters(ENGINE.activeCarriages(), px, py, pz);
+            for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
+                for (Entity e : mc.level.getEntities((Entity) null, clusters.get(ci), ClientCarriagePhysicsController::isCandidate)) {
+                    if (intersectsAnyActiveCarriageQuery(ENGINE.activeCarriages(), e)) {
+                        PRE_POS.putIfAbsent(e.getId(), toVec(e.position()));
+                        PRE_GROUND.putIfAbsent(e.getId(), e.onGround());
+                    }
                 }
             }
+            if (isCandidate(p)) { PRE_POS.put(p.getId(), toVec(p.position())); PRE_GROUND.put(p.getId(), p.onGround()); }
         }
-        if (isCandidate(p)) { PRE_POS.put(p.getId(), toVec(p.position())); PRE_GROUND.put(p.getId(), p.onGround()); }
     }
 
     private static void applyTickPre(LocalPlayer p, TickPreResult r) {
@@ -511,11 +517,15 @@ public final class ClientCarriagePhysicsController {
     private static void onClientTickPost(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || mc.isPaused()) return;
-        if (!RESOLVED_IN_MOVE.contains(mc.player.getId())) {
+        if (!STATIC_SHELL_PROVIDERS.isEmpty()
+                && (RESOLVED_IN_MOVE.isEmpty() || !RESOLVED_IN_MOVE.contains(mc.player.getId()))) {
             resolveStaticHeadShells(mc.level, mc.player);
         }
-        resolveCarriageEntities(mc.level, mc.player);
-        flushLocalSync(mc.player); tickRemotePlayers(mc.level);
+        if (ENGINE.hasActiveCarriages() || ENGINE.isLocalAttachedOrPending() || !PRE_POS.isEmpty()) {
+            resolveCarriageEntities(mc.level, mc.player);
+            flushLocalSync(mc.player);
+        }
+        tickRemotePlayers(mc.level);
     }
 
     private static final java.util.Map<Long, CarriageCollisionVolume> STATIC_SHELL_VOL_CACHE =

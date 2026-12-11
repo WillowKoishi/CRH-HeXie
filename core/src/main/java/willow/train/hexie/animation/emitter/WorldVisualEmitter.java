@@ -55,8 +55,6 @@ public final class WorldVisualEmitter {
 
     private static final UUID STATIC_ID = new UUID(0x776f726c645f7374L, 1L);
     private static final long ROOT = ActionGroupFrame.ROOT_PARENT;
-    private static final long WORLD_DECALS_GROUP_ID = ActionGroupId.forMovingPart(STATIC_ID, "world_decals");
-    private static final String WORLD_DECALS_GEOM_ID = "hexie:world_decals";
 
     private static final class Animated {
         final UUID id;
@@ -84,17 +82,13 @@ public final class WorldVisualEmitter {
     private final MountedDisplayLayoutLookup layouts;
     private boolean hadAnimatedWorldBlocks;
     private boolean fenceMeshSubmitted;
-    private boolean hasWorldDecalsSig;
-    private long worldDecalsSig;
-    private long worldDecalsRev;
     private long gameTick;
     private final String staticSourceId;
     private final String animSourceId;
-    private final boolean allowAnimPoseBatch;
     private final RenderSubmission.Builder worldAnimBuilder;
-    private final willow.train.hexie.render.scene.PoseBatch worldAnimPoseBatch;
     private final Map<String, DynamicTextureSpec> worldAnimTexturesScratch = new HashMap<>(8);
     private boolean lastAnimStructureValid;
+    private boolean lastAnimHadInterp;
     private long lastAnimStructuralSig;
     private long lastAnimPoseSig;
     private int lastAnimGroupCount;
@@ -109,7 +103,7 @@ public final class WorldVisualEmitter {
 
     public WorldVisualEmitter(RainProbe rain, HandleLookup handles, AssetAvailability assets,
                               PartTriangleSource triangles, MountedDisplayLayoutLookup layouts,
-                              String staticSourceId, String animSourceId, boolean allowAnimPoseBatch) {
+                              String staticSourceId, String animSourceId, boolean unusedAllowPoseBatch) {
         this.rain = rain;
         this.handles = handles;
         this.assets = assets == null ? AssetAvailability.EMPTY : assets;
@@ -117,13 +111,15 @@ public final class WorldVisualEmitter {
         this.layouts = layouts;
         this.staticSourceId = staticSourceId != null ? staticSourceId : RenderSubmission.SOURCE_WORLD;
         this.animSourceId = animSourceId != null ? animSourceId : RenderSubmission.SOURCE_WORLD_ANIM;
-        this.allowAnimPoseBatch = allowAnimPoseBatch;
-        this.worldAnimBuilder = RenderSubmission.builder(this.animSourceId, 0L, 0.0f);
-        this.worldAnimPoseBatch = new willow.train.hexie.render.scene.PoseBatch(0L, this.animSourceId, 0L, 32);
+        this.worldAnimBuilder = RenderSubmission.builder(this.animSourceId, 0L, 1.0f);
     }
 
     private static boolean fence(String path) {
         return "electric_fence_door".equals(path) || "electric_fence_door_block".equals(path);
+    }
+
+    public static boolean isAnimatedState(BlockStateData state) {
+        return state != null && animated(state);
     }
 
     private static boolean animated(BlockStateData state) {
@@ -291,7 +287,6 @@ public final class WorldVisualEmitter {
                 RenderSubmission.SOURCE_WORLD, tick, 1f, out, textures);
         // World window openings are authoritatively submitted via StickerClientController -> replaceWorldOpenings().
         // World surface-projected decals are authoritatively submitted via NeoForgeWorldRenderBridge -> DecalProjector.
-        hasWorldDecalsSig = false;
         textures.values().forEach(out::addDynamicTexture);
         benchGizmos.forEach(out::addGizmoOverlay);
         return out.build();
@@ -319,7 +314,7 @@ public final class WorldVisualEmitter {
             var parts = BogeyRenderEmitter.emitParts(bogey.model(), 0, bogey.reversed(), Mat4.IDENTITY,
                     false, 0, QjRunningGearKinematics.MAX_SPEED_BPT, null, bogey.southOrEast());
             long gid = ActionGroupId.forMovingPart(STATIC_ID, "support:" + c + ":" + i);
-            out.addGroup(new ActionGroupFrame(gid, ROOT, ActionGroupFrame.GroupKind.BOGEY,
+            out.addGroup(new ActionGroupFrame(gid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                     Integer.toUnsignedLong(bogey.hashCode()), bogey.worldPose(), Optional.empty(),
                     parts, InstanceParams.DEFAULT));
         }
@@ -346,7 +341,7 @@ public final class WorldVisualEmitter {
         var bogeyParts = BogeyRenderEmitter.emitParts(bogeyId, 0, data.reversed(), Mat4.IDENTITY,
                 false, 0, QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
         long bogeyGid = ActionGroupId.forMovingPart(STATIC_ID, "attbogey:" + c);
-        out.addGroup(new ActionGroupFrame(bogeyGid, ROOT, ActionGroupFrame.GroupKind.BOGEY,
+        out.addGroup(new ActionGroupFrame(bogeyGid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 Integer.toUnsignedLong(bp.hashCode()), bogeyPose, Optional.empty(),
                 bogeyParts, InstanceParams.DEFAULT));
 
@@ -399,9 +394,15 @@ public final class WorldVisualEmitter {
         }
     }
 
-    public Optional<RenderSubmission> emitAnimatedWorldFrame(long frameId, float partialTick, Vec camera) {
+    /**
+     * 20Hz animated world block tick snapshot: emits {@code (prevPose, currPose)} on moving doors,
+     * electric fence doors, couplers, wipers, fairings, console handles, and workbench doors so the
+     * renderer's {@code GroupPose.localAt(partialTick)} performs all 120-240 FPS display interpolation
+     * with ZERO per-render-frame {@code :core} emission.
+     */
+    public Optional<RenderSubmission> emitAnimatedWorldTick(long tickId, Vec camera) {
         if (visibleActive.isEmpty() && !hadAnimatedWorldBlocks) return Optional.empty();
-        worldAnimBuilder.reset(frameId, partialTick);
+        worldAnimBuilder.reset(tickId, 1.0f);
         worldAnimTexturesScratch.clear();
         final double maxDistSq = 112.0 * 112.0;
         final double camX = camera != null ? camera.x() : 0.0;
@@ -426,10 +427,15 @@ public final class WorldVisualEmitter {
                 Face facing = BlockStateData.parseHorizontalFace(b.propertyOrDefault("facing", "north"));
                 worldAnimBuilder.addGroup(ElectricFenceDoorEmitter.buildFrame(ActionGroupId.forMovingPart(a.id, "fence"),
                         c, facing, "right".equals(b.propertyOrDefault("hinge", "left")),
-                        a.previousOffset + (a.offset - a.previousOffset) * partialTick));
+                        a.previousOffset, a.offset));
             } else {
-                emitWorldDynamics(a.emitter, context(a.id, a.cells, List.of(), partialTick, camera),
-                        animSourceId, frameId, partialTick, worldAnimBuilder, worldAnimTexturesScratch);
+                a.emitter.setTickInterpolationMode(true);
+                try {
+                    emitWorldDynamics(a.emitter, context(a.id, a.cells, List.of(), 1.0f, camera),
+                            animSourceId, tickId, 1.0f, worldAnimBuilder, worldAnimTexturesScratch);
+                } finally {
+                    a.emitter.setTickInterpolationMode(false);
+                }
             }
         }
         worldAnimTexturesScratch.values().forEach(worldAnimBuilder::addDynamicTexture);
@@ -438,31 +444,21 @@ public final class WorldVisualEmitter {
 
         List<ActionGroupFrame> groups = worldAnimBuilder.groups();
         int gCount = groups.size();
+        boolean anyInterp = false;
+        for (int i = 0; i < gCount; i++) {
+            if (groups.get(i).previousMotionPose().isPresent()) {
+                anyInterp = true;
+                break;
+            }
+        }
         long sig = computeWorldAnimStructuralSig(worldAnimBuilder);
         long poseSig = computeWorldAnimPoseSig(groups);
-        if (allowAnimPoseBatch && lastAnimStructureValid && gCount > 0 && gCount == lastAnimGroupCount
-                && sig == lastAnimStructuralSig) {
-            if (poseSig == lastAnimPoseSig) {
-                return Optional.empty();
-            }
-            lastAnimPoseSig = poseSig;
-            worldAnimPoseBatch.reset(frameId, gameTick);
-            for (int i = 0; i < gCount; i++) {
-                ActionGroupFrame g = groups.get(i);
-                worldAnimPoseBatch.addPose(g.groupId(), g.parentGroupId(), g.currentPose());
-            }
-            willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(worldAnimPoseBatch);
-            return Optional.empty();
-        }
-        if (!allowAnimPoseBatch && lastAnimStructureValid && gCount > 0 && gCount == lastAnimGroupCount
+        if (lastAnimStructureValid && !anyInterp && !lastAnimHadInterp && gCount > 0 && gCount == lastAnimGroupCount
                 && sig == lastAnimStructuralSig && poseSig == lastAnimPoseSig) {
             return Optional.empty();
         }
-
-        if (allowAnimPoseBatch) {
-            willow.train.hexie.render.scene.SceneTxnQueue.clearSource(animSourceId);
-        }
         lastAnimStructureValid = gCount > 0;
+        lastAnimHadInterp = anyInterp;
         lastAnimStructuralSig = sig;
         lastAnimPoseSig = poseSig;
         lastAnimGroupCount = gCount;
@@ -524,8 +520,8 @@ public final class WorldVisualEmitter {
         cachedStill = Map.of();
         cachedFreePaintAttachments = List.of();
         active.values().forEach(a -> a.emitter.clear());
-        hasWorldDecalsSig = false;
         lastAnimStructureValid = false;
+        lastAnimHadInterp = false;
         willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_WORLD_ANIM);
     }
 
@@ -537,10 +533,8 @@ public final class WorldVisualEmitter {
         cachedFreePaintAttachments = List.of();
         fenceMeshSubmitted = false;
         hadAnimatedWorldBlocks = false;
-        hasWorldDecalsSig = false;
-        worldDecalsSig = 0L;
-        worldDecalsRev = 0L;
         lastAnimStructureValid = false;
+        lastAnimHadInterp = false;
         lastAnimGroupCount = 0;
         willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_WORLD_ANIM);
     }

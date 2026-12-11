@@ -416,15 +416,30 @@ public final class MtrTrackGraphBridge {
                     List.copyOf(stops)));
         }
 
+        Map<String, RailSnapshot> immutableRails = Map.copyOf(railsByHexId);
+        Map<Long, StationSnapshot> immutableStations = Map.copyOf(stationsById);
+        Map<Long, PlatformSnapshot> immutablePlatforms = Map.copyOf(platformsById);
+        Map<Long, RouteSnapshot> immutableRoutes = Map.copyOf(routesById);
+
+        SimulatorSnapshot prev = LATEST_SNAPSHOTS_BY_DIM.get(mcDim);
+        if (prev != null
+                && prev.railTopologyDigest() == railDigest
+                && prev.railsByHexId().equals(immutableRails)
+                && prev.stationsById().equals(immutableStations)
+                && prev.platformsById().equals(immutablePlatforms)
+                && prev.routesById().equals(immutableRoutes)) {
+            return prev;
+        }
+
         return new SimulatorSnapshot(
                 mcDim,
                 SNAPSHOT_SEQ.incrementAndGet(),
                 sim.getCurrentMillis(),
                 railDigest,
-                Map.copyOf(railsByHexId),
-                Map.copyOf(stationsById),
-                Map.copyOf(platformsById),
-                Map.copyOf(routesById));
+                immutableRails,
+                immutableStations,
+                immutablePlatforms,
+                immutableRoutes);
     }
 
     private static Map<Long, Long> captureBlockedColors(RailSignalAccessor acc) {
@@ -457,6 +472,18 @@ public final class MtrTrackGraphBridge {
     }
 
     private static void applyPendingSnapshots(MinecraftServer server) {
+        if (LATEST_SNAPSHOTS_BY_DIM.isEmpty()) return;
+        boolean anyPending = false;
+        for (var entry : LATEST_SNAPSHOTS_BY_DIM.entrySet()) {
+            SimulatorSnapshot snap = entry.getValue();
+            if (snap == null) continue;
+            Long prevDigest = APPLIED_RAIL_DIGEST_BY_DIM.get(entry.getKey());
+            if (prevDigest == null || prevDigest != snap.railTopologyDigest()) {
+                anyPending = true;
+                break;
+            }
+        }
+        if (!anyPending) return;
         Map<String, ServerLevel> loadedLevels = new LinkedHashMap<>();
         for (ServerLevel level : server.getAllLevels()) {
             loadedLevels.put(level.dimension().location().toString(), level);

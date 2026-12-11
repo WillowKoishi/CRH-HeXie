@@ -1,6 +1,7 @@
 package willow.train.hexie.builder.carrier;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -412,11 +413,17 @@ public final class DeployAndPickupService {
         if (media.isEmpty()) {
             return new DeployResult(false, null, "Cannot deploy empty storage media");
         }
-        Optional<byte[]> rawOpt = assetStore.get(media.archiveHash());
-        if (rawOpt.isEmpty()) {
-            return new DeployResult(false, null, "Missing .crh archive bytes: " + media.archiveHash());
+        CrhArchive archive;
+        Optional<Path> blobFile = assetStore.blobFilePath(media.archiveHash());
+        if (blobFile.isPresent()) {
+            archive = CrhArchiveCodec.decode(blobFile.get());
+        } else {
+            Optional<byte[]> rawOpt = assetStore.get(media.archiveHash());
+            if (rawOpt.isEmpty()) {
+                return new DeployResult(false, null, "Missing .crh archive bytes: " + media.archiveHash());
+            }
+            archive = CrhArchiveCodec.decode(rawOpt.get());
         }
-        CrhArchive archive = CrhArchiveCodec.decode(rawOpt.get());
 
         List<AssetHash> retainedAssets = new ArrayList<>(archive.embeddedAssets().size());
         try {

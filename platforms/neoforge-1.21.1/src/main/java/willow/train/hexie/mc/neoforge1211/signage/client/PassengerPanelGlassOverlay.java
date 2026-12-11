@@ -47,7 +47,7 @@ public final class PassengerPanelGlassOverlay {
 
     public record MovingCell(Cell cell, BlockState state) {}
 
-    public record MovingCarriage(UUID carriageId, RenderPose bodyPose, List<MovingCell> cells) {}
+    public record MovingCarriage(UUID carriageId, long bodyGroupId, List<MovingCell> cells) {}
 
     private static final class CachedGlassModel {
         final String modelKey;
@@ -78,11 +78,16 @@ public final class PassengerPanelGlassOverlay {
     // Uploaded moving carriage glass groups keyed by carriage UUID (rebuilt ONLY when cell list ref changes).
     private static final class UploadedCarGlass {
         final long groupId;
+        final long bodyGroupId;
+        final GroupPose childIdentityPose;
         List<MovingCell> lastCellsRef;
         long rev = 1L;
 
-        UploadedCarGlass(long groupId) {
+        UploadedCarGlass(long groupId, long bodyGroupId) {
             this.groupId = groupId;
+            this.bodyGroupId = bodyGroupId;
+            this.childIdentityPose = new GroupPose(
+                    groupId, bodyGroupId, Pose.IDENTITY, Optional.empty(), InstanceStyle.DEFAULT);
         }
     }
 
@@ -230,7 +235,7 @@ public final class PassengerPanelGlassOverlay {
                 SEEN_MOVING_SCRATCH.add(carId);
                 UploadedCarGlass ug = MOVING_GROUPS.get(carId);
                 if (ug == null) {
-                    ug = new UploadedCarGlass(movingGroupId(carId));
+                    ug = new UploadedCarGlass(movingGroupId(carId), car.bodyGroupId());
                     MOVING_GROUPS.put(carId, ug);
                 }
                 if (ug.lastCellsRef != cells) {
@@ -259,8 +264,11 @@ public final class PassengerPanelGlassOverlay {
                         engine.structure(rev);
                     }
                 }
-                Pose bodyPose = HexieV3NeoForgeRenderConsumer.toPose(car.bodyPose());
-                outPoses.add(new GroupPose(ug.groupId, GroupPose.ROOT, bodyPose, Optional.empty(), InstanceStyle.DEFAULT));
+                // Attached directly as a rigid child of bodyGroupId so HexieRenderEngine interpolates
+                // the carriage ONCE (zero 240FPS ORCHESTRATOR_LOCK / pose re-interpolation / GroupPose alloc)!
+                if (engine.hasGroup(ug.bodyGroupId)) {
+                    outPoses.add(ug.childIdentityPose);
+                }
             }
         }
         if (!MOVING_GROUPS.isEmpty() && SEEN_MOVING_SCRATCH.size() < MOVING_GROUPS.size()) {

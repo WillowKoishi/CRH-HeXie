@@ -65,6 +65,7 @@ import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
+import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec.CarriageCellHeader;
 import willow.train.hexie.custom.protocol.CustomBinaryCodec.CarriageStickerHeader;
@@ -1168,8 +1169,122 @@ public final class CustomNetworkHandlers {
                 player, "WORKBENCH_APPLY_C2S", payload, CustomBinaryCodec::decodeWorkbenchApply);
         if (msg == null) return;
 
-        be.setConfig(msg.config());
+        SceneConfig incoming = msg.config();
+        if (!incoming.hasAnchorTaggedRoots()) {
+            be.setConfig(incoming);
+            level.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), Block.UPDATE_ALL);
+            return;
+        }
+
+        // Partition roots: untagged stay at original pos; anchor-tagged roots spawn new ModelWorkbenchBlocks
+        // at origPos + (offsetX, offsetY, offsetZ) with the configured FACING & HALF.
+        List<WorkbenchModels.Node> stayingRoots = new ArrayList<>();
+        record PendingSplit(Direction facing, net.minecraft.world.level.block.state.properties.Half half,
+                            List<WorkbenchModels.Node> roots) {}
+        java.util.Map<BlockPos, PendingSplit> splitMap = new java.util.LinkedHashMap<>();
+        Direction updatedOrigFacing = null;
+        net.minecraft.world.level.block.state.properties.Half updatedOrigHalf = null;
+
+        for (WorkbenchModels.Node root : incoming.roots()) {
+            if (root.group() && root.anchorTag().enabled()) {
+                WorkbenchModels.AnchorTag tag = root.anchorTag();
+                Direction dir = faceToHorizontalDirection(tag.facing());
+                net.minecraft.world.level.block.state.properties.Half half = tag.topHalf()
+                        ? net.minecraft.world.level.block.state.properties.Half.TOP
+                        : net.minecraft.world.level.block.state.properties.Half.BOTTOM;
+                if (tag.offsetX() == 0 && tag.offsetY() == 0 && tag.offsetZ() == 0) {
+                    stayingRoots.add(root.withAnchorTag(WorkbenchModels.AnchorTag.NONE));
+                    updatedOrigFacing = dir;
+                    updatedOrigHalf = half;
+                } else {
+                    BlockPos targetPos = pos.offset(tag.offsetX(), tag.offsetY(), tag.offsetZ()).immutable();
+                    WorkbenchModels.Node shifted = willow.train.hexie.custom.workbench.WorkbenchTransform
+                            .translateNodeRoot(root, -tag.offsetX(), -tag.offsetY(), -tag.offsetZ());
+                    splitMap.computeIfAbsent(targetPos, k -> new PendingSplit(dir, half, new ArrayList<>()))
+                            .roots().add(shifted);
+                }
+            } else {
+                stayingRoots.add(root);
+            }
+        }
+
+        // Update original block FIRST so stale cross-block colliders occupying targetPos are freed.
+        if (updatedOrigFacing != null) {
+            BlockState origState = be.getBlockState();
+            if (origState.hasProperty(ModelWorkbenchBlock.FACING) && origState.hasProperty(ModelWorkbenchBlock.HALF)) {
+                BlockState nextOrig = origState
+                        .setValue(ModelWorkbenchBlock.FACING, updatedOrigFacing)
+                        .setValue(ModelWorkbenchBlock.HALF, updatedOrigHalf);
+                if (!nextOrig.equals(origState)) {
+                    level.setBlock(pos, nextOrig, Block.UPDATE_ALL);
+                }
+            }
+        }
+        be.setConfig(new SceneConfig(stayingRoots, incoming.version()));
+
+        Block wbBlock = NeoForgeCustomRegistries.MODEL_WORKBENCH.get();
+        Block colliderBlock = NeoForgeCustomRegistries.MODEL_WORKBENCH_COLLIDER.get();
+        boolean keptAnyBlocked = false;
+        for (var entry : splitMap.entrySet()) {
+            BlockPos targetPos = entry.getKey();
+            PendingSplit split = entry.getValue();
+            Cell targetCell = new Cell(targetPos.getX(), targetPos.getY(), targetPos.getZ());
+            if (!level.isLoaded(targetPos) || !canEditCell(player, targetCell, CustomNetOps.REACH_WORKBENCH_APPLY_SQ)) {
+                int ox = targetPos.getX() - pos.getX();
+                int oy = targetPos.getY() - pos.getY();
+                int oz = targetPos.getZ() - pos.getZ();
+                for (WorkbenchModels.Node r : split.roots()) {
+                    stayingRoots.add(willow.train.hexie.custom.workbench.WorkbenchTransform.translateNodeRoot(r, ox, oy, oz));
+                }
+                keptAnyBlocked = true;
+                continue;
+            }
+            BlockState existing = level.getBlockState(targetPos);
+            if (existing.is(wbBlock) && level.getBlockEntity(targetPos) instanceof ModelWorkbenchBlockEntity targetBe) {
+                BlockState nextState = existing
+                        .setValue(ModelWorkbenchBlock.FACING, split.facing())
+                        .setValue(ModelWorkbenchBlock.HALF, split.half());
+                if (!nextState.equals(existing)) {
+                    level.setBlock(targetPos, nextState, Block.UPDATE_ALL);
+                }
+                List<WorkbenchModels.Node> merged = new ArrayList<>(targetBe.config().roots());
+                merged.addAll(split.roots());
+                targetBe.setConfig(new SceneConfig(merged, SceneConfig.CURRENT_VERSION));
+                level.sendBlockUpdated(targetPos, targetBe.getBlockState(), targetBe.getBlockState(), Block.UPDATE_ALL);
+            } else if (existing.isAir() || existing.canBeReplaced() || existing.is(colliderBlock)) {
+                BlockState placedState = wbBlock.defaultBlockState()
+                        .setValue(ModelWorkbenchBlock.FACING, split.facing())
+                        .setValue(ModelWorkbenchBlock.HALF, split.half());
+                level.setBlock(targetPos, placedState, Block.UPDATE_ALL);
+                if (level.getBlockEntity(targetPos) instanceof ModelWorkbenchBlockEntity targetBe) {
+                    targetBe.setConfig(new SceneConfig(split.roots(), SceneConfig.CURRENT_VERSION));
+                    level.sendBlockUpdated(targetPos, targetBe.getBlockState(), targetBe.getBlockState(), Block.UPDATE_ALL);
+                }
+            } else {
+                // Target occupied by solid non-replaceable block: keep safely under original workbench!
+                int ox = targetPos.getX() - pos.getX();
+                int oy = targetPos.getY() - pos.getY();
+                int oz = targetPos.getZ() - pos.getZ();
+                for (WorkbenchModels.Node r : split.roots()) {
+                    stayingRoots.add(willow.train.hexie.custom.workbench.WorkbenchTransform.translateNodeRoot(r, ox, oy, oz));
+                }
+                keptAnyBlocked = true;
+            }
+        }
+        if (keptAnyBlocked) {
+            be.setConfig(new SceneConfig(stayingRoots, incoming.version()));
+        }
         level.sendBlockUpdated(pos, be.getBlockState(), be.getBlockState(), Block.UPDATE_ALL);
+    }
+
+    private static Direction faceToHorizontalDirection(Face face) {
+        if (face == null) return Direction.NORTH;
+        return switch (face) {
+            case EAST -> Direction.EAST;
+            case SOUTH -> Direction.SOUTH;
+            case WEST -> Direction.WEST;
+            default -> Direction.NORTH;
+        };
     }
 
     private static void handleAssetUpload(ServerPlayer player, byte[] payload) {

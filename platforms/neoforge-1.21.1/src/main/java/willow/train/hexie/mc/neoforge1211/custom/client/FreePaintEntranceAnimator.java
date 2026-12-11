@@ -96,15 +96,17 @@ public final class FreePaintEntranceAnimator {
         }
     }
 
+    private static final float[] SCRATCH_MV = new float[16];
+    private static final float[] SCRATCH_PROJ = new float[16];
+
     private final FreePaintEntranceEngine engine = new FreePaintEntranceEngine();
 
     public static void recordWorldCamera(Matrix4f modelView, Matrix4f projection, Vec3 camPos) {
         if (modelView == null || projection == null || camPos == null) return;
-        float[] mv = new float[16];
-        float[] proj = new float[16];
-        modelView.get(mv);
-        projection.get(proj);
-        FreePaintEntranceEngine.recordWorldCamera(mv, proj, camPos.x, camPos.y, camPos.z, readMainCameraAngles());
+        modelView.get(SCRATCH_MV);
+        projection.get(SCRATCH_PROJ);
+        FreePaintEntranceEngine.recordWorldCamera(
+                SCRATCH_MV, SCRATCH_PROJ, camPos.x, camPos.y, camPos.z, readMainCameraAngles());
     }
 
     public static void recordWorldCamera(float[] modelViewColMajor16, float[] projectionColMajor16, Vec3 camPos) {

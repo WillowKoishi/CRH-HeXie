@@ -463,6 +463,39 @@ public final class CarriagePickVolumes {
                         CarriageCollisionShapeCatalog.computeFreePaintOmniBox(facing, data), true);
                 return;
             }
+
+            // 8c. Model Workbench ("忘了"): emit manual doorInteractBoxes as DOOR_LEAF (always clickable open or closed)
+            if ("model_workbench".equals(path)) {
+                var wbOpt = state.payloadAs(willow.train.hexie.base.space.payload.ModelWorkbenchCellData.class);
+                if (wbOpt.isPresent()) {
+                    var wb = wbOpt.get();
+                    if (wb.hasDoorRoots()) {
+                        if (wb.hasManualDoorInteractBoxes()) {
+                            for (var cb : wb.doorInteractBoxes()) {
+                                addTranslated(out, cell, PickSubPart.DOOR_LEAF, cb.toAabb(), true);
+                            }
+                            for (var cb : wb.staticCollisionBoxes()) {
+                                addTranslated(out, cell, PickSubPart.DEFAULT, cb.toAabb(), true);
+                            }
+                            return;
+                        }
+                        List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> dbs =
+                                wb.doorCollisionBoxes();
+                        if (!dbs.isEmpty()) {
+                            for (var cb : dbs) {
+                                addTranslated(out, cell, PickSubPart.DOOR_LEAF, cb.toAabb(), true);
+                            }
+                            for (var cb : wb.staticCollisionBoxes()) {
+                                addTranslated(out, cell, PickSubPart.DEFAULT, cb.toAabb(), true);
+                            }
+                            return;
+                        }
+                        addTranslated(out, cell, PickSubPart.DOOR_LEAF,
+                                new AABB(3.0 / 16.0, 3.0 / 16.0, 3.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0), true);
+                        return;
+                    }
+                }
+            }
         }
 
         // 9. All other blocks (carbody panels/windows/carports/skirts/floors/slabs, FreePaint,

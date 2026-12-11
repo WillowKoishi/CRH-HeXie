@@ -246,6 +246,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     }
 
     /** Returns the active passive {@link HexieShadowTrain} for {@code trainId}, if running on Create tracks. */
+    public static boolean hasActiveShadows() {
+        return !SHADOWS.isEmpty();
+    }
+
     public static Optional<HexieShadowTrain> shadowTrain(UUID trainId) {
         if (trainId == null) return Optional.empty();
         ShadowRecord rec = SHADOWS.get(trainId);

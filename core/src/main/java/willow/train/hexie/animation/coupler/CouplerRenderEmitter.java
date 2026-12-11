@@ -217,6 +217,25 @@ public final class CouplerRenderEmitter {
         return out;
     }
 
+    /** Emits ONLY the static SS7D front coupler hook body (used for fixed world placement while only the knuckle rotates). */
+    public static ModelPartRef emitSs7dHeadHookOnly(Face facing, boolean pivotLocalArm) {
+        Mat4 base = pivotLocalArm
+                ? CouplerCoverKinematics.armAtAxis(SS7D_HEAD_ARM_ORIGIN)
+                : blockFacingTransform(facing);
+        return new ModelPartRef(SS7D_HEAD_HOOK, "cutout", RenderPose.fromMat4(base), InstanceParams.DEFAULT);
+    }
+
+    /** Emits ONLY the moving SS7D front coupler knuckle. */
+    public static List<ModelPartRef> emitSs7dHeadKnuckleOnly(Face facing, float knuckleProgress, boolean pivotLocalArm) {
+        Mat4 base = pivotLocalArm
+                ? CouplerCoverKinematics.armAtAxis(SS7D_HEAD_ARM_ORIGIN)
+                : blockFacingTransform(facing);
+        Mat4 knuckle = base.mul(Mat4.translation(SS7D_KNUCKLE_X, 0.0, SS7D_KNUCKLE_Z))
+                .mul(Mat4.rotationY(Math.toRadians(SS7D_KNUCKLE_ANGLE_DEG * knuckleProgress)))
+                .mul(Mat4.translation(-SS7D_KNUCKLE_X, 0.0, -SS7D_KNUCKLE_Z));
+        return List.of(new ModelPartRef(SS7D_HEAD_KNUCKLE, "cutout", RenderPose.fromMat4(knuckle), InstanceParams.DEFAULT));
+    }
+
     /** Emits SS7D integrated front Janney coupler hook &amp; knuckle (static world or pivot-local moving arm). */
     public static List<ModelPartRef> emitSs7dHeadCoupler(Face facing, float knuckleProgress, boolean pivotLocalArm) {
         Mat4 base = pivotLocalArm

@@ -200,6 +200,8 @@ public final class OpeningCutoutController {
     private volatile Map<BlockPos, List<IndexedWindow>> blockWindows = Map.of();
     private volatile Map<BlockPos, List<IndexedWindow>> nearBlockWindows = Map.of();
     private volatile Set<BlockPos> externallyRenderedCuts = Set.of();
+    private volatile it.unimi.dsi.fastutil.longs.LongOpenHashSet affectedExposeSections =
+            new it.unimi.dsi.fastutil.longs.LongOpenHashSet(0);
 
     /** Runtime-only shadow cache for active cut blocks in the current world (block-local opaque triangles). */
     private final ConcurrentHashMap<BlockPos, Map<RenderType, List<CompiledMesh.Tri>>> activeCutShadowTris =
@@ -337,6 +339,7 @@ public final class OpeningCutoutController {
             if (!prev.contains(p)) collectDirtyPos(p, changed);
         }
         externallyRenderedCuts = next;
+        affectedExposeSections = buildExposeSections(blockWindows.keySet(), next);
         synchronized (shadowLock) {
             indexGeneration++;
             activeCutShadowTris.clear();
@@ -369,6 +372,7 @@ public final class OpeningCutoutController {
         blockWindows = Map.of();
         nearBlockWindows = Map.of();
         externallyRenderedCuts = Set.of();
+        affectedExposeSections = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(0);
         synchronized (shadowLock) {
             indexGeneration++;
             activeCutShadowTris.clear();
@@ -392,6 +396,7 @@ public final class OpeningCutoutController {
         blockWindows = Map.of();
         nearBlockWindows = Map.of();
         externallyRenderedCuts = Set.of();
+        affectedExposeSections = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(0);
         synchronized (shadowLock) {
             indexGeneration++;
             activeCutShadowTris.clear();
@@ -505,6 +510,13 @@ public final class OpeningCutoutController {
 
     public boolean hasAnyOpenings() {
         return !activeOpeningsSnapshot.isEmpty() || !externallyRenderedCuts.isEmpty();
+    }
+
+    /** Zero-allocation O(1) section fast-reject for chunk-meshing occlusion hooks. */
+    public boolean mayExposeFaceInSection(BlockPos pos) {
+        var secs = affectedExposeSections;
+        if (secs.isEmpty() || pos == null) return false;
+        return secs.contains(net.minecraft.core.SectionPos.asLong(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
     }
 
     public boolean hasWindowCutAt(BlockPos pos) {
@@ -1212,6 +1224,32 @@ public final class OpeningCutoutController {
         this.blockWindows = nextBlock.isEmpty() ? Map.of() : Collections.unmodifiableMap(nextBlock);
         this.nearBlockWindows = nextNear.isEmpty() ? Map.of() : Collections.unmodifiableMap(nextNear);
         this.externallyRenderedCuts = nextExternal;
+        this.affectedExposeSections = buildExposeSections(nextBlock.keySet(), nextExternal);
+    }
+
+    private static it.unimi.dsi.fastutil.longs.LongOpenHashSet buildExposeSections(
+            Set<BlockPos> cutBlocks, Set<BlockPos> externalCuts) {
+        if (cutBlocks.isEmpty() && externalCuts.isEmpty()) {
+            return new it.unimi.dsi.fastutil.longs.LongOpenHashSet(0);
+        }
+        var secs = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(16);
+        addPosAndNeighborSections(cutBlocks, secs);
+        addPosAndNeighborSections(externalCuts, secs);
+        return secs;
+    }
+
+    private static void addPosAndNeighborSections(
+            Set<BlockPos> positions, it.unimi.dsi.fastutil.longs.LongOpenHashSet out) {
+        for (BlockPos p : positions) {
+            int x = p.getX(), y = p.getY(), z = p.getZ();
+            out.add(net.minecraft.core.SectionPos.asLong(x >> 4, y >> 4, z >> 4));
+            out.add(net.minecraft.core.SectionPos.asLong((x + 1) >> 4, y >> 4, z >> 4));
+            out.add(net.minecraft.core.SectionPos.asLong((x - 1) >> 4, y >> 4, z >> 4));
+            out.add(net.minecraft.core.SectionPos.asLong(x >> 4, (y + 1) >> 4, z >> 4));
+            out.add(net.minecraft.core.SectionPos.asLong(x >> 4, (y - 1) >> 4, z >> 4));
+            out.add(net.minecraft.core.SectionPos.asLong(x >> 4, y >> 4, (z + 1) >> 4));
+            out.add(net.minecraft.core.SectionPos.asLong(x >> 4, y >> 4, (z - 1) >> 4));
+        }
     }
 
     private static IndexedWindow indexWindow(WindowOpening opening) {
