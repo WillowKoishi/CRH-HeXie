@@ -277,9 +277,21 @@ public final class ITrains3DStageState {
             double centerY,
             double centerZ,
             boolean alongX,
+            boolean reversed,
             List<StageCell> cells,
             List<StageSticker> stickers
     ) {
+        public StageScene(
+                ITrainsSnapshot.CarriageSnapshot snapshot,
+                double centerX,
+                double centerY,
+                double centerZ,
+                boolean alongX,
+                List<StageCell> cells,
+                List<StageSticker> stickers) {
+            this(snapshot, centerX, centerY, centerZ, alongX, false, cells, stickers);
+        }
+
         public StageScene {
             snapshot = snapshot == null ? ITrainsSnapshot.CarriageSnapshot.EMPTY : snapshot;
             cells = cells == null || cells.isEmpty() ? List.of() : List.copyOf(cells);
@@ -301,7 +313,7 @@ public final class ITrains3DStageState {
                 ITrainsSnapshot.CarriageSnapshot snapshot,
                 List<StageCell> cells,
                 List<StageSticker> stickers) {
-            return of(snapshot, cells, stickers, null);
+            return of(snapshot, cells, stickers, null, false);
         }
 
         /** Builds a {@link StageScene} with automatic unified centering and optional explicit {@code alongX} override. */
@@ -310,13 +322,23 @@ public final class ITrains3DStageState {
                 List<StageCell> cells,
                 List<StageSticker> stickers,
                 Boolean explicitAlongX) {
+            return of(snapshot, cells, stickers, explicitAlongX, false);
+        }
+
+        /** Builds a {@link StageScene} with automatic unified centering, optional {@code alongX} override, and 180-degree reversal flag. */
+        public static StageScene of(
+                ITrainsSnapshot.CarriageSnapshot snapshot,
+                List<StageCell> cells,
+                List<StageSticker> stickers,
+                Boolean explicitAlongX,
+                boolean reversed) {
             ITrainsSnapshot.CarriageSnapshot safeSnap = snapshot == null
                     ? ITrainsSnapshot.CarriageSnapshot.EMPTY : snapshot;
             List<StageCell> safeCells = cells == null || cells.isEmpty() ? List.of() : List.copyOf(cells);
             List<StageSticker> safeStickers = stickers == null || stickers.isEmpty() ? List.of() : List.copyOf(stickers);
             double[] center = computeUnifiedCenter(safeCells);
             boolean axisX = explicitAlongX != null ? explicitAlongX : inferAlongX(safeCells, safeSnap);
-            return new StageScene(safeSnap, center[0], center[1], center[2], axisX, safeCells, safeStickers);
+            return new StageScene(safeSnap, center[0], center[1], center[2], axisX, reversed, safeCells, safeStickers);
         }
 
         public boolean isEmpty() {
@@ -336,7 +358,7 @@ public final class ITrains3DStageState {
                 }
             }
             return changed
-                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, cells, next)
+                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, reversed, cells, next)
                     : this;
         }
 
@@ -353,7 +375,7 @@ public final class ITrains3DStageState {
                 }
             }
             return changed
-                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, next, stickers)
+                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, reversed, next, stickers)
                     : this;
         }
     }
@@ -900,11 +922,13 @@ public final class ITrains3DStageState {
             }
         } else {
             Vec delta3d = target.axisU().scale(snapDu).add(target.axisV().scale(snapDv));
+            Vec localDelta = toCenteredDir(delta3d);
             float maxOff = FreePlaceConfig.MAX_OFFSET;
-            float nextOx = MathClamp.clamp((float) (activeDrag.origOx + delta3d.x()), -maxOff, maxOff);
-            float nextOy = MathClamp.clamp((float) (activeDrag.origOy + delta3d.y()), -maxOff, maxOff);
-            float nextOz = MathClamp.clamp((float) (activeDrag.origOz + delta3d.z()), -maxOff, maxOff);
-            Vec actualDelta = new Vec(nextOx - activeDrag.origOx, nextOy - activeDrag.origOy, nextOz - activeDrag.origOz);
+            float nextOx = MathClamp.clamp((float) (activeDrag.origOx + localDelta.x()), -maxOff, maxOff);
+            float nextOy = MathClamp.clamp((float) (activeDrag.origOy + localDelta.y()), -maxOff, maxOff);
+            float nextOz = MathClamp.clamp((float) (activeDrag.origOz + localDelta.z()), -maxOff, maxOff);
+            Vec actualDelta = toCenteredDir(new Vec(
+                    nextOx - activeDrag.origOx, nextOy - activeDrag.origOy, nextOz - activeDrag.origOz));
             activeDrag.lastDeltaU = (float) actualDelta.dot(target.axisU());
             activeDrag.lastDeltaV = (float) actualDelta.dot(target.axisV());
             if (Math.abs(nextOx - activeDrag.curOx) > 1e-4f
@@ -1521,15 +1545,21 @@ public final class ITrains3DStageState {
     }
 
     private RenderPose buildCurrentBasePose(double slideOffset) {
-        double dx = -currentScene.centerX() + (currentScene.alongX() ? slideOffset : 0.0);
-        double dy = -currentScene.centerY();
-        double dz = -currentScene.centerZ() + (currentScene.alongX() ? 0.0 : slideOffset);
-        return RenderPose.translated(dx, dy, dz);
+        double tx = currentScene.alongX() ? slideOffset : 0.0;
+        double tz = currentScene.alongX() ? 0.0 : slideOffset;
+        if (currentScene.reversed()) {
+            Mat4 m = Mat4.translation(tx, 0.0, tz)
+                    .mul(Mat4.rotationY(Math.PI))
+                    .mul(Mat4.translation(-currentScene.centerX(), -currentScene.centerY(), -currentScene.centerZ()));
+            return RenderPose.fromMat4(m);
+        }
+        return RenderPose.translated(tx - currentScene.centerX(), -currentScene.centerY(), tz - currentScene.centerZ());
     }
 
     /**
      * Aligns {@code exitingScene} onto {@code currentScene}'s track axis, rail height, and lateral
-     * rail centerline verbatim to {@code iTrainsCarriageFlowViewport.buildAlignedTransform}.
+     * rail centerline verbatim to {@code iTrainsCarriageFlowViewport.buildAlignedTransform},
+     * honoring both carriages' 180-degree reversal orientation.
      */
     private RenderPose buildExitingAlignedPose(double trackOffset) {
         boolean refAlongX = currentScene.alongX();
@@ -1538,15 +1568,18 @@ public final class ITrains3DStageState {
         double curRailYCentered = currentMetrics.railTopYInSceneSpace() - currentScene.centerY();
         double exitOffsetY = curRailYCentered - exitingMetrics.railTopYInSceneSpace();
 
-        double refLat = refAlongX
+        double rawRefLat = refAlongX
                 ? (currentMetrics.railCenterZ() - currentScene.centerZ())
                 : (currentMetrics.railCenterX() - currentScene.centerX());
+        double refLat = currentScene.reversed() ? -rawRefLat : rawRefLat;
         double tx = refAlongX ? trackOffset : refLat;
         double tz = refAlongX ? refLat : trackOffset;
 
         Mat4 m = Mat4.translation(tx, 0.0, tz);
-        if (exitAlongX != refAlongX) {
-            m = m.mul(Mat4.rotationY(Math.PI * 0.5));
+        double rotY = (exitAlongX != refAlongX ? Math.PI * 0.5 : 0.0)
+                + (exitingScene.reversed() ? Math.PI : 0.0);
+        if (rotY != 0.0) {
+            m = m.mul(Mat4.rotationY(rotY));
         }
         double pivotX = exitAlongX ? exitingScene.centerX() : exitingMetrics.railCenterX();
         double pivotZ = exitAlongX ? exitingMetrics.railCenterZ() : exitingScene.centerZ();
@@ -1566,9 +1599,10 @@ public final class ITrains3DStageState {
         int half = span / 2 + 1;
 
         double railTopY = currentMetrics.railTopYInSceneSpace() - currentScene.centerY();
-        double latOffset = alongX
+        double rawLatOffset = alongX
                 ? (currentMetrics.railCenterZ() - currentScene.centerZ())
                 : (currentMetrics.railCenterX() - currentScene.centerX());
+        double latOffset = currentScene.reversed() ? -rawLatOffset : rawLatOffset;
         int railAlpha = (Math.round(RAIL_OPACITY * 255.0f) << 24) | 0xFFFFFF;
         InstanceParams railParams = InstanceParams.DEFAULT.withTint(railAlpha);
 
@@ -2249,8 +2283,8 @@ public final class ITrains3DStageState {
 
     private List<Vec> buildStickerOutlineLoopCentered(StickerEntry entry, float offU, float offV, double surfOut) {
         Face facing = entry.facing();
-        Vec uAxis = StickerPlaneMath.axisU(facing);
-        Vec vAxis = StickerPlaneMath.axisV(facing);
+        Vec uAxis = toCenteredDir(StickerPlaneMath.axisU(facing));
+        Vec vAxis = toCenteredDir(StickerPlaneMath.axisV(facing));
         double hw;
         double hh;
         double rotDeg;
@@ -2400,11 +2434,12 @@ public final class ITrains3DStageState {
         for (StageSticker st : currentScene.stickers()) {
             StickerEntry entry = st.entry();
             Face facing = entry.facing();
-            Vec normal = StickerPlaneMath.outward(facing);
-            Vec axisU = StickerPlaneMath.axisU(facing);
-            Vec axisV = StickerPlaneMath.axisV(facing);
+            Vec localNormal = StickerPlaneMath.outward(facing);
+            Vec normal = toCenteredDir(localNormal);
+            Vec axisU = toCenteredDir(StickerPlaneMath.axisU(facing));
+            Vec axisV = toCenteredDir(StickerPlaneMath.axisV(facing));
             double surfOut = currentMetrics.stickerSurfaceOutById().getOrDefault(entry.id(), STICKER_DEFAULT_OUTWARD);
-            Vec planeOrigin = toCentered(StickerPlaneMath.faceCenter(entry.anchorCell(), facing).add(normal.scale(surfOut)));
+            Vec planeOrigin = toCentered(StickerPlaneMath.faceCenter(entry.anchorCell(), facing).add(localNormal.scale(surfOut)));
             float[] off = effectiveStickerOffset(entry);
             Vec currentCenter = toCentered(StickerPlaneMath.unproject(entry.anchorCell(), facing, off[0], off[1], surfOut));
             String labelKey = entry.mode() == StickerMode.WINDOW ? HINT_STICKER_WINDOW : HINT_STICKER_DECAL;
@@ -2422,9 +2457,9 @@ public final class ITrains3DStageState {
             if (!(cell.payload() instanceof FreePlaceCellData fpData)) continue;
             FreePlaceConfig cfg = FreePlaceConfig.fromCellData(fpData);
             Face planeNormalDir = inferFreePlacePlaneNormal(cell.localCell(), cfg, currentMetrics.cellsByPos());
-            Vec normal = StickerPlaneMath.outward(planeNormalDir);
-            Vec axisU = StickerPlaneMath.axisU(planeNormalDir);
-            Vec axisV = StickerPlaneMath.axisV(planeNormalDir);
+            Vec normal = toCenteredDir(StickerPlaneMath.outward(planeNormalDir));
+            Vec axisU = toCenteredDir(StickerPlaneMath.axisU(planeNormalDir));
+            Vec axisV = toCenteredDir(StickerPlaneMath.axisV(planeNormalDir));
             float[] off = effectiveFreePlaceOffset(cell.localCell(), cfg);
             Vec center = toCentered(new Vec(
                     cell.localCell().x() + 0.5 + off[0],
@@ -2622,19 +2657,27 @@ public final class ITrains3DStageState {
     }
 
     private Vec toCentered(Vec scenePoint) {
-        return new Vec(
-                scenePoint.x() - currentScene.centerX(),
-                scenePoint.y() - currentScene.centerY(),
-                scenePoint.z() - currentScene.centerZ());
+        double dx = scenePoint.x() - currentScene.centerX();
+        double dy = scenePoint.y() - currentScene.centerY();
+        double dz = scenePoint.z() - currentScene.centerZ();
+        return currentScene.reversed() ? new Vec(-dx, dy, -dz) : new Vec(dx, dy, dz);
+    }
+
+    private Vec toCenteredDir(Vec dir) {
+        return currentScene.reversed() ? new Vec(-dir.x(), dir.y(), -dir.z()) : dir;
     }
 
     private AABB shiftBoxToCentered(AABB local, Cell cell) {
-        double ox = cell.x() - currentScene.centerX();
-        double oy = cell.y() - currentScene.centerY();
-        double oz = cell.z() - currentScene.centerZ();
-        return new AABB(
-                local.minX() + ox, local.minY() + oy, local.minZ() + oz,
-                local.maxX() + ox, local.maxY() + oy, local.maxZ() + oz);
+        double x0 = cell.x() + local.minX() - currentScene.centerX();
+        double y0 = cell.y() + local.minY() - currentScene.centerY();
+        double z0 = cell.z() + local.minZ() - currentScene.centerZ();
+        double x1 = cell.x() + local.maxX() - currentScene.centerX();
+        double y1 = cell.y() + local.maxY() - currentScene.centerY();
+        double z1 = cell.z() + local.maxZ() - currentScene.centerZ();
+        if (currentScene.reversed()) {
+            return new AABB(-x1, y0, -z1, -x0, y1, -z0);
+        }
+        return new AABB(x0, y0, z0, x1, y1, z1);
     }
 
     private AABB freePlaceCenteredBox(Cell cell, FreePlaceConfig baseCfg, float ox, float oy, float oz) {
