@@ -298,8 +298,8 @@ final class MacClassicUi {
         for (int i = 0; i < 6; i++) {
             gui.fill(badgeX + 3, badgeY + 2 + i * 2, badgeX + 13, badgeY + 4 + i * 2, RAINBOW_STRIPES[i]);
         }
-        gui.drawString(font, "CRH 128K", x + 42, y + 226, 0xFF4A473F, false);
-        gui.drawString(font, "System 7.6", x + 42, y + 236, 0xFF757166, false);
+        gui.drawString(font, "McIntosh", x + 42, y + 226, 0xFF4A473F, false);
+        gui.drawString(font, "128K", x + 42, y + 236, 0xFF757166, false);
 
         // 8. Lower Right: Interactive 3.5" Sony Floppy Drive Bay
         drawFloppyDriveBay(gui, x, y, driveAnim, hasMedia, sadActive, driveHovered, ejectHovered);
