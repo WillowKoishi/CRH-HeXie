@@ -115,8 +115,10 @@ public final class NeoForgeCabBridge {
     private static final Map<ConsoleKey, HandleStateMsg> LAST_BROADCAST_HANDLES = new ConcurrentHashMap<>();
     private static final Map<UUID, SeedStamp> LAST_SEEDED_CARRIAGES = new ConcurrentHashMap<>();
     private static final Map<UUID, DmiSnapshotMsg> LAST_BROADCAST_DMI = new ConcurrentHashMap<>();
-    private static volatile ExternalDispatchFeed externalDispatchOverride;
-    private static volatile ExternalPassengerDisplaySource passengerDisplayOverride;
+    private static final List<ExternalDispatchFeed> EXTERNAL_DISPATCH_FEEDS =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final List<ExternalPassengerDisplaySource> EXTERNAL_PASSENGER_DISPLAY_SOURCES =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     private static volatile boolean lifecycleListenersRegistered = false;
     private static int telemetryTickCounter = 0;
 
@@ -142,12 +144,34 @@ public final class NeoForgeCabBridge {
         return SESSIONS;
     }
 
+    /** Adds an {@link ExternalDispatchFeed} without overwriting previously registered compat feeds. */
+    public static void addExternalDispatchFeed(ExternalDispatchFeed feed) {
+        if (feed != null && !EXTERNAL_DISPATCH_FEEDS.contains(feed)) {
+            EXTERNAL_DISPATCH_FEEDS.add(feed);
+        }
+    }
+
     public static void setExternalDispatchFeed(ExternalDispatchFeed feed) {
-        externalDispatchOverride = feed;
+        if (feed == null) {
+            EXTERNAL_DISPATCH_FEEDS.clear();
+        } else {
+            addExternalDispatchFeed(feed);
+        }
+    }
+
+    /** Adds an {@link ExternalPassengerDisplaySource} without overwriting previously registered compat sources. */
+    public static void addExternalPassengerDisplaySource(ExternalPassengerDisplaySource source) {
+        if (source != null && !EXTERNAL_PASSENGER_DISPLAY_SOURCES.contains(source)) {
+            EXTERNAL_PASSENGER_DISPLAY_SOURCES.add(source);
+        }
     }
 
     public static void setExternalPassengerDisplaySource(ExternalPassengerDisplaySource source) {
-        passengerDisplayOverride = source;
+        if (source == null) {
+            EXTERNAL_PASSENGER_DISPLAY_SOURCES.clear();
+        } else {
+            addExternalPassengerDisplaySource(source);
+        }
     }
 
     /** Updates and persists opaque pending-timetable bytes on a running carriage console. */
@@ -925,12 +949,12 @@ public final class NeoForgeCabBridge {
             if (!recipients.isEmpty()) {
                 String originName = "";
                 String destName = "";
-                ExternalPassengerDisplaySource pisSrc = passengerDisplayOverride;
-                if (pisSrc != null) {
+                for (ExternalPassengerDisplaySource pisSrc : EXTERNAL_PASSENGER_DISPLAY_SOURCES) {
                     var ep = pisSrc.read(topo.trainId());
                     if (ep.isPresent()) {
                         originName = ep.get().origin();
                         destName = ep.get().destination();
+                        break;
                     }
                 }
                 DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(
@@ -1098,8 +1122,7 @@ public final class NeoForgeCabBridge {
 
     private static ExternalDispatchFeed.RouteObservation observeRoute(
             TrainSimulationWorld sim, ConsistTopology topo, int cabDir) {
-        ExternalDispatchFeed override = externalDispatchOverride;
-        if (override != null) {
+        for (ExternalDispatchFeed override : EXTERNAL_DISPATCH_FEEDS) {
             ExternalDispatchFeed.RouteObservation ext = override.observe(topo.trainId(), cabDir);
             if (ext != null) return ext;
         }

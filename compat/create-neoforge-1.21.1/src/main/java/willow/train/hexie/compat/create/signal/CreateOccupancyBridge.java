@@ -87,7 +87,12 @@ public final class CreateOccupancyBridge {
         if (!REGISTERED.compareAndSet(false, true)) {
             return;
         }
-        NeoForgeHexieServerState.setRailwayBackendProvider(CreateOccupancyBridge::backendHostForDimension);
+        NeoForgeHexieServerState.addRailwayBackendProvider(
+                "create",
+                CreateTrackGraphBridge::isCreateEdge,
+                CreateTrackGraphBridge::isCreateNode,
+                id -> (id & 0xFF00_0000_0000_0000L) != 0x7800_0000_0000_0000L,
+                CreateOccupancyBridge::backendHostForDimension);
         NeoForgeHexieServerState.addMotionFeedbackSink(MOTION_SINK);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOW, CreateOccupancyBridge::onOverworldTickPost);
         NeoForge.EVENT_BUS.addListener(CreateOccupancyBridge::onServerStopping);

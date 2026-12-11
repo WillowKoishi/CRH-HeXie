@@ -8,6 +8,7 @@ def artifactArchiveVersion = rootProject.ext.hexieArtifactArchiveVersion
 def createCompatJarName = "Hexie-Create-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 def createMigrateJarName = "Hexie-Create-Migrate-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 def aeronauticsCompatJarName = "Hexie-Aeronautics-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
+def mtrCompatJarName = "Hexie-MTR-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 
 base {
     archivesName = "Hexie-${mc_1_21_1_version}-${artifactLoaderName}"
@@ -95,6 +96,14 @@ sourceSets {
             srcDirs = ['../../compat/aeronautics-neoforge-1.21.1/src/main/resources']
         }
     }
+    mtrCompat {
+        java {
+            srcDirs = ['../../compat/mtr-neoforge-1.21.1/src/main/java']
+        }
+        resources {
+            srcDirs = ['../../compat/mtr-neoforge-1.21.1/src/main/resources']
+        }
+    }
 }
 
 neoForge {
@@ -104,6 +113,7 @@ neoForge {
     addModdingDependenciesTo(sourceSets.createCompat)
     addModdingDependenciesTo(sourceSets.createMigrate)
     addModdingDependenciesTo(sourceSets.aeronauticsCompat)
+    addModdingDependenciesTo(sourceSets.mtrCompat)
 
     runs {
         client {
@@ -133,6 +143,9 @@ neoForge {
         }
         hexie_aeronautics {
             sourceSet(sourceSets.aeronauticsCompat)
+        }
+        hexie_mtr {
+            sourceSet(sourceSets.mtrCompat)
         }
     }
 }
@@ -214,6 +227,11 @@ dependencies {
     aeronauticsCompatCompileOnly('dev.simulated_team.simulated:simulated-neoforge-1.21.1:1.3.2') { transitive = false }
     aeronauticsCompatCompileOnly('cc.tweaked:cc-tweaked-1.21.1-forge:1.116.1') { transitive = false }
 
+    // MTR 4.1 (Minecraft Transit Railway + Transport Simulation Core) compat sourceSet (bundled Jar-in-Jar)
+    mtrCompatImplementation project(':core')
+    mtrCompatImplementation sourceSets.main.output
+    mtrCompatCompileOnly('maven.modrinth:minecraft-transit-railway:9SDO8rYc') { transitive = false }
+
     // Always load Create + dependencies in unified 1.21.1 dev runs (runtimeOnly keeps main compileClasspath Create-free)
     runtimeOnly("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") {
         transitive = false
@@ -289,6 +307,14 @@ tasks.named('processAeronauticsCompatResources', ProcessResources).configure {
     }
 }
 
+tasks.named('processMtrCompatResources', ProcessResources).configure {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    inputs.properties(compatResourceProps)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(compatResourceProps)
+    }
+}
+
 tasks.withType(Jar).configureEach {
     archiveVersion = artifactArchiveVersion
     if (name != 'fontsJar') {
@@ -336,16 +362,26 @@ def aeronauticsCompatJar = tasks.register('aeronauticsCompatJar', Jar) {
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
+def mtrCompatJar = tasks.register('mtrCompatJar', Jar) {
+    group = 'build'
+    description = 'Packages the bundled MTR 4.1 compatibility mod jar for Jar-in-Jar embedding.'
+    archiveFileName = mtrCompatJarName
+    destinationDirectory = layout.buildDirectory.dir('jarjar')
+    from(sourceSets.mtrCompat.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
 def jarJarMetadataFile = layout.buildDirectory.file('jarjar/metadata.json')
 
 def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
     group = 'build'
-    description = 'Generates META-INF/jarjar/metadata.json for bundled Create, migration, and Aeronautics/SimuRail compat jars.'
+    description = 'Generates META-INF/jarjar/metadata.json for bundled Create, migration, Aeronautics/SimuRail, and MTR compat jars.'
     inputs.property('mod_group_id', mod_group_id)
     inputs.property('mod_version', mod_version)
     inputs.property('createCompatJarName', createCompatJarName)
     inputs.property('createMigrateJarName', createMigrateJarName)
     inputs.property('aeronauticsCompatJarName', aeronauticsCompatJarName)
+    inputs.property('mtrCompatJarName', mtrCompatJarName)
     outputs.file(jarJarMetadataFile)
     doLast {
         def out = jarJarMetadataFile.get().asFile
@@ -368,6 +404,12 @@ def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
                                 identifier  : [group: mod_group_id, artifact: 'hexie-aeronautics'],
                                 version     : [range: "[${mod_version},)".toString(), artifactVersion: mod_version.toString()],
                                 path        : "META-INF/jarjar/${aeronauticsCompatJarName}".toString(),
+                                isObfuscated: false
+                        ],
+                        [
+                                identifier  : [group: mod_group_id, artifact: 'hexie-mtr'],
+                                version     : [range: "[${mod_version},)".toString(), artifactVersion: mod_version.toString()],
+                                path        : "META-INF/jarjar/${mtrCompatJarName}".toString(),
                                 isObfuscated: false
                         ]
                 ]
@@ -427,6 +469,7 @@ tasks.named('sourcesJar', Jar).configure {
     from(sourceSets.createCompat.allJava)
     from(sourceSets.createMigrate.allJava)
     from(sourceSets.aeronauticsCompat.allJava)
+    from(sourceSets.mtrCompat.allJava)
     from(rootProject.file('resources/fonts/common/META-INF/THIRD_PARTY_NOTICES.txt')) {
         into 'META-INF/licenses/sign-fonts'
     }
@@ -434,11 +477,12 @@ tasks.named('sourcesJar', Jar).configure {
 }
 
 tasks.named('jar', Jar).configure {
-    dependsOn(':core:classes', fontsJar, createCompatJar, createMigrateJar, aeronauticsCompatJar, generateJarJarMetadata)
+    dependsOn(':core:classes', fontsJar, createCompatJar, createMigrateJar, aeronauticsCompatJar, mtrCompatJar, generateJarJarMetadata)
     from(project(':core').sourceSets.main.output)
     from(createCompatJar) { into 'META-INF/jarjar' }
     from(createMigrateJar) { into 'META-INF/jarjar' }
     from(aeronauticsCompatJar) { into 'META-INF/jarjar' }
+    from(mtrCompatJar) { into 'META-INF/jarjar' }
     from(jarJarMetadataFile) { into 'META-INF/jarjar' }
     exclude rootProject.ext.hexieFontResourcePatterns
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE

@@ -3,6 +3,7 @@ package willow.train.hexie.mc.neoforge1211.world;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -10,6 +11,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.LongPredicate;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -55,6 +57,7 @@ import willow.train.hexie.track.engine.RegionPatch;
 import willow.train.hexie.track.engine.SignalAnchor;
 import willow.train.hexie.track.graph.TrackGeometry;
 import willow.train.hexie.track.graph.TrackNetwork;
+import willow.train.hexie.track.spi.CompositeRailwayBackendHost;
 import willow.train.hexie.track.spi.EdgeAttributes;
 import willow.train.hexie.track.spi.ExternalTrackSink;
 import willow.train.hexie.track.spi.PortalLink;
@@ -83,8 +86,15 @@ public final class NeoForgeHexieServerState {
     private static final Map<String, TrackNetwork> TRACK_NETWORKS_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Set<Long>> KNOWN_TRACK_EDGES_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Map<Long, SignalAnchor>> SIGNAL_ANCHORS_BY_DIM = new ConcurrentHashMap<>();
+    private record BackendProviderRegistration(
+            String backendId,
+            LongPredicate ownsEdge,
+            LongPredicate ownsNode,
+            LongPredicate ownsSignal,
+            Function<String, RailwayBackendHost> provider) {}
+
     private static final Map<String, RailwayBackendHost> RAILWAY_BACKENDS_BY_DIM = new ConcurrentHashMap<>();
-    private static volatile Function<String, RailwayBackendHost> railwayBackendProvider;
+    private static final Map<String, BackendProviderRegistration> RAILWAY_BACKEND_PROVIDERS = new LinkedHashMap<>();
     private static final Map<UUID, DerailState.Status> LAST_FEEDBACK_STATUS = new ConcurrentHashMap<>();
     private static volatile ConsistPickTarget consistPickTarget;
     private static volatile FloatingRailPickTarget railPickTarget;
@@ -314,22 +324,65 @@ public final class NeoForgeHexieServerState {
 
     private static RailwayBackendHost resolveRailwayBackend(String dim) {
         RailwayBackendHost explicit = RAILWAY_BACKENDS_BY_DIM.get(dim);
-        if (explicit != null) return explicit;
-        Function<String, RailwayBackendHost> provider = railwayBackendProvider;
-        return provider != null ? provider.apply(dim) : null;
-    }
-
-    /** Registers a dimension-scoped {@link RailwayBackendHost} factory for external railway compat mods. */
-    public static void setRailwayBackendProvider(Function<String, RailwayBackendHost> provider) {
-        railwayBackendProvider = provider;
-        if (provider != null) {
-            for (var entry : TRACK_NETWORKS_BY_DIM.entrySet()) {
-                RailwayBackendHost host = provider.apply(entry.getKey());
-                if (host != null) {
-                    entry.getValue().setBackendHost(host);
-                }
+        List<BackendProviderRegistration> regs;
+        synchronized (RAILWAY_BACKEND_PROVIDERS) {
+            regs = List.copyOf(RAILWAY_BACKEND_PROVIDERS.values());
+        }
+        List<CompositeRailwayBackendHost.Entry> entries = new ArrayList<>(regs.size() + 1);
+        if (explicit != null) {
+            entries.add(new CompositeRailwayBackendHost.Entry("explicit", id -> true, id -> true, id -> true, explicit));
+        }
+        for (BackendProviderRegistration reg : regs) {
+            RailwayBackendHost host = reg.provider().apply(dim);
+            if (host != null) {
+                entries.add(new CompositeRailwayBackendHost.Entry(
+                        reg.backendId(), reg.ownsEdge(), reg.ownsNode(), reg.ownsSignal(), host));
             }
         }
+        if (entries.isEmpty()) return null;
+        return CompositeRailwayBackendHost.compose(entries);
+    }
+
+    /**
+     * Registers a named, ownership-routed {@link RailwayBackendHost} provider so multiple external
+     * railway compat mods (e.g. Create and MTR) coexist cleanly without overwriting each other.
+     */
+    public static void addRailwayBackendProvider(
+            String backendId,
+            LongPredicate ownsEdge,
+            LongPredicate ownsNode,
+            LongPredicate ownsSignal,
+            Function<String, RailwayBackendHost> provider) {
+        if (backendId == null || backendId.isBlank() || provider == null) return;
+        synchronized (RAILWAY_BACKEND_PROVIDERS) {
+            RAILWAY_BACKEND_PROVIDERS.put(
+                    backendId,
+                    new BackendProviderRegistration(
+                            backendId,
+                            ownsEdge != null ? ownsEdge : id -> true,
+                            ownsNode != null ? ownsNode : id -> true,
+                            ownsSignal != null ? ownsSignal : id -> true,
+                            provider));
+        }
+        for (var entry : TRACK_NETWORKS_BY_DIM.entrySet()) {
+            RailwayBackendHost host = resolveRailwayBackend(entry.getKey());
+            entry.getValue().setBackendHost(host != null ? host : RailwayBackendHost.MINIMAL);
+        }
+    }
+
+    /** Legacy single-provider registration; delegates to {@link #addRailwayBackendProvider}. */
+    public static void setRailwayBackendProvider(Function<String, RailwayBackendHost> provider) {
+        if (provider == null) {
+            synchronized (RAILWAY_BACKEND_PROVIDERS) {
+                RAILWAY_BACKEND_PROVIDERS.remove("default");
+            }
+            for (var entry : TRACK_NETWORKS_BY_DIM.entrySet()) {
+                RailwayBackendHost host = resolveRailwayBackend(entry.getKey());
+                entry.getValue().setBackendHost(host != null ? host : RailwayBackendHost.MINIMAL);
+            }
+            return;
+        }
+        addRailwayBackendProvider("default", id -> true, id -> true, id -> true, provider);
     }
 
     /** Registers a {@link RailwayBackendHost} directly for one dimension. */
@@ -342,7 +395,8 @@ public final class NeoForgeHexieServerState {
         }
         TrackNetwork net = TRACK_NETWORKS_BY_DIM.get(dim);
         if (net != null) {
-            net.setBackendHost(host != null ? host : RailwayBackendHost.MINIMAL);
+            RailwayBackendHost resolved = resolveRailwayBackend(dim);
+            net.setBackendHost(resolved != null ? resolved : RailwayBackendHost.MINIMAL);
         }
     }
 

@@ -1,0 +1,44 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="${mod_license}"
+
+[[mods]]
+modId="hexie_mtr"
+version="${mod_version}"
+displayName="HeXie MTR 4 Compat"
+description='''
+Optional Minecraft Transit Railway (MTR 4.1 / Transport Simulation Core) compatibility module for CRH HeXie:
+exact RailMath track graph synchronization, color signal block anti-collision, station/route directory sync,
+PIDS real-time arrivals, and PSD/APG platform screen door linkage.
+'''
+
+[[mixins]]
+config="hexie-mtr.mixins.json"
+
+[[dependencies.hexie_mtr]]
+modId="neoforge"
+type="required"
+versionRange="[${neo_version},)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_mtr]]
+modId="minecraft"
+type="required"
+versionRange="[${minecraft_version}]"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.hexie_mtr]]
+modId="hexie"
+type="required"
+versionRange="[1.1.0,)"
+ordering="AFTER"
+side="BOTH"
+
+[[dependencies.hexie_mtr]]
+modId="mtr"
+type="optional"
+versionRange="[4.0,)"
+ordering="AFTER"
+side="BOTH"

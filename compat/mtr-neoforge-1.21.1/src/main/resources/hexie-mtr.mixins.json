@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "willow.train.hexie.compat.mtr.mixin",
+  "plugin": "willow.train.hexie.compat.mtr.mixin.MtrCompatMixinPlugin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "MtrMainAccessor",
+    "MainSimulatorsAccessor",
+    "RailSignalAccessor",
+    "MixinSimulatorTick",
+    "MixinArrivalsRequest"
+  ],
+  "client": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
