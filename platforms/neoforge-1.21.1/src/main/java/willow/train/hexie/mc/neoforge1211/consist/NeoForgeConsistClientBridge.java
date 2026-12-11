@@ -514,7 +514,7 @@ public final class NeoForgeConsistClientBridge {
         });
 
         NeoForge.EVENT_BUS.addListener(NeoForgeConsistClientBridge::onClientTick);
-        NeoForge.EVENT_BUS.addListener(NeoForgeConsistClientBridge::onUseItemInput);
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGH, NeoForgeConsistClientBridge::onUseItemInput);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> clearTemporaryCaches());
         var rc = HexieNeoForgeClientInit.renderConsumer();
         if (rc != null) {
@@ -1362,14 +1362,26 @@ public final class NeoForgeConsistClientBridge {
 
         ConsistPickTarget.HitPayload bestHit = null;
         double bestDist = maxDist;
+        long gameTick = mc.level.getGameTime();
+        ConsistVisualOrchestrator orch = orchestrator;
         for (ClientCarriagePose pose : CURR_POSES.values()) {
             var bodyOpt = BODY_CACHE.body(pose.carriageId());
             if (bodyOpt.isEmpty() || bodyOpt.get().cells().isEmpty()) continue;
             Pose worldPose = interpolatedSpatialPose(pose.carriageId(), partial)
                     .orElseGet(() -> toSpatialPose(pose.bodyPose()));
+            UUID carId = pose.carriageId();
+            ConsistPickTarget.CouplerPoseLookup couplerLookup = orch == null ? null : (cell, cellState) -> {
+                CarriageDynamicVisualEmitter.CouplerLivePose lp;
+                synchronized (ORCHESTRATOR_LOCK) {
+                    lp = orch.liveCouplerPose(carId, cell, cellState, partial, gameTick);
+                }
+                return new ConsistPickTarget.LiveCouplerPose(
+                        lp.floorOffset(), lp.coverProgress(), lp.armYawRadians(), lp.rescueKnuckleProgress());
+            };
             var hitOpt = ConsistPickTarget.raycastVolumes(
-                    pose.trainId(), pose.carriageId(), worldPose,
-                    pickVolumes(pose.carriageId(), bodyOpt.get()), worldEye, worldDir, bestDist);
+                    pose.trainId(), carId, worldPose,
+                    pickVolumes(carId, bodyOpt.get()), bodyOpt.get().cells(), couplerLookup,
+                    worldEye, worldDir, bestDist);
             if (hitOpt.isPresent()) {
                 double d = ConsistPickTarget.distanceToLocalHit(worldPose, hitOpt.get().localPoint(), worldEye);
                 if (d < bestDist) {

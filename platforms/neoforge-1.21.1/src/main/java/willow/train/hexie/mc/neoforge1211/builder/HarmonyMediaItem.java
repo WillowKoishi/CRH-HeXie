@@ -182,7 +182,18 @@ public final class HarmonyMediaItem extends Item {
         Level level = context.getLevel();
         if (player == null || level == null) return InteractionResult.PASS;
         BlockState state = level.getBlockState(context.getClickedPos());
-        if (!isTrackBlock(state)) {
+        boolean trackBlock = isTrackBlock(state);
+        if (!trackBlock) {
+            if (!level.isClientSide && !isLoadedOrPrefab(stack)) {
+                Optional<PickableTarget.Hit> hitOpt = NeoForgeRayPickBridge.pickCarriageBody(player, CARRIAGE_PICKUP_REACH_M);
+                if (hitOpt.isPresent()) {
+                    double blockDistSq = player.getEyePosition().distanceToSqr(context.getClickLocation());
+                    double hitDist = hitOpt.get().distance();
+                    if (hitDist * hitDist <= blockDistSq + 1e-4) {
+                        return handleUse(level, player, context.getHand(), stack, context.getClickLocation(), false).getResult();
+                    }
+                }
+            }
             return InteractionResult.PASS;
         }
         // Intercept track blocks BEFORE Create's TrackBlock#useItemOn (which returns SUCCESS on client

@@ -1880,7 +1880,10 @@ public final class CarriageInteractionEngine {
             return InteractOutcome.NoOp.rejected("missing_coupler_endpoint");
         }
 
-        // 1. Cover-vs-head dispatch directly via client PickSubPart (zero server triangle-mesh re-raycast)
+        // 1. Exact cover-vs-head dispatch verbatim to SnapshotCouplerInteraction:
+        //    - Covered couplers (CRH2A auto): hitting non-head (!head -> COUPLER_COVER) toggles OPEN without uncoupling.
+        //    - Uncovered geometry-backed couplers (Janney / Scharfenberg): hitting base/shaft (DEFAULT) is a no-op.
+        //    - Direct head/adapter hits never fail on a fabricated "cover closed" gate.
         boolean hasCovers = hasCouplerCovers(blockId);
         boolean hasKnuckle = hasMovableKnuckle(blockId);
         boolean coverOpen = !hasCovers || state.booleanProperty("open", false);
@@ -1889,20 +1892,26 @@ public final class CarriageInteractionEngine {
         PickSubPart subPart = req.msg().subPart();
 
         if (!isHarmonyWrench(activeItem)) {
-            if (hasCovers && (subPart == PickSubPart.COUPLER_COVER
-                    || (!coverOpen && heldAdapterOpt.isEmpty() && !req.msg().sneaking()))) {
-                boolean nextOpen = !coverOpen;
-                if (!nextOpen) {
-                    releaseEndpointOnStateClose(trainId, def, localCell);
+            if (subPart == PickSubPart.COUPLER_COVER) {
+                if (!hasCovers) {
+                    return InteractOutcome.NoOp.PASS;
                 }
+                boolean nextOpen = !coverOpen;
                 space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
                 return new InteractOutcome.BlockStateUpdated(
                         carriageId, List.of(localCell),
                         null, true);
             }
-            if (hasCovers && !coverOpen) {
-                return InteractOutcome.CouplerAction.rejected(
-                        carriageId, ep.id(), TextSpec.literal("请先打开车钩护罩"));
+            if (subPart == PickSubPart.DEFAULT
+                    && CouplerAdapterRules.surfaceMeshForBlockPath(blockId.path()) != null) {
+                if (hasCovers) {
+                    boolean nextOpen = !coverOpen;
+                    space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
+                    return new InteractOutcome.BlockStateUpdated(
+                            carriageId, List.of(localCell),
+                            null, true);
+                }
+                return InteractOutcome.NoOp.PASS;
             }
         }
 
@@ -1923,24 +1932,19 @@ public final class CarriageInteractionEngine {
                 return InteractOutcome.CouplerAction.rejected(
                         carriageId, ep.id(), TextSpec.literal("请先解挂后再更换转换器"));
             }
-            String currentAdapterId = ep.adapter() == null ? "" : ep.adapter().outer().itemId();
             boolean consumeHeld;
             if (CouplerAdapterRules.resolveAdapterSpec(heldAdapter.itemId()).isPresent()) {
                 CouplerAdapterRules.MountOutcome mount = CouplerAdapterRules.evaluateMount(
-                        ep.model(), true, false, coverOpen, currentAdapterId, heldAdapter.itemId(), req.creative());
+                        ep.effectiveModel(), true, false, true, "", heldAdapter.itemId(), req.creative());
                 if (!mount.allowed()) {
                     return InteractOutcome.CouplerAction.rejected(
                             carriageId, ep.id(), mountRejectMessage(mount.rejectKey()));
                 }
                 consumeHeld = mount.consumeHeldItem();
             } else {
-                if (CouplingRules.isDirectOnly(ep.model())) {
+                if (CouplingRules.isDirectOnly(ep.effectiveModel())) {
                     return InteractOutcome.CouplerAction.rejected(
                             carriageId, ep.id(), mountRejectMessage(CouplerAdapterRules.REJECT_DIRECT_ONLY));
-                }
-                if (!coverOpen) {
-                    return InteractOutcome.CouplerAction.rejected(
-                            carriageId, ep.id(), mountRejectMessage(CouplerAdapterRules.REJECT_COVER_CLOSED));
                 }
                 if (heldAdapter.otherModel(ep.effectiveModel()) == null) {
                     return InteractOutcome.CouplerAction.rejected(
@@ -2108,8 +2112,7 @@ public final class CarriageInteractionEngine {
         Vec secondDir = worldFacingDir(space.worldPose(), ep.facing());
         boolean facingEachOther = distSq <= OVERLAP_DIST_SQ
                 ? (firstDir.dot(secondDir) <= -FACING_DOT_TOLERANCE)
-                : (separation.dot(firstDir) >= FACING_DOT_TOLERANCE
-                        && separation.scale(-1.0).dot(secondDir) >= FACING_DOT_TOLERANCE);
+                : (separation.dot(firstDir) >= -1e-5);
         if (!facingEachOther) {
             return InteractOutcome.CouplerAction.rejected(
                     carriageId, ep.id(), TextSpec.literal("目标不在车钩前方"));

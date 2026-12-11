@@ -173,6 +173,11 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             }
             return eye.distanceToSqr(hitWorld) <= eye.distanceToSqr(vanilla.getLocation()) + 1.0e-4;
         }
+        if ("coupler".equals(hit.kind())
+                && vanilla instanceof BlockHitResult bhr
+                && bhr.getBlockPos().equals(hit.targetPos())) {
+            return true;
+        }
         return winsAgainstVanilla(eye, hitWorld, vanilla);
     }
 
@@ -195,7 +200,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (player == null || hit == null || NeoForgeRayPickBridge.isClientDrivenPlacementTool(player, hand)) {
             return false;
         }
-        return winsOrOwnsHit(eye, hit, vanilla) || hit.outsideOwner();
+        return winsOrOwnsHit(eye, hit, vanilla);
     }
 
     /** Delegates held {@code STEP_HOLD} detent stepping directly to {@code :core} {@link ControlStepRepeater}. */
@@ -470,9 +475,54 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
 
                     Block block = state.getBlock();
 
-                    // 2. Exact coupler geometry clipping (UniversalCouplerBlock JSON CouplerShapeSet + mounted adapter bounds).
+                    // 2. Exact coupler triangle-mesh clipping (UniversalCouplerBlock authored surface mesh + full adapter stack).
                     if (block instanceof UniversalCouplerBlock coupler) {
                         Direction facing = horizontalFacing(state);
+                        UniversalCouplerBlockEntity couplerBe = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity be
+                                ? be : null;
+                        CouplerAdapterRules.CouplerSurfaceMesh mesh = coupler.couplerSurfaceMesh();
+                        if (mesh != null) {
+                            float coverProgress = couplerBe != null
+                                    ? couplerBe.coverProgress(partialTick)
+                                    : (state.hasProperty(UniversalCouplerBlock.OPEN)
+                                            && state.getValue(UniversalCouplerBlock.OPEN) ? 1.0f : 0.0f);
+                            CouplerCellData.AdapterRecord adapterStack = couplerBe != null ? couplerBe.adapter() : null;
+                            float rescueProgress = couplerBe != null ? couplerBe.rescueKnuckleProgress(partialTick) : 0.0f;
+                            Vec localEye = new Vec(eye.x - x, eye.y - y, eye.z - z);
+                            Vec localEnd = new Vec(end.x - x, end.y - y, end.z - z);
+                            CouplerAdapterRules.HitClassification surfaceHit = CouplerAdapterRules.clipLocal(
+                                    mesh,
+                                    NeoForgeLevelBlockSpace.toFace(facing),
+                                    coverProgress,
+                                    coupler.defaultCouplerModelId(),
+                                    adapterStack,
+                                    rescueProgress,
+                                    localEye,
+                                    localEnd);
+                            if (surfaceHit != null) {
+                                Vec3 hitPt = new Vec3(
+                                        x + surfaceHit.point().x(),
+                                        y + surfaceHit.point().y(),
+                                        z + surfaceHit.point().z());
+                                double dist = hitPt.distanceTo(eye);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    end = eye.add(dir.scale(bestDist));
+                                    BlockPos pos = cursor.immutable();
+                                    Direction hitFace = NeoForgeLevelBlockSpace.toDirection(surfaceHit.face());
+                                    StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "coupler");
+                                    best = new Hit(
+                                            Category.CARBODY_OPENING,
+                                            STATIC_WORLD_UUID,
+                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                            dist,
+                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                            false,
+                                            payload);
+                                }
+                            }
+                            continue;
+                        }
                         if (coupler.geometry() != null) {
                             boolean open = state.hasProperty(UniversalCouplerBlock.OPEN)
                                     && state.getValue(UniversalCouplerBlock.OPEN);
@@ -518,63 +568,25 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                                 }
                             }
                         }
-                        if (level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity couplerBe
-                                && couplerBe.adapter() != null) {
-                            CouplerAdapterRules.CouplerSurfaceMesh mesh = coupler.couplerSurfaceMesh();
-                            boolean exactAdapterHit = false;
-                            if (mesh != null) {
-                                Vec localEye = new Vec(eye.x - x, eye.y - y, eye.z - z);
-                                Vec localEnd = new Vec(end.x - x, end.y - y, end.z - z);
-                                CouplerAdapterRules.HitClassification surfaceHit = CouplerAdapterRules.clipLocal(
-                                        mesh,
-                                        NeoForgeLevelBlockSpace.toFace(facing),
-                                        couplerBe.coverProgress(partialTick),
-                                        coupler.defaultCouplerModelId(),
-                                        couplerBe.adapterItemId(),
-                                        couplerBe.rescueKnuckleProgress(partialTick),
-                                        localEye,
-                                        localEnd);
-                                if (surfaceHit != null) {
-                                    exactAdapterHit = true;
-                                    Vec3 hitPt = new Vec3(x + surfaceHit.point().x(), y + surfaceHit.point().y(), z + surfaceHit.point().z());
-                                    double dist = hitPt.distanceTo(eye);
-                                    if (dist < bestDist) {
-                                        bestDist = dist;
-                                        end = eye.add(dir.scale(bestDist));
-                                        BlockPos pos = cursor.immutable();
-                                        Direction hitFace = NeoForgeLevelBlockSpace.toDirection(surfaceHit.face());
-                                        StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "coupler");
-                                        best = new Hit(
-                                                Category.CARBODY_OPENING,
-                                                STATIC_WORLD_UUID,
-                                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                                dist,
-                                                new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                                false,
-                                                payload);
-                                    }
-                                }
-                            }
-                            if (!exactAdapterHit) {
-                                AABB adapterWorldBox = mountedAdapterWorldBounds(coupler, couplerBe.adapter(), facing, x, y, z);
-                                Optional<Vec3> clip = adapterWorldBox.clip(eye, end);
-                                if (clip.isPresent()) {
-                                    Vec3 hitPt = clip.get();
-                                    double dist = hitPt.distanceTo(eye);
-                                    if (dist < bestDist) {
-                                        bestDist = dist;
-                                        end = eye.add(dir.scale(bestDist));
-                                        BlockPos pos = cursor.immutable();
-                                        StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(adapterWorldBox, hitPt), hitPt, "coupler");
-                                        best = new Hit(
-                                                Category.CARBODY_OPENING,
-                                                STATIC_WORLD_UUID,
-                                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                                dist,
-                                                new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                                false,
-                                                payload);
-                                    }
+                        if (couplerBe != null && couplerBe.adapter() != null) {
+                            AABB adapterWorldBox = mountedAdapterWorldBounds(coupler, couplerBe.adapter(), facing, x, y, z);
+                            Optional<Vec3> clip = adapterWorldBox.clip(eye, end);
+                            if (clip.isPresent()) {
+                                Vec3 hitPt = clip.get();
+                                double dist = hitPt.distanceTo(eye);
+                                if (dist < bestDist) {
+                                    bestDist = dist;
+                                    end = eye.add(dir.scale(bestDist));
+                                    BlockPos pos = cursor.immutable();
+                                    StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(adapterWorldBox, hitPt), hitPt, "coupler");
+                                    best = new Hit(
+                                            Category.CARBODY_OPENING,
+                                            STATIC_WORLD_UUID,
+                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                            dist,
+                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                            false,
+                                            payload);
                                 }
                             }
                         }

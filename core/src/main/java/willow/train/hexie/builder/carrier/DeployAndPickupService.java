@@ -565,15 +565,45 @@ public final class DeployAndPickupService {
         }
 
         BuiltinBogeyProfile fallback = BuiltinBogeyProfile.CW2;
-        double halfWheelbase = Math.max(2.0, (car.halfLengthFront() + car.halfLengthRear()) * 0.35);
+        double centerX = 0.5;
+        double baseY = 0.5;
+        double centerZ = 0.0;
+        double spanZ = Math.max(2.0, car.halfLengthFront() + car.halfLengthRear());
+        Map<Cell, BlockStateData> nonAirCells = space.cells();
+        if (!nonAirCells.isEmpty()) {
+            int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+            int minY = Integer.MAX_VALUE;
+            int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+            boolean found = false;
+            for (Map.Entry<Cell, BlockStateData> e : nonAirCells.entrySet()) {
+                Cell c = e.getKey();
+                BlockStateData st = e.getValue();
+                if (c == null || st == null || st.isAir()) continue;
+                if (c.x() < minX) minX = c.x();
+                if (c.x() > maxX) maxX = c.x();
+                if (c.y() < minY) minY = c.y();
+                if (c.z() < minZ) minZ = c.z();
+                if (c.z() > maxZ) maxZ = c.z();
+                found = true;
+            }
+            if (found) {
+                centerX = (minX + maxX + 1.0) * 0.5;
+                baseY = minY + 0.5;
+                centerZ = (minZ + maxZ + 1.0) * 0.5;
+                spanZ = maxZ - minZ + 1.0;
+            }
+        }
+        double halfWheelbase = Math.max(0.5, spanZ * 0.35);
+        double rearZ = centerZ + halfWheelbase;
+        double frontZ = centerZ - halfWheelbase;
         Point3 trackPivot = new Point3(0.0, DEFAULT_BLOCK_CENTER_HEIGHT, 0.0);
-        bogeys.add(new BogeyDefinition(UUID.randomUUID(), "hexie:cw2", -halfWheelbase,
+        bogeys.add(new BogeyDefinition(UUID.randomUUID(), "hexie:cw2", -rearZ,
                 fallback.geometry(), fallback.operating(),
-                new BogeyMount(new Point3(0.5, 0.5, halfWheelbase), trackPivot,
+                new BogeyMount(new Point3(centerX, baseY, rearZ), trackPivot,
                         fallback.mountType(), fallback.lateralLimit())));
-        bogeys.add(new BogeyDefinition(UUID.randomUUID(), "hexie:cw2", +halfWheelbase,
+        bogeys.add(new BogeyDefinition(UUID.randomUUID(), "hexie:cw2", -frontZ,
                 fallback.geometry(), fallback.operating(),
-                new BogeyMount(new Point3(0.5, 0.5, -halfWheelbase), trackPivot,
+                new BogeyMount(new Point3(centerX, baseY, frontZ), trackPivot,
                         fallback.mountType(), fallback.lateralLimit())));
         return bogeys;
     }

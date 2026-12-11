@@ -1529,7 +1529,7 @@ public final class CarriageDynamicVisualEmitter {
                 boolean open = "true".equalsIgnoreCase(props.get("open"));
                 String modelId = defaultCouplerModelId(path);
                 boolean isCovered = modelId.contains("crh2_auto") || modelId.contains("crh2a_auto") || modelId.contains("tightlock");
-                float target = isCovered ? ((coupled || open) ? 1.0f : 0.0f) : (coupled ? 0.0f : (open ? 1.0f : 0.0f));
+                float target = isCovered ? (open ? 1.0f : 0.0f) : (coupled ? 0.0f : (open ? 1.0f : 0.0f));
                 stepLinearChaser(gid, target, COUPLER_STEP);
             } else if ("carriage25g_endface_dc600".equals(path)) {
                 long gid = EndFaceDeformEmitter.endFaceGroupId(carId, "ef_door:" + cKey);
@@ -1858,7 +1858,7 @@ public final class CarriageDynamicVisualEmitter {
                 CoupledPartner cp = inStaticWorld ? null : resolveCoupledPartnerCached(
                         gid, carId, bodyPose, cell, path, facing, ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
                 couplerCoupledState.put(gid, cp != null);
-                float targetProg = isCovered ? ((cp != null || open) ? 1.0f : 0.0f) : (cp != null ? 0.0f : (open ? 1.0f : 0.0f));
+                float targetProg = isCovered ? (open ? 1.0f : 0.0f) : (cp != null ? 0.0f : (open ? 1.0f : 0.0f));
                 float prog = sampleChaser(gid, targetProg, partialTick);
                 float adapterKnuckle = cp != null
                         ? 0.0f
@@ -3904,6 +3904,43 @@ public final class CarriageDynamicVisualEmitter {
         Vec pContactInMyBody = ownPose.rotation().normalize().conjugate()
                 .rotate(contactWorld.subtract(ownPose.translation()));
         return new CoupledPartner(bestNeighbor, pPath, pVariant, blockLocalMount, pContactInMyBody);
+    }
+
+    // ==================== Live Coupler Pose Query (Single Source of Truth for Client Picking) ====================
+
+    public record CouplerLivePose(
+            double floorOffset,
+            float coverProgress,
+            double armYawRadians,
+            float rescueKnuckleProgress) {}
+
+    /**
+     * Reads the exact live animation state (floor offset, cover/knuckle progress, swung arm yaw, and
+     * rescue knuckle progress) for a standalone coupler cell directly from this emitter's active caches.
+     */
+    public CouplerLivePose liveCouplerPose(
+            UUID carId, Cell cell, BlockStateData state, float partialTick, long gameTimeTicks) {
+        CachedCarriageRigidBundle rigid = carId != null ? rigidBundleByCarriage.get(carId) : null;
+        double floorOffset = rigid != null && Double.isFinite(rigid.floorOffset) ? rigid.floorOffset : 0.0;
+        Face facing = BlockStateData.parseHorizontalFace(state.propertyOrDefault("facing", "north"));
+        boolean open = state.booleanProperty("open", false);
+        String path = state.blockId().path();
+        String modelId = defaultCouplerModelId(path);
+        boolean isCovered = modelId.contains("crh2_auto") || modelId.contains("crh2a_auto") || modelId.contains("tightlock");
+        long gid = ActionGroupId.forCoupler(carId, cellKey(cell));
+        boolean coupled = Boolean.TRUE.equals(couplerCoupledState.get(gid));
+        float fallbackProg = isCovered ? (open ? 1.0f : 0.0f) : (coupled ? 0.0f : (open ? 1.0f : 0.0f));
+        float prog = sampleChaser(gid, fallbackProg, partialTick);
+        Double aimYaw = couplerAimYaw.get(gid);
+        double yaw = aimYaw != null && Double.isFinite(aimYaw) ? aimYaw : facingYawRadians(facing);
+        Optional<CouplerCellData> couplerData = state.payloadAs(CouplerCellData.class);
+        CouplerCellData.AdapterRecord adapter = couplerData.flatMap(CouplerCellData::adapter).orElse(null);
+        float adapterKnuckle = coupled
+                ? 0.0f
+                : couplerData.flatMap(CouplerCellData::rescueKnuckle)
+                        .map(rk -> rk.progress(gameTimeTicks, partialTick))
+                        .orElse(adapter != null ? 1.0f : prog);
+        return new CouplerLivePose(floorOffset, prog, yaw, adapterKnuckle);
     }
 
     // ==================== Coupler & Adapter Stack Helpers ====================

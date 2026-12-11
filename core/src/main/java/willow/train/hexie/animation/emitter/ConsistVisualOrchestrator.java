@@ -297,6 +297,12 @@ public final class ConsistVisualOrchestrator {
         return Optional.of(pose(car.playback.window(pt)));
     }
 
+    /** Reads exact live rendered coupler animation state for unified client picking. */
+    public CarriageDynamicVisualEmitter.CouplerLivePose liveCouplerPose(
+            UUID carriageId, Cell cell, BlockStateData state, float partialTick, long gameTimeTicks) {
+        return dynamics.liveCouplerPose(carriageId, cell, state, partialTick, gameTimeTicks);
+    }
+
     /**
      * Returns the exact hunting-presented {@link RenderPose} rendered for {@code carriageId} at
      * {@code partialTick}, identical to {@link #emitFrame(long, float, Vec)} so rendering,

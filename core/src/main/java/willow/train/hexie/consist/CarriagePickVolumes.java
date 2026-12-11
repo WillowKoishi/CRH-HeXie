@@ -42,33 +42,33 @@ public final class CarriagePickVolumes {
 
     private static final double EPS = 1.0e-6;
 
-    // ---- Standalone couplers (NORTH = -Z outward) ----
+    // ---- Standalone couplers (NORTH = -Z outward; authored bounds from *_coupler_geometry.json) ----
     private static final AABB STANDALONE_COUPLER_HEAD_NORTH =
-            new AABB(0.15, 0.30, -1.40, 0.85, 0.95, 1.0);
+            new AABB(0.28, 0.42, 0.45, 0.72, 0.85, 1.11);
     private static final AABB SCHARFENBERG_COUPLER_HEAD_NORTH =
-            new AABB(0.15, 0.30, -1.50, 0.85, 0.95, 1.0);
+            new AABB(0.20, 0.35, -0.40, 0.80, 0.90, 1.0);
     private static final AABB STANDALONE_COUPLER_ADAPTER_NORTH =
-            new AABB(0.18, 0.30, -2.20, 0.82, 0.95, -1.40);
+            new AABB(0.28, 0.42, 0.12, 0.72, 0.85, 0.50);
     private static final AABB SCHARFENBERG_COUPLER_ADAPTER_NORTH =
-            new AABB(0.18, 0.30, -2.20, 0.82, 0.95, -1.50);
+            new AABB(0.20, 0.35, -0.75, 0.80, 0.90, -0.40);
 
-    // ---- CRH2A auto coupler (covered) ----
+    // ---- CRH2A auto coupler (covered; authored bounds from crh2a_auto_coupler_geometry.json) ----
     private static final AABB CRH2A_COVER_CLOSED_NORTH =
-            new AABB(-0.55, 0.40, -0.55, 1.55, 1.48, 1.0);
+            new AABB(-0.57, 0.45, -0.43, 1.57, 1.46, 0.40);
     private static final AABB CRH2A_COVER_OPEN_LEFT_NORTH =
-            new AABB(-0.90, 0.40, -0.45, 0.15, 1.48, 0.85);
+            new AABB(-0.85, 0.45, -0.39, 0.40, 1.46, 0.95);
     private static final AABB CRH2A_COVER_OPEN_RIGHT_NORTH =
-            new AABB(0.85, 0.40, -0.45, 1.90, 1.48, 0.85);
+            new AABB(0.60, 0.45, -0.39, 1.85, 1.46, 0.95);
     private static final AABB CRH2A_AUTO_HEAD_NORTH =
-            new AABB(0.20, 0.40, -1.40, 0.80, 1.05, 1.0);
+            new AABB(0.34, 0.60, -0.34, 0.66, 0.92, 0.08);
     private static final AABB CRH2A_AUTO_ADAPTER_NORTH =
-            new AABB(0.20, 0.40, -2.20, 0.80, 1.05, -1.40);
+            new AABB(0.34, 0.42, -0.52, 0.66, 0.92, -0.21);
 
     // ---- End-faces (25G / CRH1A / CRH2A) ----
     private static final AABB ENDFACE_25G_COUPLER_HEAD_NORTH =
-            new AABB(0.20, 0.40, -1.40, 0.80, 0.90, 0.25);
+            PackHeadGeometryCatalog.CARRIAGE25G_COUPLER_BOX_NORTH;
     private static final AABB ENDFACE_25G_COUPLER_ADAPTER_NORTH =
-            new AABB(0.20, 0.40, -2.20, 0.80, 0.90, -1.40);
+            PackHeadGeometryCatalog.CARRIAGE25G_ADAPTER_BOX_NORTH;
     /** Exact -90 deg swing of CARRIAGE25G_DOOR_LEAF_NORTH around hinge (0.95, y, -0.1640625). */
     private static final AABB ENDFACE_25G_DOOR_OPEN_NORTH =
             new AABB(0.825, 1.0, -1.0640625, 0.95, 3.0, -0.1640625);
@@ -76,9 +76,9 @@ public final class CarriagePickVolumes {
             new AABB(0.05, 3.0, -0.38, 0.95, 3.685, 0.072);
 
     private static final AABB EMU_ENDFACE_COUPLER_HEAD_NORTH =
-            new AABB(0.20, 0.30, -1.40, 0.80, 0.95, 0.50);
+            new AABB(0.20, 0.30, -0.60, 0.80, 0.95, 0.50);
     private static final AABB EMU_ENDFACE_COUPLER_ADAPTER_NORTH =
-            new AABB(0.20, 0.30, -2.20, 0.80, 0.95, -1.40);
+            new AABB(0.20, 0.30, -0.95, 0.80, 0.95, -0.60);
     private static final AABB EMU_ENDFACE_FLANK_LEFT_NORTH =
             new AABB(-1.1875, 0.8125, -0.3125, 0.0, 3.5, 0.0);
     private static final AABB EMU_ENDFACE_FLANK_RIGHT_NORTH =
@@ -269,10 +269,10 @@ public final class CarriagePickVolumes {
                 } else {
                     addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_OPEN_LEFT_NORTH, facing, true);
                     addRotated(out, cell, PickSubPart.COUPLER_COVER, CRH2A_COVER_OPEN_RIGHT_NORTH, facing, true);
-                    addRotated(out, cell, PickSubPart.COUPLER_HEAD, CRH2A_AUTO_HEAD_NORTH, facing, true);
-                    if (adapter) {
-                        addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, CRH2A_AUTO_ADAPTER_NORTH, facing, true);
-                    }
+                }
+                addRotated(out, cell, PickSubPart.COUPLER_HEAD, CRH2A_AUTO_HEAD_NORTH, facing, true);
+                if (adapter) {
+                    addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, CRH2A_AUTO_ADAPTER_NORTH, facing, true);
                 }
                 return;
             }

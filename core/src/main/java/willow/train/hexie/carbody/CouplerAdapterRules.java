@@ -12,6 +12,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import willow.train.hexie.base.math.BlockRotation;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.base.util.MiniJson;
@@ -56,8 +58,11 @@ public final class CouplerAdapterRules {
     public static final String CRH2_SEMIAUTO_MODEL = "hexie:crh2_semiauto";
     public static final String CRH1A_SEMIPERMANENT_MODEL = "hexie:crh1a_semipermanent";
 
-    // ---- Authored rescue coupler geometry & physical dimensions ----
+    // ---- Authored coupler geometry resources & physical dimensions ----
 
+    public static final String CRH2A_AUTO_COUPLER_GEOMETRY_RESOURCE = "/data/hexie/crh2a_auto_coupler_geometry.json";
+    public static final String GENERAL_JANNEY_COUPLER_GEOMETRY_RESOURCE = "/data/hexie/general_janney_coupler_geometry.json";
+    public static final String SCHARFENBERG_COUPLER_GEOMETRY_RESOURCE = "/data/hexie/scharfenberg_coupler_geometry.json";
     public static final String RESCUE_COUPLER_GEOMETRY_RESOURCE = "/data/hexie/crh2a_rescue_coupler_geometry.json";
     public static final double RESCUE_ADAPTER_THICKNESS = 0.294705625;
     public static final double RESCUE_ADAPTER_OFFSET_X = -0.00040375;
@@ -688,21 +693,18 @@ public final class CouplerAdapterRules {
         if (isDirectOnlyModel(baseModel)) {
             return new MountOutcome(false, baseModel, "", false, REJECT_DIRECT_ONLY);
         }
-        if (!coverOpen) {
-            return new MountOutcome(false, baseModel, "", false, REJECT_COVER_CLOSED);
-        }
-        if (currentAdapterId != null && !currentAdapterId.isBlank()) {
-            return new MountOutcome(false, effectiveModel(baseModel, currentAdapterId),
-                    currentAdapterId.trim(), false, REJECT_ALREADY_MOUNTED);
+        String exposedModel = effectiveModel(baseModel, currentAdapterId);
+        if (isDirectOnlyModel(exposedModel)) {
+            return new MountOutcome(false, exposedModel, "", false, REJECT_DIRECT_ONLY);
         }
         String adapterId = heldAdapterId == null ? "" : heldAdapterId.trim();
         Optional<AdapterSpec> specOpt = resolveAdapterSpec(adapterId);
         if (specOpt.isEmpty()) {
-            return new MountOutcome(false, baseModel, "", false, REJECT_UNKNOWN_ADAPTER);
+            return new MountOutcome(false, exposedModel, "", false, REJECT_UNKNOWN_ADAPTER);
         }
-        String resultingModel = specOpt.get().otherModel(baseModel);
+        String resultingModel = specOpt.get().otherModel(exposedModel);
         if (resultingModel == null) {
-            return new MountOutcome(false, baseModel, "", false, REJECT_INCOMPATIBLE_MODEL);
+            return new MountOutcome(false, exposedModel, "", false, REJECT_INCOMPATIBLE_MODEL);
         }
         return new MountOutcome(true, resultingModel, adapterId, !creative, "");
     }
@@ -754,6 +756,32 @@ public final class CouplerAdapterRules {
     /** Loads the cached rescue coupler surface mesh from {@link #RESCUE_COUPLER_GEOMETRY_RESOURCE}. */
     public static CouplerSurfaceMesh loadRescueCouplerSurfaceMesh() {
         return CouplerSurfaceMesh.loadResource(RESCUE_COUPLER_GEOMETRY_RESOURCE);
+    }
+
+    /** Resolves the authored {@link CouplerSurfaceMesh} for a standalone coupler block path, or {@code null}. */
+    public static CouplerSurfaceMesh surfaceMeshForBlockPath(String blockPath) {
+        if (blockPath == null || blockPath.isBlank()) {
+            return null;
+        }
+        return switch (blockPath) {
+            case "crh2a_auto_coupler" -> CouplerSurfaceMesh.loadResource(CRH2A_AUTO_COUPLER_GEOMETRY_RESOURCE);
+            case "general_janney_coupler", "universal_coupler" ->
+                    CouplerSurfaceMesh.loadResource(GENERAL_JANNEY_COUPLER_GEOMETRY_RESOURCE);
+            case "scharfenberg_coupler" -> CouplerSurfaceMesh.loadResource(SCHARFENBERG_COUPLER_GEOMETRY_RESOURCE);
+            default -> null;
+        };
+    }
+
+    /** Returns the canonical base coupler model ID for a standalone coupler block path. */
+    public static String baseModelForBlockPath(String blockPath) {
+        if (blockPath == null) {
+            return KNUCKLE_MODEL;
+        }
+        return switch (blockPath) {
+            case "crh2a_auto_coupler" -> AUTO_MODEL;
+            case "scharfenberg_coupler" -> SCHARFENBERG_MODEL;
+            default -> KNUCKLE_MODEL;
+        };
     }
 
     /** Converts a block-local point {@code (point - blockOrigin)} into north-facing model space. */
@@ -842,6 +870,204 @@ public final class CouplerAdapterRules {
                 localHitPoint.add(offset), localHitPoint.subtract(offset));
         return hit != null && hit.point().subtract(localHitPoint).lengthSquared() <= CLASSIFY_TOLERANCE_SQ
                 ? hit : null;
+    }
+
+    /** Classifies a hit point on a coupler block including a full multi-layer {@link CouplerCellData.AdapterRecord} stack. */
+    public static HitClassification classifyHit(
+            CouplerSurfaceMesh mesh,
+            Face facing,
+            float coverProgress,
+            String baseCouplerModelId,
+            CouplerCellData.AdapterRecord adapterStack,
+            float rescueKnuckleProgress,
+            Vec localHitPoint,
+            Face hitFace) {
+        if (mesh == null || facing == null || !isFiniteVec(localHitPoint) || hitFace == null) {
+            return null;
+        }
+        Vec offset = new Vec(
+                hitFace.dx() * CLASSIFY_PROBE_OFFSET,
+                hitFace.dy() * CLASSIFY_PROBE_OFFSET,
+                hitFace.dz() * CLASSIFY_PROBE_OFFSET);
+        HitClassification hit = clipLocal(
+                mesh, facing, coverProgress,
+                baseCouplerModelId, adapterStack, rescueKnuckleProgress,
+                localHitPoint.add(offset), localHitPoint.subtract(offset));
+        return hit != null && hit.point().subtract(localHitPoint).lengthSquared() <= CLASSIFY_TOLERANCE_SQ
+                ? hit : null;
+    }
+
+    /** Clips a block-local ray segment against coupler geometry and a full multi-layer adapter stack. */
+    public static HitClassification clipLocal(
+            CouplerSurfaceMesh mesh,
+            Face facing,
+            float coverProgress,
+            String baseCouplerModelId,
+            CouplerCellData.AdapterRecord adapterStack,
+            float rescueKnuckleProgress,
+            Vec localFrom,
+            Vec localTo) {
+        if (mesh == null || facing == null || !isFiniteVec(localFrom) || !isFiniteVec(localTo)) {
+            return null;
+        }
+        Vec a = toModel(facing, localFrom);
+        Vec b = toModel(facing, localTo);
+        HitClassification best = mesh.clipModel(coverProgress, a, b);
+        if (adapterStack != null) {
+            HitClassification adapterHit = clipAdapterStackModel(
+                    adapterStack, baseCouplerModelId, mesh.contact(), rescueKnuckleProgress, a, b);
+            best = nearer(a, best, adapterHit);
+        }
+        if (best == null) {
+            return null;
+        }
+        return new HitClassification(
+                fromModel(facing, best.point()),
+                rotateFace(best.face(), facing),
+                best.head(),
+                best.part(),
+                best.adapterIndex());
+    }
+
+    /**
+     * Exact carriage-local triangle-mesh coupler rayclip matching original {@code SnapshotCouplerModelInteraction.clip}:
+     * <ul>
+     *   <li>Body-mounted covers stay at cell height ({@code yShift = 0}) rotated by live {@code coverProgress}.</li>
+     *   <li>Fixed base sits at {@code -floorOffset} in the unrotated block frame.</li>
+     *   <li>Moving arm (head, shaft, knuckle) and full multi-layer adapter stack pivot around {@code armOrigin}
+     *       at {@code -floorOffset} rotated by {@code armYawRadians} (north-local rest yaw {@code facingYaw(facing)}).</li>
+     * </ul>
+     */
+    public static HitClassification clipRunningCarriage(
+            CouplerSurfaceMesh mesh,
+            Cell cell,
+            Face facing,
+            double floorOffset,
+            float coverProgress,
+            double armYawRadians,
+            String baseCouplerModelId,
+            CouplerCellData.AdapterRecord adapterStack,
+            float rescueKnuckleProgress,
+            Vec carriageFrom,
+            Vec carriageTo) {
+        if (mesh == null || cell == null || facing == null
+                || !isFiniteVec(carriageFrom) || !isFiniteVec(carriageTo)
+                || !Double.isFinite(floorOffset) || !Double.isFinite(armYawRadians)) {
+            return null;
+        }
+        Vec localFrom = new Vec(carriageFrom.x() - cell.x(), carriageFrom.y() - cell.y(), carriageFrom.z() - cell.z());
+        Vec localTo = new Vec(carriageTo.x() - cell.x(), carriageTo.y() - cell.y(), carriageTo.z() - cell.z());
+
+        Vec modelFrom = toModel(facing, localFrom);
+        Vec modelTo = toModel(facing, localTo);
+
+        // 1. Body-mounted covers at cell height (yShift = 0)
+        HitClassification best = null;
+        HitClassification coverModelHit = mesh.clipCoversModel(coverProgress, modelFrom, modelTo);
+        if (coverModelHit != null) {
+            best = toCarriageHit(cell, facing, coverModelHit, 0.0);
+        }
+
+        // 2. Fixed base shifted by -floorOffset
+        Vec baseFrom = new Vec(modelFrom.x(), modelFrom.y() + floorOffset, modelFrom.z());
+        Vec baseTo = new Vec(modelTo.x(), modelTo.y() + floorOffset, modelTo.z());
+        HitClassification baseModelHit = mesh.clipBaseModel(baseFrom, baseTo);
+        if (baseModelHit != null) {
+            HitClassification baseCarHit = toCarriageHit(cell, facing, baseModelHit, -floorOffset);
+            best = nearer(carriageFrom, best, baseCarHit);
+        }
+
+        // 3. Moving arm (head, shaft, knuckle) + full multi-layer adapter stack pivoted at armOrigin - floorOffset
+        Vec armOrigin = mesh.armOrigin();
+        Vec pivotLocal = fromModel(facing, armOrigin);
+        Vec pivotCar = new Vec(cell.x() + pivotLocal.x(), cell.y() + pivotLocal.y() - floorOffset, cell.z() + pivotLocal.z());
+        Vec armFrom = rotateVectorY(carriageFrom.subtract(pivotCar), -armYawRadians).add(armOrigin);
+        Vec armTo = rotateVectorY(carriageTo.subtract(pivotCar), -armYawRadians).add(armOrigin);
+        float armProgress = mesh.hasCovers() ? 0.0f : coverProgress;
+        HitClassification armHit = mesh.clipMovingModel(armProgress, armFrom, armTo);
+        if (adapterStack != null) {
+            HitClassification adapterHit = clipAdapterStackModel(
+                    adapterStack, baseCouplerModelId, mesh.contact(), rescueKnuckleProgress, armFrom, armTo);
+            armHit = nearer(armFrom, armHit, adapterHit);
+        }
+        if (armHit != null) {
+            Vec worldPt = rotateVectorY(armHit.point().subtract(armOrigin), armYawRadians).add(pivotCar);
+            Vec worldNormal = rotateVectorY(
+                    new Vec(armHit.face().dx(), armHit.face().dy(), armHit.face().dz()), armYawRadians);
+            HitClassification armCarHit = new HitClassification(
+                    worldPt, nearestFace(worldNormal), armHit.head(), armHit.part(), armHit.adapterIndex());
+            best = nearer(carriageFrom, best, armCarHit);
+        }
+        return best;
+    }
+
+    /** Clips a north-facing model-space ray against every layer of {@code adapterStack}, verbatim to {@code CouplerAdapterGeometry.clip}. */
+    private static HitClassification clipAdapterStackModel(
+            CouplerCellData.AdapterRecord adapterStack,
+            String baseCouplerModelId,
+            Vec contact,
+            float rescueKnuckleProgress,
+            Vec modelFrom,
+            Vec modelTo) {
+        List<CouplerCellData.AdapterRecord> layers = adapterStack.items();
+        if (layers.isEmpty()) {
+            return null;
+        }
+        String currentModel = canonicalizeModelId(baseCouplerModelId);
+        if (currentModel.isEmpty()) {
+            currentModel = layers.get(0).firstModel();
+        }
+        Vec origin = contact;
+        HitClassification best = null;
+        for (int i = 0; i < layers.size(); i++) {
+            CouplerCellData.AdapterRecord layer = layers.get(i);
+            String nextModel = layer.otherModel(currentModel);
+            if (nextModel == null) {
+                break;
+            }
+            boolean reversed = currentModel.equals(layer.secondModel());
+            CouplerSurfaceMesh layerMesh = isRescueCouplerAdapter(layer.itemId())
+                    ? loadRescueCouplerSurfaceMesh() : null;
+            if (layerMesh != null) {
+                Vec aa = modelFrom.subtract(origin);
+                Vec bb = modelTo.subtract(origin);
+                Vec firstToSecond = new Vec(layer.offset().x(), layer.offset().y(), layer.offset().z());
+                if (reversed) {
+                    aa = halfTurn(aa).add(firstToSecond);
+                    bb = halfTurn(bb).add(firstToSecond);
+                }
+                boolean exposedRescue = (i == layers.size() - 1)
+                        && !reversed
+                        && KNUCKLE_MODEL.equals(layer.secondModel());
+                float knuckleProg = exposedRescue ? rescueKnuckleProgress : 0.0f;
+                HitClassification layerHit = layerMesh.clipModel(knuckleProg, aa, bb);
+                if (layerHit != null) {
+                    Vec pt = layerHit.point();
+                    Vec n = new Vec(layerHit.face().dx(), layerHit.face().dy(), layerHit.face().dz());
+                    if (reversed) {
+                        pt = halfTurn(pt.subtract(firstToSecond));
+                        n = halfTurn(n);
+                    }
+                    HitClassification placed = new HitClassification(
+                            pt.add(origin), nearestFace(n), true, SurfacePart.ADAPTER, i);
+                    best = nearer(modelFrom, best, placed);
+                }
+            }
+            Point3 step = layer.offsetFrom(currentModel);
+            origin = origin.add(new Vec(step.x(), step.y(), step.z()));
+            currentModel = nextModel;
+        }
+        return best;
+    }
+
+    private static HitClassification toCarriageHit(Cell cell, Face facing, HitClassification modelHit, double yShift) {
+        Vec local = fromModel(facing, modelHit.point());
+        return new HitClassification(
+                new Vec(cell.x() + local.x(), cell.y() + local.y() + yShift, cell.z() + local.z()),
+                rotateFace(modelHit.face(), facing),
+                modelHit.head(),
+                modelHit.part(),
+                modelHit.adapterIndex());
     }
 
     /** Clips a block-local ray segment against coupler geometry and any mounted rescue adapter mesh. */

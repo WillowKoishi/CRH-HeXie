@@ -32,6 +32,7 @@ import net.minecraft.world.level.storage.loot.LootParams;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.neoforged.neoforge.common.Tags;
 import org.jetbrains.annotations.Nullable;
@@ -187,7 +188,7 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
 
     @Override
     protected VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
-        return getShape(state, level, pos, context);
+        return hasCollision ? getShape(state, level, pos, context) : Shapes.empty();
     }
 
     @Override
@@ -261,7 +262,7 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
                 ? entity.coverProgress(1.0f)
                 : (state.hasProperty(BlockStateProperties.OPEN) && state.getValue(BlockStateProperties.OPEN) ? 1.0f : 0.0f);
         String baseModel = CouplerAdapterRules.canonicalizeModelId(coupler.couplerModelId(state));
-        String mountedAdapterId = entity != null ? entity.adapterItemId() : "";
+        CouplerCellData.AdapterRecord adapterStack = entity != null ? entity.adapter() : null;
         float rescueProgress = entity != null ? entity.rescueKnuckleProgress(1.0f) : 0.0f;
 
         Vec3 hitLoc = hit.getLocation();
@@ -270,7 +271,7 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
 
         // 1. Exact native-surface probe (±1e-4 along hitFace normal, <= 1e-8 match) verbatim to CouplerInteraction.classifyHit.
         CouplerAdapterRules.HitClassification exact = CouplerAdapterRules.classifyHit(
-                mesh, facing, progress, baseModel, mountedAdapterId, rescueProgress, localHit, hitFace);
+                mesh, facing, progress, baseModel, adapterStack, rescueProgress, localHit, hitFace);
         if (exact != null) {
             return exact;
         }
@@ -289,7 +290,7 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
         double invLen = 1.0 / Math.sqrt(distSq);
         Vec localEnd = localHit.add(delta.scale(invLen * 2.0));
         return CouplerAdapterRules.clipLocal(
-                mesh, facing, progress, baseModel, mountedAdapterId, rescueProgress, localEye, localEnd);
+                mesh, facing, progress, baseModel, adapterStack, rescueProgress, localEye, localEnd);
     }
 
     @Override
@@ -352,6 +353,9 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
             case UNMOUNT_ADAPTER -> {
                 if (entity == null || !level.mayInteract(player, pos)) {
                     yield InteractionResult.PASS;
+                }
+                if (player.isShiftKeyDown() && mainHand.isEmpty() && entity.uncouplePhysical()) {
+                    yield InteractionResult.sidedSuccess(level.isClientSide);
                 }
                 if (!level.isClientSide) {
                     CouplerCellData.AdapterRecord removed = entity.removeOuter();

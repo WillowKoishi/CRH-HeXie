@@ -881,7 +881,7 @@ public final class TrainSimulationWorld {
         try {
             runtime = buildRuntimeOnPath(topology, path, anchorDist);
         } catch (RuntimeException ex) {
-            if (binding != null) {
+            if (binding != null && savedLeadWorldPosition(topology) != null) {
                 LOG.log(Level.WARNING, "Track path too short or invalid for consist " + topology.trainId()
                         + " (" + ex.getMessage() + "); falling back to anchored straight path at saved world pose.");
                 binding = null;

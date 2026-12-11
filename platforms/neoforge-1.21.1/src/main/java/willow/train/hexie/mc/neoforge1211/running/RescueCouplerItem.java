@@ -146,18 +146,20 @@ public final class RescueCouplerItem extends Item {
         if (hostModel.isEmpty() && entity != null) {
             hostModel = entity.resolveHostModelId();
         }
-        String currentAdapterId = entity != null ? entity.adapterItemId() : "";
+        String exposedModelForEval = (entity != null && entity.adapter() != null)
+                ? entity.adapter().otherModel(hostModel)
+                : hostModel;
         ResourceLocation itemKey = BuiltInRegistries.ITEM.getKey(this);
         String heldAdapterId = itemKey != null ? itemKey.toString() : ADAPTER_ID;
 
         CouplerAdapterRules.InteractionContext ctx = new CouplerAdapterRules.InteractionContext(
-                hostModel,
+                exposedModelForEval != null ? exposedModelForEval : hostModel,
                 coupler.allowsAdapters(state),
                 hasGeometry,
                 coupler.hasCoverToggle(),
                 coupler.isCoverOpen(state),
                 coupler.isCouplerAssembled(state),
-                currentAdapterId,
+                "",
                 false,
                 heldAdapterId,
                 false,

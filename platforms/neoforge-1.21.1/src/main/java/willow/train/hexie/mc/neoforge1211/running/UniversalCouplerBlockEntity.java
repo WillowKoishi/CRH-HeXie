@@ -97,8 +97,16 @@ public class UniversalCouplerBlockEntity extends BlockEntity {
             return;
         }
         long nowTick = level.getGameTime();
+        float coverTarget = coverOpen(getBlockState()) ? 1.0f : 0.0f;
+        float rescueTarget = rescueTargetOpen ? 1.0f : 0.0f;
         if (lastClientAnimTick == Long.MIN_VALUE) {
             lastClientAnimTick = nowTick;
+            if (coverProgress != coverTarget || rescueProgress != rescueTarget) {
+                previousCoverProgress = coverProgress;
+                coverProgress = Mth.approach(coverProgress, coverTarget, 0.1f);
+                previousRescueProgress = rescueProgress;
+                rescueProgress = Mth.approach(rescueProgress, rescueTarget, 0.1f);
+            }
             return;
         }
         long elapsed = nowTick - lastClientAnimTick;
@@ -108,8 +116,6 @@ public class UniversalCouplerBlockEntity extends BlockEntity {
             }
             return;
         }
-        float coverTarget = coverOpen(getBlockState()) ? 1.0f : 0.0f;
-        float rescueTarget = rescueTargetOpen ? 1.0f : 0.0f;
         if (previousCoverProgress == coverTarget && coverProgress == coverTarget
                 && previousRescueProgress == rescueTarget && rescueProgress == rescueTarget) {
             lastClientAnimTick = nowTick;

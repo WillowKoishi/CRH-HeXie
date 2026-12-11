@@ -11,12 +11,15 @@ import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.carbody.CouplerAdapterRules;
+import willow.train.hexie.consist.model.BogeyMount;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
@@ -160,6 +163,8 @@ public final class ConsistPickTarget implements PickableTarget {
                     if (interactive != null) continue;
                     localBounds = definitionEnvelopeBounds(def);
                     if (localBounds == null) continue;
+                } else if (interactive == null) {
+                    localBounds = expandBoundsWithBogeyMounts(localBounds, def);
                 }
 
                 BoxHit broadHit = intersectRayAabbWithFace(
@@ -179,11 +184,29 @@ public final class ConsistPickTarget implements PickableTarget {
                 if (hasCells) {
                     boolean strictMaxT = hasAnyHit && (interactive == null || best == null);
                     CellHit cellHit = pickNearestCell(localOrigin, localDir, cellMap, reach, strictMaxT, interactive);
-                    if (cellHit == null) continue;
-                    hitT = cellHit.t();
-                    hitFace = cellHit.face();
-                    hitCell = cellHit.cell();
-                    hitState = cellHit.state();
+                    BoxHit bogeyHit = null;
+                    if (interactive == null) {
+                        double bogeyMaxT = cellHit != null ? cellHit.t() : reach;
+                        bogeyHit = pickNearestBogeyMount(localOrigin, localDir, def, bogeyMaxT);
+                    }
+                    if (bogeyHit != null && (cellHit == null || bogeyHit.t() < cellHit.t())) {
+                        hitT = bogeyHit.t();
+                        hitFace = bogeyHit.face();
+                        Vec bogeyLocal = localOrigin.add(localDir.scale(hitT));
+                        if (!isFiniteVec(bogeyLocal)) continue;
+                        hitCell = new Cell(
+                                (int) Math.floor(bogeyLocal.x()),
+                                (int) Math.floor(bogeyLocal.y()),
+                                (int) Math.floor(bogeyLocal.z()));
+                        hitState = null;
+                    } else if (cellHit != null) {
+                        hitT = cellHit.t();
+                        hitFace = cellHit.face();
+                        hitCell = cellHit.cell();
+                        hitState = cellHit.state();
+                    } else {
+                        continue;
+                    }
                 } else {
                     hitT = broadHit.t();
                     hitFace = broadHit.face();
@@ -372,6 +395,18 @@ public final class ConsistPickTarget implements PickableTarget {
                 worldEye, worldUnitDir, maxDistance);
     }
 
+    /** Live carriage-local coupler pose supplied to {@link #raycastVolumes} for exact triangle-mesh clipping. */
+    public record LiveCouplerPose(
+            double floorOffset,
+            float coverProgress,
+            double armYawRadians,
+            float rescueKnuckleProgress) {}
+
+    @FunctionalInterface
+    public interface CouplerPoseLookup {
+        LiveCouplerPose resolve(Cell cell, BlockStateData state);
+    }
+
     /**
      * Raycasts an explicit carriage-local {@link CarriagePickVolume} list in carriage-local rigid space,
      * honoring {@link CarriagePickVolume#occludesBehind()} so open/pass-through volumes never block
@@ -382,6 +417,24 @@ public final class ConsistPickTarget implements PickableTarget {
             UUID carriageId,
             Pose worldPose,
             List<CarriagePickVolume> volumes,
+            Vec worldEye,
+            Vec worldUnitDir,
+            double maxDistance) {
+        return raycastVolumes(trainId, carriageId, worldPose, volumes, null, null, worldEye, worldUnitDir, maxDistance);
+    }
+
+    /**
+     * Unified carriage-local raycast combining {@link CarriagePickVolume} ranges with exact
+     * {@link CouplerAdapterRules#clipRunningCarriage} triangle-mesh clipping for authored standalone
+     * couplers (covers at body height, base &amp; swung arm + full adapter stack at {@code -floorOffset}).
+     */
+    public static Optional<HitPayload> raycastVolumes(
+            UUID trainId,
+            UUID carriageId,
+            Pose worldPose,
+            List<CarriagePickVolume> volumes,
+            Map<Cell, BlockStateData> cells,
+            CouplerPoseLookup couplerPoses,
             Vec worldEye,
             Vec worldUnitDir,
             double maxDistance) {
@@ -404,19 +457,34 @@ public final class ConsistPickTarget implements PickableTarget {
         double dx = localDir.x(), dy = localDir.y(), dz = localDir.z();
 
         double bestOccludingT = maxDistance;
-        CarriagePickVolume bestOccludingVol = null;
+        Cell bestOccludingCell = null;
+        PickSubPart bestOccludingSubPart = PickSubPart.DEFAULT;
         Face bestOccludingFace = Face.UP;
+        Vec bestOccludingPoint = null;
 
         double bestPassThroughT = maxDistance;
         CarriagePickVolume bestPassThroughVol = null;
         Face bestPassThroughFace = Face.UP;
 
+        java.util.HashSet<Cell> exactCouplerCells = null;
+
         for (CarriagePickVolume vol : volumes) {
             if (vol == null) continue;
+            if (cells != null) {
+                BlockStateData ownerState = cells.get(vol.ownerCell());
+                if (ownerState != null && ownerState.blockId().isHexie()
+                        && CouplerAdapterRules.surfaceMeshForBlockPath(ownerState.blockId().path()) != null) {
+                    if (exactCouplerCells == null) {
+                        exactCouplerCells = new java.util.HashSet<>(4);
+                    }
+                    exactCouplerCells.add(vol.ownerCell());
+                    continue;
+                }
+            }
             AABB b = vol.localBox();
             double limitT = vol.occludesBehind()
                     ? bestOccludingT
-                    : (bestOccludingVol != null ? bestOccludingT : bestPassThroughT);
+                    : (bestOccludingCell != null ? bestOccludingT : bestPassThroughT);
             BoxHit ch = intersectRayAabbWithFace(
                     ox, oy, oz, dx, dy, dz,
                     b.minX(), b.minY(), b.minZ(),
@@ -424,10 +492,12 @@ public final class ConsistPickTarget implements PickableTarget {
                     limitT);
             if (ch == null) continue;
             if (vol.occludesBehind()) {
-                if (isBetterVolumeHit(ch.t(), vol, bestOccludingT, bestOccludingVol)) {
+                if (isBetterSubPartHit(ch.t(), vol.subPart(), bestOccludingT, bestOccludingCell != null ? bestOccludingSubPart : null)) {
                     bestOccludingT = ch.t();
-                    bestOccludingVol = vol;
+                    bestOccludingCell = vol.ownerCell();
+                    bestOccludingSubPart = vol.subPart();
                     bestOccludingFace = ch.face();
+                    bestOccludingPoint = null;
                 }
             } else {
                 if (isBetterVolumeHit(ch.t(), vol, bestPassThroughT, bestPassThroughVol)) {
@@ -438,25 +508,89 @@ public final class ConsistPickTarget implements PickableTarget {
             }
         }
 
-        CarriagePickVolume winnerVol;
-        double winnerT;
-        Face winnerFace;
-        if (bestOccludingVol != null) {
-            winnerVol = bestOccludingVol;
-            winnerT = bestOccludingT;
-            winnerFace = bestOccludingFace;
-        } else if (bestPassThroughVol != null) {
-            winnerVol = bestPassThroughVol;
-            winnerT = bestPassThroughT;
-            winnerFace = bestPassThroughFace;
-        } else {
-            return Optional.empty();
+        if (exactCouplerCells != null) {
+            for (Cell couplerCell : exactCouplerCells) {
+                BlockStateData state = cells.get(couplerCell);
+                if (state == null || !state.blockId().isHexie()) continue;
+                String path = state.blockId().path();
+                CouplerAdapterRules.CouplerSurfaceMesh mesh = CouplerAdapterRules.surfaceMeshForBlockPath(path);
+                if (mesh == null) continue;
+                Face facing = BlockStateData.parseHorizontalFace(state.propertyOrDefault("facing", "north"));
+                LiveCouplerPose live = couplerPoses != null ? couplerPoses.resolve(couplerCell, state) : null;
+                double floorOffset = live != null && Double.isFinite(live.floorOffset()) ? live.floorOffset() : 0.0;
+                float coverProgress = live != null && Float.isFinite(live.coverProgress())
+                        ? live.coverProgress()
+                        : (state.booleanProperty("open", false) ? 1.0f : 0.0f);
+                double armYaw = live != null && Double.isFinite(live.armYawRadians())
+                        ? live.armYawRadians()
+                        : restFacingYawRadians(facing);
+                float rescueProgress = live != null && Float.isFinite(live.rescueKnuckleProgress())
+                        ? live.rescueKnuckleProgress()
+                        : 1.0f;
+                CouplerCellData.AdapterRecord adapterStack = state.payloadAs(CouplerCellData.class)
+                        .flatMap(CouplerCellData::adapter).orElse(null);
+                Vec localEnd = localOrigin.add(localDir.scale(bestOccludingT));
+                CouplerAdapterRules.HitClassification hit = CouplerAdapterRules.clipRunningCarriage(
+                        mesh, couplerCell, facing, floorOffset, coverProgress, armYaw,
+                        CouplerAdapterRules.baseModelForBlockPath(path), adapterStack, rescueProgress,
+                        localOrigin, localEnd);
+                if (hit == null) continue;
+                double hitT = hit.point().subtract(localOrigin).dot(localDir);
+                if (!Double.isFinite(hitT) || hitT < 0.0 || hitT > bestOccludingT) continue;
+                PickSubPart hitPart = hit.isAdapterHit()
+                        ? PickSubPart.COUPLER_ADAPTER
+                        : (hit.head()
+                                ? PickSubPart.COUPLER_HEAD
+                                : (mesh.hasCovers() ? PickSubPart.COUPLER_COVER : PickSubPart.DEFAULT));
+                if (isBetterSubPartHit(hitT, hitPart, bestOccludingT, bestOccludingCell != null ? bestOccludingSubPart : null)) {
+                    bestOccludingT = hitT;
+                    bestOccludingCell = couplerCell;
+                    bestOccludingSubPart = hitPart;
+                    bestOccludingFace = hit.face();
+                    bestOccludingPoint = hit.point();
+                }
+            }
         }
 
-        Vec localHit = localOrigin.add(localDir.scale(winnerT));
-        if (!isFiniteVec(localHit)) return Optional.empty();
-        return Optional.of(new HitPayload(
-                trainId, carriageId, winnerVol.ownerCell(), winnerFace, localHit, winnerVol.subPart()));
+        if (bestOccludingCell != null) {
+            Vec localHit = bestOccludingPoint != null ? bestOccludingPoint : localOrigin.add(localDir.scale(bestOccludingT));
+            if (!isFiniteVec(localHit)) return Optional.empty();
+            return Optional.of(new HitPayload(
+                    trainId, carriageId, bestOccludingCell, bestOccludingFace, localHit, bestOccludingSubPart));
+        }
+        if (bestPassThroughVol != null) {
+            Vec localHit = localOrigin.add(localDir.scale(bestPassThroughT));
+            if (!isFiniteVec(localHit)) return Optional.empty();
+            return Optional.of(new HitPayload(
+                    trainId, carriageId, bestPassThroughVol.ownerCell(), bestPassThroughFace, localHit, bestPassThroughVol.subPart()));
+        }
+        return Optional.empty();
+    }
+
+    private static double restFacingYawRadians(Face facing) {
+        return switch (facing == null ? Face.NORTH : facing) {
+            case EAST -> -Math.PI * 0.5;
+            case SOUTH -> Math.PI;
+            case WEST -> Math.PI * 0.5;
+            default -> 0.0;
+        };
+    }
+
+    private static boolean isBetterSubPartHit(
+            double candidateT,
+            PickSubPart candidatePart,
+            double currentBestT,
+            PickSubPart currentBestPart) {
+        if (currentBestPart == null) {
+            return candidateT <= currentBestT;
+        }
+        if (candidateT < currentBestT - 1e-9) {
+            return true;
+        }
+        if (Math.abs(candidateT - currentBestT) <= 1e-9) {
+            return subPartPriority(candidatePart) > subPartPriority(currentBestPart);
+        }
+        return false;
     }
 
     private static boolean isBetterVolumeHit(
@@ -566,6 +700,51 @@ public final class ConsistPickTarget implements PickableTarget {
             return null;
         }
         return new AABB(-1.6, 0.0, -front, 1.6, 3.8, rear);
+    }
+
+    private static AABB expandBoundsWithBogeyMounts(AABB base, CarriageDefinition def) {
+        List<BogeyMount> mounts = def.effectiveBogeyMounts();
+        if (mounts.isEmpty()) {
+            return base;
+        }
+        double minX = base.minX(), minY = base.minY(), minZ = base.minZ();
+        double maxX = base.maxX(), maxY = base.maxY(), maxZ = base.maxZ();
+        for (BogeyMount m : mounts) {
+            var p = m.bodyPoint();
+            if (!Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z())) continue;
+            minX = Math.min(minX, p.x() - 1.1);
+            minY = Math.min(minY, p.y() - 0.9);
+            minZ = Math.min(minZ, p.z() - 1.25);
+            maxX = Math.max(maxX, p.x() + 1.1);
+            maxY = Math.max(maxY, p.y() + 0.5);
+            maxZ = Math.max(maxZ, p.z() + 1.25);
+        }
+        return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+    }
+
+    private static BoxHit pickNearestBogeyMount(Vec localOrigin, Vec localDir, CarriageDefinition def, double maxT) {
+        List<BogeyMount> mounts = def.effectiveBogeyMounts();
+        if (mounts.isEmpty()) {
+            return null;
+        }
+        double ox = localOrigin.x(), oy = localOrigin.y(), oz = localOrigin.z();
+        double dx = localDir.x(), dy = localDir.y(), dz = localDir.z();
+        double bestT = maxT;
+        BoxHit best = null;
+        for (BogeyMount m : mounts) {
+            var p = m.bodyPoint();
+            if (!Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z())) continue;
+            BoxHit ch = intersectRayAabbWithFace(
+                    ox, oy, oz, dx, dy, dz,
+                    p.x() - 1.1, p.y() - 0.9, p.z() - 1.25,
+                    p.x() + 1.1, p.y() + 0.5, p.z() + 1.25,
+                    bestT);
+            if (ch != null && ch.t() < bestT) {
+                bestT = ch.t();
+                best = ch;
+            }
+        }
+        return best;
     }
 
     private static boolean isFiniteVec(Vec v) {
