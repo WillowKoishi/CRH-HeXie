@@ -50,6 +50,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.carbody.PartCatalog;
 import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
+import willow.train.hexie.consist.sync.TrainComposition;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
@@ -68,6 +69,7 @@ import willow.train.hexie.itrains.ITrains3DStageState.StageSticker;
 import willow.train.hexie.itrains.ITrains3DStageState.TooltipSpec;
 import willow.train.hexie.itrains.ITrains3DStageState.VehicleMarkingGeometry;
 import willow.train.hexie.itrains.ITrainsCategory;
+import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsSnapshot;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 import willow.train.hexie.mc.neoforge1211.carbody.PanelExtensionBridge;
@@ -176,7 +178,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         if (!shouldRebuild && !stageState.isDragging()
                 && nowMs - lastPollMs >= ITrains3DStageState.FINGERPRINT_POLL_MS) {
             lastPollMs = nowMs;
-            long fp = computeLiveFingerprint(snap);
+            long fp = computeLiveFingerprint(ctx, snap);
             if (fp == 0L) {
                 unload();
                 return false;
@@ -190,7 +192,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             forceReload = false;
             lastPollMs = nowMs;
             int carriageIdx = ctx.activeCarriageIndex();
-            CapturedScene captured = captureScene(snap);
+            CapturedScene captured = captureScene(ctx, snap);
             if (captured == null || captured.scene().isEmpty()) {
                 unload();
                 return false;
@@ -529,16 +531,44 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         return snap.staticOrigin();
     }
 
-    private long computeLiveFingerprint(ITrainsSnapshot.CarriageSnapshot snap) {
+    private static boolean resolveDisplayReversed(ITrainsPaneContext ctx, ITrainsSnapshot.CarriageSnapshot snap) {
+        if (snap == null || !snap.running() || snap.carriageId() == null) {
+            return false;
+        }
+        UUID cid = snap.carriageId();
+        boolean carriageReversed = NeoForgeConsistClientBridge.isCarriageReversed(snap.trainId(), cid);
+        boolean uiOrderReversed = false;
+        if (ctx != null) {
+            ITrainsDraftState[] drafts = ctx.allDrafts();
+            if (drafts != null && drafts.length >= 2) {
+                Optional<TrainComposition> compOpt = NeoForgeConsistClientBridge.compositionForCarriage(cid);
+                if (compOpt.isPresent()) {
+                    List<UUID> ordered = compOpt.get().orderedCarriages();
+                    UUID firstId = drafts[0] != null && drafts[0].initial != null ? drafts[0].initial.carriageId() : null;
+                    UUID secondId = drafts[1] != null && drafts[1].initial != null ? drafts[1].initial.carriageId() : null;
+                    int i0 = firstId != null ? ordered.indexOf(firstId) : -1;
+                    int i1 = secondId != null ? ordered.indexOf(secondId) : -1;
+                    if (i0 >= 0 && i1 >= 0) {
+                        uiOrderReversed = i0 > i1;
+                    }
+                }
+            }
+        }
+        return carriageReversed ^ uiOrderReversed;
+    }
+
+    private long computeLiveFingerprint(ITrainsPaneContext ctx, ITrainsSnapshot.CarriageSnapshot snap) {
         if (snap.running()) {
             UUID cid = snap.carriageId();
             if (cid == null) return 0L;
             Optional<CarriageBody<CarriageCollisionVolume>> bodyOpt = NeoForgeConsistClientBridge.clientBody(cid);
             if (bodyOpt.isEmpty() || bodyOpt.get().cells().isEmpty()) return 0L;
             Optional<CarriageAttachmentsMsg> attOpt = NeoForgeConsistClientBridge.attachmentsFor(cid);
+            boolean displayReversed = resolveDisplayReversed(ctx, snap);
             long h = 17L;
             h = h * 31L + bodyOpt.get().contentRevision();
             h = h * 31L + bodyOpt.get().cells().size();
+            h = h * 31L + (displayReversed ? 1231L : 1237L);
             if (attOpt.isPresent()) {
                 h = h * 31L + attOpt.get().revision();
                 h = h * 31L + attOpt.get().attachments().size();
@@ -567,11 +597,11 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         return h == 0L ? 1L : h;
     }
 
-    private @Nullable CapturedScene captureScene(ITrainsSnapshot.CarriageSnapshot snap) {
-        return snap.running() ? captureRunningScene(snap) : captureStaticScene(snap);
+    private @Nullable CapturedScene captureScene(ITrainsPaneContext ctx, ITrainsSnapshot.CarriageSnapshot snap) {
+        return snap.running() ? captureRunningScene(ctx, snap) : captureStaticScene(snap);
     }
 
-    private @Nullable CapturedScene captureRunningScene(ITrainsSnapshot.CarriageSnapshot snap) {
+    private @Nullable CapturedScene captureRunningScene(ITrainsPaneContext ctx, ITrainsSnapshot.CarriageSnapshot snap) {
         UUID cid = snap.carriageId();
         if (cid == null) return null;
         Optional<CarriageBody<CarriageCollisionVolume>> bodyOpt = NeoForgeConsistClientBridge.clientBody(cid);
@@ -609,14 +639,16 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             }
         }
 
+        boolean displayReversed = resolveDisplayReversed(ctx, snap);
         long fp = 17L;
         fp = fp * 31L + body.contentRevision();
         fp = fp * 31L + cellMap.size();
+        fp = fp * 31L + (displayReversed ? 1231L : 1237L);
         if (attOpt.isPresent()) {
             fp = fp * 31L + attOpt.get().revision();
             fp = fp * 31L + attOpt.get().attachments().size();
         }
-        return finalizeScene(snap, raws, stickers, fp == 0L ? 1L : fp);
+        return finalizeScene(snap, raws, stickers, displayReversed, fp == 0L ? 1L : fp);
     }
 
     private @Nullable CapturedScene captureStaticScene(ITrainsSnapshot.CarriageSnapshot snap) {
@@ -670,13 +702,14 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
         fp = fp * 31L + StickerClientController.decalRevision();
         fp = fp * 31L + StickerClientController.cutoutEpoch();
-        return finalizeScene(snap, raws, stickers, fp == 0L ? 1L : fp);
+        return finalizeScene(snap, raws, stickers, false, fp == 0L ? 1L : fp);
     }
 
     private static CapturedScene finalizeScene(
             ITrainsSnapshot.CarriageSnapshot snap,
             List<RawCell> raws,
             List<StageSticker> stickers,
+            boolean displayReversed,
             long fingerprint) {
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
         int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
@@ -757,7 +790,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             rootNameByCell.put(rc.cell(), root.mcState().getBlock().getName().getString());
         }
 
-        StageScene finalScene = StageScene.of(snap, finalCells, stickers, alongX);
+        StageScene finalScene = StageScene.of(snap, finalCells, stickers, alongX, displayReversed);
         return new CapturedScene(finalScene, fingerprint, Map.copyOf(rootBlockByCell), Map.copyOf(rootNameByCell));
     }
 

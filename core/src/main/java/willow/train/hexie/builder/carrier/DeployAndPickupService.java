@@ -96,9 +96,21 @@ public final class DeployAndPickupService {
      */
     public static Optional<RailHit> raycastFloatingRail(TrackNetwork network, Vec eyeOrigin, Vec rayDirUnit,
                                                         Collection<Long> candidateEdgeIds) {
+        return raycastFloatingRail(network, eyeOrigin, rayDirUnit, candidateEdgeIds, MAX_FLOATING_RAIL_RAYCAST_METERS);
+    }
+
+    /**
+     * Raycasts up to {@code maxDistanceMeters} directly against Z1 track edge polylines,
+     * supporting floating rails with no underlying terrain block as well as full creative block reach.
+     */
+    public static Optional<RailHit> raycastFloatingRail(TrackNetwork network, Vec eyeOrigin, Vec rayDirUnit,
+                                                        Collection<Long> candidateEdgeIds,
+                                                        double maxDistanceMeters) {
         Objects.requireNonNull(network, "network");
         Objects.requireNonNull(eyeOrigin, "eyeOrigin");
         Objects.requireNonNull(rayDirUnit, "rayDirUnit");
+        if (candidateEdgeIds == null || candidateEdgeIds.isEmpty()) return Optional.empty();
+        if (!Double.isFinite(maxDistanceMeters) || maxDistanceMeters <= 0.0) return Optional.empty();
         double dirLen = rayDirUnit.length();
         if (dirLen < 1e-9) return Optional.empty();
         Vec dir = rayDirUnit.scale(1.0 / dirLen);
@@ -122,7 +134,7 @@ public final class DeployAndPickupService {
                 double segLen = seg.length();
                 if (segLen < 1e-9) continue;
 
-                ClosestRaySeg closest = closestRaySegment(eyeOrigin, dir, MAX_FLOATING_RAIL_RAYCAST_METERS, va, seg);
+                ClosestRaySeg closest = closestRaySegment(eyeOrigin, dir, maxDistanceMeters, va, seg);
                 if (closest.distance <= bestDistToRay
                         && (closest.distance < bestDistToRay - 1e-4 || closest.rayT < bestRayT)) {
                     bestDistToRay = closest.distance;
@@ -135,6 +147,57 @@ public final class DeployAndPickupService {
                             : Math.max(0.0, edgeArcLen - (cumArc + closest.segU * segLen));
                     best = new RailHit(new DirectedEdge(edgeId, travelDir), arcOffset,
                             new Point3(hitVec.x(), hitVec.y(), hitVec.z()));
+                }
+                cumArc += segLen;
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    /**
+     * Finds the nearest point on any Z1 track edge polyline within {@code maxRadiusMeters} of a clicked
+     * world position (e.g., when clicking the wide sleeper edge of a Create track block).
+     */
+    public static Optional<RailHit> findNearestRailPoint(TrackNetwork network, Vec targetPoint, Vec rayDirUnit,
+                                                         Collection<Long> candidateEdgeIds,
+                                                         double maxRadiusMeters) {
+        Objects.requireNonNull(network, "network");
+        Objects.requireNonNull(targetPoint, "targetPoint");
+        Objects.requireNonNull(rayDirUnit, "rayDirUnit");
+        if (candidateEdgeIds == null || candidateEdgeIds.isEmpty()) return Optional.empty();
+        if (!Double.isFinite(maxRadiusMeters) || maxRadiusMeters <= 0.0) return Optional.empty();
+        double dirLen = rayDirUnit.length();
+        Vec dir = dirLen >= 1e-9 ? rayDirUnit.scale(1.0 / dirLen) : new Vec(0.0, 0.0, -1.0);
+
+        double bestDistSq = maxRadiusMeters * maxRadiusMeters;
+        RailHit best = null;
+        for (Long edgeId : candidateEdgeIds) {
+            if (edgeId == null || !network.hasEdge(edgeId)) continue;
+            EdgeGeometry geom = network.graph().geometry(edgeId);
+            List<Point3> pts = geom.samples();
+            double edgeArcLen = network.arcLength(edgeId).length();
+            double cumArc = 0.0;
+            for (int i = 0; i < pts.size() - 1; i++) {
+                Point3 a = pts.get(i);
+                Point3 b = pts.get(i + 1);
+                Vec va = new Vec(a.x(), a.y(), a.z());
+                Vec vb = new Vec(b.x(), b.y(), b.z());
+                Vec seg = vb.subtract(va);
+                double segLenSq = seg.lengthSquared();
+                if (segLenSq < 1e-18) continue;
+                double segLen = Math.sqrt(segLenSq);
+                double u = Math.max(0.0, Math.min(1.0, targetPoint.subtract(va).dot(seg) / segLenSq));
+                Vec closestPt = va.add(seg.scale(u));
+                double distSq = closestPt.subtract(targetPoint).lengthSquared();
+                if (distSq <= bestDistSq) {
+                    bestDistSq = distSq;
+                    double align = seg.x() * dir.x() + seg.y() * dir.y() + seg.z() * dir.z();
+                    Direction travelDir = align >= 0.0 ? Direction.FORWARD : Direction.BACKWARD;
+                    double arcOffset = travelDir == Direction.FORWARD
+                            ? cumArc + u * segLen
+                            : Math.max(0.0, edgeArcLen - (cumArc + u * segLen));
+                    best = new RailHit(new DirectedEdge(edgeId, travelDir), arcOffset,
+                            new Point3(closestPt.x(), closestPt.y(), closestPt.z()));
                 }
                 cumArc += segLen;
             }

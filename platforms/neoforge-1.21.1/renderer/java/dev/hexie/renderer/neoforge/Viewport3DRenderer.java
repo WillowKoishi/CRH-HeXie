@@ -19,7 +19,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
 import net.minecraft.client.Minecraft;
@@ -48,7 +50,8 @@ import static org.lwjgl.opengl.GL33C.*;
  * </ul>
  */
 public final class Viewport3DRenderer {
-    private static final String PROGRAM_NAME = "hexie_viewport3d";
+    private static final String PROGRAM_NAME = "hexie_viewport3d_v2";
+    private static final String BAYER_PROGRAM_NAME = "hexie_viewport3d_bayer_v1";
     private static final ResourceLocation WHITE_TEX = ResourceLocation.withDefaultNamespace("textures/misc/white.png");
     private static final int FLOATS_PER_VERTEX = 12; // pos(3) + normal(3) + uv(2) + color(4)
     private static final int VERTEX_STRIDE_BYTES = FLOATS_PER_VERTEX * Float.BYTES;
@@ -109,6 +112,10 @@ public final class Viewport3DRenderer {
                 vec3 shade;
                 if (u_LightingMode == 3) {
                     shade = vec3(1.0);
+                } else if (u_LightingMode == 4) {
+                    vec3 n2 = n * n;
+                    float yShade = n.y >= 0.0 ? 1.0 : 0.5;
+                    shade = vec3(n2.y * yShade + n2.z * 0.8 + n2.x * 0.6);
                 } else if (u_LightingMode == 1) {
                     vec3 keyDir = normalize(vec3(0.45, 0.85, 0.35));
                     float ndl = max(dot(n, keyDir), 0.0);
@@ -136,6 +143,35 @@ public final class Viewport3DRenderer {
                 }
                 shade = mix(shade, vec3(1.0), clamp(u_Emissive, 0.0, 1.0));
                 fragColor = vec4(base.rgb * shade, base.a);
+            }
+            """;
+
+    private static final String BAYER_VERTEX_SHADER = """
+            #version 330 core
+            out vec2 v_Uv;
+            void main() {
+                vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);
+                gl_Position = vec4(pos, 0.0, 1.0);
+                v_Uv = pos * 0.5 + 0.5;
+            }
+            """;
+
+    private static final String BAYER_FRAGMENT_SHADER = """
+            #version 330 core
+            uniform sampler2D u_ColorTex;
+            uniform sampler2D u_DepthTex;
+            uniform float u_Opacity;
+            in vec2 v_Uv;
+            out vec4 fragColor;
+            const int bayer[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+            void main() {
+                vec4 texel = texture(u_ColorTex, v_Uv);
+                if (texel.a < 0.01) discard;
+                ivec2 p = ivec2(gl_FragCoord.xy) & 3;
+                float threshold = (float(bayer[p.y * 4 + p.x]) + 0.5) / 16.0;
+                if (u_Opacity * texel.a <= threshold) discard;
+                fragColor = vec4(texel.rgb / max(texel.a, 0.01), 1.0);
+                gl_FragDepth = texture(u_DepthTex, v_Uv).r;
             }
             """;
 
@@ -230,6 +266,19 @@ public final class Viewport3DRenderer {
     private static int locLightingMode = -1;
     private static int locLightOverride = -1;
 
+    // Lazy GL resources for 4x4 Bayer screen-door FBO compositing (verbatim parity with carriage_preview.fsh)
+    private static boolean bayerInitFailed;
+    private static int bayerProgram;
+    private static int bayerVao;
+    private static int locBayerColorTex = -1;
+    private static int locBayerDepthTex = -1;
+    private static int locBayerOpacity = -1;
+    private static int sdFbo;
+    private static int sdColorTex;
+    private static int sdDepthTex;
+    private static int sdWidth;
+    private static int sdHeight;
+
     private Viewport3DRenderer() {}
 
     /**
@@ -239,6 +288,7 @@ public final class Viewport3DRenderer {
     public static void prewarm() {
         if (!ShaderBinaryCache.isBinaryCacheSupported()) return;
         ShaderBinaryCache.prewarmVertexFragment(PROGRAM_NAME, VERTEX_SHADER, FRAGMENT_SHADER);
+        ShaderBinaryCache.prewarmVertexFragment(BAYER_PROGRAM_NAME, BAYER_VERTEX_SHADER, BAYER_FRAGMENT_SHADER);
     }
 
     /** Renders a {@link ViewportScene} inside a GUI screen rectangle {@code (screenX, screenY, width, height)}. */
@@ -308,8 +358,13 @@ public final class Viewport3DRenderer {
                 glClear(GL_DEPTH_BUFFER_BIT);
             }
 
-            renderSceneMeshesAndGizmos(scene, SCRATCH_VIEW, SCRATCH_PROJ, vw, vh, (float) guiScale);
+            renderSceneMeshesAndGizmos(scene, SCRATCH_VIEW, SCRATCH_PROJ,
+                    target.frameBufferId, vx, vy, vw, vh, sx, sy, sw, sh, (float) guiScale);
         } finally {
+            GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, target.frameBufferId);
+            GlStateManager._viewport(vx, vy, vw, vh);
+            GlStateManager._enableScissorTest();
+            GlStateManager._scissorBox(sx, sy, sw, sh);
             // Clear private 3D viewport depth inside scissor so subsequent 2D GUI widgets/tooltips are never occluded
             RenderSystem.depthMask(true);
             glClearDepth(1.0);
@@ -340,14 +395,17 @@ public final class Viewport3DRenderer {
 
         try {
             BufferUploader.reset();
-            renderSceneMeshesAndGizmos(scene, modelView, projection, fbW, fbH, guiScale);
+            renderSceneMeshesAndGizmos(scene, modelView, projection,
+                    -1, 0, 0, fbW, fbH, 0, 0, fbW, fbH, guiScale);
         } finally {
             restoreCommonState();
         }
     }
 
     private static void renderSceneMeshesAndGizmos(ViewportScene scene, Matrix4f view, Matrix4f projection,
-                                                   int viewportW, int viewportH, float pixelScale) {
+                                                   int mainFboId,
+                                                   int vx, int vy, int viewportW, int viewportH,
+                                                   int sx, int sy, int sw, int sh, float pixelScale) {
         drainStaleVbos();
         StandardGeometry.pumpImageUpdates();
 
@@ -355,197 +413,132 @@ public final class Viewport3DRenderer {
         if (!parts.isEmpty() && ensureResources()) {
             Minecraft mc = Minecraft.getInstance();
             TextureManager texManager = mc.getTextureManager();
-            opaqueCount = 0;
-            translucentCount = 0;
-            streamScratchCount = 0;
+            boolean forceNoCull = scene.lighting() == ViewportScene.LightingPreset.MC_GUI;
 
-            // Track contiguous group-shared deformed vertex buffers for multi-part deformed slicing
-            List<Vec> lastDeformRef = null;
-            int lastDeformCursor = 0;
-
-            for (int i = 0, sz = parts.size(); i < sz; i++) {
-                ViewportScene.Part part = parts.get(i);
-                CompiledMesh mesh = part.mesh();
-                if (mesh == null || mesh.isEmpty()) continue;
-
-                Pose pose = part.worldPose();
-                InstanceStyle style = part.style();
-                boolean flipsWinding = pose.flipsWinding();
-                boolean styleTranslucent = style.isTranslucentTint();
-                boolean hasDeform = part.hasDeformation();
-
-                int deformBase = -1;
-                if (hasDeform) {
-                    List<Vec> defVerts = part.deformedVertices();
-                    int needed = mesh.triangles().size() * 3;
-                    if (part.deformedVertexOffset() > 0) {
-                        deformBase = part.deformedVertexOffset();
-                        lastDeformRef = null;
-                        lastDeformCursor = 0;
-                    } else if (defVerts.size() == needed) {
-                        deformBase = 0;
-                        lastDeformRef = null;
-                        lastDeformCursor = 0;
-                    } else if (defVerts.size() > needed) {
-                        if (defVerts == lastDeformRef) {
-                            deformBase = lastDeformCursor;
-                        } else {
-                            lastDeformRef = defVerts;
-                            deformBase = 0;
-                        }
-                        lastDeformCursor = deformBase + needed;
-                    }
-                    if (deformBase < 0 || deformBase + needed > defVerts.size()) {
-                        hasDeform = false; // bounds mismatch -> graceful fallback to cached static VBO
-                    }
-                } else {
-                    lastDeformRef = null;
-                    lastDeformCursor = 0;
-                }
-
-                if (hasDeform) {
-                    appendDeformedPartDraws(part, mesh, pose, style, flipsWinding, styleTranslucent,
-                            deformBase, view, texManager);
-                } else {
-                    CachedMeshVbo cached = getOrUploadStaticMesh(mesh);
-                    if (cached == null || cached.ranges.length == 0) continue;
-                    boolean mvReady = false;
-                    for (int r = 0; r < cached.ranges.length; r++) {
-                        SubmeshRange range = cached.ranges[r];
-                        boolean tr = range.translucent || styleTranslucent;
-                        int texId = resolveTexId(texManager, range.materialId, range.cutout, tr);
-                        if (tr) {
-                            if (!mvReady) {
-                                writePoseModelMatrix(pose, SCRATCH_MODEL);
-                                SCRATCH_MV.set(view).mul(SCRATCH_MODEL);
-                                mvReady = true;
-                            }
-                            float viewZ = SCRATCH_MV.m02() * range.centerX
-                                    + SCRATCH_MV.m12() * range.centerY
-                                    + SCRATCH_MV.m22() * range.centerZ
-                                    + SCRATCH_MV.m32();
-                            addTranslucentDraw(cached.vbo, range.firstVertex, range.vertexCount,
-                                    texId, range.cutout, flipsWinding, pose, style, viewZ);
-                        } else {
-                            addOpaqueDraw(cached.vbo, range.firstVertex, range.vertexCount,
-                                    texId, range.cutout, flipsWinding, pose, style);
-                        }
+            boolean hasFadedLayer = false;
+            if (mainFboId >= 0) {
+                for (int i = 0, sz = parts.size(); i < sz; i++) {
+                    ViewportScene.Part p = parts.get(i);
+                    if (p.layerId() != 0L && p.style().isTranslucentTint()) {
+                        hasFadedLayer = true;
+                        break;
                     }
                 }
             }
 
-            if (opaqueCount > 0 || translucentCount > 0) {
-                // Upload all deformed parts in one orphaned GL_STREAM_DRAW transfer
-                if (streamScratchCount > 0) {
-                    int streamBytes = streamScratchCount * Float.BYTES;
-                    ensureUploadBuffer(streamBytes);
-                    uploadFloats.clear();
-                    uploadFloats.put(streamScratch, 0, streamScratchCount);
-                    uploadBuf.position(0).limit(streamBytes);
-                    if (streamBytes > streamVboCapacityBytes) {
-                        streamVboCapacityBytes = Math.max(streamBytes, streamVboCapacityBytes * 2);
-                        if (streamVboCapacityBytes < 65536) streamVboCapacityBytes = 65536;
-                    }
-                    glBindBuffer(GL_ARRAY_BUFFER, streamVbo);
-                    glBufferData(GL_ARRAY_BUFFER, streamVboCapacityBytes, GL_STREAM_DRAW);
-                    glBufferSubData(GL_ARRAY_BUFFER, 0L, uploadBuf);
-                    glBindBuffer(GL_ARRAY_BUFFER, 0);
-                }
+            SCRATCH_VIEW_PROJ.set(projection).mul(view);
+            SCRATCH_VIEW_PROJ.get(SCRATCH_MAT16);
+            // Standard OpenGL RH-eye -> LH-NDC has det(proj * view) < 0; positive det indicates an extra reflection
+            // (e.g. mirrored off-hand held-item matrix in renderWithMatrices).
+            boolean vpFlipsWinding = SCRATCH_VIEW_PROJ.determinant() > 0.0f;
+            int lightingMode = lightingModeIndex(scene.lighting());
 
-                SCRATCH_VIEW_PROJ.set(projection).mul(view);
-                SCRATCH_VIEW_PROJ.get(SCRATCH_MAT16);
-                // Standard OpenGL RH-eye -> LH-NDC has det(proj * view) < 0; positive det indicates an extra reflection
-                // (e.g. mirrored off-hand held-item matrix in renderWithMatrices).
-                boolean vpFlipsWinding = SCRATCH_VIEW_PROJ.determinant() > 0.0f;
-
-                GlStateManager._glUseProgram(program);
-                glUniformMatrix4fv(locViewProj, false, SCRATCH_MAT16);
-                glUniform1i(locTex, 0);
-                glUniform1i(locLightingMode, lightingModeIndex(scene.lighting()));
-                GlStateManager._glBindVertexArray(vao);
-                GlStateManager._activeTexture(GL_TEXTURE0);
-                glBindSampler(0, 0);
-
-                RenderSystem.colorMask(true, true, true, true);
-                RenderSystem.enableDepthTest();
-                RenderSystem.depthFunc(GL_LEQUAL);
-
-                int lastVbo = 0;
-                int lastTexId = -1;
-                boolean cullEnabled = true;
-                boolean cwFront = false;
-                RenderSystem.enableCull();
-                glFrontFace(GL_CCW);
-
-                // Pass 1: Opaque & Cutout
-                if (opaqueCount > 0) {
-                    RenderSystem.depthMask(true);
-                    RenderSystem.disableBlend();
-                    for (int i = 0; i < opaqueCount; i++) {
-                        DrawItem item = opaquePool[i];
-                        boolean wantCull = !item.cutout;
-                        if (wantCull != cullEnabled) {
-                            if (wantCull) RenderSystem.enableCull();
-                            else RenderSystem.disableCull();
-                            cullEnabled = wantCull;
-                        }
-                        boolean wantCw = item.flipsWinding ^ vpFlipsWinding;
-                        if (wantCw != cwFront) {
-                            glFrontFace(wantCw ? GL_CW : GL_CCW);
-                            cwFront = wantCw;
-                        }
-                        if (item.texId != lastTexId) {
-                            GlStateManager._bindTexture(item.texId);
-                            lastTexId = item.texId;
-                        }
-                        if (item.vbo != lastVbo) {
-                            bindVboAttribs(item.vbo);
-                            lastVbo = item.vbo;
-                        }
-                        uploadDrawUniforms(item);
-                        glDrawArrays(GL_TRIANGLES, item.firstVertex, item.vertexCount);
+            if (hasFadedLayer && ensureBayerResources(viewportW, viewportH)) {
+                List<ViewportScene.Part> directParts = new ArrayList<>(parts.size());
+                Map<Long, List<ViewportScene.Part>> fadedLayers = new LinkedHashMap<>();
+                for (int i = 0, sz = parts.size(); i < sz; i++) {
+                    ViewportScene.Part p = parts.get(i);
+                    if (p.layerId() != 0L && p.style().isTranslucentTint()) {
+                        fadedLayers.computeIfAbsent(p.layerId(), k -> new ArrayList<>()).add(p);
+                    } else {
+                        directParts.add(p);
                     }
                 }
 
-                // Pass 2: Translucent (back-to-front sorted by view-space Z)
+                // Step A: Direct full-opacity opaque/cutout parts into main FBO (writes depth)
+                if (!directParts.isEmpty()) {
+                    collectPartDraws(directParts, view, texManager, false);
+                    if (opaqueCount > 0) {
+                        uploadStreamScratchIfNeeded();
+                        executeOpaquePass(lightingMode, vpFlipsWinding, forceNoCull, false);
+                    }
+                    // Save direct translucent count before rendering faded layers? No: re-collect translucent after,
+                    // or simply keep direct translucent items by drawing faded layers BEFORE translucent pass!
+                    // We clear opaquePool and re-run only translucent pass after faded layers using a snapshot list.
+                }
+
+                // Preserve direct translucent items so Step C can blend them cleanly over Bayer-composited layers
+                List<DrawItem> savedDirectTranslucent = null;
                 if (translucentCount > 0) {
-                    sortTranslucentBackToFront();
-                    RenderSystem.depthMask(false);
-                    RenderSystem.enableBlend();
-                    RenderSystem.blendEquation(GL_FUNC_ADD);
-                    RenderSystem.blendFuncSeparate(
-                            GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
-                            GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+                    savedDirectTranslucent = new ArrayList<>(translucentCount);
                     for (int i = 0; i < translucentCount; i++) {
-                        DrawItem item = translucentPool[i];
-                        boolean wantCull = !item.cutout;
-                        if (wantCull != cullEnabled) {
-                            if (wantCull) RenderSystem.enableCull();
-                            else RenderSystem.disableCull();
-                            cullEnabled = wantCull;
-                        }
-                        boolean wantCw = item.flipsWinding ^ vpFlipsWinding;
-                        if (wantCw != cwFront) {
-                            glFrontFace(wantCw ? GL_CW : GL_CCW);
-                            cwFront = wantCw;
-                        }
-                        if (item.texId != lastTexId) {
-                            GlStateManager._bindTexture(item.texId);
-                            lastTexId = item.texId;
-                        }
-                        if (item.vbo != lastVbo) {
-                            bindVboAttribs(item.vbo);
-                            lastVbo = item.vbo;
-                        }
-                        uploadDrawUniforms(item);
-                        glDrawArrays(GL_TRIANGLES, item.firstVertex, item.vertexCount);
+                        DrawItem src = translucentPool[i];
+                        DrawItem copy = new DrawItem();
+                        copy.vbo = src.vbo;
+                        copy.firstVertex = src.firstVertex;
+                        copy.vertexCount = src.vertexCount;
+                        copy.texId = src.texId;
+                        copy.cutout = src.cutout;
+                        copy.flipsWinding = src.flipsWinding;
+                        copy.pose = src.pose;
+                        copy.style = src.style;
+                        copy.viewZ = src.viewZ;
+                        savedDirectTranslucent.add(copy);
                     }
-                }
-
-                if (cwFront) {
-                    glFrontFace(GL_CCW);
                 }
                 clearPoolRefs();
+
+                // Step B: Render each faded layer solid into scratch FBO and 4x4 Bayer screen-door composite onto main FBO
+                for (List<ViewportScene.Part> layerParts : fadedLayers.values()) {
+                    if (layerParts.isEmpty()) continue;
+                    int layerTint = layerParts.get(0).style().argbTint();
+                    float layerOpacity = ((layerTint >>> 24) & 0xFF) / 255.0f;
+                    if (layerOpacity <= 0.001f) continue;
+
+                    collectPartDraws(layerParts, view, texManager, true);
+                    if (opaqueCount == 0 && translucentCount == 0) {
+                        clearPoolRefs();
+                        continue;
+                    }
+                    uploadStreamScratchIfNeeded();
+
+                    GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, sdFbo);
+                    GlStateManager._viewport(0, 0, viewportW, viewportH);
+                    GlStateManager._disableScissorTest();
+                    RenderSystem.colorMask(true, true, true, true);
+                    RenderSystem.depthMask(true);
+                    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+                    glClearDepth(1.0);
+                    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+                    if (opaqueCount > 0) {
+                        executeOpaquePass(lightingMode, vpFlipsWinding, forceNoCull, true);
+                    }
+                    if (translucentCount > 0) {
+                        executeTranslucentPass(lightingMode, vpFlipsWinding, forceNoCull, true);
+                    }
+                    clearPoolRefs();
+
+                    // Composite scratch FBO onto main FBO using 4x4 Bayer screen-door dithering + depth write
+                    GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, mainFboId);
+                    GlStateManager._viewport(vx, vy, viewportW, viewportH);
+                    GlStateManager._enableScissorTest();
+                    GlStateManager._scissorBox(sx, sy, sw, sh);
+                    compositeBayerScratch(layerOpacity);
+                }
+
+                // Step C: Direct full-opacity translucent parts (e.g. focused carriage windows) blended over everything
+                if (savedDirectTranslucent != null && !savedDirectTranslucent.isEmpty()) {
+                    for (int i = 0, sz = savedDirectTranslucent.size(); i < sz; i++) {
+                        DrawItem d = savedDirectTranslucent.get(i);
+                        addTranslucentDraw(d.vbo, d.firstVertex, d.vertexCount, d.texId,
+                                d.cutout, d.flipsWinding, d.pose, d.style, d.viewZ);
+                    }
+                    executeTranslucentPass(lightingMode, vpFlipsWinding, forceNoCull, false);
+                    clearPoolRefs();
+                }
+            } else {
+                collectPartDraws(parts, view, texManager, false);
+                if (opaqueCount > 0 || translucentCount > 0) {
+                    uploadStreamScratchIfNeeded();
+                    if (opaqueCount > 0) {
+                        executeOpaquePass(lightingMode, vpFlipsWinding, forceNoCull, false);
+                    }
+                    if (translucentCount > 0) {
+                        executeTranslucentPass(lightingMode, vpFlipsWinding, forceNoCull, false);
+                    }
+                    clearPoolRefs();
+                }
             }
         }
 
@@ -553,6 +546,249 @@ public final class Viewport3DRenderer {
         if (!scene.gizmos().isEmpty()) {
             GizmoOverlayRenderer.renderViewport(scene.gizmos(), view, projection, viewportW, viewportH, pixelScale);
         }
+    }
+
+    private static void collectPartDraws(List<ViewportScene.Part> parts, Matrix4f view, TextureManager texManager,
+                                         boolean ignoreTintAlpha) {
+        opaqueCount = 0;
+        translucentCount = 0;
+        streamScratchCount = 0;
+
+        // Track contiguous group-shared deformed vertex buffers for multi-part deformed slicing
+        List<Vec> lastDeformRef = null;
+        int lastDeformCursor = 0;
+
+        for (int i = 0, sz = parts.size(); i < sz; i++) {
+            ViewportScene.Part part = parts.get(i);
+            CompiledMesh mesh = part.mesh();
+            if (mesh == null || mesh.isEmpty()) continue;
+
+            Pose pose = part.worldPose();
+            InstanceStyle style = part.style();
+            boolean flipsWinding = pose.flipsWinding();
+            boolean styleTranslucent = !ignoreTintAlpha && style.isTranslucentTint();
+            boolean hasDeform = part.hasDeformation();
+
+            int deformBase = -1;
+            if (hasDeform) {
+                List<Vec> defVerts = part.deformedVertices();
+                int needed = mesh.triangles().size() * 3;
+                if (part.deformedVertexOffset() > 0) {
+                    deformBase = part.deformedVertexOffset();
+                    lastDeformRef = null;
+                    lastDeformCursor = 0;
+                } else if (defVerts.size() == needed) {
+                    deformBase = 0;
+                    lastDeformRef = null;
+                    lastDeformCursor = 0;
+                } else if (defVerts.size() > needed) {
+                    if (defVerts == lastDeformRef) {
+                        deformBase = lastDeformCursor;
+                    } else {
+                        lastDeformRef = defVerts;
+                        deformBase = 0;
+                    }
+                    lastDeformCursor = deformBase + needed;
+                }
+                if (deformBase < 0 || deformBase + needed > defVerts.size()) {
+                    hasDeform = false; // bounds mismatch -> graceful fallback to cached static VBO
+                }
+            } else {
+                lastDeformRef = null;
+                lastDeformCursor = 0;
+            }
+
+            if (hasDeform) {
+                appendDeformedPartDraws(part, mesh, pose, style, flipsWinding, styleTranslucent,
+                        deformBase, view, texManager);
+            } else {
+                CachedMeshVbo cached = getOrUploadStaticMesh(mesh);
+                if (cached == null || cached.ranges.length == 0) continue;
+                boolean mvReady = false;
+                for (int r = 0; r < cached.ranges.length; r++) {
+                    SubmeshRange range = cached.ranges[r];
+                    boolean tr = range.translucent || styleTranslucent;
+                    int texId = resolveTexId(texManager, range.materialId, range.cutout, tr);
+                    if (tr) {
+                        if (!mvReady) {
+                            writePoseModelMatrix(pose, SCRATCH_MODEL);
+                            SCRATCH_MV.set(view).mul(SCRATCH_MODEL);
+                            mvReady = true;
+                        }
+                        float viewZ = SCRATCH_MV.m02() * range.centerX
+                                + SCRATCH_MV.m12() * range.centerY
+                                + SCRATCH_MV.m22() * range.centerZ
+                                + SCRATCH_MV.m32();
+                        addTranslucentDraw(cached.vbo, range.firstVertex, range.vertexCount,
+                                texId, range.cutout, flipsWinding, pose, style, viewZ);
+                    } else {
+                        addOpaqueDraw(cached.vbo, range.firstVertex, range.vertexCount,
+                                texId, range.cutout, flipsWinding, pose, style);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void uploadStreamScratchIfNeeded() {
+        if (streamScratchCount <= 0) return;
+        int streamBytes = streamScratchCount * Float.BYTES;
+        ensureUploadBuffer(streamBytes);
+        uploadFloats.clear();
+        uploadFloats.put(streamScratch, 0, streamScratchCount);
+        uploadBuf.position(0).limit(streamBytes);
+        if (streamBytes > streamVboCapacityBytes) {
+            streamVboCapacityBytes = Math.max(streamBytes, streamVboCapacityBytes * 2);
+            if (streamVboCapacityBytes < 65536) streamVboCapacityBytes = 65536;
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, streamVbo);
+        glBufferData(GL_ARRAY_BUFFER, streamVboCapacityBytes, GL_STREAM_DRAW);
+        glBufferSubData(GL_ARRAY_BUFFER, 0L, uploadBuf);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+
+    private static void executeOpaquePass(int lightingMode, boolean vpFlipsWinding,
+                                          boolean forceNoCull, boolean forceOpaqueAlpha) {
+        GlStateManager._glUseProgram(program);
+        glUniformMatrix4fv(locViewProj, false, SCRATCH_MAT16);
+        glUniform1i(locTex, 0);
+        glUniform1i(locLightingMode, lightingMode);
+        GlStateManager._glBindVertexArray(vao);
+        GlStateManager._activeTexture(GL_TEXTURE0);
+        glBindSampler(0, 0);
+
+        RenderSystem.colorMask(true, true, true, true);
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthFunc(GL_LEQUAL);
+        RenderSystem.depthMask(true);
+        RenderSystem.disableBlend();
+
+        int lastVbo = 0;
+        int lastTexId = -1;
+        boolean cullEnabled = !forceNoCull;
+        boolean cwFront = false;
+        if (cullEnabled) RenderSystem.enableCull();
+        else RenderSystem.disableCull();
+        glFrontFace(GL_CCW);
+
+        for (int i = 0; i < opaqueCount; i++) {
+            DrawItem item = opaquePool[i];
+            boolean wantCull = !forceNoCull && !item.cutout;
+            if (wantCull != cullEnabled) {
+                if (wantCull) RenderSystem.enableCull();
+                else RenderSystem.disableCull();
+                cullEnabled = wantCull;
+            }
+            boolean wantCw = item.flipsWinding ^ vpFlipsWinding;
+            if (wantCw != cwFront) {
+                glFrontFace(wantCw ? GL_CW : GL_CCW);
+                cwFront = wantCw;
+            }
+            if (item.texId != lastTexId) {
+                GlStateManager._bindTexture(item.texId);
+                lastTexId = item.texId;
+            }
+            if (item.vbo != lastVbo) {
+                bindVboAttribs(item.vbo);
+                lastVbo = item.vbo;
+            }
+            uploadDrawUniforms(item, forceOpaqueAlpha);
+            glDrawArrays(GL_TRIANGLES, item.firstVertex, item.vertexCount);
+        }
+
+        if (cwFront) {
+            glFrontFace(GL_CCW);
+        }
+    }
+
+    private static void executeTranslucentPass(int lightingMode, boolean vpFlipsWinding,
+                                               boolean forceNoCull, boolean forceOpaqueAlpha) {
+        sortTranslucentBackToFront();
+
+        GlStateManager._glUseProgram(program);
+        glUniformMatrix4fv(locViewProj, false, SCRATCH_MAT16);
+        glUniform1i(locTex, 0);
+        glUniform1i(locLightingMode, lightingMode);
+        GlStateManager._glBindVertexArray(vao);
+        GlStateManager._activeTexture(GL_TEXTURE0);
+        glBindSampler(0, 0);
+
+        RenderSystem.colorMask(true, true, true, true);
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthFunc(GL_LEQUAL);
+        RenderSystem.depthMask(false);
+        RenderSystem.enableBlend();
+        RenderSystem.blendEquation(GL_FUNC_ADD);
+        RenderSystem.blendFuncSeparate(
+                GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+        int lastVbo = 0;
+        int lastTexId = -1;
+        boolean cullEnabled = !forceNoCull;
+        boolean cwFront = false;
+        if (cullEnabled) RenderSystem.enableCull();
+        else RenderSystem.disableCull();
+        glFrontFace(GL_CCW);
+
+        for (int i = 0; i < translucentCount; i++) {
+            DrawItem item = translucentPool[i];
+            boolean wantCull = !forceNoCull && !item.cutout;
+            if (wantCull != cullEnabled) {
+                if (wantCull) RenderSystem.enableCull();
+                else RenderSystem.disableCull();
+                cullEnabled = wantCull;
+            }
+            boolean wantCw = item.flipsWinding ^ vpFlipsWinding;
+            if (wantCw != cwFront) {
+                glFrontFace(wantCw ? GL_CW : GL_CCW);
+                cwFront = wantCw;
+            }
+            if (item.texId != lastTexId) {
+                GlStateManager._bindTexture(item.texId);
+                lastTexId = item.texId;
+            }
+            if (item.vbo != lastVbo) {
+                bindVboAttribs(item.vbo);
+                lastVbo = item.vbo;
+            }
+            uploadDrawUniforms(item, forceOpaqueAlpha);
+            glDrawArrays(GL_TRIANGLES, item.firstVertex, item.vertexCount);
+        }
+
+        if (cwFront) {
+            glFrontFace(GL_CCW);
+        }
+    }
+
+    private static void compositeBayerScratch(float opacity) {
+        RenderSystem.colorMask(true, true, true, true);
+        RenderSystem.enableDepthTest();
+        RenderSystem.depthFunc(GL_LEQUAL);
+        RenderSystem.depthMask(true);
+        RenderSystem.disableCull();
+        RenderSystem.disableBlend();
+
+        GlStateManager._glUseProgram(bayerProgram);
+        glUniform1i(locBayerColorTex, 0);
+        glUniform1i(locBayerDepthTex, 1);
+        glUniform1f(locBayerOpacity, opacity);
+
+        GlStateManager._activeTexture(GL_TEXTURE0);
+        glBindSampler(0, 0);
+        GlStateManager._bindTexture(sdColorTex);
+        GlStateManager._activeTexture(GL_TEXTURE1);
+        glBindSampler(1, 0);
+        GlStateManager._bindTexture(sdDepthTex);
+
+        GlStateManager._glBindVertexArray(bayerVao);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        GlStateManager._glBindVertexArray(0);
+
+        GlStateManager._activeTexture(GL_TEXTURE1);
+        GlStateManager._bindTexture(0);
+        GlStateManager._activeTexture(GL_TEXTURE0);
+        GlStateManager._bindTexture(0);
     }
 
     private static void appendDeformedPartDraws(ViewportScene.Part part, CompiledMesh mesh,
@@ -803,7 +1039,7 @@ public final class Viewport3DRenderer {
         return off + FLOATS_PER_VERTEX;
     }
 
-    private static void uploadDrawUniforms(DrawItem item) {
+    private static void uploadDrawUniforms(DrawItem item, boolean forceOpaqueAlpha) {
         writePoseMatrices(item.pose, SCRATCH_MODEL, SCRATCH_NORMAL);
         SCRATCH_MODEL.get(SCRATCH_MAT16);
         SCRATCH_NORMAL.get(SCRATCH_NORM9);
@@ -816,7 +1052,7 @@ public final class Viewport3DRenderer {
                 ((tint >>> 16) & 0xFF) / 255.0f,
                 ((tint >>> 8) & 0xFF) / 255.0f,
                 (tint & 0xFF) / 255.0f,
-                ((tint >>> 24) & 0xFF) / 255.0f);
+                forceOpaqueAlpha ? 1.0f : (((tint >>> 24) & 0xFF) / 255.0f));
         glUniform4f(locUvRect, st.uvOffU(), st.uvOffV(), st.uvScaleU(), st.uvScaleV());
         glUniform1f(locEmissive, st.emissive());
         float cutoutThresh = item.cutout
@@ -868,6 +1104,7 @@ public final class Viewport3DRenderer {
             case DAYLIGHT -> 1;
             case NIGHT_CAB -> 2;
             case FLAT_UI -> 3;
+            case MC_GUI -> 4;
         };
     }
 
@@ -1027,7 +1264,90 @@ public final class Viewport3DRenderer {
         return true;
     }
 
+    private static boolean ensureBayerResources(int w, int h) {
+        if (w <= 0 || h <= 0) return false;
+        if (bayerInitFailed) return false;
+        if (bayerProgram == 0) {
+            int p = ShaderBinaryCache.linkVertexFragment(BAYER_PROGRAM_NAME, BAYER_VERTEX_SHADER, BAYER_FRAGMENT_SHADER);
+            if (p == 0) {
+                bayerInitFailed = true;
+                return false;
+            }
+            bayerProgram = p;
+            locBayerColorTex = glGetUniformLocation(p, "u_ColorTex");
+            locBayerDepthTex = glGetUniformLocation(p, "u_DepthTex");
+            locBayerOpacity = glGetUniformLocation(p, "u_Opacity");
+            bayerVao = glGenVertexArrays();
+        }
+        if (sdFbo == 0 || sdWidth != w || sdHeight != h) {
+            destroyScratchFbo();
+            sdFbo = glGenFramebuffers();
+            sdColorTex = glGenTextures();
+            sdDepthTex = glGenTextures();
+
+            GlStateManager._activeTexture(GL_TEXTURE0);
+            GlStateManager._bindTexture(sdColorTex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, (ByteBuffer) null);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+            GlStateManager._bindTexture(sdDepthTex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, (ByteBuffer) null);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+            GlStateManager._bindTexture(0);
+
+            int prevFbo = Minecraft.getInstance().getMainRenderTarget().frameBufferId;
+            GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, sdFbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sdColorTex, 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sdDepthTex, 0);
+            int status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            GlStateManager._glBindFramebuffer(GL_FRAMEBUFFER, prevFbo);
+            if (status != GL_FRAMEBUFFER_COMPLETE) {
+                destroyScratchFbo();
+                bayerInitFailed = true;
+                return false;
+            }
+            sdWidth = w;
+            sdHeight = h;
+        }
+        return true;
+    }
+
+    private static void destroyScratchFbo() {
+        if (sdFbo != 0) {
+            glDeleteFramebuffers(sdFbo);
+            sdFbo = 0;
+        }
+        if (sdColorTex != 0) {
+            glDeleteTextures(sdColorTex);
+            sdColorTex = 0;
+        }
+        if (sdDepthTex != 0) {
+            glDeleteTextures(sdDepthTex);
+            sdDepthTex = 0;
+        }
+        sdWidth = 0;
+        sdHeight = 0;
+    }
+
     static void dispose() {
+        destroyScratchFbo();
+        if (bayerProgram != 0) {
+            glDeleteProgram(bayerProgram);
+            bayerProgram = 0;
+        }
+        if (bayerVao != 0) {
+            glDeleteVertexArrays(bayerVao);
+            bayerVao = 0;
+        }
+        locBayerColorTex = locBayerDepthTex = locBayerOpacity = -1;
+        bayerInitFailed = false;
         drainStaleVbos();
         for (VboRef ref : LIVE_VBO_REFS) {
             if (ref.vbo != 0) {

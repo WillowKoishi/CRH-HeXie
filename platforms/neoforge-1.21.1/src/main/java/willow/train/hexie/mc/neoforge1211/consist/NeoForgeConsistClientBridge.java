@@ -1223,7 +1223,7 @@ public final class NeoForgeConsistClientBridge {
         }
     }
 
-    private static boolean isCarriageReversed(UUID trainId, UUID carriageId) {
+    public static boolean isCarriageReversed(UUID trainId, UUID carriageId) {
         if (carriageId == null) return false;
         TrainComposition comp = trainId != null ? COMPOSITIONS_BY_TRAIN.get(trainId) : null;
         if (comp != null) {
