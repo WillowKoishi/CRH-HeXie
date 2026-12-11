@@ -437,33 +437,9 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                     ly + LIST_H / 2 - 4, MacClassicUi.COL_MUTED_INK, false);
         }
 
-        // Authentic System 7.6 vertical scrollbar on right of file list
-        int sbx = lx + contentW;
-        gui.fill(sbx, ly + 1, lx + LIST_W - 1, ly + LIST_H - 1, 0xFFE2E2DE);
-        gui.fill(sbx, ly, sbx + 1, ly + LIST_H, MacClassicUi.COL_INK);
-        // Up/Down scrollbar arrows
-        gui.fill(sbx + 1, ly + 1, lx + LIST_W - 1, ly + 10, 0xFFFFFFFF);
-        gui.fill(sbx, ly + 10, lx + LIST_W, ly + 11, MacClassicUi.COL_INK);
-        gui.fill(sbx + 4, ly + 4, sbx + 6, ly + 5, MacClassicUi.COL_INK);
-        gui.fill(sbx + 3, ly + 5, sbx + 7, ly + 6, MacClassicUi.COL_INK);
-        gui.fill(sbx + 2, ly + 6, sbx + 8, ly + 7, MacClassicUi.COL_INK);
-
-        gui.fill(sbx + 1, ly + LIST_H - 10, lx + LIST_W - 1, ly + LIST_H - 1, 0xFFFFFFFF);
-        gui.fill(sbx, ly + LIST_H - 11, lx + LIST_W, ly + LIST_H - 10, MacClassicUi.COL_INK);
-        gui.fill(sbx + 2, ly + LIST_H - 7, sbx + 8, ly + LIST_H - 6, MacClassicUi.COL_INK);
-        gui.fill(sbx + 3, ly + LIST_H - 6, sbx + 7, ly + LIST_H - 5, MacClassicUi.COL_INK);
-        gui.fill(sbx + 4, ly + LIST_H - 5, sbx + 6, ly + LIST_H - 4, MacClassicUi.COL_INK);
-
-        // Scroll thumb
-        int trackTop = ly + 12;
-        int trackH = LIST_H - 24;
-        if (trackH > 6 && list.size() > maxRows) {
-            int maxScroll = Math.max(1, list.size() - maxRows);
-            int thumbH = Math.max(6, trackH * maxRows / list.size());
-            int thumbY = trackTop + (trackH - thumbH) * scrollOffset / maxScroll;
-            gui.fill(sbx + 2, thumbY, lx + LIST_W - 2, thumbY + thumbH, 0xFFFFFFFF);
-            gui.renderOutline(sbx + 1, thumbY, SCROLLBAR_W - 2, thumbH, MacClassicUi.COL_INK);
-        }
+        // Textured System 7.6 vertical scrollbar on right of file list
+        MacClassicUi.renderScrollbar(gui, lx + contentW, ly, LIST_H, SCROLLBAR_W,
+                list.size(), maxRows, scrollOffset);
 
         // Left CRT companion: Happy / Idle / Sad Mac pixel face
         MacClassicUi.FaceMood mood = sadActive ? MacClassicUi.FaceMood.SAD

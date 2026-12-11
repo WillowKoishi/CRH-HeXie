@@ -609,7 +609,22 @@ public final class CarriageAssemblyBench {
         }
 
         if (canonicalBlocks.isEmpty()) {
-            return new ExtractResult(false, null, null, "Capture area is empty; nothing to pack");
+            if (!attachmentSnapshot.isEmpty()) {
+                worldSpace.runBulkStructureEdit(() -> {
+                    for (List<AttachmentData> atts : attachmentSnapshot.values()) {
+                        for (AttachmentData att : atts) {
+                            worldSpace.removeAttachment(att.attachmentId());
+                        }
+                    }
+                });
+            }
+            this.insertedFloppy = null;
+            this.slotState = SlotState.EMPTY;
+            this.lastConflicts = List.of();
+            this.configuredBogeys = List.of();
+            this.configuredCouplers = List.of();
+            return new ExtractResult(true, StorageMediaRef.empty(StorageMediaRef.MediaKind.FLOPPY), null,
+                    "Ejected empty Harmony Floppy");
         }
 
         // Capture outside-anchored touching attachments (deduplicated against inside attachments so

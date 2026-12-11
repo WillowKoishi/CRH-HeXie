@@ -262,8 +262,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     private boolean isOverOpticalTrayOrSled(double relX, double relY) {
         if (IMacG3AquaUi.isInTrayBay(relX, relY)) return true;
         if (trayAnim.isOpenOrOpening()) {
-            return relX >= IMacG3AquaUi.TRAY_BAY_X + 12 && relX < IMacG3AquaUi.TRAY_BAY_X + 128
-                    && relY >= IMacG3AquaUi.TRAY_BAY_Y + 4 && relY < IMacG3AquaUi.TRAY_BAY_Y + 48;
+            return relX >= IMacG3AquaUi.TRAY_BAY_X + 12 && relX < IMacG3AquaUi.TRAY_BAY_X + 148
+                    && relY >= IMacG3AquaUi.TRAY_BAY_Y + 2 && relY < IMacG3AquaUi.TRAY_BAY_Y + 46;
         }
         return false;
     }
@@ -440,9 +440,6 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         IMacG3AquaUi.drawAquaValueBox(gui, x + LEFT_VAL_X, y + 80, VAL_BOX_W, STEP_H);
         IMacG3AquaUi.drawAquaValueBox(gui, x + RIGHT_VAL_X, y + 62, VAL_BOX_W, STEP_H);
         IMacG3AquaUi.drawAquaValueBox(gui, x + RIGHT_VAL_X, y + 80, VAL_BOX_W, STEP_H);
-
-        // Subtle Aqua hairline above action bar
-        gui.fill(x + 24, y + 97, x + 324, y + 98, 0xFFC5D2E0);
 
         // Left CRT companion: pixel-art mini iMac G3 Happy / Idle / Sad face
         IMacG3AquaUi.FaceMood mood = sadActive ? IMacG3AquaUi.FaceMood.SAD
