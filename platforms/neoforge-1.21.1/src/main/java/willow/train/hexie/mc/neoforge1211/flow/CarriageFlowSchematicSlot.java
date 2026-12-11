@@ -1,26 +1,17 @@
 package willow.train.hexie.mc.neoforge1211.flow;
 
-import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
-/**
- * Verbatim CarriageFlow portable prefab media/schematic dispenser slot mounted at {@code (173, 112)}
- * by reusing creative slot 0 without shifting vanilla hotbar slot indices.
- */
 final class CarriageFlowSchematicSlot {
-    static final int SCHEMATIC_X = 173;
-    static final int SCHEMATIC_Y = 112;
-
     private final CarriageFlowView view;
-    private Slot originalSchematicSlot;
-    private Slot schematicSlot;
-    private ItemStack schematicPrototype;
-    private ItemStack schematicStack = ItemStack.EMPTY;
 
-    CarriageFlowSchematicSlot(CarriageFlowView view) {
-        this.view = view;
-    }
+    CarriageFlowSchematicSlot(CarriageFlowView view) { this.view = view; }
+
+    static final int SCHEMATIC_X = 173, SCHEMATIC_Y = 112;
+
+    private Slot originalSchematicSlot, schematicSlot;
+    private ItemStack schematicPrototype, schematicStack = ItemStack.EMPTY;
 
     void syncSchematicSlot() {
         var menu = view.host.getMenu();
@@ -29,14 +20,19 @@ final class CarriageFlowSchematicSlot {
             restoreSchematicSlot();
             Slot original = menu.slots.getFirst();
             originalSchematicSlot = original;
+            // Reuse a native creative slot and its container. Adding a slot would
+            // change vanilla's hotbar-to-server slot arithmetic.
             schematicSlot = new Slot(original.container, original.getContainerSlot(), SCHEMATIC_X, SCHEMATIC_Y) {
                 @Override public boolean mayPlace(ItemStack stack) { return original.mayPlace(stack); }
-                @Override public boolean mayPickup(Player player) { return original.mayPickup(player); }
+                @Override public boolean mayPickup(net.minecraft.world.entity.player.Player player) {
+                    return original.mayPickup(player);
+                }
             };
             schematicSlot.index = original.index;
             menu.slots.set(0, schematicSlot);
         }
-        ItemStack schematic = view.selectedSchematic();
+        ItemStack schematic = view.layout == null ? ItemStack.EMPTY
+                : view.catalog.models().get(view.layout.model(view.navigation.selected)).schematic();
         if (schematicPrototype != schematic) {
             schematicPrototype = schematic;
             schematicStack = schematic.copy();
@@ -52,16 +48,12 @@ final class CarriageFlowSchematicSlot {
         }
     }
 
-    boolean isSchematicSlot(Slot slot) {
-        return slot != null && slot == schematicSlot;
-    }
+    boolean isSchematicSlot(Slot slot) { return slot == schematicSlot; }
 
     void restoreSchematicSlot() {
         if (originalSchematicSlot != null && !view.host.getMenu().slots.isEmpty()
-                && view.host.getMenu().slots.getFirst() == schematicSlot) {
+                && view.host.getMenu().slots.getFirst() == schematicSlot)
             view.host.getMenu().slots.set(0, originalSchematicSlot);
-        }
-        originalSchematicSlot = null;
-        schematicSlot = null;
+        originalSchematicSlot = schematicSlot = null;
     }
 }

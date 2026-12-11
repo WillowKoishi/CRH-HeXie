@@ -43,7 +43,8 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
     @Nullable
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext ctx) {
-        return defaultBlockState().setValue(FACING, ctx.getHorizontalDirection().getOpposite());
+        // Perpendicular to player's look direction so the long capture box lies horizontally across in front of the player.
+        return defaultBlockState().setValue(FACING, ctx.getHorizontalDirection().getClockWise());
     }
 
     @Override

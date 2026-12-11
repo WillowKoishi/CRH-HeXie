@@ -16,6 +16,8 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
+import willow.train.hexie.animation.graph.CarriageRenderEmitter;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.base.math.Point3;
@@ -23,6 +25,7 @@ import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.CouplerCellData;
@@ -39,6 +42,7 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.PartCatalog;
+import willow.train.hexie.carbody.geometry.HeadLayoutMath;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
@@ -60,6 +64,7 @@ import willow.train.hexie.render.ProceduralMeshSpec;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.VectorTextSurface;
 import willow.train.hexie.render.Viewport3DRequest;
+import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.signage.HeadPlateSurfaceEmitter;
 import willow.train.hexie.signage.PanelDisplayGeometry;
@@ -279,7 +284,8 @@ public final class ITrains3DStageState {
             boolean alongX,
             boolean reversed,
             List<StageCell> cells,
-            List<StageSticker> stickers
+            List<StageSticker> stickers,
+            List<BogeyAttachmentPayload> attachedBogeys
     ) {
         public StageScene(
                 ITrainsSnapshot.CarriageSnapshot snapshot,
@@ -289,13 +295,26 @@ public final class ITrains3DStageState {
                 boolean alongX,
                 List<StageCell> cells,
                 List<StageSticker> stickers) {
-            this(snapshot, centerX, centerY, centerZ, alongX, false, cells, stickers);
+            this(snapshot, centerX, centerY, centerZ, alongX, false, cells, stickers, List.of());
+        }
+
+        public StageScene(
+                ITrainsSnapshot.CarriageSnapshot snapshot,
+                double centerX,
+                double centerY,
+                double centerZ,
+                boolean alongX,
+                boolean reversed,
+                List<StageCell> cells,
+                List<StageSticker> stickers) {
+            this(snapshot, centerX, centerY, centerZ, alongX, reversed, cells, stickers, List.of());
         }
 
         public StageScene {
             snapshot = snapshot == null ? ITrainsSnapshot.CarriageSnapshot.EMPTY : snapshot;
             cells = cells == null || cells.isEmpty() ? List.of() : List.copyOf(cells);
             stickers = stickers == null || stickers.isEmpty() ? List.of() : List.copyOf(stickers);
+            attachedBogeys = attachedBogeys == null || attachedBogeys.isEmpty() ? List.of() : List.copyOf(attachedBogeys);
             if (!Double.isFinite(centerX) || !Double.isFinite(centerY) || !Double.isFinite(centerZ)) {
                 double[] computed = computeUnifiedCenter(cells);
                 if (!Double.isFinite(centerX)) centerX = computed[0];
@@ -313,7 +332,7 @@ public final class ITrains3DStageState {
                 ITrainsSnapshot.CarriageSnapshot snapshot,
                 List<StageCell> cells,
                 List<StageSticker> stickers) {
-            return of(snapshot, cells, stickers, null, false);
+            return of(snapshot, cells, stickers, null, false, List.of());
         }
 
         /** Builds a {@link StageScene} with automatic unified centering and optional explicit {@code alongX} override. */
@@ -322,7 +341,7 @@ public final class ITrains3DStageState {
                 List<StageCell> cells,
                 List<StageSticker> stickers,
                 Boolean explicitAlongX) {
-            return of(snapshot, cells, stickers, explicitAlongX, false);
+            return of(snapshot, cells, stickers, explicitAlongX, false, List.of());
         }
 
         /** Builds a {@link StageScene} with automatic unified centering, optional {@code alongX} override, and 180-degree reversal flag. */
@@ -332,13 +351,26 @@ public final class ITrains3DStageState {
                 List<StageSticker> stickers,
                 Boolean explicitAlongX,
                 boolean reversed) {
+            return of(snapshot, cells, stickers, explicitAlongX, reversed, List.of());
+        }
+
+        /** Builds a {@link StageScene} including attached bogeys ({@link BogeyAttachmentPayload}). */
+        public static StageScene of(
+                ITrainsSnapshot.CarriageSnapshot snapshot,
+                List<StageCell> cells,
+                List<StageSticker> stickers,
+                Boolean explicitAlongX,
+                boolean reversed,
+                List<BogeyAttachmentPayload> attachedBogeys) {
             ITrainsSnapshot.CarriageSnapshot safeSnap = snapshot == null
                     ? ITrainsSnapshot.CarriageSnapshot.EMPTY : snapshot;
             List<StageCell> safeCells = cells == null || cells.isEmpty() ? List.of() : List.copyOf(cells);
             List<StageSticker> safeStickers = stickers == null || stickers.isEmpty() ? List.of() : List.copyOf(stickers);
+            List<BogeyAttachmentPayload> safeAttached = attachedBogeys == null || attachedBogeys.isEmpty()
+                    ? List.of() : List.copyOf(attachedBogeys);
             double[] center = computeUnifiedCenter(safeCells);
             boolean axisX = explicitAlongX != null ? explicitAlongX : inferAlongX(safeCells, safeSnap);
-            return new StageScene(safeSnap, center[0], center[1], center[2], axisX, reversed, safeCells, safeStickers);
+            return new StageScene(safeSnap, center[0], center[1], center[2], axisX, reversed, safeCells, safeStickers, safeAttached);
         }
 
         public boolean isEmpty() {
@@ -358,7 +390,7 @@ public final class ITrains3DStageState {
                 }
             }
             return changed
-                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, reversed, cells, next)
+                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, reversed, cells, next, attachedBogeys)
                     : this;
         }
 
@@ -375,7 +407,7 @@ public final class ITrains3DStageState {
                 }
             }
             return changed
-                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, reversed, next, stickers)
+                    ? new StageScene(snapshot, centerX, centerY, centerZ, alongX, reversed, next, stickers, attachedBogeys)
                     : this;
         }
     }
@@ -485,7 +517,7 @@ public final class ITrains3DStageState {
             int spanX, int spanY, int spanZ,
             boolean hasShell,
             boolean hasBogeys,
-            int bogeyRailY,
+            double bogeyRailTopY,
             double railCenterX,
             double railCenterZ,
             Map<Cell, StageCell> cellsByPos,
@@ -495,7 +527,7 @@ public final class ITrains3DStageState {
     ) {
         static final SceneMetrics EMPTY = new SceneMetrics(
                 0, 0, 0, 0, 0, 0, 1, 1, 1,
-                false, false, 0, 0.5, 0.5,
+                false, false, -RAIL_DEPTH_BELOW_BOGEY_CELL, 0.5, 0.5,
                 Map.of(), Map.of(), Map.of(), Map.of());
 
         int longSpan(boolean alongX) {
@@ -503,8 +535,7 @@ public final class ITrains3DStageState {
         }
 
         double railTopYInSceneSpace() {
-            int refY = hasBogeys ? bogeyRailY : minY;
-            return refY - RAIL_DEPTH_BELOW_BOGEY_CELL;
+            return hasBogeys ? bogeyRailTopY : (minY - RAIL_DEPTH_BELOW_BOGEY_CELL);
         }
     }
 
@@ -1733,6 +1764,13 @@ public final class ITrains3DStageState {
                     targetParts, outMeshes, outSurfaces);
         }
 
+        // Attached bogeys (BogeyAttachmentPayload bound to arbitrary floor blocks)
+        for (BogeyAttachmentPayload bp : scene.attachedBogeys()) {
+            if (bp != null) {
+                emitAttachedBogeyParts(bp, interiorParts);
+            }
+        }
+
         // Stickers: BOTH WINDOW and DECAL
         for (StageSticker st : scene.stickers()) {
             StickerEntry entry = st.entry();
@@ -1871,20 +1909,89 @@ public final class ITrains3DStageState {
             boolean headIntegrated,
             List<ModelPartRef> outParts) {
         Cell pos = cell.localCell();
+        int mountX = pos.x();
+        int mountY = pos.y();
+        int mountZ = pos.z();
         String bogeyId = !bogey.bogeyTypeId().isBlank() ? bogey.bogeyTypeId() : cell.blockId().toString();
         boolean xAxis;
+        boolean isSouthOrEast;
         if (headIntegrated) {
             Face headFacing = parseFacing(cell.properties().get("facing"), Face.NORTH);
+            Cell off = HeadLayoutMath.offset45(HeadLayoutMath.CRH2A_BOGEY_PART, headFacing);
+            mountX += off.x();
+            mountY += off.y();
+            mountZ += off.z();
             xAxis = headFacing == Face.EAST || headFacing == Face.WEST;
+            isSouthOrEast = headFacing == Face.SOUTH || headFacing == Face.EAST;
         } else {
             xAxis = "x".equals(cell.properties().get("axis"));
+            String facing = cell.properties().getOrDefault("facing", "north");
+            isSouthOrEast = "south".equals(facing) || "east".equals(facing);
         }
 
         Point3 disp = BogeyTuning.longitudinalDisplacement(xAxis, bogey.longitudinal());
+        double floorOffset = bogey.floorHeightOffset();
         Mat4 bogeyBase = Mat4.translation(
-                pos.x() + 0.5 + disp.x(),
-                pos.y() + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y,
-                pos.z() + 0.5 + disp.z());
+                mountX + 0.5 + disp.x(),
+                mountY + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
+                mountZ + 0.5 + disp.z());
+        if (xAxis) {
+            bogeyBase = bogeyBase.mul(Mat4.rotationY(Math.PI * 0.5));
+        }
+        RenderPose bogeyBasePose = RenderPose.fromMat4(bogeyBase);
+        List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(
+                bogeyId, 0.0, bogey.reversed(), Mat4.IDENTITY, false, 0.0, 28.0, null, isSouthOrEast);
+        for (ModelPartRef part : parts) {
+            outParts.add(new ModelPartRef(
+                    part.geometryId(),
+                    part.materialId(),
+                    bogeyBasePose.compose(part.localPose()),
+                    part.params()));
+        }
+
+        // Emit separate bolster and EMU floor parts (unshifted base models via #bogey_bolster / #bogey_floor)
+        if (!headIntegrated) {
+            String topGeom = cell.effectiveGeometryId();
+            if (!topGeom.isEmpty()) {
+                BogeyRenderEmitter.BogeyTopPlacement tp = BogeyRenderEmitter.computeTopPlacement(
+                        bogeyId, bogey.floorHeight(), bogey.longitudinal(), bogey.headMounted(),
+                        xAxis, true, bogey.reversed());
+                Vec bo = tp.bolsterOffset();
+                RenderPose bolsterPose;
+                if (tp.mirrorAlongAxis()) {
+                    bolsterPose = xAxis
+                            ? RenderPose.mirrored(new Vec(pos.x() + 1.0 + bo.x(), pos.y() + bo.y(), pos.z() + bo.z()),
+                                    Quat.IDENTITY, true, false, false)
+                            : RenderPose.mirrored(new Vec(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + 1.0 + bo.z()),
+                                    Quat.IDENTITY, false, false, true);
+                } else {
+                    bolsterPose = RenderPose.translated(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + bo.z());
+                }
+                outParts.add(ModelPartRef.of(
+                        topGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose));
+                if (tp.showFloor()) {
+                    Vec fo = tp.floorOffset();
+                    outParts.add(ModelPartRef.of(
+                            topGeom + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, "cutout",
+                            RenderPose.translated(pos.x() + fo.x(), pos.y() + fo.y(), pos.z() + fo.z())));
+                }
+            }
+        }
+    }
+
+    private void emitAttachedBogeyParts(BogeyAttachmentPayload bp, List<ModelPartRef> outParts) {
+        Cell pos = bp.anchorCell();
+        BogeyCellData bogey = bp.bogey();
+        String bogeyId = bogey.bogeyTypeId().isBlank() ? "hexie:cw2" : bogey.bogeyTypeId();
+        boolean xAxis = bp.xAxis();
+        BogeyRenderEmitter.BogeyTopPlacement tp = BogeyRenderEmitter.computeTopPlacement(
+                bogeyId, bogey.floorHeight(), bogey.longitudinal(), false, xAxis, true, bogey.reversed());
+        Vec bo = tp.bolsterOffset();
+        double floorOffset = bogey.floorHeightOffset();
+        Mat4 bogeyBase = Mat4.translation(
+                pos.x() + 0.5 + bo.x(),
+                pos.y() + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
+                pos.z() + 0.5 + bo.z());
         if (xAxis) {
             bogeyBase = bogeyBase.mul(Mat4.rotationY(Math.PI * 0.5));
         }
@@ -1899,28 +2006,20 @@ public final class ITrains3DStageState {
                     part.params()));
         }
 
-        // Emit top/bolster blockstate for standalone bogeys
-        if (!headIntegrated) {
-            String topGeom = cell.effectiveGeometryId();
-            if (!topGeom.isEmpty()) {
-                BogeyRenderEmitter.BogeyTopPlacement tp = BogeyRenderEmitter.computeTopPlacement(
-                        bogeyId, bogey.floorHeight(), bogey.longitudinal(), bogey.headMounted(),
-                        xAxis, false, bogey.reversed());
-                Mat4 topMat = Mat4.translation(
-                        pos.x() + tp.bolsterOffset().x(),
-                        pos.y() + tp.bolsterOffset().y(),
-                        pos.z() + tp.bolsterOffset().z());
-                if (tp.mirrorAlongAxis()) {
-                    Mat4 mirror = xAxis ? Mat4.scale(-1.0, 1.0, 1.0) : Mat4.scale(1.0, 1.0, -1.0);
-                    topMat = Mat4.translation(pos.x() + 0.5 + tp.bolsterOffset().x(),
-                                    pos.y() + tp.bolsterOffset().y(),
-                                    pos.z() + 0.5 + tp.bolsterOffset().z())
-                            .mul(mirror)
-                            .mul(Mat4.translation(-0.5, 0.0, -0.5));
-                }
-                outParts.add(new ModelPartRef(topGeom, "cutout", RenderPose.fromMat4(topMat), InstanceParams.DEFAULT));
-            }
+        BlockStateData synthetic = BogeySupportResolver.effectiveAttachedBogeyState(bogey, xAxis, null);
+        String baseGeom = CarriageRenderEmitter.blockStateGeometryId(synthetic);
+        RenderPose bolsterPose;
+        if (tp.mirrorAlongAxis()) {
+            bolsterPose = xAxis
+                    ? RenderPose.mirrored(new Vec(pos.x() + 1.0 + bo.x(), pos.y() + bo.y(), pos.z() + bo.z()),
+                            Quat.IDENTITY, true, false, false)
+                    : RenderPose.mirrored(new Vec(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + 1.0 + bo.z()),
+                            Quat.IDENTITY, false, false, true);
+        } else {
+            bolsterPose = RenderPose.translated(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + bo.z());
         }
+        outParts.add(ModelPartRef.of(
+                baseGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose));
     }
 
     private void emitStageSticker(
@@ -2158,27 +2257,9 @@ public final class ITrains3DStageState {
     private static void addTransformedSurface(
             List<VectorTextSurface> out, RenderPose layerPose, VectorTextSurface surface) {
         if (surface == null) return;
-        RenderPose worldPose = layerPose.compose(surface.localPose());
-        out.add(new VectorTextSurface(
-                surface.surfaceId(),
-                surface.ownerGroupId(),
-                surface.revision(),
-                worldPose,
-                surface.physicalWidthMeters(),
-                surface.physicalHeightMeters(),
-                surface.canvasWidthPx(),
-                surface.canvasHeightPx(),
-                surface.backgroundArgb(),
-                surface.emissive(),
-                surface.rects(),
-                surface.lines(),
-                surface.textRuns(),
-                surface.images(),
-                surface.quads(),
-                surface.doubleSided(),
-                surface.opaque(),
-                surface.verticalDepthProfile(),
-                surface.dynamicSurface()));
+        // Surface already binds to ownerGroupId (GROUP_CUR_INTERIOR / GROUP_CUR_SHELL / exiting group);
+        // Viewport3D composes parent group pose + opacity style once. Never double-compose layerPose here.
+        out.add(surface);
     }
 
     // ---- Channel E Gizmo Emission ----
@@ -2491,10 +2572,12 @@ public final class ITrains3DStageState {
         int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
         boolean hasShell = false;
         boolean hasBogeys = false;
-        int minBogeyY = Integer.MAX_VALUE;
+        double minBogeyRailTopY = Double.POSITIVE_INFINITY;
         int bogeyCount = 0;
         double bogeySumX = 0.0;
         double bogeySumZ = 0.0;
+        final double railContactFromBogeyOrigin =
+                BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y + BogeyTuning.RAIL_HEIGHT_INCREASE + BogeyTuning.RAIL_SURFACE_HEIGHT;
 
         Map<Cell, StageCell> cellsByPos = new HashMap<>(scene.cells().size() * 2);
         Map<Cell, List<StageCell>> cellsByRoot = new HashMap<>();
@@ -2513,11 +2596,36 @@ public final class ITrains3DStageState {
 
             if (cell.isBogey()) {
                 hasBogeys = true;
-                if (p.y() < minBogeyY) minBogeyY = p.y();
-                bogeySumX += p.x() + 0.5;
-                bogeySumZ += p.z() + 0.5;
+                double mountX = p.x();
+                double mountY = p.y();
+                double mountZ = p.z();
+                double floorOffset = 0.0;
+                if (cell.payload() instanceof BogeyCellData bd) {
+                    floorOffset = bd.floorHeightOffset();
+                } else if (cell.payload() instanceof HeadCellData.Crh2Head crh2 && crh2.bogeyEnabled()) {
+                    Face headFacing = parseFacing(cell.properties().get("facing"), Face.NORTH);
+                    Cell off = HeadLayoutMath.offset45(HeadLayoutMath.CRH2A_BOGEY_PART, headFacing);
+                    mountX += off.x();
+                    mountY += off.y();
+                    mountZ += off.z();
+                    floorOffset = crh2.bogey().floorHeightOffset();
+                }
+                double railY = mountY + 0.5 + railContactFromBogeyOrigin - floorOffset;
+                if (railY < minBogeyRailTopY) minBogeyRailTopY = railY;
+                bogeySumX += mountX + 0.5;
+                bogeySumZ += mountZ + 0.5;
                 bogeyCount++;
             }
+        }
+        for (BogeyAttachmentPayload bp : scene.attachedBogeys()) {
+            if (bp == null) continue;
+            Cell p = bp.anchorCell();
+            hasBogeys = true;
+            double railY = p.y() + 0.5 + railContactFromBogeyOrigin - bp.bogey().floorHeightOffset();
+            if (railY < minBogeyRailTopY) minBogeyRailTopY = railY;
+            bogeySumX += p.x() + 0.5;
+            bogeySumZ += p.z() + 0.5;
+            bogeyCount++;
         }
 
         if (minX == Integer.MAX_VALUE) {
@@ -2556,7 +2664,7 @@ public final class ITrains3DStageState {
         return new SceneMetrics(
                 minX, maxX, minY, maxY, minZ, maxZ,
                 spanX, spanY, spanZ,
-                hasShell, hasBogeys, hasBogeys ? minBogeyY : minY,
+                hasShell, hasBogeys, hasBogeys ? minBogeyRailTopY : (minY - RAIL_DEPTH_BELOW_BOGEY_CELL),
                 railCenterX, railCenterZ,
                 Collections.unmodifiableMap(cellsByPos),
                 Collections.unmodifiableMap(cellsByRoot),
@@ -2835,12 +2943,15 @@ public final class ITrains3DStageState {
     }
 
     private static String resolveFreePlaceGeometryId(StageCell cell, FreePlaceConfig cfg) {
+        FreePlaceModel model = cfg.model();
+        if (model != null) {
+            return "block:" + model.blockId();
+        }
         String raw = cell.geometryId();
         if (!raw.isEmpty() && !isFreePlaceHostGeometry(raw)) {
             return raw;
         }
-        FreePlaceModel model = cfg.model();
-        return "block:" + model.blockId();
+        return "block:hexie:free_place";
     }
 
     private static boolean isFreePlaceHostGeometry(String geomId) {

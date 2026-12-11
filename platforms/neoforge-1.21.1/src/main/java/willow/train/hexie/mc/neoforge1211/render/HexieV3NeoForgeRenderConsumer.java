@@ -1035,30 +1035,39 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     if (cso != null && cso.lastSub == sub && cso.lastClearGen == clearGen
                             && cso.lastModelGen == curModelGen && cso.lastSkipLights == skipLights
                             && cso.lastVanillaBasic == vanillaBasicTier) {
+                        boolean anyDup = false;
                         for (long gid : cso.groupIds) {
-                            if (frameLiveGroups.add(gid) && uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
-                                matchedExistingUploaded++;
+                            if (frameLiveGroups.contains(gid)) {
+                                anyDup = true;
+                                break;
                             }
                         }
-                        if (!cso.poses.isEmpty()) {
-                            if (vanillaBasicTier && cso.hasDynamicGroups && basicLevel != null) {
-                                emitCachedPosesBasicTier(cso, hasPoseBatch ? poseBatch : null,
-                                        basicLevel, basicGameTick, outPoses);
-                            } else if (!hasPoseBatch) {
-                                outPoses.addAll(cso.poses);
-                            } else {
-                                emitCachedPosesWithBatchOverride(cso.poses, poseBatch, outPoses);
-                            }
-                        }
-                        if (!skipLights) {
-                            if (!cso.lights.isEmpty()) outLights.addAll(cso.lights);
-                            if (!cso.ceilingLights.isEmpty()) {
-                                synchronized (ceilingLightLock) {
-                                    pendingCeilingLights.addAll(cso.ceilingLights);
+                        if (!anyDup) {
+                            for (long gid : cso.groupIds) {
+                                if (frameLiveGroups.add(gid) && uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
+                                    matchedExistingUploaded++;
                                 }
                             }
+                            if (!cso.poses.isEmpty()) {
+                                if (vanillaBasicTier && cso.hasDynamicGroups && basicLevel != null) {
+                                    emitCachedPosesBasicTier(cso, hasPoseBatch ? poseBatch : null,
+                                            basicLevel, basicGameTick, outPoses);
+                                } else if (!hasPoseBatch) {
+                                    outPoses.addAll(cso.poses);
+                                } else {
+                                    emitCachedPosesWithBatchOverride(cso.poses, poseBatch, outPoses);
+                                }
+                            }
+                            if (!skipLights) {
+                                if (!cso.lights.isEmpty()) outLights.addAll(cso.lights);
+                                if (!cso.ceilingLights.isEmpty()) {
+                                    synchronized (ceilingLightLock) {
+                                        pendingCeilingLights.addAll(cso.ceilingLights);
+                                    }
+                                }
+                            }
+                            continue;
                         }
-                        continue;
                     }
                 }
                 if (hasPoseBatch) {
@@ -1150,26 +1159,13 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                             && isDynamicGroup
                             && !runtimeGroupStyle.isEmissive()
                             && !runtimeGroupStyle.hasLightOverride()) {
-                        Integer inherited = group.isRoot() ? null : frameBasicLightByGroup.get(group.parentGroupId());
-                        int packedBs;
-                        if (inherited != null) {
-                            packedBs = inherited;
-                        } else {
-                            double lx, ly, lz;
-                            if (batchOverridePose != null) {
-                                Vec bt = batchOverridePose.translation();
-                                lx = bt.x(); ly = bt.y(); lz = bt.z();
-                            } else {
-                                var tr = group.currentPose().translation();
-                                lx = tr.x(); ly = tr.y(); lz = tr.z();
-                            }
-                            boolean hasInteriorLamp = frameLitOwnerGroups.contains(gid)
-                                    || (!group.isRoot() && frameLitOwnerGroups.contains(group.parentGroupId()));
-                            packedBs = sampleThrottledBasicLight(
-                                    basicLevel, gid, lx, ly, lz, hasInteriorLamp, basicGameTick);
+                        boolean hasInteriorLamp = frameLitOwnerGroups.contains(gid)
+                                || (!group.isRoot() && frameLitOwnerGroups.contains(group.parentGroupId()));
+                        if (hasInteriorLamp) {
+                            // Keep skyLightOverride = -1 so per-vertex sky light still darkens smoothly inside tunnels
+                            // while active carriage interior lamps provide block light 14 on vanilla Tier.BASIC.
+                            runtimeGroupStyle = runtimeGroupStyle.withLightOverrides(14, -1);
                         }
-                        frameBasicLightByGroup.put(gid, packedBs);
-                        runtimeGroupStyle = runtimeGroupStyle.withLightOverrides(packedBs & 0xF, (packedBs >>> 4) & 0xF);
                     }
 
                     GroupPose gp = batchOverridePose != null
@@ -1297,8 +1293,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             long[] parents = batch.parentIds();
             for (int i = 0, n = batch.count(); i < n; i++) {
                 long gid = ids[i];
+                if (!frameLiveGroups.add(gid)) continue;
                 long pid = parents[i] == ActionGroupFrame.ROOT_PARENT ? GroupPose.ROOT : parents[i];
-                if (frameLiveGroups.add(gid) && uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
+                if (uploadedBeforeCount > 0 && uploadedContentSigs.containsKey(gid)) {
                     standaloneMatched[0]++;
                 }
                 outPoses.add(new GroupPose(gid, pid, poseFromBatch(batch, i), Optional.empty(), InstanceStyle.DEFAULT));
@@ -1755,15 +1752,15 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     }
                 }
                 // Append all static rigid carriage attachments (FreePaint, workbench static roots, static door frames,
-                // SS7D side plates, coupler static bases, bogey bolsters, FreePlace) directly into bodyGid!
+                // SS7D side plates, coupler static bases, bogey bolsters/EMU floors, FreePlace) directly into bodyGid!
                 for (int i = 0, n = groupParts.size(); i < n; i++) {
                     ModelPartRef part = groupParts.get(i);
                     String pGeom = part.geometryId();
-                    if (pGeom.startsWith("block:") || pGeom.startsWith("blockstate:")) continue;
                     CompiledMesh mesh = compiler.resolvePartMesh(pGeom, part.materialId());
                     if (mesh.isEmpty()) continue;
-                    String modelKey = ("translucent".equals(part.materialId())
-                            || "cutout".equals(part.materialId()) || "solid".equals(part.materialId()))
+                    boolean ignoreLayer = pGeom.startsWith("block:") || pGeom.startsWith("blockstate:");
+                    String modelKey = (!ignoreLayer && ("translucent".equals(part.materialId())
+                            || "cutout".equals(part.materialId()) || "solid".equals(part.materialId())))
                             ? (pGeom + "|layer=" + part.materialId())
                             : pGeom;
                     engine.registerCompiledModel(modelKey, mesh);
@@ -2350,22 +2347,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             if (pi < isDynamicArr.length && isDynamicArr[pi] && pi < baseStyles.size()) {
                 InstanceStyle baseStyle = baseStyles.get(pi);
                 if (!baseStyle.isEmissive() && !baseStyle.hasLightOverride()) {
-                    Integer inherited = parentId == GroupPose.ROOT ? null : frameBasicLightByGroup.get(parentId);
-                    int packedBs;
-                    if (inherited != null) {
-                        packedBs = inherited;
-                    } else {
-                        Vec tr = effectivePose.translation();
-                        boolean hasInteriorLamp = frameLitOwnerGroups.contains(gid)
-                                || (parentId != GroupPose.ROOT && frameLitOwnerGroups.contains(parentId));
-                        packedBs = sampleThrottledBasicLight(
-                                basicLevel, gid, tr.x(), tr.y(), tr.z(), hasInteriorLamp, basicGameTick);
-                    }
-                    frameBasicLightByGroup.put(gid, packedBs);
-                    int blk = packedBs & 0xF;
-                    int sky = (packedBs >>> 4) & 0xF;
-                    if (effectiveStyle.blockLightOverride() != blk || effectiveStyle.skyLightOverride() != sky) {
-                        effectiveStyle = baseStyle.withLightOverrides(blk, sky);
+                    boolean hasInteriorLamp = frameLitOwnerGroups.contains(gid)
+                            || (parentId != GroupPose.ROOT && frameLitOwnerGroups.contains(parentId));
+                    int targetBlk = hasInteriorLamp ? 14 : -1;
+                    if (effectiveStyle.blockLightOverride() != targetBlk || effectiveStyle.skyLightOverride() != -1) {
+                        effectiveStyle = hasInteriorLamp ? baseStyle.withLightOverrides(14, -1) : baseStyle;
                     }
                 }
             }

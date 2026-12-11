@@ -48,7 +48,7 @@ public record StorageMediaRef(
     }
 
     public static StorageMediaRef empty(MediaKind kind) {
-        return new StorageMediaRef(kind, null, "", 0, 0, 0.0, BogeyTuning.ORIGINAL_HEIGHT);
+        return new StorageMediaRef(kind, null, "", 0, 0, 0.0, BogeyTuning.DEFAULT_HEIGHT);
     }
 
     public static StorageMediaRef fromArchive(MediaKind kind, AssetHash archiveHash, CrhArchive archive) {

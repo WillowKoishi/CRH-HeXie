@@ -259,17 +259,17 @@ public final class PrefabCarriageArchiveBuilder {
             standaloneBogeyCells.add(cell);
 
             BogeyCellData bogeyData = bogeyOpt.orElse(null);
-            if (bogeyData != null && bogeyData.floorHeight() != BogeyTuning.DEFAULT_HEIGHT) {
-                int h = BogeyTuning.clampHeight(bogeyData.floorHeight());
+
+            if (seenBogeyMountCells.add(cell)) {
+                String modelId = resolveBogeyModelId(bogeyData, regType, builtinDefault);
+                int h = bogeyData != null
+                        ? BogeyTuning.clampHeight(bogeyData.floorHeight())
+                        : BogeyTuning.defaultFloorHeightFor(modelId);
                 if (scannedTunedFloorHeight == null) {
                     scannedTunedFloorHeight = h;
                 } else if (scannedTunedFloorHeight != h) {
                     tunedHeightsConsistent = false;
                 }
-            }
-
-            if (seenBogeyMountCells.add(cell)) {
-                String modelId = resolveBogeyModelId(bogeyData, regType, builtinDefault);
                 int longTicks = bogeyData != null ? BogeyTuning.clampLongitudinal(bogeyData.longitudinal()) : 0;
                 boolean reversed = bogeyData != null && bogeyData.reversed();
                 BogeyMetrics metrics = resolveBogeyMetrics(modelId, regType, builtinDefault, bogeys);
@@ -307,13 +307,11 @@ public final class PrefabCarriageArchiveBuilder {
                 Optional<HeadCellData.Crh2Head> headOpt = state.payloadAs(HeadCellData.Crh2Head.class);
                 if (headOpt.isPresent() && headOpt.get().bogeyEnabled()) {
                     BogeyCellData headBogey = headOpt.get().bogey();
-                    if (headBogey.floorHeight() != BogeyTuning.DEFAULT_HEIGHT) {
-                        int h = BogeyTuning.clampHeight(headBogey.floorHeight());
-                        if (scannedTunedFloorHeight == null) {
-                            scannedTunedFloorHeight = h;
-                        } else if (scannedTunedFloorHeight != h) {
-                            tunedHeightsConsistent = false;
-                        }
+                    int h = BogeyTuning.clampHeight(headBogey.floorHeight());
+                    if (scannedTunedFloorHeight == null) {
+                        scannedTunedFloorHeight = h;
+                    } else if (scannedTunedFloorHeight != h) {
+                        tunedHeightsConsistent = false;
                     }
                     Face headFacing = HeadLayoutMath.normalizeHorizontal(
                             BlockStateData.parseHorizontalFace(state.properties().get("facing")));

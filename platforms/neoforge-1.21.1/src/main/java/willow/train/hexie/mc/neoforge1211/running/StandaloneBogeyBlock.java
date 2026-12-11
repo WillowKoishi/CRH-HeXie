@@ -27,6 +27,7 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.mc.neoforge1211.builder.CarriageAssemblyBenchBlockEntity;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
@@ -77,8 +78,11 @@ public final class StandaloneBogeyBlock extends Block implements EntityBlock, Si
 
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext context) {
+        Direction.Axis axis = CarriageAssemblyBenchBlockEntity
+                .findContainingBenchAxis(context.getLevel(), context.getClickedPos())
+                .orElse(context.getHorizontalDirection().getAxis());
         return defaultBlockState()
-                .setValue(HORIZONTAL_AXIS, context.getHorizontalDirection().getAxis())
+                .setValue(HORIZONTAL_AXIS, axis)
                 .setValue(WATERLOGGED, context.getLevel().getFluidState(context.getClickedPos()).getType() == Fluids.WATER);
     }
 

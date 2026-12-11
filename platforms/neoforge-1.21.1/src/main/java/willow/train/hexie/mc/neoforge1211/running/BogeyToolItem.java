@@ -20,6 +20,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
+import willow.train.hexie.mc.neoforge1211.builder.CarriageAssemblyBenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
@@ -109,7 +110,10 @@ public final class BogeyToolItem extends Item {
 
         // No bogey yet -> create one using this block as the floor!
         if (!level.isClientSide && level instanceof ServerLevel sl) {
-            boolean xAxis = player.getDirection().getAxis() == Direction.Axis.X;
+            boolean xAxis = CarriageAssemblyBenchBlockEntity
+                    .findContainingBenchAxis(level, pos)
+                    .map(a -> a == Direction.Axis.X)
+                    .orElse(player.getDirection().getAxis() == Direction.Axis.X);
             BogeyAttachmentPayload created = BogeyAttachmentPayload.create(
                     NeoForgeLevelBlockSpace.toCell(pos), "hexie:cw2", xAxis);
             BogeyAttachmentStore.upsert(sl, created);

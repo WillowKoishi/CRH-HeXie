@@ -57,7 +57,7 @@ public record CrhArchive(
 ) {
     public static final int MIN_FLOOR_HEIGHT = BogeyTuning.MIN_HEIGHT;          // 10
     public static final int MAX_FLOOR_HEIGHT = BogeyTuning.MAX_HEIGHT;          // 30
-    public static final int DEFAULT_FLOOR_HEIGHT = BogeyTuning.ORIGINAL_HEIGHT; // 24
+    public static final int DEFAULT_FLOOR_HEIGHT = BogeyTuning.DEFAULT_HEIGHT;  // 20 (2.0m)
 
     public enum Kind {
         CARRIAGE(1),

@@ -1,30 +1,51 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import java.util.Objects;
+import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Container;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ContainerLevelAccess;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
+import willow.train.hexie.builder.carrier.StorageMediaRef;
 
 /**
- * MC 1.21.1 container menu for the Carriage Assembly Bench (造车台) parameter &amp; packing UI.
- * Strictly owns bench-local bounds, floor height ({@code 10..30}, default {@code 24}), carriage title,
- * and pack/eject actions with ZERO Harmony Wrench coupling (Negative Ban #4).
+ * MC 1.21.1 container menu for the Carriage Assembly Bench (造车台) with live Harmony Floppy slot
+ * (Slot 0) + player inventory slots (Slots 1..36), plus bench-local capture bounds, floor height
+ * ({@code 10..30}), carriage title, and atomic insert-expand / extract-pack-clear semantics.
  */
 public final class AssemblyBenchMenu extends AbstractContainerMenu {
+    public static final int GUI_WIDTH = 348;
+    public static final int GUI_HEIGHT = 264;
+    public static final int FLOPPY_SLOT_X = 166;
+    public static final int FLOPPY_SLOT_Y = 227;
+    public static final int INV_START_X = 93;
+    public static final int INV_START_Y = 134;
+    public static final int HOTBAR_OFFSET_Y = 56;
+
     private static final int MAX_TITLE_LENGTH = 64;
 
     private final BlockPos benchPos;
     private ContainerLevelAccess access;
+    @Nullable
+    private CarriageAssemblyBenchBlockEntity serverBenchEntity;
+    private final Container floppyContainer = new SimpleContainer(1);
+
     private final String initialTitle;
     private final int initialFloorHeight;
     private final int initialWidthX;
     private final int initialHeightY;
     private final int initialLengthZ;
+    private final boolean initialXAxis;
     private final CarriageAssemblyBench.SlotState initialSlotState;
     private final int initialConflictCount;
 
@@ -43,27 +64,64 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                 CarriageAssemblyBench.MIN_HEIGHT_Y, CarriageAssemblyBench.MAX_HEIGHT_Y);
         this.initialLengthZ = clamp(buf.readVarInt(),
                 CarriageAssemblyBench.MIN_LENGTH_Z, CarriageAssemblyBench.MAX_LENGTH_Z);
+        this.initialXAxis = buf.readBoolean();
         this.initialSlotState = buf.readEnum(CarriageAssemblyBench.SlotState.class);
         this.initialConflictCount = Math.max(0, buf.readVarInt());
+        addSlots(playerInv);
     }
 
-    public AssemblyBenchMenu(int containerId, BlockPos benchPos, CarriageAssemblyBench bench) {
-        this(containerId, benchPos, bench, null);
-    }
-
-    public AssemblyBenchMenu(int containerId, BlockPos benchPos, CarriageAssemblyBench bench,
-                             ContainerLevelAccess access) {
+    public AssemblyBenchMenu(int containerId, Inventory playerInv, BlockPos benchPos,
+                             CarriageAssemblyBenchBlockEntity be, ContainerLevelAccess access) {
         super(NeoForgeBuilderRegistries.ASSEMBLY_BENCH_MENU.get(), containerId);
         this.benchPos = Objects.requireNonNull(benchPos, "benchPos").immutable();
+        this.serverBenchEntity = Objects.requireNonNull(be, "be");
         this.access = access;
-        Objects.requireNonNull(bench, "bench");
+        CarriageAssemblyBench bench = be.bench();
         this.initialTitle = clampTitle(bench.carriageTitle());
         this.initialFloorHeight = bench.floorHeight();
         this.initialWidthX = bench.widthX();
         this.initialHeightY = bench.heightY();
         this.initialLengthZ = bench.lengthZ();
+        this.initialXAxis = isXAxis(bench.benchFacing());
         this.initialSlotState = bench.slotState();
         this.initialConflictCount = bench.lastConflicts().size();
+        this.floppyContainer.setItem(0, be.mirrorFloppyStack());
+        addSlots(playerInv);
+    }
+
+    private void addSlots(@Nullable Inventory playerInv) {
+        addSlot(new Slot(floppyContainer, 0, FLOPPY_SLOT_X, FLOPPY_SLOT_Y) {
+            @Override
+            public boolean mayPlace(ItemStack stack) {
+                return isHarmonyFloppy(stack);
+            }
+
+            @Override
+            public int getMaxStackSize() {
+                return 1;
+            }
+        });
+
+        if (playerInv != null) {
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 9; col++) {
+                    addSlot(new Slot(playerInv, col + row * 9 + 9, INV_START_X + col * 18, INV_START_Y + row * 18));
+                }
+            }
+            for (int col = 0; col < 9; col++) {
+                addSlot(new Slot(playerInv, col, INV_START_X + col * 18, INV_START_Y + HOTBAR_OFFSET_Y));
+            }
+        }
+    }
+
+    public static boolean isHarmonyFloppy(ItemStack stack) {
+        return stack != null && !stack.isEmpty()
+                && stack.getItem() instanceof HarmonyMediaItem media
+                && media.mediaKind() == StorageMediaRef.MediaKind.FLOPPY;
+    }
+
+    public static boolean isXAxis(Face facing) {
+        return facing == Face.EAST || facing == Face.WEST;
     }
 
     public static void writeOpenData(FriendlyByteBuf buf, BlockPos pos, CarriageAssemblyBench bench) {
@@ -73,6 +131,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         buf.writeVarInt(bench.widthX());
         buf.writeVarInt(bench.heightY());
         buf.writeVarInt(bench.lengthZ());
+        buf.writeBoolean(isXAxis(bench.benchFacing()));
         buf.writeEnum(bench.slotState());
         buf.writeVarInt(bench.lastConflicts().size());
     }
@@ -92,12 +151,220 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     public int initialWidthX() { return initialWidthX; }
     public int initialHeightY() { return initialHeightY; }
     public int initialLengthZ() { return initialLengthZ; }
+    public boolean initialXAxis() { return initialXAxis; }
     public CarriageAssemblyBench.SlotState initialSlotState() { return initialSlotState; }
     public int initialConflictCount() { return initialConflictCount; }
+    public ItemStack floppyStack() { return floppyContainer.getItem(0); }
+
+    void syncFloppySlotFromBench() {
+        if (serverBenchEntity == null) return;
+        ItemStack desired = serverBenchEntity.mirrorFloppyStack();
+        ItemStack current = floppyContainer.getItem(0);
+        if (!ItemStack.matches(current, desired)) {
+            floppyContainer.setItem(0, desired);
+        }
+    }
+
+    @Nullable
+    private CarriageAssemblyBenchBlockEntity resolveBenchEntity(Player player) {
+        if (serverBenchEntity != null && !serverBenchEntity.isRemoved()) {
+            return serverBenchEntity;
+        }
+        if (player != null && player.level() != null && player.level().isLoaded(benchPos)
+                && player.level().getBlockEntity(benchPos) instanceof CarriageAssemblyBenchBlockEntity be) {
+            serverBenchEntity = be;
+            return be;
+        }
+        return null;
+    }
+
+    @Override
+    public void broadcastChanges() {
+        syncFloppySlotFromBench();
+        super.broadcastChanges();
+    }
+
+    @Override
+    public boolean canDragTo(Slot slot) {
+        return slot != null && slot.index != 0;
+    }
+
+    @Override
+    public boolean canTakeItemForPickAll(ItemStack stack, Slot slot) {
+        return slot != null && slot.index != 0;
+    }
+
+    @Override
+    public void clicked(int slotId, int button, ClickType clickType, Player player) {
+        if (slotId == 0) {
+            if (player == null || player.level().isClientSide) {
+                return;
+            }
+            handleFloppySlotClick(button, clickType, player);
+            return;
+        }
+
+        if (clickType == ClickType.QUICK_MOVE && slotId >= 1 && slotId < slots.size()) {
+            Slot src = slots.get(slotId);
+            if (src.hasItem() && isHarmonyFloppy(src.getItem())) {
+                if (player == null || player.level().isClientSide) {
+                    return;
+                }
+                CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(player);
+                if (be != null && be.bench().slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING
+                        && player instanceof ServerPlayer sp) {
+                    ItemStack srcStack = src.getItem();
+                    var res = be.insertFloppyStack(sp.level(), srcStack);
+                    if (res.success()) {
+                        srcStack.shrink(1);
+                        if (srcStack.isEmpty()) {
+                            src.setByPlayer(ItemStack.EMPTY);
+                        } else {
+                            src.setChanged();
+                        }
+                    }
+                    syncFloppySlotFromBench();
+                    BuilderNetworkHandlers.sendBenchState(sp, be.bench());
+                    BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                    broadcastFullState();
+                    return;
+                }
+            }
+        }
+
+        super.clicked(slotId, button, clickType, player);
+    }
+
+    private void handleFloppySlotClick(int button, ClickType clickType, Player player) {
+        if (!(player instanceof ServerPlayer sp)) return;
+        CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(sp);
+        if (be == null) {
+            broadcastFullState();
+            return;
+        }
+        syncFloppySlotFromBench();
+        CarriageAssemblyBench bench = be.bench();
+
+        switch (clickType) {
+            case PICKUP -> {
+                if (button != 0 && button != 1) return;
+                ItemStack carried = getCarried();
+                if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+                    if (isHarmonyFloppy(carried)) {
+                        var res = be.insertFloppyStack(sp.level(), carried);
+                        if (res.success()) {
+                            carried.shrink(1);
+                            if (carried.isEmpty()) {
+                                setCarried(ItemStack.EMPTY);
+                            }
+                        }
+                        syncFloppySlotFromBench();
+                        BuilderNetworkHandlers.sendBenchState(sp, bench);
+                        BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                    } else if (!carried.isEmpty() && carried.getItem() instanceof HarmonyMediaItem) {
+                        BuilderNetworkHandlers.sendStatus(sp, false,
+                                "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Hard Drive)");
+                    }
+                } else if (carried.isEmpty()) {
+                    var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());
+                    if (res.success() && !res.floppy().isEmpty()) {
+                        setCarried(res.floppy());
+                    }
+                    syncFloppySlotFromBench();
+                    BuilderNetworkHandlers.sendBenchState(sp, bench);
+                    BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                }
+                broadcastFullState();
+            }
+            case QUICK_MOVE -> {
+                if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+                    var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());
+                    if (res.success() && !res.floppy().isEmpty()) {
+                        ItemStack out = res.floppy();
+                        if (!sp.getInventory().add(out)) {
+                            sp.drop(out, false);
+                        }
+                    }
+                    syncFloppySlotFromBench();
+                    BuilderNetworkHandlers.sendBenchState(sp, bench);
+                    BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                }
+                broadcastFullState();
+            }
+            case THROW -> {
+                if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+                    var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());
+                    if (res.success() && !res.floppy().isEmpty()) {
+                        sp.drop(res.floppy(), true);
+                    }
+                    syncFloppySlotFromBench();
+                    BuilderNetworkHandlers.sendBenchState(sp, bench);
+                    BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                }
+                broadcastFullState();
+            }
+            case SWAP -> {
+                boolean offhand = button == 40;
+                boolean hotbar = button >= 0 && button < 9;
+                if (offhand || hotbar) {
+                    ItemStack invStack = offhand
+                            ? sp.getInventory().offhand.get(0)
+                            : sp.getInventory().getItem(button);
+                    if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING && isHarmonyFloppy(invStack)) {
+                        var res = be.insertFloppyStack(sp.level(), invStack);
+                        if (res.success()) {
+                            invStack.shrink(1);
+                            if (invStack.isEmpty()) {
+                                if (offhand) sp.getInventory().offhand.set(0, ItemStack.EMPTY);
+                                else sp.getInventory().setItem(button, ItemStack.EMPTY);
+                            }
+                        }
+                        syncFloppySlotFromBench();
+                        BuilderNetworkHandlers.sendBenchState(sp, bench);
+                        BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                    } else if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING && invStack.isEmpty()) {
+                        var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());
+                        if (res.success() && !res.floppy().isEmpty()) {
+                            if (offhand) sp.getInventory().offhand.set(0, res.floppy());
+                            else sp.getInventory().setItem(button, res.floppy());
+                        }
+                        syncFloppySlotFromBench();
+                        BuilderNetworkHandlers.sendBenchState(sp, bench);
+                        BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                    }
+                }
+                broadcastFullState();
+            }
+            case CLONE -> {
+                if (sp.getAbilities().instabuild && getCarried().isEmpty() && !floppyContainer.getItem(0).isEmpty()) {
+                    setCarried(floppyContainer.getItem(0).copyWithCount(1));
+                }
+                broadcastFullState();
+            }
+            default -> broadcastFullState();
+        }
+    }
 
     @Override
     public ItemStack quickMoveStack(Player player, int index) {
-        return ItemStack.EMPTY;
+        if (index <= 0 || index >= slots.size()) return ItemStack.EMPTY;
+        Slot slot = slots.get(index);
+        if (!slot.hasItem()) return ItemStack.EMPTY;
+        ItemStack stack = slot.getItem();
+        ItemStack copy = stack.copy();
+        if (index < 28) {
+            if (!moveItemStackTo(stack, 28, slots.size(), false)) return ItemStack.EMPTY;
+        } else {
+            if (!moveItemStackTo(stack, 1, 28, false)) return ItemStack.EMPTY;
+        }
+        if (stack.isEmpty()) {
+            slot.setByPlayer(ItemStack.EMPTY);
+        } else {
+            slot.setChanged();
+        }
+        if (stack.getCount() == copy.getCount()) return ItemStack.EMPTY;
+        slot.onTake(player, stack);
+        return copy;
     }
 
     @Override

@@ -1,50 +1,39 @@
 package willow.train.hexie.mc.neoforge1211.flow;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import java.io.IOException;
 import java.util.Map;
-import java.util.Set;
-import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.ShaderInstance;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
-import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
-import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
-import org.jetbrains.annotations.Nullable;
-import willow.train.hexie.base.space.BlockId;
-import willow.train.hexie.flow.CarriageFlowCatalog;
-import willow.train.hexie.flow.CarriageFlowPreviewEmitter;
+import net.neoforged.neoforge.client.event.RegisterShadersEvent;
+import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 
-/**
- * Isolated reload &amp; background tick pre-warming cache for pure-{@code :core} CarriageFlow
- * preview emitters ({@link CarriageFlowPreviewEmitter}).
- *
- * <p><strong>Cache Lifetime Contract (Override #3 / AMEND-2):</strong> {@link #clearPreviews()}
- * runs strictly on resource reload ({@link #reloads}) and client disconnect
- * ({@link #onLoggingOut}) — NEVER on {@code ChunkEvent.Unload} or chunk/level churn.
- */
 final class CarriageFlowPreviewCache {
-    private static volatile CarriageFlowAssetsAdapter.LoadedCatalog assets =
-            CarriageFlowAssetsAdapter.LoadedCatalog.EMPTY;
-    private static final Map<BlockId, CarriageFlowPreviewEmitter> PREVIEWS = new HashMap<>();
-    private static final Set<BlockId> FAILED = new HashSet<>();
-
-    private CarriageFlowPreviewCache() {}
+    static void shaders(RegisterShadersEvent event) {
+        try {
+            event.registerShader(new ShaderInstance(event.getResourceProvider(),
+                    ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "carriage_preview"),
+                    DefaultVertexFormat.POSITION_TEX), shader -> CarriageFlowPreview.shader = shader);
+        } catch (IOException e) { throw new IllegalStateException("Cannot load carriage preview shader", e); }
+    }
 
     static void reloads(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener((ResourceManagerReloadListener) resources -> {
             clearPreviews();
-            assets = CarriageFlowAssetsAdapter.reloadAll(resources);
+            CarriageFlowPages.reload(resources);
+            var requested = new java.util.LinkedHashSet<net.minecraft.resources.ResourceLocation>();
+            for (var page : CarriageFlowPages.all()) requested.addAll(page.carriages());
+            assets = CarriageFlowAssets.load(resources, java.util.List.copyOf(requested));
             CarriageFlowClient.resourceGeneration++;
         });
     }
 
     static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
-        Minecraft mc = Minecraft.getInstance();
+        var mc = net.minecraft.client.Minecraft.getInstance();
         if (mc != null && !mc.isSameThread()) {
             mc.execute(CarriageFlowPreviewCache::clearPreviews);
         } else {
@@ -52,77 +41,51 @@ final class CarriageFlowPreviewCache {
         }
     }
 
-    static void clearPreviews() {
+    private static CarriageFlowAssets.Catalog assets = new CarriageFlowAssets.Catalog(java.util.List.of(), java.util.List.of());
+    private static final Map<net.minecraft.resources.ResourceLocation, CarriageFlowPreview> PREVIEWS = new java.util.HashMap<>();
+    private static final java.util.Set<net.minecraft.resources.ResourceLocation> FAILED = new java.util.HashSet<>();
+    private static net.minecraft.client.multiplayer.ClientLevel previewLevel;
+
+    private static void clearPreviews() {
+        // Views borrow meshes; only the cache owns their lifetime.
         CarriageFlowClient.closeViews();
+        PREVIEWS.values().forEach(CarriageFlowPreview::close);
         PREVIEWS.clear();
         FAILED.clear();
+        previewLevel = null;
+        CarriageFlowRenderLayer.releaseTarget();
     }
 
-    static void tickCache(ClientTickEvent.Post event) {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.level != null && mc.getOverlay() == null) {
-            warmPreviews();
-        }
+    static void tickCache(net.neoforged.neoforge.client.event.ClientTickEvent.Post event) {
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        if (previewLevel != mc.level) clearPreviews();
+        // Model/texture reload must finish before capturing native renderers.
+        if (mc.level != null && mc.getOverlay() == null) warmPreviews();
     }
 
     static void warmPreviews() {
-        Minecraft mc = Minecraft.getInstance();
-        if (mc.level == null) {
-            return;
-        }
-        for (CarriageFlowCatalog.ModelSpec model : assets.models()) {
-            warmModel(model);
-        }
-    }
-
-    static CarriageFlowAssetsAdapter.LoadedCatalog catalog(@Nullable CarriageFlowCatalog.PageSpec page) {
-        if (page == null) {
-            return CarriageFlowAssetsAdapter.LoadedCatalog.EMPTY;
-        }
-        warmPreviews();
-        CarriageFlowAssetsAdapter.LoadedCatalog snapshot = assets;
-        Map<BlockId, CarriageFlowCatalog.ModelSpec> byId = new HashMap<>();
-        for (CarriageFlowCatalog.ModelSpec model : snapshot.models()) {
-            byId.put(model.id(), model);
-        }
-        for (CarriageFlowCatalog.ModelSpec custom : CarriageFlowCatalog.customModels().values()) {
-            byId.putIfAbsent(custom.id(), custom);
-        }
-        List<CarriageFlowCatalog.ModelSpec> models = new ArrayList<>();
-        Map<BlockId, ItemStack> schematics = new LinkedHashMap<>();
-        for (BlockId id : page.carriageIds()) {
-            CarriageFlowCatalog.ModelSpec model = byId.get(id);
-            if (model == null) {
-                continue;
-            }
-            warmModel(model);
-            if (PREVIEWS.containsKey(id)) {
-                models.add(model);
-                ItemStack schematic = snapshot.schematicFor(id);
-                if (!schematic.isEmpty()) {
-                    schematics.put(id, schematic);
-                }
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        if (previewLevel != mc.level) clearPreviews();
+        if (mc.level == null) return;
+        previewLevel = mc.level;
+        for (var model : assets.models()) {
+            if (PREVIEWS.containsKey(model.id()) || FAILED.contains(model.id())) continue;
+            try { PREVIEWS.put(model.id(), new CarriageFlowPreview(model)); }
+            catch (RuntimeException e) {
+                FAILED.add(model.id());
+                HexieNeoForgeMod.LOGGER.warn("Could not bake carriage preview {}", model.id(), e);
             }
         }
-        return new CarriageFlowAssetsAdapter.LoadedCatalog(
-                new CarriageFlowCatalog.Catalog(models, snapshot.errors()),
-                schematics);
     }
 
-    static @Nullable CarriageFlowPreviewEmitter preview(@Nullable BlockId id) {
-        return id == null ? null : PREVIEWS.get(id);
+    static CarriageFlowAssets.Catalog catalog(CarriageFlowPages.Page page) {
+        if (page == null) return new CarriageFlowAssets.Catalog(java.util.List.of(), assets.errors());
+        var byId = new java.util.HashMap<net.minecraft.resources.ResourceLocation, CarriageFlowAssets.Model>();
+        for (var model : assets.models()) byId.put(model.id(), model);
+        var models = new java.util.ArrayList<CarriageFlowAssets.Model>();
+        for (var id : page.carriages()) if (PREVIEWS.containsKey(id)) models.add(byId.get(id));
+        return new CarriageFlowAssets.Catalog(java.util.List.copyOf(models), assets.errors());
     }
 
-    private static void warmModel(CarriageFlowCatalog.ModelSpec model) {
-        BlockId id = model.id();
-        if (PREVIEWS.containsKey(id) || FAILED.contains(id)) {
-            return;
-        }
-        try {
-            PREVIEWS.put(id, new CarriageFlowPreviewEmitter(model));
-        } catch (RuntimeException e) {
-            FAILED.add(id);
-            HexieNeoForgeMod.LOGGER.warn("Could not bake carriage preview {}", id, e);
-        }
-    }
+    static CarriageFlowPreview preview(net.minecraft.resources.ResourceLocation id) { return PREVIEWS.get(id); }
 }

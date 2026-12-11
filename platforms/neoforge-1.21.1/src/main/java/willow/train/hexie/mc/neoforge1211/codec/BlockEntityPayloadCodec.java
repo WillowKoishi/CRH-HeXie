@@ -502,22 +502,6 @@ public final class BlockEntityPayloadCodec {
                 ? tag.getCompound(KEY_BOGEY_DATA)
                 : new CompoundTag();
 
-        int floorHeight = readFloorHeight(bogeyData, tag);
-        int longitudinal = readLongitudinal(bogeyData, tag, 0);
-        boolean reversed = readReversed(bogeyData, tag);
-        boolean upsideDown = bogeyData.getBoolean(KEY_UPSIDE_DOWN) || tag.getBoolean(KEY_UPSIDE_DOWN);
-
-        boolean headMounted = false;
-        if (state != null) {
-            Boolean propVal = booleanPropertyByName(state, "head_mounted");
-            if (propVal != null) {
-                headMounted = propVal;
-            }
-        }
-        if (!headMounted) {
-            headMounted = bogeyData.getBoolean("HeadMounted") || tag.getBoolean("HeadMounted");
-        }
-
         String style = firstNonEmpty(
                 tag.getString(KEY_BOGEY_TYPE_ID),
                 bogeyData.getString(KEY_BOGEY_TYPE_ID),
@@ -534,6 +518,22 @@ public final class BlockEntityPayloadCodec {
                 inferBogeySizeId(state));
         if (!style.isEmpty() && !sizeId.isEmpty()) {
             style = BogeyStyleMigration.normalizeStyleId(style, sizeId);
+        }
+
+        int floorHeight = readFloorHeight(bogeyData, tag, BogeyCellData.defaultFloorHeightFor(style));
+        int longitudinal = readLongitudinal(bogeyData, tag, 0);
+        boolean reversed = readReversed(bogeyData, tag);
+        boolean upsideDown = bogeyData.getBoolean(KEY_UPSIDE_DOWN) || tag.getBoolean(KEY_UPSIDE_DOWN);
+
+        boolean headMounted = false;
+        if (state != null) {
+            Boolean propVal = booleanPropertyByName(state, "head_mounted");
+            if (propVal != null) {
+                headMounted = propVal;
+            }
+        }
+        if (!headMounted) {
+            headMounted = bogeyData.getBoolean("HeadMounted") || tag.getBoolean("HeadMounted");
         }
 
         return new BogeyCellData(style, floorHeight, longitudinal, reversed, headMounted, upsideDown);
@@ -1460,25 +1460,29 @@ public final class BlockEntityPayloadCodec {
     }
 
     private static int readFloorHeight(CompoundTag bogeyData, CompoundTag rootTag) {
+        return readFloorHeight(bogeyData, rootTag, BogeyCellData.DEFAULT_HEIGHT);
+    }
+
+    private static int readFloorHeight(CompoundTag bogeyData, CompoundTag rootTag, int fallbackHeight) {
         if (bogeyData.contains(KEY_FLOOR_HEIGHT, Tag.TAG_ANY_NUMERIC)) {
             int h = bogeyData.getInt(KEY_FLOOR_HEIGHT);
-            return BogeyCellData.validHeight(h) ? h : BogeyCellData.DEFAULT_HEIGHT;
+            return BogeyCellData.validHeight(h) ? h : fallbackHeight;
         }
         if (bogeyData.contains(KEY_LEGACY_FLOOR_MODE, Tag.TAG_ANY_NUMERIC)) {
             return BogeyCellData.legacyModeToHeight(bogeyData.getInt(KEY_LEGACY_FLOOR_MODE));
         }
         if (rootTag.contains(KEY_FLOOR_HEIGHT, Tag.TAG_ANY_NUMERIC)) {
             int h = rootTag.getInt(KEY_FLOOR_HEIGHT);
-            return BogeyCellData.validHeight(h) ? h : BogeyCellData.DEFAULT_HEIGHT;
+            return BogeyCellData.validHeight(h) ? h : fallbackHeight;
         }
         if (rootTag.contains("FloorHeight", Tag.TAG_ANY_NUMERIC)) {
             int h = rootTag.getInt("FloorHeight");
-            return BogeyCellData.validHeight(h) ? h : BogeyCellData.DEFAULT_HEIGHT;
+            return BogeyCellData.validHeight(h) ? h : fallbackHeight;
         }
         if (rootTag.contains(KEY_LEGACY_FLOOR_MODE, Tag.TAG_ANY_NUMERIC)) {
             return BogeyCellData.legacyModeToHeight(rootTag.getInt(KEY_LEGACY_FLOOR_MODE));
         }
-        return BogeyCellData.DEFAULT_HEIGHT;
+        return fallbackHeight;
     }
 
     private static int readLongitudinal(CompoundTag bogeyData, CompoundTag rootTag, int fallback) {

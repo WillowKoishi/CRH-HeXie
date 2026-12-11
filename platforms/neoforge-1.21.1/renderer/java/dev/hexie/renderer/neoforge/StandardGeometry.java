@@ -578,6 +578,7 @@ final class StandardGeometry {
     private static final Matrix3f SCRATCH_BASE_NORMAL = new Matrix3f();
     private static final Matrix3f SCRATCH_LOCAL_NORMAL = new Matrix3f();
     private static final Quaternionf SCRATCH_QUAT = new Quaternionf();
+    private static final org.joml.Vector3f SCRATCH_VEC3 = new org.joml.Vector3f();
     private static int[] lightGridScratch = new int[0];
     private static int lightGridX0, lightGridY0, lightGridZ0, lightGridSx, lightGridSy, lightGridSz;
     private static boolean lightGridValid;
@@ -2176,8 +2177,19 @@ final class StandardGeometry {
             return true;
         }
         var cell = w.cell();
+        // World-baked groups using RenderPose.IDENTITY (e.g. world_decal, sticker previews) report cell (0,0,0)
+        // regardless of where their vertices sit in the world; never cull them before their real AABB is built.
+        if (cell.x() == 0 && cell.y() == 0 && cell.z() == 0) {
+            return true;
+        }
         float rcx = (float) ((cell.x() * 16.0 + 8.0) - eye.x());
-        float rcy = (float) ((cell.y() * 16.0 + 8.0) - eye.y());
+        // Full-column world groups (e.g. chunk FreePaint at (baseX, 0, baseZ)) span [-64, 320] in Y while
+        // reporting cell.y() == 0; clamp Y to the column range closest to the camera so superflat (y=-56)
+        // and high-altitude builds are never falsely culled before their exact vertex AABB is built.
+        double targetY = cell.y() == 0
+                ? Math.max(-64.0, Math.min(320.0, eye.y()))
+                : (cell.y() * 16.0 + 8.0);
+        float rcy = (float) (targetY - eye.y());
         float rcz = (float) ((cell.z() * 16.0 + 8.0) - eye.z());
         // Conservative 32-block radius covers overhanging multi-block shells and cross-chunk cut clusters.
         return shadow
@@ -3642,8 +3654,15 @@ final class StandardGeometry {
         long secRev;
         int bx = 0, by = 0, bz = 0, yawBucket = 0;
         if (staticWorld) {
-            var cell = ((StructureRevision.SurfaceHostId.World) section.revision().host()).cell();
-            secRev = ClientRenderState.sectionLightRevision(cell.x(), cell.y(), cell.z());
+            if (batch != null && batch.hasBounds) {
+                int sx = ((int) Math.floor(batch.localOrigin.x() + batch.centerX)) >> 4;
+                int sy = ((int) Math.floor(batch.localOrigin.y() + batch.centerY)) >> 4;
+                int sz = ((int) Math.floor(batch.localOrigin.z() + batch.centerZ)) >> 4;
+                secRev = ClientRenderState.sectionLightRevision(sx, sy, sz);
+            } else {
+                var cell = ((StructureRevision.SurfaceHostId.World) section.revision().host()).cell();
+                secRev = ClientRenderState.sectionLightRevision(cell.x(), cell.y(), cell.z());
+            }
         } else {
             Vec pt = pose.translation();
             bx = (int) Math.floor(pt.x());
@@ -4234,6 +4253,7 @@ final class StandardGeometry {
                         Uniform rawChunkOffset = shader.CHUNK_OFFSET;
                         Uniform uChunkOffset = (rawChunkOffset != null && rawChunkOffset.getLocation() >= 0) ? rawChunkOffset : null;
                         if (uChunkOffset != null) uChunkOffset.set(0f, 0f, 0f);
+                        boolean chunkOffsetDirty = false;
                         shader.apply();
                         try {
                             Uniform rawMV = shader.MODEL_VIEW_MATRIX;
@@ -4243,6 +4263,7 @@ final class StandardGeometry {
                             Uniform rawNrm = shadow ? null : shader.getUniform("NormalMat");
                             Uniform uNormalMat = (rawNrm != null && rawNrm.getLocation() >= 0) ? rawNrm : null;
 
+                            boolean modelViewDirty = false;
                             boolean normalMatDirty = false;
                             boolean baseNormalReady = false;
                             boolean baseInvReady = false;
@@ -4252,7 +4273,16 @@ final class StandardGeometry {
                             va.bindVao(sharedQuadIbo);
 
                             // 1. Static world sections: 1 uniform upload + 1 glMultiDrawElementsIndirect per 128x128x128 region!
+                            // When ChunkOffset is available (vanilla block/chunk shaders), pass (regionOrigin - eye) via
+                            // ChunkOffset and keep ModelViewMat at pure camera view so fog_distance(Position + ChunkOffset)
+                            // computes exact camera-to-vertex fog distance instead of region-local distance!
                             if (grp.staticByRegion != null && !grp.staticByRegion.isEmpty()) {
+                                if (uChunkOffset != null && uModelViewInv != null) {
+                                    baseInv = new Matrix4f(modelView).invert();
+                                    baseInvReady = true;
+                                    uModelViewInv.set(baseInv);
+                                    uModelViewInv.upload();
+                                }
                                 if (useMdi && regionCount > 0) {
                                     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, vanillaIndirectRing.currentBuffer());
                                     for (int r = 0; r < regionCount; r++) {
@@ -4260,19 +4290,26 @@ final class StandardGeometry {
                                         float dx = (float) (ro.x() - eye.x());
                                         float dy = (float) (ro.y() - eye.y());
                                         float dz = (float) (ro.z() - eye.z());
-                                        SCRATCH_MV.set(modelView).translate(dx, dy, dz);
-                                        if (uModelView != null) {
-                                            uModelView.set(SCRATCH_MV);
-                                            uModelView.upload();
-                                        }
-                                        if (uModelViewInv != null) {
-                                            if (!baseInvReady) {
-                                                baseInv = new Matrix4f(modelView).invert();
-                                                baseInvReady = true;
+                                        if (uChunkOffset != null) {
+                                            uChunkOffset.set(dx, dy, dz);
+                                            uChunkOffset.upload();
+                                            chunkOffsetDirty = true;
+                                        } else {
+                                            SCRATCH_MV.set(modelView).translate(dx, dy, dz);
+                                            if (uModelView != null) {
+                                                uModelView.set(SCRATCH_MV);
+                                                uModelView.upload();
+                                                modelViewDirty = true;
                                             }
-                                            SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
-                                            uModelViewInv.set(SCRATCH_INV);
-                                            uModelViewInv.upload();
+                                            if (uModelViewInv != null) {
+                                                if (!baseInvReady) {
+                                                    baseInv = new Matrix4f(modelView).invert();
+                                                    baseInvReady = true;
+                                                }
+                                                SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
+                                                uModelViewInv.set(SCRATCH_INV);
+                                                uModelViewInv.upload();
+                                            }
                                         }
                                         glMultiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT,
                                                 staticCmdOffset + (long) regionFirsts[r] * 20L, regionCounts[r], 20);
@@ -4283,19 +4320,26 @@ final class StandardGeometry {
                                         float dx = (float) (ro.x() - eye.x());
                                         float dy = (float) (ro.y() - eye.y());
                                         float dz = (float) (ro.z() - eye.z());
-                                        SCRATCH_MV.set(modelView).translate(dx, dy, dz);
-                                        if (uModelView != null) {
-                                            uModelView.set(SCRATCH_MV);
-                                            uModelView.upload();
-                                        }
-                                        if (uModelViewInv != null) {
-                                            if (!baseInvReady) {
-                                                baseInv = new Matrix4f(modelView).invert();
-                                                baseInvReady = true;
+                                        if (uChunkOffset != null) {
+                                            uChunkOffset.set(dx, dy, dz);
+                                            uChunkOffset.upload();
+                                            chunkOffsetDirty = true;
+                                        } else {
+                                            SCRATCH_MV.set(modelView).translate(dx, dy, dz);
+                                            if (uModelView != null) {
+                                                uModelView.set(SCRATCH_MV);
+                                                uModelView.upload();
+                                                modelViewDirty = true;
                                             }
-                                            SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
-                                            uModelViewInv.set(SCRATCH_INV);
-                                            uModelViewInv.upload();
+                                            if (uModelViewInv != null) {
+                                                if (!baseInvReady) {
+                                                    baseInv = new Matrix4f(modelView).invert();
+                                                    baseInvReady = true;
+                                                }
+                                                SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
+                                                uModelViewInv.set(SCRATCH_INV);
+                                                uModelViewInv.upload();
+                                            }
                                         }
                                         for (int k = 0, lsz = list.size(); k < lsz; k++) {
                                             VanillaBatch b = list.get(k);
@@ -4321,35 +4365,114 @@ final class StandardGeometry {
                                         float dy = (float) (worldOrigin.y() - eye.y());
                                         float dz = (float) (worldOrigin.z() - eye.z());
 
-                                        SCRATCH_MV.set(modelView).translate(dx, dy, dz);
-                                        if (hasScaleOrCustom) {
-                                            p.writeLinear3x3(MAT_GROUP_ROT);
-                                            SCRATCH_LOCAL_MAT.set(
-                                                    MAT_GROUP_ROT[0], MAT_GROUP_ROT[1], MAT_GROUP_ROT[2], 0f,
-                                                    MAT_GROUP_ROT[3], MAT_GROUP_ROT[4], MAT_GROUP_ROT[5], 0f,
-                                                    MAT_GROUP_ROT[6], MAT_GROUP_ROT[7], MAT_GROUP_ROT[8], 0f,
-                                                    0f, 0f, 0f, 1f);
-                                            SCRATCH_MV.mul(SCRATCH_LOCAL_MAT);
-                                        } else if (linearNonId) {
-                                            SCRATCH_QUAT.set((float) p.x(), (float) p.y(), (float) p.z(), (float) p.w());
-                                            SCRATCH_MV.rotate(SCRATCH_QUAT);
-                                        }
-                                        if (uModelView != null) {
-                                            uModelView.set(SCRATCH_MV);
-                                            uModelView.upload();
-                                        }
-                                        if (uModelViewInv != null) {
-                                            if (linearNonId) {
-                                                SCRATCH_MV.invertAffine(SCRATCH_INV);
-                                            } else {
-                                                if (!baseInvReady) {
-                                                    baseInv = new Matrix4f(modelView).invertAffine();
-                                                    baseInvReady = true;
+                                        if (uChunkOffset != null) {
+                                            if (!linearNonId) {
+                                                uChunkOffset.set(dx, dy, dz);
+                                                uChunkOffset.upload();
+                                                chunkOffsetDirty = true;
+                                                if (modelViewDirty) {
+                                                    if (uModelView != null) {
+                                                        uModelView.set(modelView);
+                                                        uModelView.upload();
+                                                    }
+                                                    if (uModelViewInv != null) {
+                                                        if (!baseInvReady) {
+                                                            baseInv = new Matrix4f(modelView).invertAffine();
+                                                            baseInvReady = true;
+                                                        }
+                                                        uModelViewInv.set(baseInv);
+                                                        uModelViewInv.upload();
+                                                    }
+                                                    modelViewDirty = false;
                                                 }
-                                                SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
+                                            } else if (!hasScaleOrCustom) {
+                                                // Pure rigid rotation R: M*R*(Position + R^-1*d) = M*(R*Position + d).
+                                                // Preserves exact screen transform AND exact fog_distance(Position + ChunkOffset)!
+                                                SCRATCH_QUAT.set((float) p.x(), (float) p.y(), (float) p.z(), (float) p.w());
+                                                SCRATCH_MV.set(modelView).rotate(SCRATCH_QUAT);
+                                                SCRATCH_QUAT.conjugate();
+                                                SCRATCH_QUAT.transform(dx, dy, dz, SCRATCH_VEC3);
+                                                uChunkOffset.set(SCRATCH_VEC3.x, SCRATCH_VEC3.y, SCRATCH_VEC3.z);
+                                                uChunkOffset.upload();
+                                                chunkOffsetDirty = true;
+                                                if (uModelView != null) {
+                                                    uModelView.set(SCRATCH_MV);
+                                                    uModelView.upload();
+                                                    modelViewDirty = true;
+                                                }
+                                                if (uModelViewInv != null) {
+                                                    SCRATCH_MV.invertAffine(SCRATCH_INV);
+                                                    uModelViewInv.set(SCRATCH_INV);
+                                                    uModelViewInv.upload();
+                                                }
+                                            } else {
+                                                p.writeLinear3x3(MAT_GROUP_ROT);
+                                                SCRATCH_LOCAL_MAT.set(
+                                                        MAT_GROUP_ROT[0], MAT_GROUP_ROT[1], MAT_GROUP_ROT[2], 0f,
+                                                        MAT_GROUP_ROT[3], MAT_GROUP_ROT[4], MAT_GROUP_ROT[5], 0f,
+                                                        MAT_GROUP_ROT[6], MAT_GROUP_ROT[7], MAT_GROUP_ROT[8], 0f,
+                                                        0f, 0f, 0f, 1f);
+                                                float det = SCRATCH_LOCAL_MAT.determinant3x3();
+                                                if (Math.abs(det) > 1e-6f) {
+                                                    SCRATCH_LOCAL_NORMAL.set(SCRATCH_LOCAL_MAT).invert();
+                                                    float cox = SCRATCH_LOCAL_NORMAL.m00 * dx + SCRATCH_LOCAL_NORMAL.m10 * dy + SCRATCH_LOCAL_NORMAL.m20 * dz;
+                                                    float coy = SCRATCH_LOCAL_NORMAL.m01 * dx + SCRATCH_LOCAL_NORMAL.m11 * dy + SCRATCH_LOCAL_NORMAL.m21 * dz;
+                                                    float coz = SCRATCH_LOCAL_NORMAL.m02 * dx + SCRATCH_LOCAL_NORMAL.m12 * dy + SCRATCH_LOCAL_NORMAL.m22 * dz;
+                                                    uChunkOffset.set(cox, coy, coz);
+                                                    uChunkOffset.upload();
+                                                    chunkOffsetDirty = true;
+                                                    SCRATCH_MV.set(modelView).mul(SCRATCH_LOCAL_MAT);
+                                                } else {
+                                                    if (chunkOffsetDirty) {
+                                                        uChunkOffset.set(0f, 0f, 0f);
+                                                        uChunkOffset.upload();
+                                                        chunkOffsetDirty = false;
+                                                    }
+                                                    SCRATCH_MV.set(modelView).translate(dx, dy, dz).mul(SCRATCH_LOCAL_MAT);
+                                                }
+                                                if (uModelView != null) {
+                                                    uModelView.set(SCRATCH_MV);
+                                                    uModelView.upload();
+                                                    modelViewDirty = true;
+                                                }
+                                                if (uModelViewInv != null) {
+                                                    SCRATCH_MV.invertAffine(SCRATCH_INV);
+                                                    uModelViewInv.set(SCRATCH_INV);
+                                                    uModelViewInv.upload();
+                                                }
                                             }
-                                            uModelViewInv.set(SCRATCH_INV);
-                                            uModelViewInv.upload();
+                                        } else {
+                                            SCRATCH_MV.set(modelView).translate(dx, dy, dz);
+                                            if (hasScaleOrCustom) {
+                                                p.writeLinear3x3(MAT_GROUP_ROT);
+                                                SCRATCH_LOCAL_MAT.set(
+                                                        MAT_GROUP_ROT[0], MAT_GROUP_ROT[1], MAT_GROUP_ROT[2], 0f,
+                                                        MAT_GROUP_ROT[3], MAT_GROUP_ROT[4], MAT_GROUP_ROT[5], 0f,
+                                                        MAT_GROUP_ROT[6], MAT_GROUP_ROT[7], MAT_GROUP_ROT[8], 0f,
+                                                        0f, 0f, 0f, 1f);
+                                                SCRATCH_MV.mul(SCRATCH_LOCAL_MAT);
+                                            } else if (linearNonId) {
+                                                SCRATCH_QUAT.set((float) p.x(), (float) p.y(), (float) p.z(), (float) p.w());
+                                                SCRATCH_MV.rotate(SCRATCH_QUAT);
+                                            }
+                                            if (uModelView != null) {
+                                                uModelView.set(SCRATCH_MV);
+                                                uModelView.upload();
+                                                modelViewDirty = true;
+                                            }
+                                            if (uModelViewInv != null) {
+                                                if (linearNonId) {
+                                                    SCRATCH_MV.invertAffine(SCRATCH_INV);
+                                                } else {
+                                                    if (!baseInvReady) {
+                                                        baseInv = new Matrix4f(modelView).invertAffine();
+                                                        baseInvReady = true;
+                                                    }
+                                                    SCRATCH_INV.translation(-dx, -dy, -dz).mul(baseInv);
+                                                }
+                                                uModelViewInv.set(SCRATCH_INV);
+                                                uModelViewInv.upload();
+                                            }
                                         }
                                         if (uNormalMat != null) {
                                             if (hasScaleOrCustom) {
@@ -4386,6 +4509,10 @@ final class StandardGeometry {
                                 }
                             }
                         } finally {
+                            if (uChunkOffset != null && chunkOffsetDirty) {
+                                uChunkOffset.set(0f, 0f, 0f);
+                                uChunkOffset.upload();
+                            }
                             if (useMdi && regionCount > 0) glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
                             VertexBuffer.unbind();
                             shader.clear();

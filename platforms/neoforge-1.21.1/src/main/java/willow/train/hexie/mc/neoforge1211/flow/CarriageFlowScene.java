@@ -1,240 +1,128 @@
 package willow.train.hexie.mc.neoforge1211.flow;
 
-import java.util.ArrayList;
-import java.util.List;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.*;
+import java.util.*;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
-import org.jetbrains.annotations.Nullable;
-import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.math.Mat4;
-import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.flow.CarriageFlowCatalog;
-import willow.train.hexie.flow.CarriageFlowNavigationState;
-import willow.train.hexie.flow.CarriageFlowPreviewEmitter;
-import willow.train.hexie.render.ActionGroupFrame;
-import willow.train.hexie.render.GizmoOverlaySubmission;
-import willow.train.hexie.render.VectorTextSurface;
-import willow.train.hexie.render.Viewport3DRequest;
+import org.joml.Matrix4f;
+import willow.train.hexie.flow.CarriageFlowLayout;
 
-import static willow.train.hexie.flow.CarriageFlowPanBounds.BOTTOM;
-import static willow.train.hexie.flow.CarriageFlowPanBounds.LEFT;
-import static willow.train.hexie.flow.CarriageFlowPanBounds.RIGHT;
-import static willow.train.hexie.flow.CarriageFlowPanBounds.TOP;
+import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.BOTTOM;
+import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.LEFT;
+import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.RIGHT;
+import static willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPanBounds.TOP;
 
-/**
- * Thin NeoForge 1.21.1 CarriageFlow scene renderer driving BOTH the top side-view consist strip AND
- * the main interactive 3D close-up showcase + parent-bound BE signage + Channel E golden hover
- * wireframe strictly through {@link CarriageFlowPreviewEmitter} and API-6 Channel D/E/B.
- */
 final class CarriageFlowScene {
     private final CarriageFlowView view;
 
-    CarriageFlowScene(CarriageFlowView view) {
-        this.view = view;
-    }
+    CarriageFlowScene(CarriageFlowView view) { this.view = view; }
 
-    static final ResourceLocation SLOT_TEXTURE =
-            ResourceLocation.withDefaultNamespace("textures/gui/container/creative_inventory/tab_items.png");
+    static final ResourceLocation SLOT_TEXTURE = ResourceLocation.withDefaultNamespace("textures/gui/container/creative_inventory/tab_items.png");
     static final int STRIP_Y = 17;
     static final int STRIP_HEIGHT = 18;
-    private static final int CONTROL_X = 174, CONTROL_Y = 19, CONTROL_SIZE = 14, CONTROL_PITCH = 18;
-    private static final double CAMERA_DISTANCE = 32.0;
-    private static final double CAMERA_FOV_DEG = 45.0;
 
-    private static final long STRIP_GROUP_ID_BASE = 0x43465300_00000001L;
-    private static final long MAIN_RAIL_GROUP_ID = 0x43464D00_00000001L;
-    private static final long MAIN_FOCUSED_GROUP_ID = 0x43464D00_00000002L;
-    private static final long MAIN_NEIGHBOR_GROUP_ID_BASE = 0x43464D00_00000010L;
+    private static final int CONTROL_X = 174, CONTROL_Y = 19, CONTROL_SIZE = 14, CONTROL_PITCH = 18;
+
+    Matrix4f selectedTransform;
 
     float sceneScale, stripScale, trackOriginY;
-    @Nullable CarriageFlowPreviewEmitter.PickHit hovered;
-    final List<StripEntry> stripEntries = new ArrayList<>();
 
-    private @Nullable Mat4 lastMainInvViewProj;
-    private double lastFocusedOriginX, lastFocusedOriginY, lastFocusedOriginZ;
-    private int lastFocusedModelIdx = -1;
+    CarriageFlowPreview.Hit hovered;
+    private Matrix4f hoveredTransform;
+
+    final List<StripEntry> stripEntries = new ArrayList<>();
 
     record StripEntry(long index, double left, double right) {}
 
-    void clearPickState() {
-        hovered = null;
-        lastMainInvViewProj = null;
-        lastFocusedModelIdx = -1;
+    private void scissor(GuiGraphics gui, int left, int top, int right, int bottom) {
+        gui.enableScissor(view.host.getGuiLeft() + left, view.host.getGuiTop() + top,
+                view.host.getGuiLeft() + right, view.host.getGuiTop() + bottom);
     }
 
     void renderScene(GuiGraphics gui, int mouseX, int mouseY) {
-        view.animateNavigation();
-        // Stretch only the flat slot interior; preserve authentic vanilla window bevel, divider, and prefab slot frame.
+        view.navigation.animate();
+        // Stretch only the flat slot interior; preserve the original window, tabs and hotbar.
         gui.blit(SLOT_TEXTURE, 8, 17, 162, 90, 9, 18, 16, 16, 256, 256);
         gui.blit(SLOT_TEXTURE, 173, 17, 16, 114, 4, 4, 1, 1, 256, 256);
+        // Outer slot bevel and one horizontal divider, never a tiled grid.
         gui.blit(SLOT_TEXTURE, 8, 17, 162, 1, 8, 17, 18, 1, 256, 256);
         gui.blit(SLOT_TEXTURE, 8, 17, 1, 90, 8, 17, 1, 18, 256, 256);
         gui.blit(SLOT_TEXTURE, 169, 17, 1, 90, 25, 17, 1, 18, 256, 256);
         gui.blit(SLOT_TEXTURE, 8, BOTTOM, 162, 1, 8, 34, 18, 1, 256, 256);
         gui.blit(SLOT_TEXTURE, 8, 34, 162, 2, 8, 34, 18, 2, 256, 256);
-        gui.blit(SLOT_TEXTURE, CarriageFlowSchematicSlot.SCHEMATIC_X - 1, CarriageFlowSchematicSlot.SCHEMATIC_Y - 1,
-                8, 17, 18, 18);
-
-        clearPickState();
+        gui.blit(SLOT_TEXTURE, CarriageFlowSchematicSlot.SCHEMATIC_X - 1, CarriageFlowSchematicSlot.SCHEMATIC_Y - 1, 8, 17, 18, 18);
+        hovered = null;
+        selectedTransform = null;
         stripEntries.clear();
-        if (view.layout == null || view.previews.isEmpty()) {
-            renderControls(gui, mouseX, mouseY);
-            return;
-        }
-
-        CarriageFlowNavigationState nav = view.navigation;
-        long previewIndex = view.gestures.draggingStrip ? view.gestures.stripSelection : nav.selected();
-        int guiLeft = view.host.getGuiLeft();
-        int guiTop = view.host.getGuiTop();
-
-        // 1. Top side-view consist strip rendered via API-6 Channel D (orthographic side camera).
-        // yawDeg = +90.0 maps +Z -> +X (right), matching stripEntries, markerX, and dragStrip 1:1.
-        // lookAtY = stripHalfH + 1/stripScale puts world Y=0 on rail baseline guiY=35 (STRIP_Y + STRIP_HEIGHT).
+        if (view.layout == null) { renderControls(gui, mouseX, mouseY); return; }
+        long previewIndex = view.gestures.draggingStrip ? view.gestures.stripSelection : view.navigation.selected;
         gui.flush();
-        int stripVpW = 160;
-        int stripVpH = 16;
-        double stripRadius = 81.0 / stripScale + view.maxLength / 2.0;
-        long stripFirst = view.layout.floorIndex(nav.position() - stripRadius);
-        long stripLast = view.layout.floorIndex(nav.position() + stripRadius) + 1;
-        List<ActionGroupFrame> stripGroups = new ArrayList<>();
-        long gid = STRIP_GROUP_ID_BASE;
-        view.previews.get(view.layout.model(previewIndex)).appendRailGroup(stripGroups, gid++, -stripRadius, stripRadius);
+        scissor(gui, 9, STRIP_Y + 1, 169, 34);
+        Matrix4f sideTrack = new Matrix4f(gui.pose().last().pose())
+                .translate(CarriageFlowView.width / 2f, STRIP_Y + STRIP_HEIGHT, 200)
+                .scale(stripScale, -stripScale, stripScale).rotateY((float) (Math.PI / 2));
+        view.previews.get(view.layout.model(previewIndex)).renderRails(sideTrack, (int) Math.ceil(CarriageFlowView.width / (256f * stripScale)));
+        // Cover the visible strip on both sides, including repeated instances of a single model.
+        double stripRadius = 81 / stripScale + view.maxLength / 2;
+        long stripFirst = view.layout.floorIndex(view.navigation.position - stripRadius);
+        long stripLast = view.layout.floorIndex(view.navigation.position + stripRadius) + 1;
         for (long index = stripFirst; index <= stripLast; index++) {
-            int mi = view.layout.model(index);
-            CarriageFlowCatalog.ModelSpec model = view.catalog.models().get(mi);
-            double relZ = view.layout.center(index) - nav.position();
-            double x = CarriageFlowView.WIDTH / 2.0 + relZ * stripScale;
+            var model = view.catalog.models().get(view.layout.model(index));
+            double x = CarriageFlowView.width / 2.0 + (view.layout.center(index) - view.navigation.position) * stripScale;
             double half = model.length() * stripScale / 2.0;
-            if (x + half < 8.0 || x - half > CarriageFlowView.WIDTH - 8.0) {
-                continue;
-            }
-            view.previews.get(mi).appendCarriageGroups(
-                    stripGroups, gid, -model.width() / 2.0, 0.0, relZ - model.length() / 2.0, 1.0f, 1.0f);
-            gid += 2;
+            if (x + half < 8 || x - half > CarriageFlowView.width - 8) continue;
+            Matrix4f pose = new Matrix4f(gui.pose().last().pose()).translate((float) x, STRIP_Y + STRIP_HEIGHT, 200)
+                    .scale(stripScale, -stripScale, stripScale).rotateY((float) (Math.PI / 2))
+                    .translate(-model.width() / 2f, 0, -model.length() / 2f);
+            view.previews.get(view.layout.model(index)).render(pose, 1, 1);
             stripEntries.add(new StripEntry(index, x - half, x + half));
         }
-        double stripHalfH = stripVpH / (2.0 * stripScale);
-        double stripLookAtY = stripHalfH + (1.0 / stripScale);
-        Viewport3DRequest stripReq = new Viewport3DRequest(
-                "carriage_flow_strip", Viewport3DRequest.Target.GUI_VIEWPORT,
-                stripVpW, stripVpH, CAMERA_DISTANCE, 90.0, 0.0, CAMERA_FOV_DEG,
-                new Vec(0.0, stripLookAtY, 0.0),
-                Viewport3DRequest.LightingPreset.DAYLIGHT,
-                stripGroups, List.of(), List.of(), List.of(), List.of(), stripHalfH);
-        renderGuiViewport(stripReq, guiLeft + 9, guiTop + STRIP_Y + 1, stripVpW, stripVpH);
-
-        int markerX = CarriageFlowView.WIDTH / 2;
-        if (view.gestures.draggingStrip) {
-            markerX += (int) Math.round((view.layout.center(previewIndex) - nav.position()) * stripScale);
-        }
-        int markerLeft = Math.max(9, markerX - 1);
-        int markerRight = Math.min(169, markerX + 1);
-        if (markerLeft < markerRight) {
-            gui.fill(markerLeft, 18, markerRight, 20, 0xFF875312);
-        }
-
-        // 2. Main 3D close-up showcase via API-6 Channel D + Channel B signage + Channel E hover outline,
-        // aligned 1:1 to trackOriginY (81.85) and CarriageFlowNavigationState.localCamera.
-        int mainVpW = RIGHT - LEFT;
-        int mainVpH = BOTTOM - TOP;
-        if (mainVpW > 0 && mainVpH > 0) {
+        int markerX = CarriageFlowView.width / 2;
+        if (view.gestures.draggingStrip) markerX += (int) Math.round((view.layout.center(previewIndex) - view.navigation.position) * stripScale);
+        gui.fill(markerX - 1, 18, markerX + 1, 20, 0xff875312);
+        gui.flush();
+        gui.disableScissor();
+        int bottom = BOTTOM;
+        if (bottom > TOP) {
             gui.flush();
-            double focusZ = nav.focusZ() + nav.panZ();
-            double mainHalfH = mainVpH / (2.0 * sceneScale);
-            double yawDeg = nav.yaw();
-            double pitchDeg = CarriageFlowNavigationState.CAMERA_PITCH;
-            double vpCenterY = TOP + mainVpH * 0.5;
-            double cosPitch = Math.max(0.1, Math.cos(Math.toRadians(pitchDeg)));
-            double alignedLookAtY = (trackOriginY - vpCenterY) / (sceneScale * cosPitch);
-            Vec lookAt = new Vec(0.0, alignedLookAtY, focusZ);
-
-            lastMainInvViewProj = buildOrthoInverseViewProj(
-                    mainVpW, mainVpH, mainHalfH, CAMERA_DISTANCE, yawDeg, pitchDeg, lookAt);
-
-            double sceneCenter = nav.position() + focusZ;
-            long first = view.layout.floorIndex(sceneCenter - view.visibleRadius - view.maxLength / 2.0);
-            long last = view.layout.floorIndex(sceneCenter + view.visibleRadius + view.maxLength / 2.0) + 1;
-            float focusBlend = nav.focusBlend(view.gestures.draggingStrip);
-
-            List<ActionGroupFrame> mainGroups = new ArrayList<>();
-            List<VectorTextSurface> mainSurfaces = new ArrayList<>();
-            view.previews.get(view.layout.model(previewIndex))
-                    .appendRailGroup(mainGroups, MAIN_RAIL_GROUP_ID,
-                            focusZ - view.visibleRadius, focusZ + view.visibleRadius);
-
-            long neighborGid = MAIN_NEIGHBOR_GROUP_ID_BASE;
+            scissor(gui, LEFT, TOP, RIGHT, bottom);
+            double focusZ = view.navigation.focusZ() + view.navigation.panZ;
+            Matrix4f camera = new Matrix4f(gui.pose().last().pose()).mul(view.navigation.localCamera(view.navigation.panZ));
+            // Panning changes the camera for both rails and carriages; train motion remains independent.
+            view.previews.get(view.layout.model(previewIndex)).renderRails(camera, 1);
+            // Include camera panning when choosing which carriages are visible.
+            double sceneCenter = view.navigation.position + focusZ + view.navigation.panZ;
+            long first = view.layout.floorIndex(sceneCenter - view.visibleRadius - view.maxLength / 2);
+            long last = view.layout.floorIndex(sceneCenter + view.visibleRadius + view.maxLength / 2) + 1;
+            float focusBlend = view.gestures.draggingStrip ? 1 : (float) CarriageFlowLayout.ease((view.navigation.lastFrame - view.navigation.focusStarted) / CarriageFlowNavigation.FOCUS_FADE_SECONDS);
             for (long index = first; index <= last; index++) {
                 int modelIndex = view.layout.model(index);
-                CarriageFlowCatalog.ModelSpec model = view.catalog.models().get(modelIndex);
-                double ox = -model.width() / 2.0;
-                double oz = view.layout.center(index) - nav.position() - model.length() / 2.0;
+                var model = view.catalog.models().get(modelIndex);
+                Matrix4f transform = new Matrix4f(camera).translate(-model.width() / 2f, 0,
+                        (float) (view.layout.center(index) - view.navigation.position - model.length() / 2.0));
                 boolean focused = index == previewIndex;
-                float emphasis = focused
-                        ? focusBlend
-                        : (index == nav.previousFocus() ? 1.0f - focusBlend : 0.0f);
-                float alpha = Mth.lerp(emphasis, nav.neighborVisibility(), 1.0f);
-                float shellVis = Mth.lerp(emphasis, 1.0f, nav.shell());
-                long carriageGid;
-                if (focused) {
-                    carriageGid = MAIN_FOCUSED_GROUP_ID;
-                } else {
-                    carriageGid = neighborGid;
-                    neighborGid += 2L;
-                }
-                view.previews.get(modelIndex).appendCarriageGroups(
-                        mainGroups, focused ? mainSurfaces : null, carriageGid, ox, 0.0, oz, alpha, shellVis);
-                if (focused) {
-                    lastFocusedModelIdx = modelIndex;
-                    lastFocusedOriginX = ox;
-                    lastFocusedOriginY = 0.0;
-                    lastFocusedOriginZ = oz;
-                    if (!nav.draggingPan() && view.gestures.stripPress == null
-                            && mouseX >= LEFT && mouseX < RIGHT && mouseY >= TOP && mouseY < BOTTOM
-                            && nav.isHoverPickReady()) {
-                        hovered = view.previews.get(modelIndex).pick(
-                                lastMainInvViewProj, LEFT, TOP, mainVpW, mainVpH,
-                                mouseX, mouseY, ox, 0.0, oz, nav.shell() > 0.5f);
-                    }
+                if (focused) selectedTransform = new Matrix4f(transform);
+                float emphasis = focused ? focusBlend : index == view.navigation.previousFocus ? 1 - focusBlend : 0;
+                view.previews.get(modelIndex).render(transform, Mth.lerp(emphasis, view.navigation.neighborVisibility, 1), Mth.lerp(emphasis, 1, view.navigation.shell));
+                if (focused && !view.navigation.draggingPan && view.gestures.stripPress == null
+                        && mouseX >= LEFT && mouseX < RIGHT && mouseY >= TOP && mouseY < bottom
+                        && Math.abs(view.navigation.position - view.navigation.targetPosition) < .02 && (view.navigation.shell > .995 || view.navigation.shell < .005)) {
+                    hovered = view.previews.get(modelIndex).pick(transform, mouseX + view.host.getGuiLeft(), mouseY + view.host.getGuiTop(), view.navigation.shell > .5);
+                    hoveredTransform = transform;
                 }
             }
-
-            List<GizmoOverlaySubmission> gizmos = List.of();
-            if (hovered != null) {
-                GizmoOverlaySubmission outline = CarriageFlowPreviewEmitter.buildOutlineGizmo(
-                        hovered, lastFocusedOriginX, lastFocusedOriginY, lastFocusedOriginZ);
-                if (outline != null) {
-                    gizmos = List.of(outline);
-                }
-            }
-
-            Viewport3DRequest mainReq = new Viewport3DRequest(
-                    "carriage_flow_main", Viewport3DRequest.Target.GUI_VIEWPORT,
-                    mainVpW, mainVpH, CAMERA_DISTANCE, yawDeg, pitchDeg, CAMERA_FOV_DEG, lookAt,
-                    Viewport3DRequest.LightingPreset.DAYLIGHT,
-                    mainGroups, List.of(), List.of(), mainSurfaces, gizmos, mainHalfH);
-            renderGuiViewport(mainReq, guiLeft + LEFT, guiTop + TOP, mainVpW, mainVpH);
+            if (hovered != null) drawOutline(hoveredTransform, hovered.outline());
+            gui.flush();
+            gui.disableScissor();
         }
-
         renderControls(gui, mouseX, mouseY);
     }
 
-    @Nullable CarriageFlowPreviewEmitter.PickHit pickFocused(double localMouseX, double localMouseY) {
-        if (view.layout == null || lastMainInvViewProj == null
-                || lastFocusedModelIdx < 0 || lastFocusedModelIdx >= view.previews.size()) {
-            return null;
-        }
-        return view.previews.get(lastFocusedModelIdx).pick(
-                lastMainInvViewProj, LEFT, TOP, RIGHT - LEFT, BOTTOM - TOP,
-                localMouseX, localMouseY,
-                lastFocusedOriginX, lastFocusedOriginY, lastFocusedOriginZ,
-                view.navigation.shell() > 0.5f);
-    }
-
     int controlAt(double x, double y) {
-        if (x < CONTROL_X || x >= CONTROL_X + CONTROL_SIZE) {
-            return -1;
-        }
+        if (x < CONTROL_X || x >= CONTROL_X + CONTROL_SIZE) return -1;
         int index = (int) Math.floor((y - CONTROL_Y) / CONTROL_PITCH);
         return index >= 0 && index < 5 && y < CONTROL_Y + index * CONTROL_PITCH + CONTROL_SIZE ? index : -1;
     }
@@ -268,7 +156,7 @@ final class CarriageFlowScene {
             gui.fill(x + 2, y + 2, x + 12, y + 11, hover ? 0xFFF8F8F8 : 0xFFE2E2E2);
             gui.fill(x + 2, y + 11, x + 12, y + 12, 0xFFC4C4C4);
             String[] icon = switch (i) {
-                case 0 -> view.navigation.targetShell() > 0.5f ? CONTROL_UP : CONTROL_DOWN;
+                case 0 -> view.navigation.targetShell > .5f ? CONTROL_UP : CONTROL_DOWN;
                 case 1 -> CONTROL_CLOCKWISE;
                 case 2 -> CONTROL_COUNTERCLOCKWISE;
                 case 3 -> CONTROL_LEFT;
@@ -283,50 +171,29 @@ final class CarriageFlowScene {
     private static void drawControlPixels(GuiGraphics gui, String[] icon, int x, int y, int color) {
         for (int row = 0; row < icon.length; row++) {
             for (int col = 0; col < icon[row].length(); col++) {
-                if (icon[row].charAt(col) == '#') {
-                    gui.fill(x + col, y + row, x + col + 1, y + row + 1, color);
-                }
+                if (icon[row].charAt(col) == '#') gui.fill(x + col, y + row, x + col + 1, y + row + 1, color);
             }
         }
     }
 
-    /**
-     * Computes the exact analytical inverse orthographic {@code (proj * view)^-1} matrix matching
-     * API-6 Channel D orthographic GUI viewport framing ({@code ortho(-halfW, halfW, -halfH, halfH, -far, far)}
-     * with {@code view = T(0, 0, -cameraDistance) * Rx(pitchDeg) * Ry(yawDeg) * T(-lookAt)}).
-     */
-    private static @Nullable Mat4 buildOrthoInverseViewProj(
-            int vpW,
-            int vpH,
-            double orthoHalfHeight,
-            double cameraDistance,
-            double yawDeg,
-            double pitchDeg,
-            @Nullable Vec lookAt
-    ) {
-        if (vpW <= 0 || vpH <= 0 || lookAt == null
-                || !Double.isFinite(orthoHalfHeight) || orthoHalfHeight <= 0.0
-                || !Double.isFinite(cameraDistance) || cameraDistance <= 0.0
-                || !Double.isFinite(yawDeg) || !Double.isFinite(pitchDeg)) {
-            return null;
+    private void drawOutline(Matrix4f matrix, net.minecraft.world.phys.shapes.VoxelShape shape) {
+        try (ByteBufferBuilder memory = new ByteBufferBuilder(2048)) {
+            BufferBuilder lines = new BufferBuilder(memory, VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
+            shape.forAllEdges((x1, y1, z1, x2, y2, z2) ->
+                    line(lines, matrix, (float) x1, (float) y1, (float) z1,
+                            (float) x2, (float) y2, (float) z2, 0xffffd36b));
+            drawLines(lines);
         }
-        double aspect = (double) vpW / (double) vpH;
-        double halfW = orthoHalfHeight * aspect;
-        double far = Math.max(128.0, cameraDistance * 12.0);
-        Mat4 invProj = Mat4.scale(halfW, orthoHalfHeight, -far);
-        Mat4 invView = Mat4.translation(lookAt.x(), lookAt.y(), lookAt.z())
-                .mul(Mat4.rotationY(-Math.toRadians(yawDeg)))
-                .mul(Mat4.rotationX(-Math.toRadians(pitchDeg)))
-                .mul(Mat4.translation(0.0, 0.0, cameraDistance));
-        return invView.mul(invProj);
     }
 
-    /** Submits an immediate GUI 3D viewport strictly through API-6 Channel D. */
-    private static void renderGuiViewport(
-            Viewport3DRequest request, int screenX, int screenY, int width, int height) {
-        if (request == null || width <= 0 || height <= 0) {
-            return;
-        }
-        HexieCore.renderer().renderGuiViewport(request, screenX, screenY, width, height);
+    private static void line(BufferBuilder builder, Matrix4f pose, float x, float y, float z, float x2, float y2, float z2, int color) {
+        builder.addVertex(pose, x, y, z).setColor(color);
+        builder.addVertex(pose, x2, y2, z2).setColor(color);
+    }
+
+    private static void drawLines(BufferBuilder builder) {
+        RenderSystem.disableDepthTest();
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+        BufferUploader.drawWithShader(builder.buildOrThrow());
     }
 }

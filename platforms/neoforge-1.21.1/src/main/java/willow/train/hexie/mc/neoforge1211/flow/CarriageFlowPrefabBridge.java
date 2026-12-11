@@ -358,7 +358,7 @@ public final class CarriageFlowPrefabBridge {
         Map<Cell, BlockStateData> cells = parseStructureCells(root, schematicResource);
         String effectiveTitle = (title != null && !title.isBlank()) ? title.trim() : fallbackTitle(schematicResource);
         return PrefabCarriageArchiveBuilder.buildAndStore(
-                effectiveTitle, cells, BogeyTuning.ORIGINAL_HEIGHT, assetStore, bogeys, couplers);
+                effectiveTitle, cells, BogeyTuning.DEFAULT_HEIGHT, assetStore, bogeys, couplers);
     }
 
     /** Convenience overload delegating to {@link HexieCore#bogeys()} and {@link HexieCore#couplers()}. */

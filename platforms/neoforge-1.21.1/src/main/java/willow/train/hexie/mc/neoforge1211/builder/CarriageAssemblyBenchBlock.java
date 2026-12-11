@@ -1,8 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import com.mojang.serialization.MapCodec;
-import java.io.IOException;
-import java.util.Optional;
 import javax.annotation.Nullable;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -14,6 +12,7 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.ItemInteractionResult;
 import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.ContainerLevelAccess;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.BlockPlaceContext;
 import net.minecraft.world.level.Level;
@@ -24,13 +23,8 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.phys.BlockHitResult;
-import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
-import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
-import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
-import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
  * MC 1.21.1 native Carriage Assembly Bench (造车台) block delegating empty-tool build activation,
@@ -62,7 +56,8 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
     @Nullable
     @Override
     public BlockState getStateForPlacement(BlockPlaceContext ctx) {
-        return defaultBlockState().setValue(FACING, ctx.getHorizontalDirection().getOpposite());
+        // Perpendicular to player's look direction so the long capture box lies horizontally across in front of the player.
+        return defaultBlockState().setValue(FACING, ctx.getHorizontalDirection().getClockWise());
     }
 
     @Override
@@ -86,46 +81,12 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
                     .withStyle(ChatFormatting.YELLOW), true);
             return ItemInteractionResult.CONSUME;
         }
-        if (be.bench().slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
-            player.displayClientMessage(Component.literal("Bench already holds an active floppy")
-                    .withStyle(ChatFormatting.RED), true);
-            return ItemInteractionResult.CONSUME;
-        }
-        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-        if (storeOpt.isEmpty()) {
-            player.displayClientMessage(Component.literal("Asset store unavailable")
-                    .withStyle(ChatFormatting.RED), true);
-            return ItemInteractionResult.CONSUME;
-        }
-        ContentAssetStore assetStore = storeOpt.get();
-
-        StorageMediaRef ref = mediaItem.readRef(held);
-        try {
-            if (ref.isEmpty()) {
-                boolean taggedPrefab = HarmonyMediaItem.hasPrefabSchematic(held);
-                Optional<StorageMediaRef> prefabOpt = CarriageFlowPrefabBridge.resolveIfPrefab(
-                        held, assetStore, HexieCore.bogeys(), HexieCore.couplers());
-                if (prefabOpt.isPresent() && prefabOpt.get().isLoaded()) {
-                    ref = prefabOpt.get();
-                } else if (taggedPrefab) {
-                    player.displayClientMessage(Component.literal("Invalid prefab carriage schematic")
-                            .withStyle(ChatFormatting.RED), true);
-                    return ItemInteractionResult.CONSUME;
-                }
-            }
-
-            var res = be.bench().insertAndExpand(
-                    ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives());
-            if (res.success()) {
-                held.shrink(1);
-                be.syncToClients();
-                player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
-            } else {
-                be.syncToClients();
-                player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.RED), true);
-            }
-        } catch (IOException e) {
-            player.displayClientMessage(Component.literal("Bench error: " + e.getMessage()).withStyle(ChatFormatting.RED), true);
+        var res = be.insertFloppyStack(level, held);
+        if (res.success()) {
+            held.shrink(1);
+            player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
+        } else {
+            player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.RED), true);
         }
         return ItemInteractionResult.CONSUME;
     }
@@ -139,24 +100,14 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
         }
         CarriageAssemblyBench bench = be.bench();
         if (player.isShiftKeyDown() && bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
-            Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-            if (storeOpt.isEmpty()) {
-                player.displayClientMessage(Component.literal("Asset store unavailable")
-                        .withStyle(ChatFormatting.RED), true);
-                return InteractionResult.CONSUME;
-            }
-            var res = bench.extractPackAndClear(
-                    new NeoForgeLevelBlockSpace(level), storeOpt.get(), HexieCore.archives(), HexieCore.couplers(),
-                    player.getGameProfile().getName(), System.currentTimeMillis(), "3.0.0");
-            if (res.success() && res.floppyRef() != null) {
-                ItemStack out = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
-                NeoForgeMediaItemCodec.write(out, res.floppyRef());
+            var res = be.extractFloppyStack(level, player.getGameProfile().getName());
+            if (res.success() && !res.floppy().isEmpty()) {
+                ItemStack out = res.floppy();
                 if (player.getMainHandItem().isEmpty()) {
                     player.setItemInHand(InteractionHand.MAIN_HAND, out);
                 } else {
                     player.getInventory().placeItemBackInInventory(out);
                 }
-                be.syncToClients();
                 player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
             } else {
                 player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.RED), true);
@@ -167,7 +118,8 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
         if (player instanceof ServerPlayer serverPlayer) {
             serverPlayer.openMenu(
                     new SimpleMenuProvider(
-                            (id, inv, p) -> new AssemblyBenchMenu(id, pos, bench),
+                            (id, inv, p) -> new AssemblyBenchMenu(id, inv, pos, be,
+                                    ContainerLevelAccess.create(level, pos)),
                             Component.translatable("block.hexie.carriage_assembly_bench")),
                     buf -> AssemblyBenchMenu.writeOpenData(buf, pos, bench));
         }

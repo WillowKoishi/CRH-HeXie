@@ -38,6 +38,7 @@ import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.collision.CarriageCollisionVolume;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
@@ -80,6 +81,7 @@ import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
 import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.mc.neoforge1211.itrains.StaticCarriageDiscovery;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsPaneContext;
+import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel.PassengerDisplayHost;
 import willow.train.hexie.mc.neoforge1211.signage.VehicleMarkingSurface;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -594,6 +596,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
         h = h * 31L + StickerClientController.decalRevision();
         h = h * 31L + StickerClientController.cutoutEpoch();
+        h = h * 31L + BogeyAttachmentStore.clientRevision();
         return h == 0L ? 1L : h;
     }
 
@@ -626,6 +629,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         if (raws.isEmpty()) return null;
 
         List<StageSticker> stickers = new ArrayList<>();
+        List<BogeyAttachmentPayload> attachedBogeys = new ArrayList<>();
         Optional<CarriageAttachmentsMsg> attOpt = NeoForgeConsistClientBridge.attachmentsFor(cid);
         if (attOpt.isPresent()) {
             Set<UUID> seen = new LinkedHashSet<>();
@@ -635,6 +639,8 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                     if (seen.add(entry.id())) {
                         stickers.add(new StageSticker(entry, true));
                     }
+                } else if (ae.data().payload() instanceof BogeyAttachmentPayload bp) {
+                    attachedBogeys.add(bp);
                 }
             }
         }
@@ -648,7 +654,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             fp = fp * 31L + attOpt.get().revision();
             fp = fp * 31L + attOpt.get().attachments().size();
         }
-        return finalizeScene(snap, raws, stickers, displayReversed, fp == 0L ? 1L : fp);
+        return finalizeScene(snap, raws, stickers, attachedBogeys, displayReversed, fp == 0L ? 1L : fp);
     }
 
     private @Nullable CapturedScene captureStaticScene(ITrainsSnapshot.CarriageSnapshot snap) {
@@ -664,6 +670,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         Set<Cell> cellSet = new LinkedHashSet<>(discovered.blocks().size() * 2);
         long fp = discovered.blocks().size() * 31L;
 
+        List<BogeyAttachmentPayload> attachedBogeys = new ArrayList<>();
         for (BlockPos pos : discovered.blocks()) {
             if (!level.isLoaded(pos)) continue;
             Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
@@ -677,6 +684,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             List<AABB> shapeBoxes = extractShapeBoxes(mcState, level, pos);
             raws.add(new RawCell(cell, data, mcState, rootCell, markingSurface, passengerDisplay, markingGeo, shapeBoxes));
             cellSet.add(cell);
+            BogeyAttachmentStore.find(level, pos).ifPresent(attachedBogeys::add);
             long itemHash = pos.hashCode() * 31L + data.hashCode();
             fp ^= Long.rotateLeft(itemHash, pos.hashCode() & 63);
         }
@@ -702,13 +710,15 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
         fp = fp * 31L + StickerClientController.decalRevision();
         fp = fp * 31L + StickerClientController.cutoutEpoch();
-        return finalizeScene(snap, raws, stickers, false, fp == 0L ? 1L : fp);
+        fp = fp * 31L + BogeyAttachmentStore.clientRevision();
+        return finalizeScene(snap, raws, stickers, attachedBogeys, false, fp == 0L ? 1L : fp);
     }
 
     private static CapturedScene finalizeScene(
             ITrainsSnapshot.CarriageSnapshot snap,
             List<RawCell> raws,
             List<StageSticker> stickers,
+            List<BogeyAttachmentPayload> attachedBogeys,
             boolean displayReversed,
             long fingerprint) {
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
@@ -790,7 +800,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             rootNameByCell.put(rc.cell(), root.mcState().getBlock().getName().getString());
         }
 
-        StageScene finalScene = StageScene.of(snap, finalCells, stickers, alongX, displayReversed);
+        StageScene finalScene = StageScene.of(snap, finalCells, stickers, alongX, displayReversed, attachedBogeys);
         return new CapturedScene(finalScene, fingerprint, Map.copyOf(rootBlockByCell), Map.copyOf(rootNameByCell));
     }
 

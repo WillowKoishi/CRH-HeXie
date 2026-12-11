@@ -17,12 +17,13 @@ import net.minecraft.world.item.ItemStack;
  * {@code hexie_blueprints/*.crh} export and import onto Harmony Floppy / Harmony Hard Drive.
  */
 public final class BlueprintTableMenu extends AbstractContainerMenu {
-    public static final int GUI_WIDTH = 320;
-    public static final int GUI_HEIGHT = 228;
-    public static final int MEDIA_SLOT_X = 16;
-    public static final int MEDIA_SLOT_Y = 30;
-    public static final int INV_START_X = 80;
-    public static final int INV_START_Y = 146;
+    public static final int GUI_WIDTH = 348;
+    public static final int GUI_HEIGHT = 264;
+    public static final int MEDIA_SLOT_X = 245;
+    public static final int MEDIA_SLOT_Y = 227;
+    public static final int INV_START_X = 93;
+    public static final int INV_START_Y = 134;
+    public static final int HOTBAR_OFFSET_Y = 56;
 
     private final BlockPos tablePos;
     private final ContainerLevelAccess access;
@@ -60,7 +61,7 @@ public final class BlueprintTableMenu extends AbstractContainerMenu {
             }
         }
         for (int col = 0; col < 9; col++) {
-            addSlot(new Slot(playerInv, col, INV_START_X + col * 18, INV_START_Y + 58));
+            addSlot(new Slot(playerInv, col, INV_START_X + col * 18, INV_START_Y + HOTBAR_OFFSET_Y));
         }
     }
 

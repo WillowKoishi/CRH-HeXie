@@ -22,6 +22,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -97,7 +98,8 @@ public final class BuilderNetworkHandlers {
         default void onBlueprintDownloaded(String fileName, byte[] rawCrhBytes) {}
         default void onBlueprintDownloadedFile(String fileName) {}
         default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
-                                  String title, int floorHeight, int widthX, int heightY, int lengthZ) {}
+                                  String title, int floorHeight, int widthX, int heightY, int lengthZ,
+                                  boolean xAxis) {}
     }
 
     /** Server-side incoming C2S upload stream (backed by temp file + incremental SHA-256, ~256 KiB RAM). */
@@ -355,7 +357,8 @@ public final class BuilderNetworkHandlers {
                 int wx = in.readInt();
                 int hy = in.readInt();
                 int lz = in.readInt();
-                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz);
+                boolean xAxis = in.available() > 0 && in.readBoolean();
+                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis);
             } catch (IOException ex) {
                 LOGGER.debug("Failed to decode bench state payload", ex);
             }
@@ -482,7 +485,8 @@ public final class BuilderNetworkHandlers {
     }
 
     public static void sendBenchConfig(int containerId, BlockPos pos, String title,
-                                       int floorHeight, int widthX, int heightY, int lengthZ) {
+                                       int floorHeight, int widthX, int heightY, int lengthZ,
+                                       boolean xAxis) {
         sendToServer(BENCH_CONFIG_C2S, out -> {
             out.writeInt(containerId);
             out.writeInt(pos.getX());
@@ -493,6 +497,7 @@ public final class BuilderNetworkHandlers {
             out.writeInt(widthX);
             out.writeInt(heightY);
             out.writeInt(lengthZ);
+            out.writeBoolean(xAxis);
         });
     }
 
@@ -1187,10 +1192,15 @@ public final class BuilderNetworkHandlers {
                     Math.min(CarriageAssemblyBench.MAX_HEIGHT_Y, in.readInt()));
             int lengthZ = Math.max(CarriageAssemblyBench.MIN_LENGTH_Z,
                     Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, in.readInt()));
+            Boolean requestedXAxis = in.available() > 0 ? in.readBoolean() : null;
 
             if (!(player.level().getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) return;
+            if (requestedXAxis != null) {
+                be.setAxis(player.level(), requestedXAxis ? Direction.Axis.X : Direction.Axis.Z);
+            }
             CarriageAssemblyBench bench = be.bench();
             bench.configure(title, floorH, widthX, heightY, lengthZ);
+            be.alignBogeysInBox(player.level());
             be.syncToClients();
             sendBenchState(player, bench);
             sendStatusKey(player, true, "message.hexie.builder.bench_saved",
@@ -1214,27 +1224,16 @@ public final class BuilderNetworkHandlers {
                 sendStatusKey(player, false, "message.hexie.builder.bench_no_floppy");
                 return;
             }
-            Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-            if (storeOpt.isEmpty()) {
-                sendBenchState(player, bench);
-                sendStatusKey(player, false, "message.hexie.builder.eject_failed", "Asset store unavailable");
-                return;
-            }
-            var res = bench.extractPackAndClear(
-                    new NeoForgeLevelBlockSpace(player.level()),
-                    storeOpt.get(),
-                    HexieCore.archives(),
-                    HexieCore.couplers(),
-                    player.getGameProfile().getName(),
-                    System.currentTimeMillis(),
-                    "3.0.0");
-            if (res.success() && res.floppyRef() != null) {
-                ItemStack out = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
-                NeoForgeMediaItemCodec.write(out, res.floppyRef());
+            var res = be.extractFloppyStack(player.level(), player.getGameProfile().getName());
+            if (res.success() && !res.floppy().isEmpty()) {
+                ItemStack out = res.floppy();
                 if (!player.getInventory().add(out)) {
                     player.drop(out, false);
                 }
-                be.syncToClients();
+                if (player.containerMenu instanceof AssemblyBenchMenu activeMenu) {
+                    activeMenu.syncFloppySlotFromBench();
+                    activeMenu.broadcastFullState();
+                }
                 sendBenchState(player, bench);
                 sendStatus(player, true, res.message());
             } else {
@@ -1262,7 +1261,7 @@ public final class BuilderNetworkHandlers {
         }
     }
 
-    private static void sendBenchState(ServerPlayer player, CarriageAssemblyBench bench) {
+    static void sendBenchState(ServerPlayer player, CarriageAssemblyBench bench) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeByte(bench.slotState().ordinal());
@@ -1272,6 +1271,7 @@ public final class BuilderNetworkHandlers {
             out.writeInt(bench.widthX());
             out.writeInt(bench.heightY());
             out.writeInt(bench.lengthZ());
+            out.writeBoolean(AssemblyBenchMenu.isXAxis(bench.benchFacing()));
         } catch (IOException ex) {
             LOGGER.debug("Failed to encode bench state update", ex);
             return;
@@ -1298,7 +1298,7 @@ public final class BuilderNetworkHandlers {
         HexieCore.network().sendToPlayer(player.getUUID(), BUILDER_STATUS_S2C, baos.toByteArray());
     }
 
-    private static void sendStatus(ServerPlayer player, boolean success, String message) {
+    static void sendStatus(ServerPlayer player, boolean success, String message) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeBoolean(success);

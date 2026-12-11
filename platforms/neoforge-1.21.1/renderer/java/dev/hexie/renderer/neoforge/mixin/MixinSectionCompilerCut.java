@@ -8,8 +8,11 @@ import com.llamalad7.mixinextras.sugar.ref.LocalRef;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.mojang.blaze3d.vertex.VertexSorting;
+import dev.hexie.renderer.mc.ClientRenderState;
 import dev.hexie.renderer.neoforge.OpeningCutoutController;
 import dev.hexie.renderer.neoforge.OpeningCutoutHost;
+import java.util.List;
 import java.util.Map;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
@@ -18,6 +21,7 @@ import net.minecraft.client.renderer.chunk.RenderChunkRegion;
 import net.minecraft.client.renderer.chunk.SectionCompiler;
 import net.minecraft.client.renderer.chunk.VisGraph;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.block.state.BlockState;
@@ -25,6 +29,8 @@ import net.neoforged.neoforge.client.model.data.ModelData;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Intercepts vanilla chunk section compilation for blocks cut by custom windows:
@@ -87,5 +93,20 @@ public abstract class MixinSectionCompilerCut {
             }
         }
         original.call(dispatcher, state, pos, region, poseStack, consumer, checkSides, random, modelData, renderType);
+    }
+
+    @Inject(
+            method = "compile(Lnet/minecraft/core/SectionPos;Lnet/minecraft/client/renderer/chunk/RenderChunkRegion;Lcom/mojang/blaze3d/vertex/VertexSorting;Lnet/minecraft/client/renderer/SectionBufferBuilderPack;Ljava/util/List;)Lnet/minecraft/client/renderer/chunk/SectionCompiler$Results;",
+            at = @At("RETURN"))
+    private void hexie$onVanillaSectionCompiled(
+            SectionPos sectionPos,
+            RenderChunkRegion region,
+            VertexSorting vertexSorting,
+            SectionBufferBuilderPack bufferPack,
+            List<?> additionalRenderers,
+            CallbackInfoReturnable<SectionCompiler.Results> cir) {
+        if (sectionPos != null) {
+            ClientRenderState.onSectionPublished(sectionPos.x(), sectionPos.y(), sectionPos.z());
+        }
     }
 }

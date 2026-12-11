@@ -77,7 +77,7 @@ public final class NeoForgeMediaItemCodec {
         double len = (Double.isFinite(rawLen) && rawLen > 0.0) ? rawLen : 0.0;
         int floorH = tag.contains("FloorHeight", Tag.TAG_ANY_NUMERIC)
                 ? BogeyTuning.clampHeight(tag.getInt("FloorHeight"))
-                : BogeyTuning.ORIGINAL_HEIGHT;
+                : BogeyTuning.DEFAULT_HEIGHT;
         if (kind == StorageMediaRef.MediaKind.FLOPPY) carriages = 1;
         return new StorageMediaRef(kind, hash, title, carriages, blocks, len, floorH);
     }

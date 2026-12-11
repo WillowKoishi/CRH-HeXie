@@ -1,21 +1,40 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.asset.ContentAssetStore;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
+import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
+import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
+import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
+import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
+import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlockEntity;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -25,6 +44,9 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
  * and conflict cells for Channel E wireframe &amp; red conflict overlay rendering.
  */
 public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
+    private static final Map<Level, Set<BlockPos>> LOADED_BENCHES =
+            Collections.synchronizedMap(new WeakHashMap<>());
+
     private CarriageAssemblyBench bench;
 
     public CarriageAssemblyBenchBlockEntity(BlockPos pos, BlockState state) {
@@ -34,7 +56,228 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         this.bench = new CarriageAssemblyBench(NeoForgeLevelBlockSpace.toCell(pos), NeoForgeLevelBlockSpace.toFace(facing));
     }
 
+    @Override
+    public void onLoad() {
+        super.onLoad();
+        if (level != null) {
+            LOADED_BENCHES.computeIfAbsent(level, l -> ConcurrentHashMap.newKeySet()).add(worldPosition.immutable());
+        }
+    }
+
+    @Override
+    public void setRemoved() {
+        unregisterLoadedBench();
+        super.setRemoved();
+    }
+
+    @Override
+    public void onChunkUnloaded() {
+        unregisterLoadedBench();
+        super.onChunkUnloaded();
+    }
+
+    private void unregisterLoadedBench() {
+        if (level != null) {
+            Set<BlockPos> set = LOADED_BENCHES.get(level);
+            if (set != null) {
+                set.remove(worldPosition);
+            }
+        }
+    }
+
+    /**
+     * Returns the horizontal X/Z carriage axis of any loaded Assembly Bench whose elevated capture box
+     * contains {@code pos}, so newly placed standalone bogeys automatically align with the bench.
+     */
+    public static Optional<Direction.Axis> findContainingBenchAxis(Level level, BlockPos pos) {
+        if (level == null || pos == null) return Optional.empty();
+        Set<BlockPos> positions = LOADED_BENCHES.get(level);
+        if (positions == null || positions.isEmpty()) return Optional.empty();
+        for (BlockPos benchPos : positions) {
+            if (!level.isLoaded(benchPos)) continue;
+            if (!(level.getBlockEntity(benchPos) instanceof CarriageAssemblyBenchBlockEntity be)) continue;
+            if (be.containsInCaptureBox(pos)) {
+                return Optional.of(be.carriageAxis());
+            }
+        }
+        return Optional.empty();
+    }
+
+    public boolean containsInCaptureBox(BlockPos pos) {
+        Cell min = bench.boxMin();
+        Cell max = bench.boxMax();
+        return pos.getX() >= min.x() && pos.getX() <= max.x()
+                && pos.getY() >= min.y() && pos.getY() <= max.y()
+                && pos.getZ() >= min.z() && pos.getZ() <= max.z();
+    }
+
+    public Direction.Axis carriageAxis() {
+        Face f = bench.benchFacing();
+        return (f == Face.EAST || f == Face.WEST) ? Direction.Axis.X : Direction.Axis.Z;
+    }
+
+    public void setAxis(Level level, Direction.Axis targetAxis) {
+        if (level == null || targetAxis == null || !targetAxis.isHorizontal()) return;
+        BlockState state = getBlockState();
+        if (!state.hasProperty(CarriageAssemblyBenchBlock.FACING)) return;
+        Direction cur = state.getValue(CarriageAssemblyBenchBlock.FACING);
+        if (cur.getAxis() == targetAxis) return;
+        Direction next = targetAxis == Direction.Axis.X
+                ? (cur == Direction.SOUTH ? Direction.WEST : Direction.EAST)
+                : (cur == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
+        level.setBlock(worldPosition, state.setValue(CarriageAssemblyBenchBlock.FACING, next), Block.UPDATE_ALL);
+    }
+
+    /**
+     * Aligns all non-head-mounted bogeys inside this bench's current capture box — both
+     * {@link BogeyAttachmentPayload} entries stored in {@link BogeyAttachmentStore} (primary
+     * arbitrary-block bogeys rendered via {@code WorldVisualEmitter}) and legacy
+     * {@link StandaloneBogeyBlock} blocks — to match {@link #carriageAxis()}.
+     */
+    public int alignBogeysInBox(Level level) {
+        if (level == null || level.isClientSide) return 0;
+        Direction.Axis targetAxis = carriageAxis();
+        boolean targetXAxis = targetAxis == Direction.Axis.X;
+        Cell min = bench.boxMin();
+        Cell max = bench.boxMax();
+        int updated = 0;
+
+        // 1. Primary attached bogeys persisted in BogeyAttachmentStore (CHUNK_BOGEYS)
+        if (level instanceof ServerLevel sl) {
+            int minCx = min.x() >> 4;
+            int maxCx = max.x() >> 4;
+            int minCz = min.z() >> 4;
+            int maxCz = max.z() >> 4;
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                for (int cz = minCz; cz <= maxCz; cz++) {
+                    List<BogeyAttachmentPayload> entries = BogeyAttachmentStore.entriesInChunk(sl, cx, cz);
+                    if (entries.isEmpty()) continue;
+                    for (BogeyAttachmentPayload bp : entries) {
+                        Cell c = bp.anchorCell();
+                        if (c.x() < min.x() || c.x() > max.x()
+                                || c.y() < min.y() || c.y() > max.y()
+                                || c.z() < min.z() || c.z() > max.z()) {
+                            continue;
+                        }
+                        if (bp.xAxis() == targetXAxis) continue;
+                        BlockPos anchorPos = new BlockPos(c.x(), c.y(), c.z());
+                        if (!sl.isLoaded(anchorPos)) continue;
+                        BlockState anchorState = sl.getBlockState(anchorPos);
+                        if (Crh2aHeadBlocks.owner(sl, anchorPos, anchorState) != null) {
+                            continue;
+                        }
+                        BogeyAttachmentStore.upsert(sl, bp.withXAxis(targetXAxis));
+                        updated++;
+                    }
+                }
+            }
+        }
+
+        // 2. Standalone bogey blocks (non-head-mounted)
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int x = min.x(); x <= max.x(); x++) {
+            for (int y = min.y(); y <= max.y(); y++) {
+                for (int z = min.z(); z <= max.z(); z++) {
+                    cursor.set(x, y, z);
+                    if (!level.isLoaded(cursor)) continue;
+                    BlockState bs = level.getBlockState(cursor);
+                    if (!(bs.getBlock() instanceof StandaloneBogeyBlock)) continue;
+                    if (bs.hasProperty(StandaloneBogeyBlock.HEAD_MOUNTED)
+                            && bs.getValue(StandaloneBogeyBlock.HEAD_MOUNTED)) {
+                        continue;
+                    }
+                    if (bs.hasProperty(StandaloneBogeyBlock.HORIZONTAL_AXIS)
+                            && bs.getValue(StandaloneBogeyBlock.HORIZONTAL_AXIS) != targetAxis) {
+                        BlockState rotated = bs.setValue(StandaloneBogeyBlock.HORIZONTAL_AXIS, targetAxis);
+                        level.setBlock(cursor, rotated, Block.UPDATE_ALL);
+                        if (level.getBlockEntity(cursor) instanceof StandaloneBogeyBlockEntity bogeyBe) {
+                            bogeyBe.notifyUpdate();
+                        }
+                        updated++;
+                    }
+                }
+            }
+        }
+        return updated;
+    }
+
     public CarriageAssemblyBench bench() { return bench; }
+
+    public record FloppyOpResult(boolean success, String message, ItemStack floppy) {}
+
+    public ItemStack mirrorFloppyStack() {
+        if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING
+                && bench.insertedFloppy().isPresent()) {
+            ItemStack stack = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
+            NeoForgeMediaItemCodec.write(stack, bench.insertedFloppy().get());
+            return stack;
+        }
+        return ItemStack.EMPTY;
+    }
+
+    public FloppyOpResult insertFloppyStack(Level level, ItemStack stack) {
+        if (stack == null || stack.isEmpty() || !(stack.getItem() instanceof HarmonyMediaItem mediaItem)) {
+            return new FloppyOpResult(false, "Requires a Harmony Floppy", ItemStack.EMPTY);
+        }
+        if (mediaItem.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
+            return new FloppyOpResult(false,
+                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Hard Drive)",
+                    ItemStack.EMPTY);
+        }
+        if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+            return new FloppyOpResult(false, "Bench already holds an active floppy", ItemStack.EMPTY);
+        }
+        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
+        if (storeOpt.isEmpty()) {
+            return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
+        }
+        ContentAssetStore assetStore = storeOpt.get();
+        StorageMediaRef ref = mediaItem.readRef(stack);
+        try {
+            if (ref.isEmpty()) {
+                boolean taggedPrefab = HarmonyMediaItem.hasPrefabSchematic(stack);
+                Optional<StorageMediaRef> prefabOpt = CarriageFlowPrefabBridge.resolveIfPrefab(
+                        stack, assetStore, HexieCore.bogeys(), HexieCore.couplers());
+                if (prefabOpt.isPresent() && prefabOpt.get().isLoaded()) {
+                    ref = prefabOpt.get();
+                } else if (taggedPrefab) {
+                    return new FloppyOpResult(false, "Invalid prefab carriage schematic", ItemStack.EMPTY);
+                }
+            }
+            var res = bench.insertAndExpand(
+                    ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives());
+            syncToClients();
+            return new FloppyOpResult(res.success(), res.message(), res.success() ? mirrorFloppyStack() : ItemStack.EMPTY);
+        } catch (IOException e) {
+            return new FloppyOpResult(false, "Bench error: " + e.getMessage(), ItemStack.EMPTY);
+        }
+    }
+
+    public FloppyOpResult extractFloppyStack(Level level, String authorName) {
+        if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+            return new FloppyOpResult(false, "No active floppy inserted in Assembly Bench", ItemStack.EMPTY);
+        }
+        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
+        if (storeOpt.isEmpty()) {
+            return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
+        }
+        var res = bench.extractPackAndClear(
+                new NeoForgeLevelBlockSpace(level),
+                storeOpt.get(),
+                HexieCore.archives(),
+                HexieCore.couplers(),
+                authorName,
+                System.currentTimeMillis(),
+                "3.0.0");
+        if (res.success() && res.floppyRef() != null) {
+            ItemStack out = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
+            NeoForgeMediaItemCodec.write(out, res.floppyRef());
+            syncToClients();
+            return new FloppyOpResult(true, res.message(), out);
+        }
+        syncToClients();
+        return new FloppyOpResult(false, res.message(), ItemStack.EMPTY);
+    }
 
     public void syncToClients() {
         setChanged();
