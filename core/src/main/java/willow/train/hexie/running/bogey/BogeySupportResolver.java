@@ -123,6 +123,11 @@ public final class BogeySupportResolver {
         return blockId != null && BUILTIN_BOGEY_BLOCKS.containsKey(blockId);
     }
 
+    /** Resolves the canonical built-in bogey model for one of the 16 standalone bogey blocks, if any. */
+    public static Optional<BuiltinBogeyModel> builtinBogeyModel(BlockId blockId) {
+        return blockId == null ? Optional.empty() : Optional.ofNullable(BUILTIN_BOGEY_BLOCKS.get(blockId));
+    }
+
     /** True if {@code state} is a {@code crh2a_head} (or {@code crh2a_physical_head}) root block. */
     public static boolean isCrh2aHeadRoot(BlockStateData state) {
         if (state == null || state.isAir()) return false;

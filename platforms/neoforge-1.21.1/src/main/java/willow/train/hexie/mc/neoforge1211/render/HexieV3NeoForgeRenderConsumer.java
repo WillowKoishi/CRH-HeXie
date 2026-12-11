@@ -1975,13 +1975,13 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     int partVerts = mesh.triangles().size() * 3;
                     parts.add(new ViewportScene.Part(
                             pr.geometryId(), mesh, toPose(groupWorld), style,
-                            deformVerts, deformCursor, deformNorms));
+                            deformVerts, deformCursor, deformNorms, g.groupId()));
                     deformCursor += partVerts;
                 } else {
                     RenderPose worldPose = groupWorld.compose(pr.localPose());
                     parts.add(new ViewportScene.Part(
                             pr.geometryId(), mesh, toPose(worldPose), style,
-                            List.of(), 0, List.of()));
+                            List.of(), 0, List.of(), g.groupId()));
                 }
             }
         }
@@ -2016,15 +2016,21 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             }
             if (!cached.quadMesh().isEmpty()) {
                 RenderPose surfPose = surf.localPose();
+                InstanceStyle parentStyle = InstanceStyle.DEFAULT;
+                long surfLayerId = 0L;
                 if (surf.ownerGroupId() != 0L && surf.ownerGroupId() != ActionGroupFrame.ROOT_PARENT) {
                     ActionGroupFrame parent = byId.get(surf.ownerGroupId());
                     if (parent != null) {
                         surfPose = resolveGroupPose(parent, byId, resolvedPoses, 0).compose(surf.localPose());
+                        parentStyle = resolveGroupStyle(parent, byId, resolvedStyles, 0);
+                        surfLayerId = parent.groupId();
                     }
                 }
-                InstanceStyle st = spec.emissive()
+                InstanceStyle baseSt = spec.emissive()
                         ? new InstanceStyle(0xFFFFFFFF, 0f, 0f, 1f, 1f, 1.0f) : InstanceStyle.DEFAULT;
-                parts.add(new ViewportScene.Part(imgId, cached.quadMesh(), toPose(surfPose), st, List.of(), 0, List.of()));
+                InstanceStyle st = parentStyle.compose(baseSt);
+                parts.add(new ViewportScene.Part(imgId, cached.quadMesh(), toPose(surfPose), st,
+                        List.of(), 0, List.of(), surfLayerId));
             }
         }
 
@@ -2033,6 +2039,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             case DAYLIGHT -> ViewportScene.LightingPreset.DAYLIGHT;
             case NIGHT_CAB -> ViewportScene.LightingPreset.NIGHT_CAB;
             case FLAT_UI -> ViewportScene.LightingPreset.FLAT_UI;
+            case MC_GUI -> ViewportScene.LightingPreset.MC_GUI;
         };
         List<GizmoOverlay> gizmos = List.of();
         if (!req.inlineGizmos().isEmpty()) {

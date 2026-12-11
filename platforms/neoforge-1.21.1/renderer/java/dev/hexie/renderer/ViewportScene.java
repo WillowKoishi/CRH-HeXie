@@ -24,7 +24,8 @@ public record ViewportScene(
         STUDIO_SOFT,
         DAYLIGHT,
         NIGHT_CAB,
-        FLAT_UI
+        FLAT_UI,
+        MC_GUI
     }
 
     /**
@@ -40,7 +41,8 @@ public record ViewportScene(
             InstanceStyle style,
             List<Vec> deformedVertices,
             int deformedVertexOffset,
-            List<Vec> deformedNormals
+            List<Vec> deformedNormals,
+            long layerId
     ) {
         public Part {
             partId = partId == null ? "" : partId;
@@ -54,18 +56,23 @@ public record ViewportScene(
             deformedNormals = deformedNormals == null ? List.of() : deformedNormals;
         }
 
+        public Part(String partId, CompiledMesh mesh, Pose worldPose, InstanceStyle style,
+                    List<Vec> deformedVertices, int deformedVertexOffset, List<Vec> deformedNormals) {
+            this(partId, mesh, worldPose, style, deformedVertices, deformedVertexOffset, deformedNormals, 0L);
+        }
+
         public Part(String partId, CompiledMesh mesh, Pose worldPose, InstanceStyle style) {
-            this(partId, mesh, worldPose, style, List.of(), 0, List.of());
+            this(partId, mesh, worldPose, style, List.of(), 0, List.of(), 0L);
         }
 
         public Part(String partId, CompiledMesh mesh, Pose worldPose, InstanceStyle style,
                     List<Vec> deformedVertices) {
-            this(partId, mesh, worldPose, style, deformedVertices, 0, List.of());
+            this(partId, mesh, worldPose, style, deformedVertices, 0, List.of(), 0L);
         }
 
         public Part(String partId, CompiledMesh mesh, Pose worldPose, InstanceStyle style,
                     List<Vec> deformedVertices, int deformedVertexOffset) {
-            this(partId, mesh, worldPose, style, deformedVertices, deformedVertexOffset, List.of());
+            this(partId, mesh, worldPose, style, deformedVertices, deformedVertexOffset, List.of(), 0L);
         }
 
         public boolean hasDeformation() {
