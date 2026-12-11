@@ -64,7 +64,8 @@ public final class CreateTrackGraphBridge {
     private static final long EDGE_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_4544L;
     private static final long PORTAL_SEED = 0x9E37_79B9_7F4A_7C15L ^ 0x4352_4541_5445_5054L;
 
-    private static final int DIGEST_CHECK_INTERVAL_TICKS = 10;
+    private static final int DIGEST_CHECK_INTERVAL_TICKS = 5;
+    private static final double NODE_COORD_QUANTIZE = 1024.0;
 
     public record CreateEdgeRef(
             TrackGraph graph,
@@ -153,16 +154,22 @@ public final class CreateTrackGraphBridge {
         return (dimensionId == null || dimensionId.isBlank()) ? "minecraft:overworld" : dimensionId;
     }
 
-    /** Deterministic 64-bit node ID tagged with {@code 0x7C}. */
+    /**
+     * Deterministic 64-bit node ID tagged with {@code 0x7C}.
+     * Uses exact {@link TrackNodeLocation#getLocation()} quantized to 1/1024 block so RailX's
+     * 1/128-precision {@code TrackNodeLocationDelta} nodes never collide within the same half-block.
+     */
     public static long nodeId(TrackNodeLocation loc) {
         Objects.requireNonNull(loc, "loc");
         String dim = dimensionIdOf(loc);
+        long qx = quantizeCoordX(loc);
+        long qy = quantizeCoordY(loc);
+        long qz = quantizeCoordZ(loc);
         long h = NODE_SEED;
         h = mixString(h, dim);
-        h = mix64(h ^ Integer.toUnsignedLong(loc.getX()));
-        h = mix64(h ^ Integer.toUnsignedLong(loc.getY()));
-        h = mix64(h ^ Integer.toUnsignedLong(loc.getZ()));
-        h = mix64(h ^ Integer.toUnsignedLong(loc.yOffsetPixels));
+        h = mix64(h ^ qx);
+        h = mix64(h ^ qy);
+        h = mix64(h ^ qz);
         return CREATE_NODE_TAG | (h & ~TAG_MASK);
     }
 
@@ -247,7 +254,7 @@ public final class CreateTrackGraphBridge {
         tickCounter++;
         int currentVersion = railways.version;
         boolean versionChanged = (currentVersion != lastObservedRailwaysVersion);
-        if (!versionChanged && lastGraphDigest != Long.MIN_VALUE && (tickCounter % 100) != 0) {
+        if (!versionChanged && lastGraphDigest != Long.MIN_VALUE && (tickCounter % DIGEST_CHECK_INTERVAL_TICKS) != 0) {
             return;
         }
         long currentDigest = computeGraphDigest(railways);
@@ -287,22 +294,37 @@ public final class CreateTrackGraphBridge {
             int nodeCount = 0;
             int connCount = 0;
             int turnCount = 0;
+            long nodePosHash = 0L;
+            long edgeGeomHash = 0L;
             for (TrackNodeLocation loc : graph.getNodes()) {
                 TrackNode n = graph.locateNode(loc);
                 if (n == null) continue;
                 nodeCount++;
+                long nHash = nodeId(loc);
+                Vec3 norm = n.getNormal();
+                if (norm != null) {
+                    nHash = mixVec(nHash, norm);
+                }
+                nodePosHash += nHash;
                 Map<TrackNode, TrackEdge> conns = graph.getConnectionsFrom(n);
                 if (conns != null && !conns.isEmpty()) {
                     connCount += conns.size();
                     for (TrackEdge e : conns.values()) {
-                        if (e != null && e.isTurn()) {
-                            turnCount++;
+                        if (e != null) {
+                            long eh = Double.doubleToLongBits(e.getLength());
+                            if (e.isTurn()) {
+                                turnCount++;
+                                eh = mix64(eh ^ hashBezierConnection(e.getTurn()));
+                            }
+                            edgeGeomHash += eh;
                         }
                     }
                 }
             }
             gHash = mix64(gHash ^ Integer.toUnsignedLong(nodeCount));
             gHash = mix64(gHash ^ (Integer.toUnsignedLong(connCount) << 32) ^ Integer.toUnsignedLong(turnCount));
+            gHash = mix64(gHash ^ nodePosHash);
+            gHash = mix64(gHash ^ edgeGeomHash);
             // Order-independent accumulation across map iteration order.
             digest += gHash;
         }
@@ -381,7 +403,8 @@ public final class CreateTrackGraphBridge {
                         continue;
                     }
                     Map<TrackNode, TrackEdge> revConns = graph.getConnectionsFrom(v);
-                    boolean hasReverse = revConns != null && revConns.containsKey(u);
+                    TrackEdge revEdge = revConns != null ? revConns.get(u) : null;
+                    boolean hasReverse = revEdge != null;
                     if (cmp > 0 && hasReverse) {
                         // Canonical direction (locV -> locU) processes this undirected segment.
                         continue;
@@ -392,11 +415,20 @@ public final class CreateTrackGraphBridge {
                     long canonFromId = cmp < 0 ? nodeIdU : nodeIdV;
                     long canonToId = cmp < 0 ? nodeIdV : nodeIdU;
                     boolean inverted = cmp > 0;
+                    TrackEdge sampleEdge = createEdge;
+                    if (createEdge.isTurn() && !createEdge.getTurn().primary
+                            && revEdge != null && revEdge.isTurn() && revEdge.getTurn().primary) {
+                        // Always sample the rendered primary BezierConnection (CurveRailModel / TrackRenderer
+                        // only render primary curves) so track path geometry matches iron rails 1:1 even on
+                        // asymmetric Create Beziers.
+                        sampleEdge = revEdge;
+                        inverted = !inverted;
+                    }
                     long hexieEdgeId = edgeId(dimU, canonFrom.getLocation(), canonTo.getLocation());
 
                     EdgeSignature sig = computeSignature(
-                            graph, canonFromId, canonToId, createEdge, inverted);
-                    CreateEdgeRef ref = new CreateEdgeRef(graph, canonFrom, canonTo, createEdge, inverted);
+                            graph, canonFromId, canonToId, sampleEdge, inverted);
+                    CreateEdgeRef ref = new CreateEdgeRef(graph, canonFrom, canonTo, sampleEdge, inverted);
                     desiredEdgesByDim.get(dimU).put(
                             hexieEdgeId, new DesiredEdge(hexieEdgeId, canonFromId, canonToId, ref, sig));
                 }
@@ -737,8 +769,31 @@ public final class CreateTrackGraphBridge {
         return key != null ? key.location().toString() : "minecraft:overworld";
     }
 
+    private static long quantizeCoordX(TrackNodeLocation loc) {
+        Vec3 pos = loc.getLocation();
+        return pos != null ? Math.round(pos.x * NODE_COORD_QUANTIZE) : (long) loc.getX() * 512L;
+    }
+
+    private static long quantizeCoordY(TrackNodeLocation loc) {
+        Vec3 pos = loc.getLocation();
+        return pos != null
+                ? Math.round(pos.y * NODE_COORD_QUANTIZE)
+                : (long) loc.getY() * 512L + (long) loc.yOffsetPixels * 64L;
+    }
+
+    private static long quantizeCoordZ(TrackNodeLocation loc) {
+        Vec3 pos = loc.getLocation();
+        return pos != null ? Math.round(pos.z * NODE_COORD_QUANTIZE) : (long) loc.getZ() * 512L;
+    }
+
     private static int compareLocations(TrackNodeLocation a, TrackNodeLocation b) {
-        int c = Integer.compare(a.getX(), b.getX());
+        int c = Long.compare(quantizeCoordX(a), quantizeCoordX(b));
+        if (c != 0) return c;
+        c = Long.compare(quantizeCoordY(a), quantizeCoordY(b));
+        if (c != 0) return c;
+        c = Long.compare(quantizeCoordZ(a), quantizeCoordZ(b));
+        if (c != 0) return c;
+        c = Integer.compare(a.getX(), b.getX());
         if (c != 0) return c;
         c = Integer.compare(a.getY(), b.getY());
         if (c != 0) return c;

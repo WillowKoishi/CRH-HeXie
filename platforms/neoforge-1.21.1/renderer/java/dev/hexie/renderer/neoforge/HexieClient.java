@@ -169,6 +169,7 @@ public final class HexieClient {
     }
 
     private void tick(ClientTickEvent.Post event) {
+        vectorSurfaces.tick20Hz();
         if (Minecraft.getInstance().level != null && !Minecraft.getInstance().isPaused()) demo.tick();
     }
 
@@ -209,7 +210,7 @@ public final class HexieClient {
         presentAll(frame, event.getPartialTick().getGameTimeDeltaPartialTick(false));
         timings.presentNs += System.nanoTime() - presStart;
         if (engine().hasPendingImageUpdates()) StandardGeometry.pumpImageUpdates();
-        if (tier == RenderSettings.Tier.FULL) {
+        if (tier == RenderSettings.Tier.FULL && level == null) {
             StandardGeometry.pumpGpuPrewarm(1_500_000L);
         }
         var snap = engine().snapshot();

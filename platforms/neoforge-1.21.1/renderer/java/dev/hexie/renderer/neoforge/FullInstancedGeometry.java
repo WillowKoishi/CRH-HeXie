@@ -438,12 +438,12 @@ final class FullInstancedGeometry {
 
         long syncedCompactEpoch = Long.MIN_VALUE;
         int syncedGroupCount;
-        long syncedWorldSecVer = Long.MIN_VALUE;
-        int syncedWorldSize = -1;
-        // Static-world zero-upload GPU pose cache (camera movement NEVER invalidates GroupCell poses!)
+        long bucketPoseEpoch = 1L;
+        long syncedFixedEpoch = Long.MIN_VALUE;
+        long syncedFixedClearGen = Long.MIN_VALUE;
+        // Static-world zero-upload GPU pose cache (decoupled from unrelated dynamic sectionsVersion/worldSize churn!)
         int staticPoseSlot = -1;
-        long staticPoseSecVer = Long.MIN_VALUE;
-        int staticPoseWorldSize = -1;
+        long staticPoseClearGen = Long.MIN_VALUE;
         boolean staticHasNormal;
         boolean staticHasFlipped;
         int uploadedPartCount;
@@ -464,7 +464,8 @@ final class FullInstancedGeometry {
             liveGroupCount++;
             if (cg.fixedWorld) fixedGroupCount++;
             livePartCount += cg.parts.length;
-            syncedWorldSecVer = Long.MIN_VALUE;
+            bucketPoseEpoch++;
+            syncedFixedEpoch = Long.MIN_VALUE;
             staticPoseSlot = -1;
         }
 
@@ -477,7 +478,8 @@ final class FullInstancedGeometry {
                 if (cg.fixedWorld) fixedGroupCount--;
                 tombstoneCount++;
                 livePartCount -= cg.parts.length;
-                syncedWorldSecVer = Long.MIN_VALUE;
+                bucketPoseEpoch++;
+                syncedFixedEpoch = Long.MIN_VALUE;
                 staticPoseSlot = -1;
             }
         }
@@ -502,7 +504,8 @@ final class FullInstancedGeometry {
             }
             tombstoneCount = 0;
             compactEpoch++;
-            syncedWorldSecVer = Long.MIN_VALUE;
+            bucketPoseEpoch++;
+            syncedFixedEpoch = Long.MIN_VALUE;
             staticPoseSlot = -1;
         }
 
@@ -725,8 +728,9 @@ final class FullInstancedGeometry {
             orderedModels.clear();
             liveGroupCount = fixedGroupCount = tombstoneCount = livePartCount = 0;
             staticPoseSlot = -1;
-            staticPoseSecVer = Long.MIN_VALUE;
-            staticPoseWorldSize = -1;
+            staticPoseClearGen = Long.MIN_VALUE;
+            syncedFixedEpoch = Long.MIN_VALUE;
+            syncedFixedClearGen = Long.MIN_VALUE;
             uploadedPartCount = totalCmdCount = totalInstSlots = 0;
             cachedTexId = 0;
             syncedCompactEpoch = Long.MIN_VALUE;
@@ -757,6 +761,8 @@ final class FullInstancedGeometry {
 
     private static final class LayerCache {
         long sectionsVersion = Long.MIN_VALUE;
+        long changeSeq = -1L;
+        long clearGen = Long.MIN_VALUE;
         long paintTexRevision = Long.MIN_VALUE;
         long dynamicTexRevision = Long.MIN_VALUE;
         int totalSharedEntries;
@@ -774,11 +780,16 @@ final class FullInstancedGeometry {
             buckets = new TexBucket[0];
             totalSharedEntries = 0;
             sectionsVersion = Long.MIN_VALUE;
+            changeSeq = -1L;
+            clearGen = Long.MIN_VALUE;
             paintTexRevision = Long.MIN_VALUE;
             dynamicTexRevision = Long.MIN_VALUE;
             bucketsDirty = false;
         }
     }
+
+    private static final it.unimi.dsi.fastutil.longs.LongOpenHashSet layerChangedScratch =
+            new it.unimi.dsi.fastutil.longs.LongOpenHashSet(64);
 
     private static final LayerCache[] LAYER_CACHES = {
             new LayerCache(), new LayerCache(), new LayerCache()
@@ -991,7 +1002,8 @@ final class FullInstancedGeometry {
     }
 
     private static void syncLayerCache(LayerCache cache, Pass pass, RendererBackend.Snapshot scene, float defaultSky) {
-        long ver = ClientRenderState.engine().sectionsVersion();
+        var eng = ClientRenderState.engine();
+        long ver = eng.sectionsVersion();
         long paintRev = BakedPaintTextureCache.revision();
         long dynTexRev = StandardGeometry.dynamicTextureRevision();
         if (cache.dynamicTexRevision != dynTexRev) {
@@ -1006,43 +1018,82 @@ final class FullInstancedGeometry {
         Map<Long, StandardGeometry.GroupBucketCache> groupMap = StandardGeometry.groupBucketsView(scene);
         Map<Long, InstanceStyle> groupStyles = scene.groupStyles();
 
-        // 1. Remove departed, modified, or paint-texture-invalidated groups
-        if (!cache.liveGroups.isEmpty()) {
-            var it = cache.liveGroups.entrySet().iterator();
-            while (it.hasNext()) {
-                var e = it.next();
-                StandardGeometry.GroupBucketCache cur = groupMap.get(e.getKey());
-                GroupContrib prev = e.getValue();
-                if (cur == null || cur.section != prev.section
-                        || (paintChanged && hasPaintMaterial(cur.entriesForLayer(layerIdx)))) {
-                    removeContrib(cache, e.getKey(), prev);
-                    it.remove();
-                }
-            }
-        }
+        long curClearGen = eng.clearGeneration();
+        layerChangedScratch.clear();
+        long nextSeq = !paintChanged
+                ? eng.copyChangedGroupsSince(cache.changeSeq, cache.clearGen, layerChangedScratch)
+                : -1L;
 
-        // 2. Add newly arrived or updated groups
-        for (var e : groupMap.entrySet()) {
-            Long boxedGid = e.getKey();
-            StandardGeometry.GroupBucketCache gc = e.getValue();
-            GroupContrib prev = cache.liveGroups.get(boxedGid);
-            if (prev != null && prev.section == gc.section) continue;
-            StandardGeometry.PassEntry[] entries = gc.entriesForLayer(layerIdx);
-            if (entries.length == 0) {
+        if (nextSeq >= 0L) {
+            cache.changeSeq = nextSeq;
+            var it = layerChangedScratch.iterator();
+            while (it.hasNext()) {
+                Long boxedGid = Long.valueOf(it.nextLong());
+                StandardGeometry.GroupBucketCache gc = groupMap.get(boxedGid);
+                GroupContrib prev = cache.liveGroups.get(boxedGid);
+                if (gc == null) {
+                    if (prev != null) {
+                        removeContrib(cache, boxedGid, prev);
+                        cache.liveGroups.remove(boxedGid);
+                    }
+                    continue;
+                }
+                if (prev != null && prev.section == gc.section) continue;
+                StandardGeometry.PassEntry[] entries = gc.entriesForLayer(layerIdx);
                 if (prev != null) {
                     removeContrib(cache, boxedGid, prev);
-                    cache.liveGroups.remove(boxedGid);
                 }
-                continue;
+                if (entries.length == 0) {
+                    cache.liveGroups.remove(boxedGid);
+                    continue;
+                }
+                InstanceStyle gStyle = groupStyles.isEmpty() ? null : groupStyles.get(boxedGid);
+                boolean groupHasStyle = gStyle != null && !gStyle.isDefault();
+                GroupContrib next = buildGroupContrib(boxedGid, gc.section, entries, pass, defaultSky, groupHasStyle);
+                addContrib(cache, boxedGid, next);
+                cache.liveGroups.put(boxedGid, next);
             }
-            if (prev != null) {
-                removeContrib(cache, boxedGid, prev);
+        } else {
+            cache.clearGen = curClearGen;
+            cache.changeSeq = eng.currentChangeLogSeq();
+            // 1. Remove departed, modified, or paint-texture-invalidated groups
+            if (!cache.liveGroups.isEmpty()) {
+                var it = cache.liveGroups.entrySet().iterator();
+                while (it.hasNext()) {
+                    var e = it.next();
+                    StandardGeometry.GroupBucketCache cur = groupMap.get(e.getKey());
+                    GroupContrib prev = e.getValue();
+                    if (cur == null || cur.section != prev.section
+                            || (paintChanged && hasPaintMaterial(cur.entriesForLayer(layerIdx)))) {
+                        removeContrib(cache, e.getKey(), prev);
+                        it.remove();
+                    }
+                }
             }
-            InstanceStyle gStyle = groupStyles.isEmpty() ? null : groupStyles.get(boxedGid);
-            boolean groupHasStyle = gStyle != null && !gStyle.isDefault();
-            GroupContrib next = buildGroupContrib(boxedGid, gc.section, entries, pass, defaultSky, groupHasStyle);
-            addContrib(cache, boxedGid, next);
-            cache.liveGroups.put(boxedGid, next);
+
+            // 2. Add newly arrived or updated groups
+            for (var e : groupMap.entrySet()) {
+                Long boxedGid = e.getKey();
+                StandardGeometry.GroupBucketCache gc = e.getValue();
+                GroupContrib prev = cache.liveGroups.get(boxedGid);
+                if (prev != null && prev.section == gc.section) continue;
+                StandardGeometry.PassEntry[] entries = gc.entriesForLayer(layerIdx);
+                if (entries.length == 0) {
+                    if (prev != null) {
+                        removeContrib(cache, boxedGid, prev);
+                        cache.liveGroups.remove(boxedGid);
+                    }
+                    continue;
+                }
+                if (prev != null) {
+                    removeContrib(cache, boxedGid, prev);
+                }
+                InstanceStyle gStyle = groupStyles.isEmpty() ? null : groupStyles.get(boxedGid);
+                boolean groupHasStyle = gStyle != null && !gStyle.isDefault();
+                GroupContrib next = buildGroupContrib(boxedGid, gc.section, entries, pass, defaultSky, groupHasStyle);
+                addContrib(cache, boxedGid, next);
+                cache.liveGroups.put(boxedGid, next);
+            }
         }
 
         // 3. Compact tombstoned buckets & refresh array
@@ -1254,6 +1305,7 @@ final class FullInstancedGeometry {
         final float eyeLocalZ = (float) (eyeZ - eyeCellZ * CELL_SIZE);
         final boolean hasDeformed = !deformed.isEmpty();
         final int worldSize = worldPoses.size();
+        final long clearGen = ClientRenderState.engine().clearGeneration();
 
         int boundCullProg = 0;
         boolean unstyledUniformsSet = false;
@@ -1343,12 +1395,11 @@ final class FullInstancedGeometry {
                 long outInstBytes = (long) b.totalInstSlots * INSTANCE_BYTES;
                 long outStyleBytes = styled ? (long) b.totalInstSlots * STYLE_BYTES : 0L;
 
-                final boolean fixedFast = b.syncedWorldSecVer == secVer && b.syncedWorldSize == worldSize;
-                final boolean allFixed = b.fixedBucket && b.fixedGroupCount == b.liveGroupCount;
-                final boolean reuseStaticGpuPoses = fixedFast && allFixed && !styled
+                final boolean fixedFast = b.syncedFixedEpoch == b.bucketPoseEpoch && b.syncedFixedClearGen == clearGen;
+                final boolean allFixed = b.fixedBucket && b.fixedGroupCount == b.liveGroupCount && b.liveGroupCount > 0;
+                final boolean reuseStaticGpuPoses = allFixed && !styled
                         && b.staticPoseSlot >= 0
-                        && b.staticPoseSecVer == secVer
-                        && b.staticPoseWorldSize == worldSize;
+                        && b.staticPoseClearGen == clearGen;
 
                 int poseBufId;
                 int slotA;
@@ -1481,8 +1532,8 @@ final class FullInstancedGeometry {
                         styleOff += STYLE_FLOATS;
                     }
                     if (!fixedFast) {
-                        b.syncedWorldSecVer = secVer;
-                        b.syncedWorldSize = worldSize;
+                        b.syncedFixedEpoch = b.bucketPoseEpoch;
+                        b.syncedFixedClearGen = clearGen;
                     }
                     if (liveVisibleGroups == 0) continue;
 
@@ -1494,12 +1545,13 @@ final class FullInstancedGeometry {
                     glNamedBufferSubData(b.groupPoseSsbo[slotA], 0L, gpBuf);
                     poseBufId = b.groupPoseSsbo[slotA];
 
-                    if (allFixed && !styled) {
+                    if (allFixed && !styled && liveVisibleGroups == b.liveGroupCount) {
                         b.staticPoseSlot = slotA;
-                        b.staticPoseSecVer = secVer;
-                        b.staticPoseWorldSize = worldSize;
+                        b.staticPoseClearGen = clearGen;
                         b.staticHasNormal = hasNormalGroup;
                         b.staticHasFlipped = hasFlippedGroup;
+                    } else if (b.staticPoseSlot == slotA) {
+                        b.staticPoseSlot = -1;
                     }
 
                     if (styled) {

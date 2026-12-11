@@ -41,6 +41,9 @@ import willow.train.hexie.render.GizmoOverlaySubmission;
 public final class FreePlaceClientController {
     private static final FreePlacePlacementController CORE_CONTROLLER = new FreePlacePlacementController();
     private static boolean installed;
+    private static long lastHudPreviewTick = Long.MIN_VALUE;
+    private static long lastHudPreviewKey = Long.MIN_VALUE;
+    private static PlacementPreview cachedHudPreview;
 
     public record PlacementPreview(
             BlockPos clickedPos,
@@ -197,8 +200,43 @@ public final class FreePlaceClientController {
 
     private static void onRenderGui(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.screen != null || mc.player == null) return;
-        PlacementPreview preview = activePreview();
+        if (mc.screen != null || mc.player == null || mc.level == null) return;
+        ItemStack held = heldFreePlaceStack(mc.player);
+        if (held.isEmpty()) {
+            cachedHudPreview = null;
+            return;
+        }
+        long gameTick = mc.level.getGameTime();
+        Vec3 eye = mc.player.getEyePosition(1.0f);
+        Vec3 view = mc.player.getViewVector(1.0f);
+        long hitKey = 0L;
+        if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+            Vec3 loc = bhr.getLocation();
+            hitKey = bhr.getBlockPos().asLong() * 31L
+                    + bhr.getDirection().ordinal() * 17L
+                    + Math.round(loc.x * 32.0) * 131L
+                    + Math.round(loc.y * 32.0) * 257L
+                    + Math.round(loc.z * 32.0) * 521L;
+        }
+        long hudKey = hitKey
+                ^ (Math.round(eye.x * 16.0) * 1009L)
+                ^ (Math.round(eye.y * 16.0) * 2027L)
+                ^ (Math.round(eye.z * 16.0) * 4057L)
+                ^ (Math.round(view.x * 64.0) * 8111L)
+                ^ (Math.round(view.y * 64.0) * 16223L)
+                ^ (Math.round(view.z * 64.0) * 32441L)
+                ^ (Screen.hasControlDown() ? 0x1111L : 0L)
+                ^ (mc.player.isShiftKeyDown() ? 0x2222L : 0L)
+                ^ ((long) System.identityHashCode(held.getItem()) << 16);
+        PlacementPreview preview;
+        if (lastHudPreviewTick == gameTick && lastHudPreviewKey == hudKey) {
+            preview = cachedHudPreview;
+        } else {
+            preview = activePreview();
+            lastHudPreviewTick = gameTick;
+            lastHudPreviewKey = hudKey;
+            cachedHudPreview = preview;
+        }
         if (preview == null) return;
         Optional<FreePlacePlacementController.HudStatus> hudOpt = CORE_CONTROLLER.buildHudStatus(preview.corePreview());
         if (hudOpt.isEmpty()) return;

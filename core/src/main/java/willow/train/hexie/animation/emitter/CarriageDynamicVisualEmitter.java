@@ -511,7 +511,8 @@ public final class CarriageDynamicVisualEmitter {
             List<DynamicCellEntry> dynamicCells,
             List<DynamicCellEntry> tickableCells,
             List<DynamicCellEntry> couplerAndEndFaceCells,
-            double cellsFloorOffset) {}
+            double cellsFloorOffset,
+            boolean hasLiveDisplayCandidate) {}
 
     private final Map<UUID, DynamicCellIndex> cellIndexByCarriage = new HashMap<>();
     private final Map<String, VectorTextSurface> cachedSurfaces = new HashMap<>();
@@ -1165,7 +1166,7 @@ public final class CarriageDynamicVisualEmitter {
      */
     private DynamicCellIndex indexForCarriage(UUID carId, Map<Cell, BlockStateData> cells) {
         if (cells == null || cells.isEmpty()) {
-            return new DynamicCellIndex(Map.of(), List.of(), List.of(), List.of(), 0.0);
+            return new DynamicCellIndex(Map.of(), List.of(), List.of(), List.of(), 0.0, false);
         }
         DynamicCellIndex cached = cellIndexByCarriage.get(carId);
         if (cached != null && cached.sourceCells() == cells) {
@@ -1176,10 +1177,17 @@ public final class CarriageDynamicVisualEmitter {
         List<DynamicCellEntry> couplers = new ArrayList<>(4);
         double floorOffset = 0.0;
         boolean foundFloorOffset = false;
+        boolean hasLiveDisplayCandidate = false;
         for (Map.Entry<Cell, BlockStateData> entry : cells.entrySet()) {
             Cell cell = entry.getKey();
             BlockStateData b = entry.getValue();
             if (b == null || b.isAir()) continue;
+            if (!hasLiveDisplayCandidate && "hexie".equals(b.blockId().namespace())) {
+                String dp = b.blockId().path();
+                if (dp.endsWith("_driving_console") || dp.contains("display") || dp.contains("pis") || dp.contains("sign")) {
+                    hasLiveDisplayCandidate = true;
+                }
+            }
             if (!foundFloorOffset && b.payload().isPresent()) {
                 Optional<BogeyCellData> bd = b.payloadAs(BogeyCellData.class);
                 if (bd.isPresent()) {
@@ -1243,7 +1251,8 @@ public final class CarriageDynamicVisualEmitter {
                 dynamics.isEmpty() ? List.of() : List.copyOf(dynamics),
                 tickables.isEmpty() ? List.of() : List.copyOf(tickables),
                 couplers.isEmpty() ? List.of() : List.copyOf(couplers),
-                floorOffset);
+                floorOffset,
+                hasLiveDisplayCandidate);
         cellIndexByCarriage.put(carId, built);
         return built;
     }
@@ -1582,6 +1591,38 @@ public final class CarriageDynamicVisualEmitter {
                 }
             }
         }
+    }
+
+    /** Returns {@code true} if any chaser/wiper/cab-handle animation moved on the latest tick for {@code carId}. */
+    public boolean hasActiveAnimationTick(UUID carId) {
+        if (carId == null) return false;
+        Set<Long> groups = tickGroupsByCarriage.get(carId);
+        if (groups == null || groups.isEmpty()) return false;
+        for (Long gid : groups) {
+            LinearChaser ch = chasers.get(gid);
+            if (ch != null && Math.abs(ch.current() - ch.previous()) > 1e-6f) {
+                return true;
+            }
+            WiperAndPartKinematics.Ss7dWiperController sw = ss7dWipers.get(gid);
+            if (sw != null && !sw.parked()) {
+                return true;
+            }
+            WiperAndPartKinematics.Cr200jWiperChaser cw = cr200jWipers.get(gid);
+            if (cw != null && Math.abs(cw.value(1.0f) - cw.value(0.0f)) > 1e-6f) {
+                return true;
+            }
+            HandleState currH = currCabHandles.get(gid);
+            if (currH != null && !currH.equals(prevCabHandles.get(gid))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns {@code true} if {@code carId} contains cab consoles or electronic displays that may update while parked. */
+    public boolean hasLiveDisplayCandidate(UUID carId, Map<Cell, BlockStateData> cells) {
+        if (carId == null || cells == null || cells.isEmpty()) return false;
+        return indexForCarriage(carId, cells).hasLiveDisplayCandidate();
     }
 
     // ==================== Per-Frame Pure-Java API-6 Emission ====================
@@ -2811,6 +2852,8 @@ public final class CarriageDynamicVisualEmitter {
 
         List<DynamicCellEntry> dynamicCells = cellIndex.dynamicCells();
         Set<Cell> stickeredCells = parsedAtt.stickeredCells;
+        List<DynamicCellEntry> mergedFpEntries = null;
+        long mergedFpSig = 17L;
         for (int di = 0, dn = dynamicCells.size(); di < dn; di++) {
             DynamicCellEntry dce = dynamicCells.get(di);
             Cell cell = dce.cell();
@@ -2871,22 +2914,24 @@ public final class CarriageDynamicVisualEmitter {
                     hIdx++;
                 }
                 long cfgSig = cfg.renderSignature();
-                String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
-                if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
-                    builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
-                            geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
-                }
-                ModelPartRef part = ModelPartRef.of(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()));
                 long partSig = cfgSig * 31L + facing.ordinal() * 17L + readyMask ^ cell.hashCode();
                 if (!stickeredCells.isEmpty() && stickeredCells.contains(cell)) {
+                    String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
+                    if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
+                        builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
+                                geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
+                    }
+                    ModelPartRef part = ModelPartRef.of(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
+                            RenderPose.translated(cell.x(), cell.y(), cell.z()));
                     if (stickeredFpParts == null) stickeredFpParts = new ArrayList<>(8);
                     if (stickeredFpCellSet == null) stickeredFpCellSet = new HashSet<>(8);
                     stickeredFpParts.add(part);
                     stickeredFpCellSet.add(cell);
                     stickeredFpSig = stickeredFpSig * 31L + partSig;
                 } else {
-                    rigidParts.add(part);
+                    if (mergedFpEntries == null) mergedFpEntries = new ArrayList<>(64);
+                    mergedFpEntries.add(dce);
+                    mergedFpSig = mergedFpSig * 31L + partSig;
                     rigidSig = rigidSig * 31L + partSig;
                 }
                 continue;
@@ -2908,22 +2953,24 @@ public final class CarriageDynamicVisualEmitter {
                     hIdx++;
                 }
                 long cfgSig = CustomSceneEmitter.roofSignature(cfg);
-                String geomId = "hexie:fpr_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal()
-                        + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask);
-                if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
-                    builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
-                            geomId, 1L, facing, cfg, acOpen, assets::hasTexture));
-                }
-                ModelPartRef part = ModelPartRef.of(geomId, "solid", RenderPose.translated(cell.x(), cell.y(), cell.z()));
                 long partSig = cfgSig * 31L + facing.ordinal() * 13L + (acOpen ? 1L : 0L) + readyMask ^ cell.hashCode();
                 if (!stickeredCells.isEmpty() && stickeredCells.contains(cell)) {
+                    String geomId = "hexie:fpr_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal()
+                            + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask);
+                    if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
+                        builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
+                                geomId, 1L, facing, cfg, acOpen, assets::hasTexture));
+                    }
+                    ModelPartRef part = ModelPartRef.of(geomId, "solid", RenderPose.translated(cell.x(), cell.y(), cell.z()));
                     if (stickeredFpParts == null) stickeredFpParts = new ArrayList<>(8);
                     if (stickeredFpCellSet == null) stickeredFpCellSet = new HashSet<>(8);
                     stickeredFpParts.add(part);
                     stickeredFpCellSet.add(cell);
                     stickeredFpSig = stickeredFpSig * 31L + partSig;
                 } else {
-                    rigidParts.add(part);
+                    if (mergedFpEntries == null) mergedFpEntries = new ArrayList<>(64);
+                    mergedFpEntries.add(dce);
+                    mergedFpSig = mergedFpSig * 31L + partSig;
                     rigidSig = rigidSig * 31L + partSig;
                 }
                 continue;
@@ -2944,22 +2991,24 @@ public final class CarriageDynamicVisualEmitter {
                     hIdx++;
                 }
                 long cfgSig = CustomSceneEmitter.omniSignature(cfg);
-                String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
-                if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
-                    builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniMesh(
-                            geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
-                }
-                ModelPartRef part = ModelPartRef.of(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT),
-                        RenderPose.translated(cell.x(), cell.y(), cell.z()));
                 long partSig = cfgSig * 31L + facing.ordinal() * 19L + readyMask ^ cell.hashCode();
                 if (!stickeredCells.isEmpty() && stickeredCells.contains(cell)) {
+                    String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
+                    if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
+                        builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniMesh(
+                                geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
+                    }
+                    ModelPartRef part = ModelPartRef.of(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT),
+                            RenderPose.translated(cell.x(), cell.y(), cell.z()));
                     if (stickeredFpParts == null) stickeredFpParts = new ArrayList<>(8);
                     if (stickeredFpCellSet == null) stickeredFpCellSet = new HashSet<>(8);
                     stickeredFpParts.add(part);
                     stickeredFpCellSet.add(cell);
                     stickeredFpSig = stickeredFpSig * 31L + partSig;
                 } else {
-                    rigidParts.add(part);
+                    if (mergedFpEntries == null) mergedFpEntries = new ArrayList<>(64);
+                    mergedFpEntries.add(dce);
+                    mergedFpSig = mergedFpSig * 31L + partSig;
                     rigidSig = rigidSig * 31L + partSig;
                 }
                 continue;
@@ -3123,6 +3172,47 @@ public final class CarriageDynamicVisualEmitter {
                     || isLivePisCell(path, props)) {
                 nonRigid.add(dce);
             }
+        }
+
+        if (mergedFpEntries != null && !mergedFpEntries.isEmpty()) {
+            // Merge ALL unstickered FreePaint cells in this carriage into ONE content-hash-shared
+            // ProceduralMeshSpec (shared across identical cars on 8/16-car trains; collapses ~1,000 PartRecords -> ~5!).
+            long carFpSig = mergedFpSig ^ (mergedFpEntries.size() * 0x9E3779B97F4A7C15L);
+            String carFpGeomId = "hexie:fp_car:" + Long.toHexString(carFpSig);
+            if (emittedSharedProceduralGeomIds.add(carFpGeomId) && !assets.hasCompiledGeometry(carFpGeomId, 1L)) {
+                List<ProceduralMeshSpec.Tri> mergedTris = new ArrayList<>(mergedFpEntries.size() * 14);
+                for (int fi = 0, fn = mergedFpEntries.size(); fi < fn; fi++) {
+                    DynamicCellEntry fe = mergedFpEntries.get(fi);
+                    Cell fc = fe.cell();
+                    BlockStateData fb = fe.state();
+                    String fpPath = fb.blockId().path();
+                    ProceduralMeshSpec cs;
+                    if ("free_paint_panel".equals(fpPath)) {
+                        PanelConfig cfg = fb.payloadAs(FreePaintPanelCellData.class)
+                                .map(PanelConfig::fromCellData).orElse(PanelConfig.DEFAULT);
+                        cs = CustomSceneEmitter.buildFreePaintPanelMesh(
+                                "", 1L, fc.x(), fc.y(), fc.z(), fe.facing(), cfg, assets::hasTexture);
+                    } else if ("free_paint_roof".equals(fpPath)) {
+                        RoofConfig cfg = fb.payloadAs(FreePaintRoofCellData.class)
+                                .map(RoofConfig::fromCellData).orElse(RoofConfig.DEFAULT);
+                        boolean acOpen = "true".equalsIgnoreCase(fb.properties().get("open"));
+                        cs = CustomSceneEmitter.buildFreePaintRoofMesh(
+                                "", 1L, fc.x(), fc.y(), fc.z(), fe.facing(), cfg, acOpen, assets::hasTexture);
+                    } else {
+                        OmniConfig cfg = fb.payloadAs(FreePaintOmniCellData.class)
+                                .map(OmniConfig::fromCellData).orElse(OmniConfig.DEFAULT);
+                        cs = CustomSceneEmitter.buildFreePaintOmniMesh(
+                                "", 1L, fc.x(), fc.y(), fc.z(), fe.facing(), cfg, assets::hasTexture);
+                    }
+                    if (cs != null && !cs.isEmpty()) {
+                        mergedTris.addAll(cs.triangles());
+                    }
+                }
+                if (!mergedTris.isEmpty()) {
+                    builder.addProceduralMesh(new ProceduralMeshSpec(carFpGeomId, 1L, mergedTris));
+                }
+            }
+            rigidParts.add(ModelPartRef.of(carFpGeomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, RenderPose.IDENTITY));
         }
 
         List<ModelPartRef> immutableRigidParts = rigidParts.isEmpty() ? List.of() : List.copyOf(rigidParts);

@@ -370,14 +370,81 @@ final class StandardGeometry {
         }
     }
     private record VanillaMeshSlice(CompiledMesh compiled, RendererBackend.Submesh mesh, Pose localPose) {}
-    private record VanillaPassEntry(long group, RendererBackend.Section section, String material,
-                                    int instanceIdx, int start,
-                                    RendererBackend.Submesh singleMesh, CompiledMesh singleCompiled,
-                                    Pose singleLocalPose, List<VanillaMeshSlice> mergedSlices) {}
+    private static final class VanillaPassEntry {
+        final long group;
+        final RendererBackend.Section section;
+        final String material;
+        final int instanceIdx;
+        final int start;
+        final RendererBackend.Submesh singleMesh;
+        final CompiledMesh singleCompiled;
+        final Pose singleLocalPose;
+        final List<VanillaMeshSlice> mergedSlices;
+        private VanillaBatchKey keyBlock0, keyBlock1, keyEnt0, keyEnt1;
+
+        VanillaPassEntry(long group, RendererBackend.Section section, String material,
+                         int instanceIdx, int start,
+                         RendererBackend.Submesh singleMesh, CompiledMesh singleCompiled,
+                         Pose singleLocalPose, List<VanillaMeshSlice> mergedSlices) {
+            this.group = group;
+            this.section = section;
+            this.material = material;
+            this.instanceIdx = instanceIdx;
+            this.start = start;
+            this.singleMesh = singleMesh;
+            this.singleCompiled = singleCompiled;
+            this.singleLocalPose = singleLocalPose;
+            this.mergedSlices = mergedSlices;
+        }
+
+        VanillaBatchKey batchKey(boolean useBlockFormat, boolean useLod1) {
+            if (useBlockFormat) {
+                if (useLod1) {
+                    VanillaBatchKey k = keyBlock1;
+                    if (k == null) keyBlock1 = k = new VanillaBatchKey(group, instanceIdx, start, material, true, true);
+                    return k;
+                }
+                VanillaBatchKey k = keyBlock0;
+                if (k == null) keyBlock0 = k = new VanillaBatchKey(group, instanceIdx, start, material, true, false);
+                return k;
+            }
+            if (useLod1) {
+                VanillaBatchKey k = keyEnt1;
+                if (k == null) keyEnt1 = k = new VanillaBatchKey(group, instanceIdx, start, material, false, true);
+                return k;
+            }
+            VanillaBatchKey k = keyEnt0;
+            if (k == null) keyEnt0 = k = new VanillaBatchKey(group, instanceIdx, start, material, false, false);
+            return k;
+        }
+    }
+    private static final VanillaPassEntry[] EMPTY_VANILLA_ENTRIES = new VanillaPassEntry[0];
+    private static final class VanillaGroupBucketCache {
+        final RendererBackend.Section section;
+        final VanillaPassEntry[] solid;
+        final VanillaPassEntry[] cutout;
+        final VanillaPassEntry[] translucent;
+
+        VanillaGroupBucketCache(RendererBackend.Section section,
+                                VanillaPassEntry[] solid, VanillaPassEntry[] cutout, VanillaPassEntry[] translucent) {
+            this.section = section;
+            this.solid = solid != null && solid.length > 0 ? solid : EMPTY_VANILLA_ENTRIES;
+            this.cutout = cutout != null && cutout.length > 0 ? cutout : EMPTY_VANILLA_ENTRIES;
+            this.translucent = translucent != null && translucent.length > 0 ? translucent : EMPTY_VANILLA_ENTRIES;
+        }
+    }
     private static long bucketSectionsVersion = Long.MIN_VALUE;
+    private static long bucketChangeSeq = -1L;
+    private static long bucketClearGen = Long.MIN_VALUE;
+    private static boolean allGroupArraysDirty = true;
+    private static final it.unimi.dsi.fastutil.longs.LongOpenHashSet bucketChangedScratch =
+            new it.unimi.dsi.fastutil.longs.LongOpenHashSet(64);
     private static long flatBucketsVersion = Long.MIN_VALUE;
     private static long vanillaBucketsVersion = Long.MIN_VALUE;
+    private static long vanillaChangeSeq = -1L;
+    private static long vanillaClearGen = Long.MIN_VALUE;
     private static final Map<Long, GroupBucketCache> GROUP_BUCKET_CACHE = new LinkedHashMap<>();
+    private static final Map<Long, VanillaGroupBucketCache> VANILLA_GROUP_BUCKET_CACHE = new LinkedHashMap<>();
     private static final List<PassEntry> SOLID_ENTRIES = new ArrayList<>();
     private static final List<PassEntry> CUTOUT_ENTRIES = new ArrayList<>();
     private static final List<PassEntry> TRANSLUCENT_ENTRIES = new ArrayList<>();
@@ -449,6 +516,8 @@ final class StandardGeometry {
         int probe0 = Integer.MIN_VALUE, probe1 = Integer.MIN_VALUE, probe2 = Integer.MIN_VALUE;
         int[] baseWords;
         float[] localPosNorm;
+        long[] fixedLightQuadBits;
+        boolean canFastUniformPatch;
         boolean hasBounds;
         boolean allZeroLight;
         int zeroRetries;
@@ -864,12 +933,18 @@ final class StandardGeometry {
         allGroupOpaqueCounts = allGroupTransCounts = new int[0];
         lastExpectWorldRef = null;
         lastExpectSectionsVer = Long.MIN_VALUE;
+        VANILLA_GROUP_BUCKET_CACHE.clear();
         VANILLA_SOLID_ENTRIES.clear();
         VANILLA_CUTOUT_ENTRIES.clear();
         VANILLA_TRANSLUCENT_ENTRIES.clear();
         bucketSectionsVersion = Long.MIN_VALUE;
+        bucketChangeSeq = -1L;
+        bucketClearGen = Long.MIN_VALUE;
+        allGroupArraysDirty = true;
         flatBucketsVersion = Long.MIN_VALUE;
         vanillaBucketsVersion = Long.MIN_VALUE;
+        vanillaChangeSeq = -1L;
+        vanillaClearGen = Long.MIN_VALUE;
         lastStaticEvictVersion = Long.MIN_VALUE;
         lastVanillaEvictVersion = Long.MIN_VALUE;
         VANILLA_LIGHT_CACHE.clear();
@@ -904,25 +979,54 @@ final class StandardGeometry {
     }
 
     private static void ensurePassBuckets(RendererBackend.Snapshot scene) {
-        long ver = engine().sectionsVersion();
+        var eng = engine();
+        long ver = eng.sectionsVersion();
         if (bucketSectionsVersion == ver) return;
         bucketSectionsVersion = ver;
         var sections = scene.sections();
+        long curClearGen = eng.clearGeneration();
 
-        if (!GROUP_BUCKET_CACHE.isEmpty()) {
-            GROUP_BUCKET_CACHE.keySet().removeIf(gid -> !sections.containsKey(gid));
-        }
-
-        for (var entry : sections.entrySet()) {
-            Long boxedGroup = entry.getKey();
-            var section = entry.getValue();
-            GroupBucketCache cached = GROUP_BUCKET_CACHE.get(boxedGroup);
-            if (cached == null || cached.section != section) {
-                cached = buildGroupBucket(boxedGroup, section);
-                GROUP_BUCKET_CACHE.put(boxedGroup, cached);
+        bucketChangedScratch.clear();
+        long nextSeq = eng.copyChangedGroupsSince(bucketChangeSeq, bucketClearGen, bucketChangedScratch);
+        if (nextSeq >= 0L) {
+            bucketChangeSeq = nextSeq;
+            var it = bucketChangedScratch.iterator();
+            while (it.hasNext()) {
+                Long boxedGroup = Long.valueOf(it.nextLong());
+                var section = sections.get(boxedGroup);
+                if (section == null) {
+                    GROUP_BUCKET_CACHE.remove(boxedGroup);
+                } else {
+                    GroupBucketCache cached = GROUP_BUCKET_CACHE.get(boxedGroup);
+                    if (cached == null || cached.section != section) {
+                        GROUP_BUCKET_CACHE.put(boxedGroup, buildGroupBucket(boxedGroup, section));
+                    }
+                }
+            }
+        } else {
+            bucketClearGen = curClearGen;
+            bucketChangeSeq = eng.currentChangeLogSeq();
+            if (!GROUP_BUCKET_CACHE.isEmpty()) {
+                GROUP_BUCKET_CACHE.keySet().removeIf(gid -> !sections.containsKey(gid));
+            }
+            for (var entry : sections.entrySet()) {
+                Long boxedGroup = entry.getKey();
+                var section = entry.getValue();
+                GroupBucketCache cached = GROUP_BUCKET_CACHE.get(boxedGroup);
+                if (cached == null || cached.section != section) {
+                    GROUP_BUCKET_CACHE.put(boxedGroup, buildGroupBucket(boxedGroup, section));
+                }
             }
         }
 
+        allGroupArraysDirty = true;
+        lastExpectWorldRef = null;
+        lastExpectSectionsVer = Long.MIN_VALUE;
+    }
+
+    private static void ensureAllGroupArrays() {
+        if (!allGroupArraysDirty) return;
+        allGroupArraysDirty = false;
         int totalGroups = GROUP_BUCKET_CACHE.size();
         allGroupIds = new Long[totalGroups];
         allGroupOpaqueCounts = new int[totalGroups];
@@ -934,8 +1038,6 @@ final class StandardGeometry {
             allGroupTransCounts[gi] = gc.translucent.length;
             gi++;
         }
-        lastExpectWorldRef = null;
-        lastExpectSectionsVer = Long.MIN_VALUE;
     }
 
     private static GroupBucketCache buildGroupBucket(Long boxedGroup, RendererBackend.Section section) {
@@ -1007,57 +1109,67 @@ final class StandardGeometry {
         }
     }
 
-    private static void ensureVanillaBuckets(RendererBackend.Snapshot scene) {
-        if (vanillaBucketsVersion == bucketSectionsVersion) return;
-        vanillaBucketsVersion = bucketSectionsVersion;
-        VANILLA_SOLID_ENTRIES.clear();
-        VANILLA_CUTOUT_ENTRIES.clear();
-        VANILLA_TRANSLUCENT_ENTRIES.clear();
-        for (var entry : scene.sections().entrySet()) {
-            long group = entry.getKey();
-            var section = entry.getValue();
-            var sharedInsts = section.sharedInstances();
-            if (!sharedInsts.isEmpty()) {
-                int isz = sharedInsts.size();
-                Map<String, List<VanillaMeshSlice>> vSolid = isz > 1 ? new LinkedHashMap<>() : null;
-                Map<String, List<VanillaMeshSlice>> vCutout = isz > 1 ? new LinkedHashMap<>() : null;
-                Map<String, List<VanillaMeshSlice>> vTrans = isz > 1 ? new LinkedHashMap<>() : null;
-                for (int idx = 0; idx < isz; idx++) {
-                    var inst = sharedInsts.get(idx);
-                    CompiledMesh cm = inst.mesh();
-                    Pose lp = inst.localPose();
-                    InstanceStyle instStyle = inst.style();
-                    for (var sub : cm.submeshes()) {
-                        if (sub.start() == sub.end()) continue;
-                        var mesh = new RendererBackend.Submesh(
-                                sub.materialId(), sub.start(), sub.end(), sub.argb(),
-                                sub.translucent() || instStyle.isTranslucentTint(), instStyle);
-                        Pass base = layer(mesh, false);
-                        if (base == Pass.TRANSLUCENT) {
-                            if (vTrans != null) vTrans.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
-                            else VANILLA_TRANSLUCENT_ENTRIES.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
-                        } else if (base == Pass.CUTOUT) {
-                            if (vCutout != null) vCutout.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
-                            else VANILLA_CUTOUT_ENTRIES.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
-                        } else {
-                            if (vSolid != null) vSolid.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
-                            else VANILLA_SOLID_ENTRIES.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
+    private static VanillaGroupBucketCache buildVanillaGroupBucket(long group, RendererBackend.Section section) {
+        List<VanillaPassEntry> sList = null, cList = null, tList = null;
+        var sharedInsts = section.sharedInstances();
+        if (!sharedInsts.isEmpty()) {
+            int isz = sharedInsts.size();
+            Map<String, List<VanillaMeshSlice>> vSolid = isz > 1 ? new LinkedHashMap<>() : null;
+            Map<String, List<VanillaMeshSlice>> vCutout = isz > 1 ? new LinkedHashMap<>() : null;
+            Map<String, List<VanillaMeshSlice>> vTrans = isz > 1 ? new LinkedHashMap<>() : null;
+            for (int idx = 0; idx < isz; idx++) {
+                var inst = sharedInsts.get(idx);
+                CompiledMesh cm = inst.mesh();
+                Pose lp = inst.localPose();
+                InstanceStyle instStyle = inst.style();
+                for (var sub : cm.submeshes()) {
+                    if (sub.start() == sub.end()) continue;
+                    var mesh = new RendererBackend.Submesh(
+                            sub.materialId(), sub.start(), sub.end(), sub.argb(),
+                            sub.translucent() || instStyle.isTranslucentTint(), instStyle);
+                    Pass base = layer(mesh, false);
+                    if (base == Pass.TRANSLUCENT) {
+                        if (vTrans != null) vTrans.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
+                        else {
+                            if (tList == null) tList = new ArrayList<>(4);
+                            tList.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
+                        }
+                    } else if (base == Pass.CUTOUT) {
+                        if (vCutout != null) vCutout.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
+                        else {
+                            if (cList == null) cList = new ArrayList<>(4);
+                            cList.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
+                        }
+                    } else {
+                        if (vSolid != null) vSolid.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
+                        else {
+                            if (sList == null) sList = new ArrayList<>(8);
+                            sList.add(new VanillaPassEntry(group, section, mesh.material(), idx, mesh.start(), mesh, cm, lp, null));
                         }
                     }
                 }
-                if (vSolid != null) {
+            }
+            if (vSolid != null) {
+                if (!vSolid.isEmpty()) {
+                    sList = new ArrayList<>(vSolid.size());
                     for (var ve : vSolid.entrySet()) {
-                        VANILLA_SOLID_ENTRIES.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.SOLID.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
-                    }
-                    for (var ve : vCutout.entrySet()) {
-                        VANILLA_CUTOUT_ENTRIES.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.CUTOUT.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
-                    }
-                    for (var ve : vTrans.entrySet()) {
-                        VANILLA_TRANSLUCENT_ENTRIES.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.TRANSLUCENT.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
+                        sList.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.SOLID.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
                     }
                 }
-                continue;
+                if (!vCutout.isEmpty()) {
+                    cList = new ArrayList<>(vCutout.size());
+                    for (var ve : vCutout.entrySet()) {
+                        cList.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.CUTOUT.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
+                    }
+                }
+                if (!vTrans.isEmpty()) {
+                    tList = new ArrayList<>(vTrans.size());
+                    for (var ve : vTrans.entrySet()) {
+                        tList.add(new VanillaPassEntry(group, section, ve.getKey(), -1, Pass.TRANSLUCENT.ordinal(), null, null, Pose.IDENTITY, ve.getValue()));
+                    }
+                }
             }
+        } else {
             CompiledMesh secCompiled = section.compiled();
             CompiledMesh shared = (secCompiled != null && !secCompiled.isEmpty()
                     && secCompiled.triangles().size() == section.triangles().size()) ? secCompiled : null;
@@ -1065,10 +1177,70 @@ final class StandardGeometry {
                 if (mesh.start() == mesh.end()) continue;
                 var vpe = new VanillaPassEntry(group, section, mesh.material(), 0, mesh.start(), mesh, shared, Pose.IDENTITY, null);
                 Pass base = layer(mesh, false);
-                if (base == Pass.TRANSLUCENT) VANILLA_TRANSLUCENT_ENTRIES.add(vpe);
-                else if (base == Pass.CUTOUT) VANILLA_CUTOUT_ENTRIES.add(vpe);
-                else VANILLA_SOLID_ENTRIES.add(vpe);
+                if (base == Pass.TRANSLUCENT) {
+                    if (tList == null) tList = new ArrayList<>(4);
+                    tList.add(vpe);
+                } else if (base == Pass.CUTOUT) {
+                    if (cList == null) cList = new ArrayList<>(4);
+                    cList.add(vpe);
+                } else {
+                    if (sList == null) sList = new ArrayList<>(8);
+                    sList.add(vpe);
+                }
             }
+        }
+        return new VanillaGroupBucketCache(
+                section,
+                sList == null ? null : sList.toArray(VanillaPassEntry[]::new),
+                cList == null ? null : cList.toArray(VanillaPassEntry[]::new),
+                tList == null ? null : tList.toArray(VanillaPassEntry[]::new));
+    }
+
+    private static void ensureVanillaBuckets(RendererBackend.Snapshot scene) {
+        if (vanillaBucketsVersion == bucketSectionsVersion) return;
+        vanillaBucketsVersion = bucketSectionsVersion;
+        var eng = engine();
+        var sections = scene.sections();
+        long curClearGen = eng.clearGeneration();
+        bucketChangedScratch.clear();
+        long nextSeq = eng.copyChangedGroupsSince(vanillaChangeSeq, vanillaClearGen, bucketChangedScratch);
+        if (nextSeq >= 0L) {
+            vanillaChangeSeq = nextSeq;
+            var it = bucketChangedScratch.iterator();
+            while (it.hasNext()) {
+                Long boxedGroup = Long.valueOf(it.nextLong());
+                var section = sections.get(boxedGroup);
+                if (section == null) {
+                    VANILLA_GROUP_BUCKET_CACHE.remove(boxedGroup);
+                } else {
+                    VanillaGroupBucketCache cached = VANILLA_GROUP_BUCKET_CACHE.get(boxedGroup);
+                    if (cached == null || cached.section != section) {
+                        VANILLA_GROUP_BUCKET_CACHE.put(boxedGroup, buildVanillaGroupBucket(boxedGroup.longValue(), section));
+                    }
+                }
+            }
+        } else {
+            vanillaClearGen = curClearGen;
+            vanillaChangeSeq = eng.currentChangeLogSeq();
+            if (!VANILLA_GROUP_BUCKET_CACHE.isEmpty()) {
+                VANILLA_GROUP_BUCKET_CACHE.keySet().removeIf(gid -> !sections.containsKey(gid));
+            }
+            for (var entry : sections.entrySet()) {
+                Long boxedGroup = entry.getKey();
+                var section = entry.getValue();
+                VanillaGroupBucketCache cached = VANILLA_GROUP_BUCKET_CACHE.get(boxedGroup);
+                if (cached == null || cached.section != section) {
+                    VANILLA_GROUP_BUCKET_CACHE.put(boxedGroup, buildVanillaGroupBucket(boxedGroup.longValue(), section));
+                }
+            }
+        }
+        VANILLA_SOLID_ENTRIES.clear();
+        VANILLA_CUTOUT_ENTRIES.clear();
+        VANILLA_TRANSLUCENT_ENTRIES.clear();
+        for (var vc : VANILLA_GROUP_BUCKET_CACHE.values()) {
+            for (int i = 0; i < vc.solid.length; i++) VANILLA_SOLID_ENTRIES.add(vc.solid[i]);
+            for (int i = 0; i < vc.cutout.length; i++) VANILLA_CUTOUT_ENTRIES.add(vc.cutout[i]);
+            for (int i = 0; i < vc.translucent.length; i++) VANILLA_TRANSLUCENT_ENTRIES.add(vc.translucent[i]);
         }
     }
 
@@ -1293,6 +1465,7 @@ final class StandardGeometry {
             var world = scene.world();
             long ver = bucketSectionsVersion;
             if (lastExpectWorldRef != world || lastExpectSectionsVer != ver) {
+                ensureAllGroupArrays();
                 int op = 0, tr = 0;
                 Long[] ids = allGroupIds;
                 int[] opCounts = allGroupOpaqueCounts;
@@ -2552,6 +2725,70 @@ final class StandardGeometry {
         return cursor;
     }
 
+    private static int emittedQuadCount;
+    private static long[] fixedLightBitsScratch = new long[0];
+
+    private static void markFixedLightQuadRange(int qStart, int qEnd) {
+        if (qEnd <= qStart) return;
+        int needWords = (qEnd + 63) >>> 6;
+        if (fixedLightBitsScratch.length < needWords) {
+            fixedLightBitsScratch = Arrays.copyOf(fixedLightBitsScratch, Math.max(needWords, Math.max(16, fixedLightBitsScratch.length * 2)));
+        }
+        for (int q = qStart; q < qEnd; q++) {
+            fixedLightBitsScratch[q >>> 6] |= (1L << (q & 63));
+        }
+    }
+
+    private static boolean sameNonLightStyle(InstanceStyle a, InstanceStyle b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.argbTint() == b.argbTint()
+                && Float.floatToRawIntBits(a.uvOffU()) == Float.floatToRawIntBits(b.uvOffU())
+                && Float.floatToRawIntBits(a.uvOffV()) == Float.floatToRawIntBits(b.uvOffV())
+                && Float.floatToRawIntBits(a.uvScaleU()) == Float.floatToRawIntBits(b.uvScaleU())
+                && Float.floatToRawIntBits(a.uvScaleV()) == Float.floatToRawIntBits(b.uvScaleV())
+                && Float.floatToRawIntBits(a.emissive()) == Float.floatToRawIntBits(b.emissive())
+                && Float.floatToRawIntBits(a.cutoutAlphaThreshold()) == Float.floatToRawIntBits(b.cutoutAlphaThreshold())
+                && Float.floatToRawIntBits(a.shaderParam0()) == Float.floatToRawIntBits(b.shaderParam0())
+                && Float.floatToRawIntBits(a.shaderParam1()) == Float.floatToRawIntBits(b.shaderParam1())
+                && Float.floatToRawIntBits(a.shaderParam2()) == Float.floatToRawIntBits(b.shaderParam2())
+                && Float.floatToRawIntBits(a.shaderParam3()) == Float.floatToRawIntBits(b.shaderParam3());
+    }
+
+    /** Zero-rebuild in-place UV2 patch when ONLY uniform (blockLight, skyLight) changed on a dynamic Tier.BASIC batch. */
+    private static void patchUniformLightInPlace(VanillaBatch batch, VanillaArena va, int packedLight) {
+        int quadCount = batch.quadCount;
+        int vertCount = quadCount * 4;
+        int strideInts = va.vertexStride / Integer.BYTES;
+        int wordCount = vertCount * strideInts;
+        int[] words = batch.baseWords;
+        if (words == null || words.length < wordCount || va.uv2IntOffset < 0 || batch.arenaFirst < 0 || quadCount <= 0) {
+            return;
+        }
+        int uv2Off = va.uv2IntOffset;
+        long[] fixedBits = batch.fixedLightQuadBits;
+        if (fixedBits == null) {
+            for (int v = 0, w = uv2Off; v < vertCount; v++, w += strideInts) {
+                words[w] = packedLight;
+            }
+        } else {
+            int s2 = strideInts * 2, s3 = strideInts * 3, quadStride = strideInts * 4;
+            for (int q = 0, w = uv2Off; q < quadCount; q++, w += quadStride) {
+                int wi = q >>> 6;
+                if (wi < fixedBits.length && (fixedBits[wi] & (1L << (q & 63))) != 0L) {
+                    continue;
+                }
+                words[w] = packedLight;
+                words[w + strideInts] = packedLight;
+                words[w + s2] = packedLight;
+                words[w + s3] = packedLight;
+            }
+        }
+        va.arena.uploadInts(batch.arenaFirst, words, wordCount);
+        batch.allZeroLight = (packedLight == 0 && fixedBits == null);
+        batch.zeroRetries = batch.allZeroLight ? batch.zeroRetries + 1 : 0;
+    }
+
     private static boolean isStyleFullBright(InstanceStyle style) {
         return style != null && (style.emissive() >= 0.999f
                 || (style.blockLightOverride() == 15 && style.skyLightOverride() == 15));
@@ -3213,6 +3450,7 @@ final class StandardGeometry {
                     emitLocalVertex(builder, (float) cx, (float) cy, (float) cz, nc, colC, uc, vcUv, lightC, useBlockFormat);
                     emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
                 }
+                emittedQuadCount++;
                 if (recordPosNorm) {
                     pnCursor = appendPosNorm(pnCursor,
                             new Vec((pa.x() + pb.x() + pc.x() + pd.x()) * 0.25,
@@ -3231,6 +3469,7 @@ final class StandardGeometry {
                     emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
                     emitLocalVertex(builder, (float) bx, (float) by, (float) bz, nb, colB, ub, vbUv, lightB, useBlockFormat);
                 }
+                emittedQuadCount++;
                 if (recordPosNorm) {
                     pnCursor = appendPosNorm(pnCursor,
                             new Vec((pa.x() + pb.x() + pc.x()) * (1.0 / 3.0),
@@ -3349,14 +3588,14 @@ final class StandardGeometry {
         }
     }
 
-    private static VanillaBatch buildOrGetVanillaBatch(VanillaPassEntry vpe, Pose pose,
+    private static VanillaBatch buildOrGetVanillaBatch(VanillaPassEntry vpe, VanillaBatchKey key,
+                                                       VanillaBatch existingBatch, Pose pose,
                                                        InstanceStyle groupStyle,
                                                        RendererBackend.Snapshot scene, ClientLevel world,
                                                        boolean shadow, boolean useBlockFormat, boolean useLod1) {
         long group = vpe.group;
         RendererBackend.Section section = vpe.section;
-        var key = new VanillaBatchKey(group, vpe.instanceIdx, vpe.start, vpe.material, useBlockFormat, useLod1);
-        VanillaBatch batch = VANILLA_BATCHES.get(key);
+        VanillaBatch batch = existingBatch != null ? existingBatch : VANILLA_BATCHES.get(key);
         long nowTick = world != null ? world.getGameTime() : 0L;
         List<Triangle> deformedTris = vpe.mergedSlices == null ? scene.deformed().get(group) : null;
         List<Vec> deformedNormals = deformedTris != null ? scene.deformedNormals(group) : List.of();
@@ -3374,6 +3613,29 @@ final class StandardGeometry {
                 && (shadow || useLod1 || batch.constantLight)
                 && (batch.empty || (batch.arena != null && batch.arenaFirst >= 0))) {
             // Shadow, distant LOD1, & constant-light (emissive/full-override) batches reuse the exact same pooled Arena slot without CPU relights!
+            return batch;
+        }
+
+        // Fast zero-rebuild UV2 patch when ONLY (blockLightOverride, skyLightOverride) changed on a moving Tier.BASIC carriage!
+        if (!sameStyle
+                && batch != null && batch.section == section
+                && batch.bakedDeform == deformedTris
+                && batch.bakedDeformNormals == deformedNormals
+                && !staticWorld && !useLod1 && deformedTris == null
+                && batch.canFastUniformPatch
+                && sameNonLightStyle(batch.bakedStyle, groupStyle)
+                && isStyleLightConstant(groupStyle)
+                && batch.baseWords != null
+                && batch.arena != null && batch.arenaFirst >= 0 && batch.arena.uv2IntOffset >= 0) {
+            InstanceStyle effLightStyle = vpe.mergedSlices != null
+                    ? groupStyle
+                    : groupStyle.compose(vpe.singleMesh.style());
+            int packedLight = applyStyleLight(LightTexture.FULL_BRIGHT, effLightStyle);
+            patchUniformLightInPlace(batch, batch.arena, packedLight);
+            batch.bakedStyle = groupStyle;
+            batch.relightStyle = batch.fixedLightQuadBits != null ? InstanceStyle.DEFAULT : effLightStyle;
+            batch.constantLight = true;
+            batch.bakedTick = nowTick;
             return batch;
         }
 
@@ -3446,6 +3708,7 @@ final class StandardGeometry {
         boolean batchConstantLight;
         InstanceStyle batchRelightStyle;
         boolean mixedPerSliceLight = false;
+        boolean hasPartialSliceLight = false;
         if (merged) {
             boolean allConst = !vpe.mergedSlices.isEmpty();
             for (int si = 0, ssz = vpe.mergedSlices.size(); si < ssz; si++) {
@@ -3454,6 +3717,9 @@ final class StandardGeometry {
                 InstanceStyle partStyle = sl.mesh.style();
                 if (partStyle.isEmissive() || partStyle.hasLightOverride()) {
                     mixedPerSliceLight = true;
+                    if (!isStyleLightConstant(partStyle)) {
+                        hasPartialSliceLight = true;
+                    }
                 }
                 if (!isStyleLightConstant(groupStyle.compose(partStyle))) {
                     allConst = false;
@@ -3463,10 +3729,17 @@ final class StandardGeometry {
             batchRelightStyle = mixedPerSliceLight ? InstanceStyle.DEFAULT : groupStyle;
         } else {
             triCount = vpe.singleMesh.end() - vpe.singleMesh.start();
-            InstanceStyle eff = groupStyle.compose(vpe.singleMesh.style());
+            InstanceStyle partStyle = vpe.singleMesh.style();
+            if ((partStyle.isEmissive() || partStyle.hasLightOverride()) && !isStyleLightConstant(partStyle)) {
+                hasPartialSliceLight = true;
+            }
+            InstanceStyle eff = groupStyle.compose(partStyle);
             batchConstantLight = isStyleLightConstant(eff);
             batchRelightStyle = eff;
         }
+        boolean canFastUniformPatch = !staticWorld && !useLod1 && deformedTris == null
+                && !hasPartialSliceLight
+                && engine().lighting() == RendererBackend.Lighting.OFF;
         if (batch == null) {
             batch = new VanillaBatch();
             batch.blockFormat = useBlockFormat;
@@ -3534,6 +3807,11 @@ final class StandardGeometry {
         boolean recordPosNorm = !batchConstantLight && !mixedPerSliceLight && !useLod1
                 && deformedTris == null && !staticWorld && engine().lighting() == RendererBackend.Lighting.OFF;
         int[] pnLen = recordPosNorm ? new int[1] : null;
+        boolean trackFixedSliceBits = merged && mixedPerSliceLight && canFastUniformPatch;
+        if (trackFixedSliceBits) {
+            emittedQuadCount = 0;
+            Arrays.fill(fixedLightBitsScratch, 0L);
+        }
         boolean allZeroLight;
         // Allocate enough initial capacity for Iris's 52-byte extended TERRAIN/ENTITY formats
         int estBytes = Math.max(4096, triCount * 2 * 56);
@@ -3543,9 +3821,16 @@ final class StandardGeometry {
                 boolean anyNonZero = false;
                 for (int si = 0, ssz = vpe.mergedSlices.size(); si < ssz; si++) {
                     var sl = vpe.mergedSlices.get(si);
+                    int qBefore = emittedQuadCount;
                     anyNonZero |= appendCompiledSliceQuads(builder, sl.compiled, sl.mesh, sl.localPose, pose, groupStyle, world,
                             localOrigin.x(), localOrigin.y(), localOrigin.z(), bakeWorldLight, useBlockFormat,
                             useLod1, bounds, recordPosNorm, pnLen);
+                    if (trackFixedSliceBits) {
+                        InstanceStyle ps = sl.mesh.style();
+                        if (ps.isEmissive() || ps.hasLightOverride()) {
+                            markFixedLightQuadRange(qBefore, emittedQuadCount);
+                        }
+                    }
                 }
                 allZeroLight = bakeWorldLight && !anyNonZero;
             } else if (useLod1 && useCompiled && deformedTris == null) {
@@ -3589,7 +3874,9 @@ final class StandardGeometry {
                         va.arena.uploadBytes(batch.arenaFirst, vbuf, byteLen);
                         batch.quadCount = quadCount;
                         batch.empty = false;
-                        if (recordPosNorm && va.uv2IntOffset >= 0 && pnLen != null && pnLen[0] == quadCount * 6 && (byteLen & 3) == 0) {
+                        boolean needBaseWords = (recordPosNorm || canFastUniformPatch)
+                                && va.uv2IntOffset >= 0 && (byteLen & 3) == 0;
+                        if (needBaseWords) {
                             int wordCount = byteLen / Integer.BYTES;
                             int[] words = new int[wordCount];
                             int prevPos = vbuf.position();
@@ -3598,10 +3885,25 @@ final class StandardGeometry {
                             vbuf.asIntBuffer().get(words);
                             vbuf.limit(prevLim).position(prevPos);
                             batch.baseWords = words;
-                            batch.localPosNorm = Arrays.copyOf(posNormScratch, pnLen[0]);
+                            batch.localPosNorm = (recordPosNorm && pnLen != null && pnLen[0] == quadCount * 6)
+                                    ? Arrays.copyOf(posNormScratch, pnLen[0])
+                                    : null;
+                            if (trackFixedSliceBits && emittedQuadCount == quadCount) {
+                                int bitWords = (quadCount + 63) >>> 6;
+                                batch.fixedLightQuadBits = Arrays.copyOf(fixedLightBitsScratch, bitWords);
+                                batch.canFastUniformPatch = true;
+                            } else if (!trackFixedSliceBits && canFastUniformPatch) {
+                                batch.fixedLightQuadBits = null;
+                                batch.canFastUniformPatch = true;
+                            } else {
+                                batch.fixedLightQuadBits = null;
+                                batch.canFastUniformPatch = false;
+                            }
                         } else {
                             batch.baseWords = null;
                             batch.localPosNorm = null;
+                            batch.fixedLightQuadBits = null;
+                            batch.canFastUniformPatch = false;
                         }
                     }
                 }
@@ -3810,8 +4112,9 @@ final class StandardGeometry {
                 ownership.submit(key, Owner.HEXIE, () -> {
                     ResourceLocation texLoc = resolveTexture(vpe.material, pass);
                     boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc);
+                    VanillaBatchKey batchKey = vpe.batchKey(useBlockFormat, useLod1);
+                    VanillaBatch existing = VANILLA_BATCHES.get(batchKey);
                     if (hasFrustum) {
-                        VanillaBatch existing = VANILLA_BATCHES.get(new VanillaBatchKey(vpe.group, vpe.instanceIdx, vpe.start, vpe.material, useBlockFormat, useLod1));
                         if (existing != null && existing.section == vpe.section && existing.hasBounds) {
                             if (!isBatchVisible(pose, existing.localOrigin, existing.centerX, existing.centerY, existing.centerZ, existing.radius, eye, shadow)) {
                                 return;
@@ -3820,7 +4123,7 @@ final class StandardGeometry {
                             return;
                         }
                     }
-                    VanillaBatch batch = buildOrGetVanillaBatch(vpe, pose, groupStyle, scene, world, shadow, useBlockFormat, useLod1);
+                    VanillaBatch batch = buildOrGetVanillaBatch(vpe, batchKey, existing, pose, groupStyle, scene, world, shadow, useBlockFormat, useLod1);
                     if (batch.empty || batch.arena == null || batch.arenaFirst < 0 || batch.quadCount <= 0) return;
                     if (hasFrustum && batch.hasBounds && !isBatchVisible(pose, batch.localOrigin, batch.centerX, batch.centerY, batch.centerZ, batch.radius, eye, shadow)) {
                         return;
@@ -3841,8 +4144,9 @@ final class StandardGeometry {
                 submittedCount++;
                 ResourceLocation texLoc = resolveTexture(vpe.material, pass);
                 boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc);
+                VanillaBatchKey batchKey = vpe.batchKey(useBlockFormat, useLod1);
+                VanillaBatch existing = VANILLA_BATCHES.get(batchKey);
                 if (hasFrustum && !scene.deformed().containsKey(vpe.group)) {
-                    VanillaBatch existing = VANILLA_BATCHES.get(new VanillaBatchKey(vpe.group, vpe.instanceIdx, vpe.start, vpe.material, useBlockFormat, useLod1));
                     if (existing != null && existing.section == vpe.section && existing.hasBounds) {
                         if (!isBatchVisible(pose, existing.localOrigin, existing.centerX, existing.centerY, existing.centerZ, existing.radius, eye, shadow)) {
                             continue;
@@ -3851,7 +4155,7 @@ final class StandardGeometry {
                         continue;
                     }
                 }
-                VanillaBatch batch = buildOrGetVanillaBatch(vpe, pose, groupStyle, scene, world, shadow, useBlockFormat, useLod1);
+                VanillaBatch batch = buildOrGetVanillaBatch(vpe, batchKey, existing, pose, groupStyle, scene, world, shadow, useBlockFormat, useLod1);
                 if (batch.empty || batch.arena == null || batch.arenaFirst < 0 || batch.quadCount <= 0) continue;
                 if (hasFrustum && batch.hasBounds && !isBatchVisible(pose, batch.localOrigin, batch.centerX, batch.centerY, batch.centerZ, batch.radius, eye, shadow)) {
                     continue;

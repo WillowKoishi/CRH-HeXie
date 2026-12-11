@@ -75,7 +75,7 @@ public final class CarriageChunkAccess {
     /**
      * Dedicated-server-safe client local-player displacement relay: avoids loading any client-only
      * class from common {@code MixinCarriagePlayerPosition} while still routing client displacements
-     * to {@code ClientCarriageCarryEngine#onLocalWorldDisplacement}.
+     * to {@code ClientCarriagePhysicsController#onLocalWorldDisplacement}.
      */
     public static void recordClientLocalDisplacement(Player player, Vec3 delta) {
         if (player == null || delta == null || player.level() == null
@@ -94,7 +94,7 @@ public final class CarriageChunkAccess {
 
     private static final class ClientBridge {
         private static void onLocalDisplacement(Vec delta) {
-            ClientCarriagePhysicsController.engine().onLocalWorldDisplacement(delta);
+            ClientCarriagePhysicsController.onLocalWorldDisplacement(delta);
         }
     }
 }

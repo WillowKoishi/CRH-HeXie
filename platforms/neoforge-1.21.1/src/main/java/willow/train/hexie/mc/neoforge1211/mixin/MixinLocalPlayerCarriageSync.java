@@ -31,6 +31,14 @@ public abstract class MixinLocalPlayerCarriageSync {
         CarriageCamera.beforePlayerTick();
     }
 
+    @Inject(method = "tick", at = @At("TAIL"))
+    private void hexie$preserveCarriedOldPosition(CallbackInfo ci) {
+        LocalPlayer self = (LocalPlayer) (Object) this;
+        if (self == Minecraft.getInstance().player) {
+            ClientCarriagePhysicsController.afterLocalPlayerTick(self);
+        }
+    }
+
     @ModifyExpressionValue(method = "tick", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/world/level/Level;hasChunkAt(II)Z"))
     private boolean hexie$tickWhileOnCarriage(boolean loaded) {

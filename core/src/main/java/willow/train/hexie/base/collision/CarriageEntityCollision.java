@@ -64,6 +64,28 @@ public final class CarriageEntityCollision {
             boolean onGround,
             double maxStepHeight,
             CarriageCollisionVolume.QueryScratch scratch) {
+        return resolveAgainstVolume(worldEntityBox, worldMovement, prevFrame, currFrame,
+                null, null, volume, carriedByThis, onGround, maxStepHeight, scratch);
+    }
+
+    /**
+     * Resolves an entity's world-space movement against one carriage's cached {@link CarriageCollisionVolume}.
+     * When {@code !carriedByThis} and {@code carrierPrevFrame != null && carrierCurrFrame != null}
+     * (player is carried by an adjacent carriage across a gangway), uses exact relative motion
+     * {@code carMotion - carrierMotion} matching {@code H:\hexie}'s {@code MixinCarriagePlayerCollision}.
+     */
+    public static Resolution resolveAgainstVolume(
+            AABB worldEntityBox,
+            Vec worldMovement,
+            SupportFrame prevFrame,
+            SupportFrame currFrame,
+            SupportFrame carrierPrevFrame,
+            SupportFrame carrierCurrFrame,
+            CarriageCollisionVolume volume,
+            boolean carriedByThis,
+            boolean onGround,
+            double maxStepHeight,
+            CarriageCollisionVolume.QueryScratch scratch) {
         Objects.requireNonNull(worldEntityBox, "worldEntityBox");
         Objects.requireNonNull(worldMovement, "worldMovement");
         Objects.requireNonNull(currFrame, "currFrame");
@@ -76,9 +98,11 @@ public final class CarriageEntityCollision {
         double wcz = (worldEntityBox.min().z() + worldEntityBox.max().z()) * 0.5;
         Vec worldCenter = new Vec(wcx, wcy, wcz);
 
-        // For non-carried entities vs a moving carriage, sweep continuously from prevFrame -> currFrame
-        // so high-speed carriages push entities cleanly out of their path without tunneling or sideways ejection.
-        boolean relativeSweep = !carriedByThis && prevFrame != null && !prevFrame.equals(currFrame);
+        // For non-carried entities vs a moving carriage, sweep continuously from prevFrame -> currFrame.
+        // If already carried by another carriage (gangway transfer), back-project worldCenter through
+        // the carrier's frame step so relative sweep is strictly (carMotion - carrierMotion).
+        boolean hasCarrierRef = !carriedByThis && carrierPrevFrame != null && carrierCurrFrame != null;
+        boolean relativeSweep = !carriedByThis && prevFrame != null && (!prevFrame.equals(currFrame) || hasCarrierRef);
         SupportFrame startFrame = relativeSweep ? prevFrame : currFrame;
         ConvexShape.OrientedBox entityObb;
         Vec startLocalCenter;
@@ -120,6 +144,14 @@ public final class CarriageEntityCollision {
                 }
             }
             localMove = new Vec(lx, worldMovement.y(), lz);
+            effectiveWorldMove = currFrame.rotateVectorToWorld(localMove);
+        } else if (hasCarrierRef && relativeSweep) {
+            Vec prevWorldCenter = carrierPrevFrame.world(carrierCurrFrame.local(worldCenter));
+            Vec shift = prevWorldCenter.subtract(worldCenter);
+            AABB prevWorldBox = new AABB(worldEntityBox.min().add(shift), worldEntityBox.max().add(shift));
+            entityObb = ConvexShape.OrientedBox.fromWorldAabbInFrame(prevWorldBox, startFrame);
+            startLocalCenter = startFrame.local(prevWorldCenter);
+            localMove = currFrame.local(worldCenter.add(worldMovement)).subtract(startLocalCenter);
             effectiveWorldMove = currFrame.rotateVectorToWorld(localMove);
         } else {
             entityObb = ConvexShape.OrientedBox.fromWorldAabbInFrame(worldEntityBox, startFrame);

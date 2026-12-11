@@ -324,7 +324,7 @@ final class GpuShadowMap {
         return directUploadBuf;
     }
 
-    private void uploadFloatSlice(int vbo, float[] src, int floatCount, boolean realloc) {
+    private void uploadFloatSlice(int vbo, float[] src, int floatCount, int capFloats, boolean realloc) {
         java.nio.ByteBuffer buf = ensureDirectUploadFloats(floatCount);
         directUploadFloats.clear();
         directUploadFloats.put(src, 0, floatCount);
@@ -332,6 +332,9 @@ final class GpuShadowMap {
         if (realloc) {
             glNamedBufferData(vbo, buf, GL_DYNAMIC_DRAW);
         } else {
+            // Orphan previous in-flight backing store so the driver hands back a fresh page
+            // without stalling the CPU waiting for the previous frame's shadow passes!
+            glNamedBufferData(vbo, (long) capFloats * Float.BYTES, GL_DYNAMIC_DRAW);
             glNamedBufferSubData(vbo, 0L, buf);
         }
     }
@@ -1648,10 +1651,10 @@ final class GpuShadowMap {
             scratch[o++] = (float) b.high().z();
         }
         if (needed > boxInstanceCap) {
-            uploadFloatSlice(boxInstanceVbo, scratch, o, true);
+            uploadFloatSlice(boxInstanceVbo, scratch, o, needed, true);
             boxInstanceCap = needed;
         } else {
-            uploadFloatSlice(boxInstanceVbo, scratch, o, false);
+            uploadFloatSlice(boxInstanceVbo, scratch, o, boxInstanceCap, false);
         }
     }
 
@@ -1661,10 +1664,10 @@ final class GpuShadowMap {
         if (opVerts > 0 && packed.opaqueVerts() != null) {
             int needed = opVerts * TRI_STRIDE_FLOATS;
             if (needed > staticOpaqueTriCap) {
-                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, true);
+                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, needed, true);
                 staticOpaqueTriCap = needed;
             } else {
-                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, false);
+                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, staticOpaqueTriCap, false);
             }
         }
         int cutVerts = packed.cutoutVertCount();
@@ -1672,10 +1675,10 @@ final class GpuShadowMap {
         if (cutVerts > 0 && packed.cutoutVerts() != null) {
             int needed = cutVerts * TRI_STRIDE_FLOATS;
             if (needed > staticCutoutTriCap) {
-                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, true);
+                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, needed, true);
                 staticCutoutTriCap = needed;
             } else {
-                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, false);
+                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, staticCutoutTriCap, false);
             }
         }
     }

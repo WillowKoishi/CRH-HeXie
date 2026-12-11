@@ -28,10 +28,14 @@ public final class HexieRenderEngine implements RenderBridge {
         return openingMeshResolver;
     }
 
+    private static final int CHANGE_LOG_CAP = 4096;
+    private static final int CHANGE_LOG_MASK = CHANGE_LOG_CAP - 1;
     private final Map<Long, RendererBackend.Section> sections = new LinkedHashMap<>();
     private Map<Long, RendererBackend.Section> sectionsSnapshot = Map.of();
     private volatile long sectionsVersion = 1L;
     private volatile long clearGen = 1L;
+    private final long[] changeLogGroupIds = new long[CHANGE_LOG_CAP];
+    private long changeLogSeq = 0L;
     private final Object imageLock = new Object();
     private final Map<String, ImageSource> imageSources = new ConcurrentHashMap<>();
     private final Set<String> dirtyImageIds = ConcurrentHashMap.newKeySet();
@@ -174,10 +178,43 @@ public final class HexieRenderEngine implements RenderBridge {
         registeredTriangles.remove(geometryId);
     }
 
+    private void recordGroupMutation(long groupId) {
+        changeLogGroupIds[(int) (changeLogSeq & CHANGE_LOG_MASK)] = groupId;
+        changeLogSeq++;
+    }
+
+    /**
+     * Copies ONLY the {@code groupId}s added, replaced, or removed since {@code sinceSeq} into {@code outChanged}.
+     * Returns the latest {@code changeLogSeq}, or {@code -1L} if {@code clearGen} changed or the ring overflowed
+     * (signaling the caller to perform a full sync).
+     */
+    public synchronized long copyChangedGroupsSince(
+            long sinceSeq, long expectedClearGen, it.unimi.dsi.fastutil.longs.LongOpenHashSet outChanged) {
+        if (expectedClearGen != clearGen || sinceSeq < 0L || sinceSeq > changeLogSeq) {
+            return -1L;
+        }
+        long delta = changeLogSeq - sinceSeq;
+        if (delta == 0L) {
+            return changeLogSeq;
+        }
+        if (delta > CHANGE_LOG_CAP) {
+            return -1L;
+        }
+        for (long s = sinceSeq; s < changeLogSeq; s++) {
+            outChanged.add(changeLogGroupIds[(int) (s & CHANGE_LOG_MASK)]);
+        }
+        return changeLogSeq;
+    }
+
+    public synchronized long currentChangeLogSeq() {
+        return changeLogSeq;
+    }
+
     public synchronized void removeGroup(long groupId) {
         if (sections.remove(groupId) != null) {
             sectionsSnapshot = null;
             sectionsVersion++;
+            recordGroupMutation(groupId);
         }
     }
 
@@ -242,6 +279,7 @@ public final class HexieRenderEngine implements RenderBridge {
             sections.put(revision.groupId(), new RendererBackend.Section(revision, triangles, submeshes));
             sectionsSnapshot = null;
             sectionsVersion++;
+            recordGroupMutation(revision.groupId());
             return;
         }
         // Fast zero-copy shared-instance path for high-poly ModelRefs with no openings:
@@ -282,6 +320,7 @@ public final class HexieRenderEngine implements RenderBridge {
                 }
                 sectionsSnapshot = null;
                 sectionsVersion++;
+                recordGroupMutation(revision.groupId());
                 return;
             }
         }
@@ -325,6 +364,7 @@ public final class HexieRenderEngine implements RenderBridge {
                     new RendererBackend.Section(revision, triangles, submeshes, baked, sharedInstances));
             sectionsSnapshot = null;
             sectionsVersion++;
+            recordGroupMutation(revision.groupId());
             return;
         }
 
@@ -468,6 +508,7 @@ public final class HexieRenderEngine implements RenderBridge {
                 new RendererBackend.Section(revision, triangles, submeshes, baked, sharedInstances));
         sectionsSnapshot = null;
         sectionsVersion++;
+        recordGroupMutation(revision.groupId());
     }
 
     private static CompiledMesh applyOpeningsDefault(CompiledMesh host, List<StructureRevision.OpeningRequest> openings) {
@@ -778,6 +819,7 @@ public final class HexieRenderEngine implements RenderBridge {
         worldPoseBufB.clear();
         sectionsVersion++;
         clearGen++;
+        changeLogSeq = 0L;
         synchronized (imageLock) {
             dirtyImageIds.clear();
             for (var entry : imageSources.entrySet()) {

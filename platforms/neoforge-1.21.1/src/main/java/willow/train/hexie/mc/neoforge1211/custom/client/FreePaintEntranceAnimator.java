@@ -98,15 +98,30 @@ public final class FreePaintEntranceAnimator {
 
     private static final float[] SCRATCH_MV = new float[16];
     private static final float[] SCRATCH_PROJ = new float[16];
+    private static final Matrix4f LAST_MV = new Matrix4f();
+    private static final Matrix4f LAST_PROJ = new Matrix4f();
+    private static double lastCamX, lastCamY, lastCamZ;
+    private static boolean hasPendingCamera;
 
     private final FreePaintEntranceEngine engine = new FreePaintEntranceEngine();
 
     public static void recordWorldCamera(Matrix4f modelView, Matrix4f projection, Vec3 camPos) {
         if (modelView == null || projection == null || camPos == null) return;
-        modelView.get(SCRATCH_MV);
-        projection.get(SCRATCH_PROJ);
+        LAST_MV.set(modelView);
+        LAST_PROJ.set(projection);
+        lastCamX = camPos.x;
+        lastCamY = camPos.y;
+        lastCamZ = camPos.z;
+        hasPendingCamera = true;
+    }
+
+    private static void flushCapturedWorldCamera() {
+        if (!hasPendingCamera) return;
+        hasPendingCamera = false;
+        LAST_MV.get(SCRATCH_MV);
+        LAST_PROJ.get(SCRATCH_PROJ);
         FreePaintEntranceEngine.recordWorldCamera(
-                SCRATCH_MV, SCRATCH_PROJ, camPos.x, camPos.y, camPos.z, readMainCameraAngles());
+                SCRATCH_MV, SCRATCH_PROJ, lastCamX, lastCamY, lastCamZ, readMainCameraAngles());
     }
 
     public static void recordWorldCamera(float[] modelViewColMajor16, float[] projectionColMajor16, Vec3 camPos) {
@@ -120,12 +135,14 @@ public final class FreePaintEntranceAnimator {
     }
 
     public void startRandom(WorldAnchor anchor) {
+        flushCapturedWorldCamera();
         engine.startRandom(anchor != null && anchor.core() != null
                 ? anchor.core() : FreePaintEntranceEngine.WorldAnchor.NONE);
         dispatchWorldParticles(engine.drainWorldParticles());
     }
 
     public void start(Style style, WorldAnchor anchor) {
+        flushCapturedWorldCamera();
         engine.start(
                 style != null ? style.core() : FreePaintEntranceEngine.Style.SPIN_FLY_IN,
                 anchor != null && anchor.core() != null ? anchor.core() : FreePaintEntranceEngine.WorldAnchor.NONE);

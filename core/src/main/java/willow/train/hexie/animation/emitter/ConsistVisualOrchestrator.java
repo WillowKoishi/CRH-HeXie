@@ -121,6 +121,29 @@ public final class ConsistVisualOrchestrator {
         this.skipBodyPartList = skip;
     }
 
+    public static final String SOURCE_CONSIST_PREFIX = "consist:";
+    public static final String SOURCE_CONSIST_LIGHTS = "consist_lights";
+
+    private static final class TrainEmitState {
+        final UUID trainId;
+        final String sourceId;
+        final RenderSubmission.Builder builder;
+        final willow.train.hexie.render.scene.PoseBatch wheelBatch;
+        final List<FastSpinBogey> fastSpinBogeys = new ArrayList<>(8);
+        boolean fastWheelBatchActive;
+        RenderSubmission lastSub;
+        long lastSig;
+        boolean lastHadInterp;
+        List<CarriageLightingEmitter.CarriageLightInput> cachedLights = List.of();
+
+        TrainEmitState(UUID trainId) {
+            this.trainId = trainId;
+            this.sourceId = SOURCE_CONSIST_PREFIX + trainId;
+            this.builder = RenderSubmission.builder(this.sourceId, 0L, 1.0f);
+            this.wheelBatch = new willow.train.hexie.render.scene.PoseBatch(0L, this.sourceId, 0L, 32);
+        }
+    }
+
     // Reusable per-frame scratch collections (zero per-frame HashMap/ArrayList churn whether static or moving)
     private final List<CarriageLightingEmitter.CarriageLightInput> scratchLamps = new ArrayList<>(16);
     private final Map<String, DynamicTextureSpec> scratchTextures = new LinkedHashMap<>(16);
@@ -132,9 +155,17 @@ public final class ConsistVisualOrchestrator {
     private final Map<UUID, HuntingFrame> scratchHunting = new HashMap<>(16);
     private final Map<UUID, HuntingFrame> scratchPrevHunting = new HashMap<>(16);
     private final Map<UUID, CarriageBody<?>> scratchBodies = new HashMap<>(16);
+    private final Map<UUID, TrainEmitState> trainStates = new LinkedHashMap<>();
+    private final java.util.Set<UUID> dirtyTrains = new java.util.LinkedHashSet<>();
+    private final java.util.Set<UUID> pendingRemovedTrains = new java.util.LinkedHashSet<>();
     private final List<FastSpinBogey> fastSpinBogeys = new ArrayList<>(16);
     private volatile boolean hasFastSpinBogeys;
     private boolean fastWheelBatchActive;
+    private RenderSubmission lastTickSub;
+    private long lastTickSig;
+    private boolean lastTickHadInterp;
+    private boolean lightsSubmitted;
+    private long lastLightsSig = Long.MIN_VALUE;
 
     private final RenderSubmission.Builder streamingBuilder =
             RenderSubmission.builder(RenderSubmission.SOURCE_CONSIST, 0L, 0.0f);
@@ -143,6 +174,46 @@ public final class ConsistVisualOrchestrator {
 
     public boolean hasFastSpinBogeys() {
         return hasFastSpinBogeys;
+    }
+
+    public boolean hasDirtyTrains() {
+        return !dirtyTrains.isEmpty() || !pendingRemovedTrains.isEmpty();
+    }
+
+    public boolean hasAnyActiveTrains() {
+        return !compositions.isEmpty() || !trainStates.isEmpty() || !pendingRemovedTrains.isEmpty();
+    }
+
+    public boolean hasAnyCachedLights() {
+        for (TrainEmitState ts : trainStates.values()) {
+            if (!ts.cachedLights.isEmpty()) return true;
+        }
+        return false;
+    }
+
+    public void markTrainDirty(UUID trainId) {
+        if (trainId != null) {
+            dirtyTrains.add(trainId);
+        }
+    }
+
+    public void markCarriageDirty(UUID carriageId) {
+        if (carriageId == null) return;
+        Car car = cars.get(carriageId);
+        if (car != null && car.train != null) {
+            dirtyTrains.add(car.train);
+            return;
+        }
+        for (TrainComposition tc : compositions.values()) {
+            if (tc.orderedCarriages().contains(carriageId)) {
+                dirtyTrains.add(tc.trainId());
+                return;
+            }
+        }
+    }
+
+    public void markAllTrainsDirty() {
+        dirtyTrains.addAll(compositions.keySet());
     }
 
     public ConsistVisualOrchestrator(SyncClientCache<?> cache, BlockLightInspector inspector,
@@ -175,6 +246,8 @@ public final class ConsistVisualOrchestrator {
             }
         }
         for (UUID id : composition.orderedCarriages()) bind(train, id);
+        pendingRemovedTrains.remove(train);
+        dirtyTrains.add(train);
     }
 
     private Car bind(UUID train, UUID id) {
@@ -259,7 +332,11 @@ public final class ConsistVisualOrchestrator {
     }
 
     public void setAttachments(UUID carriage, List<AttachmentEntry> attachments) {
-        cars.computeIfAbsent(carriage, Car::new).attachments = List.copyOf(attachments);
+        Car car = cars.computeIfAbsent(carriage, Car::new);
+        car.attachments = List.copyOf(attachments);
+        if (car.train != null) {
+            dirtyTrains.add(car.train);
+        }
     }
 
     public void tick(long clientTick) {
@@ -270,16 +347,39 @@ public final class ConsistVisualOrchestrator {
      * Advances interpolation timelines on monotonic {@code clientTick} while passing authoritative
      * {@code worldGameTime} ({@code level.getGameTime()}) to timestamped carriage animations
      * (e.g., {@code crh1a_head} nose covers and {@code RescueKnuckleState} coupler adapters).
+     * Automatically marks ONLY trains with active animations or nearby live displays dirty.
      */
     public void tick(long clientTick, long worldGameTime) {
+        tick(clientTick, worldGameTime, null);
+    }
+
+    public void tick(long clientTick, long worldGameTime, Vec camera) {
         gameTick = worldGameTime;
         timelines.values().forEach(t -> t.tick(clientTick));
+        boolean displayTickDue = (worldGameTime & 3L) == 0L;
         cars.forEach((id, car) -> {
             if (!car.playback.initialized() || car.lastTick == clientTick) return;
             car.lastTick = clientTick;
-            cache.body(id).ifPresent(body -> dynamics.tickCarriageAnimations(car.train, id,
-                    pose(car.playback.window(1f)), body, worldGameTime, rain, handles));
+            cache.body(id).ifPresent(body -> {
+                RenderPose bp = pose(car.playback.window(1f));
+                dynamics.tickCarriageAnimations(car.train, id, bp, body, worldGameTime, rain, handles);
+                if (car.train != null) {
+                    if (dynamics.hasActiveAnimationTick(id)) {
+                        dirtyTrains.add(car.train);
+                    } else if (displayTickDue && dynamics.hasLiveDisplayCandidate(id, body.cells())) {
+                        if (camera == null || bp.translation().subtract(camera).lengthSquared() <= CarriageDynamicVisualEmitter.PIS_SCROLL_CULL_SQ) {
+                            dirtyTrains.add(car.train);
+                        }
+                    }
+                }
+            });
         });
+        // Any train that was interpolating on the prior tick must emit once more to settle to stationary pose
+        for (TrainEmitState ts : trainStates.values()) {
+            if (ts.lastHadInterp) {
+                dirtyTrains.add(ts.trainId);
+            }
+        }
     }
 
     private static Vec vec(Point3 p) {
@@ -345,16 +445,264 @@ public final class ConsistVisualOrchestrator {
             dynamics.setTickInterpolationMode(false);
         }
         hasFastSpinBogeys = !fastSpinBogeys.isEmpty();
-        return streamingBuilder.build();
+        List<ActionGroupFrame> groups = streamingBuilder.groups();
+        boolean anyInterp = hasFastSpinBogeys;
+        if (!anyInterp) {
+            for (int i = 0, n = groups.size(); i < n; i++) {
+                if (groups.get(i).previousMotionPose().isPresent()) {
+                    anyInterp = true;
+                    break;
+                }
+            }
+        }
+        long sig = computeTickSubmissionSig(streamingBuilder);
+        if (!anyInterp && !lastTickHadInterp && lastTickSub != null && sig == lastTickSig) {
+            return lastTickSub;
+        }
+        RenderSubmission built = streamingBuilder.build();
+        lastTickSub = built;
+        lastTickSig = sig;
+        lastTickHadInterp = anyInterp;
+        return built;
+    }
+
+    private static long computeTickSubmissionSig(RenderSubmission.Builder b) {
+        List<ActionGroupFrame> groups = b.groups();
+        long h = 0x9E3779B97F4A7C15L ^ groups.size();
+        for (int i = 0, n = groups.size(); i < n; i++) {
+            ActionGroupFrame g = groups.get(i);
+            h = h * 31L + g.groupId();
+            h = h * 31L + g.parentGroupId();
+            h = h * 31L + g.kind().ordinal();
+            h = h * 31L + g.structureRevision();
+            h = h * 31L + g.parts().size();
+            h = h * 31L + g.currentPose().hashCode();
+            h = h * 31L + g.groupParams().hashCode();
+        }
+        var texs = b.dynamicTextures();
+        h = h * 31L + texs.size();
+        for (int i = 0, n = texs.size(); i < n; i++) {
+            var t = texs.get(i);
+            h = h * 31L + t.textureId().hashCode();
+            h = h * 31L + t.revision();
+        }
+        var surfs = b.vectorTextSurfaces();
+        h = h * 31L + surfs.size();
+        for (int i = 0, n = surfs.size(); i < n; i++) {
+            h = h * 31L + surfs.get(i).hashCode();
+        }
+        var deforms = b.deformedMeshes();
+        h = h * 31L + deforms.size();
+        for (int i = 0, n = deforms.size(); i < n; i++) {
+            var dm = deforms.get(i);
+            h = h * 31L + dm.groupId();
+            h = h * 31L + dm.poseRevision();
+            h = h * 31L + dm.vertices().size();
+        }
+        var lights = b.lights();
+        h = h * 31L + lights.size();
+        for (int i = 0, n = lights.size(); i < n; i++) {
+            h = h * 31L + lights.get(i).hashCode();
+        }
+        h = h * 31L + b.proceduralMeshes().size();
+        h = h * 31L + b.openings().size();
+        h = h * 31L + b.gizmoOverlays().size();
+        h = h * 31L + b.removedGroupIds().size();
+        return h;
     }
 
     /**
-     * Ultra-lightweight render-frame fast path for wheels spinning faster than ~45 deg/tick
-     * (where shortest-arc quaternion slerp would wrap): updates ONLY those trailing wheel
-     * bogey-local poses via {@link willow.train.hexie.render.scene.PoseBatch}. When trains are
-     * parked or moving slowly, this method returns immediately in O(1) with ZERO allocations.
+     * Per-train incremental 20Hz Tick Snapshot: emits ONLY trains that actually changed (assembled,
+     * disassembled, edited, moved, or animated) under independent {@code sourceId = "consist:<trainId>"},
+     * leaving all untouched parked trains 100% cached on CPU and render thread.
+     * Returns {@code true} if any train's cached light inputs changed.
+     */
+    public boolean emitDirtyTrainSnapshots(long frameId, Vec camera,
+                                           java.util.function.Consumer<RenderSubmission> sink) {
+        boolean anyLightInputsChanged = false;
+        if (!pendingRemovedTrains.isEmpty()) {
+            var rit = pendingRemovedTrains.iterator();
+            while (rit.hasNext()) {
+                UUID removedId = rit.next();
+                rit.remove();
+                dirtyTrains.remove(removedId);
+                TrainEmitState old = trainStates.remove(removedId);
+                if (old != null) {
+                    if (old.fastWheelBatchActive) {
+                        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(old.sourceId);
+                        old.fastWheelBatchActive = false;
+                    }
+                    if (!old.cachedLights.isEmpty()) {
+                        anyLightInputsChanged = true;
+                    }
+                }
+                sink.accept(RenderSubmission.builder(SOURCE_CONSIST_PREFIX + removedId, frameId, 1.0f).build());
+            }
+        }
+
+        if (!dirtyTrains.isEmpty()) {
+            List<UUID> toEmit = new ArrayList<>(dirtyTrains);
+            dirtyTrains.clear();
+            dynamics.setTickInterpolationMode(true);
+            try {
+                for (int ti = 0, tn = toEmit.size(); ti < tn; ti++) {
+                    UUID trainId = toEmit.get(ti);
+                    TrainComposition train = compositions.get(trainId);
+                    if (train == null) {
+                        TrainEmitState old = trainStates.remove(trainId);
+                        if (old != null) {
+                            if (old.fastWheelBatchActive) {
+                                willow.train.hexie.render.scene.SceneTxnQueue.clearSource(old.sourceId);
+                                old.fastWheelBatchActive = false;
+                            }
+                            if (!old.cachedLights.isEmpty()) anyLightInputsChanged = true;
+                            sink.accept(RenderSubmission.builder(old.sourceId, frameId, 1.0f).build());
+                        }
+                        continue;
+                    }
+                    TrainEmitState ts = trainStates.computeIfAbsent(trainId, TrainEmitState::new);
+                    ts.fastSpinBogeys.clear();
+                    if (ts.fastWheelBatchActive) {
+                        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(ts.sourceId);
+                        ts.fastWheelBatchActive = false;
+                    }
+                    ts.builder.reset(frameId, 1.0f);
+                    scratchLamps.clear();
+                    scratchTextures.clear();
+                    // Route fastSpinBogeys into this train's list
+                    fastSpinBogeys.clear();
+                    emitConsistTick(train, camera, ts.builder, scratchLamps, scratchTextures);
+                    if (!fastSpinBogeys.isEmpty()) {
+                        ts.fastSpinBogeys.addAll(fastSpinBogeys);
+                        fastSpinBogeys.clear();
+                    }
+                    for (DynamicTextureSpec spec : scratchTextures.values()) {
+                        ts.builder.addDynamicTexture(spec);
+                    }
+                    scratchTextures.clear();
+
+                    List<CarriageLightingEmitter.CarriageLightInput> nextLights =
+                            scratchLamps.isEmpty() ? List.of() : List.copyOf(scratchLamps);
+                    scratchLamps.clear();
+                    if (lightInputsSignificantlyChanged(ts.cachedLights, nextLights)) {
+                        ts.cachedLights = nextLights;
+                        anyLightInputsChanged = true;
+                    }
+
+                    List<ActionGroupFrame> groups = ts.builder.groups();
+                    boolean anyInterp = !ts.fastSpinBogeys.isEmpty();
+                    if (!anyInterp) {
+                        for (int i = 0, n = groups.size(); i < n; i++) {
+                            if (groups.get(i).previousMotionPose().isPresent()) {
+                                anyInterp = true;
+                                break;
+                            }
+                        }
+                    }
+                    long sig = computeTickSubmissionSig(ts.builder);
+                    if (!anyInterp && !ts.lastHadInterp && ts.lastSub != null && sig == ts.lastSig) {
+                        continue;
+                    }
+                    RenderSubmission built = ts.builder.build();
+                    ts.lastSub = built;
+                    ts.lastSig = sig;
+                    ts.lastHadInterp = anyInterp;
+                    sink.accept(built);
+                }
+            } finally {
+                dynamics.setTickInterpolationMode(false);
+            }
+        }
+
+        boolean anyFast = false;
+        for (TrainEmitState ts : trainStates.values()) {
+            if (!ts.fastSpinBogeys.isEmpty()) {
+                anyFast = true;
+                break;
+            }
+        }
+        hasFastSpinBogeys = anyFast;
+        return anyLightInputsChanged;
+    }
+
+    /**
+     * Lightweight standalone light snapshot ({@code "consist_lights"}): updates ONLY dynamic train lights
+     * from cached per-train {@link CarriageLightingEmitter.CarriageLightInput}s without rebuilding any train geometry.
+     */
+    public Optional<RenderSubmission> emitConsistLightsSnapshot(long frameId, Vec camera, boolean emitLights) {
+        if (!emitLights) {
+            if (lightsSubmitted) {
+                lightsSubmitted = false;
+                lastLightsSig = Long.MIN_VALUE;
+                return Optional.of(RenderSubmission.builder(SOURCE_CONSIST_LIGHTS, frameId, 1.0f).build());
+            }
+            return Optional.empty();
+        }
+        scratchLamps.clear();
+        for (TrainEmitState ts : trainStates.values()) {
+            if (!ts.cachedLights.isEmpty()) {
+                scratchLamps.addAll(ts.cachedLights);
+            }
+        }
+        if (scratchLamps.isEmpty()) {
+            if (lightsSubmitted) {
+                lightsSubmitted = false;
+                lastLightsSig = Long.MIN_VALUE;
+                return Optional.of(RenderSubmission.builder(SOURCE_CONSIST_LIGHTS, frameId, 1.0f).build());
+            }
+            return Optional.empty();
+        }
+        List<LightSubmission> collected = lighting.collectLights(camera, scratchLamps, inspector);
+        scratchLamps.clear();
+        if (collected.isEmpty()) {
+            if (lightsSubmitted) {
+                lightsSubmitted = false;
+                lastLightsSig = Long.MIN_VALUE;
+                return Optional.of(RenderSubmission.builder(SOURCE_CONSIST_LIGHTS, frameId, 1.0f).build());
+            }
+            return Optional.empty();
+        }
+        long sig = 17L ^ collected.size();
+        for (int i = 0, n = collected.size(); i < n; i++) {
+            sig = sig * 31L + collected.get(i).hashCode();
+        }
+        if (lightsSubmitted && sig == lastLightsSig) {
+            return Optional.empty();
+        }
+        lastLightsSig = sig;
+        lightsSubmitted = true;
+        RenderSubmission.Builder lb = RenderSubmission.builder(SOURCE_CONSIST_LIGHTS, frameId, 1.0f);
+        for (int i = 0, n = collected.size(); i < n; i++) {
+            lb.addLight(collected.get(i));
+        }
+        return Optional.of(lb.build());
+    }
+
+    /**
+     * Ultra-lightweight render-frame fast path for wheels spinning faster than ~45 deg/tick:
+     * updates ONLY the specific fast-spinning train's wheel bogey-local poses via per-train {@link PoseBatch}.
      */
     public void emitFastWheelOverrides(long frameId, float partialTick) {
+        float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
+        if (!trainStates.isEmpty()) {
+            for (TrainEmitState ts : trainStates.values()) {
+                int n = ts.fastSpinBogeys.size();
+                if (n == 0) {
+                    if (ts.fastWheelBatchActive) {
+                        willow.train.hexie.render.scene.SceneTxnQueue.clearSource(ts.sourceId);
+                        ts.fastWheelBatchActive = false;
+                    }
+                    continue;
+                }
+                ts.wheelBatch.reset(frameId, gameTick);
+                populateWheelBatch(ts.fastSpinBogeys, pt, ts.wheelBatch);
+                if (ts.wheelBatch.count() > 0) {
+                    willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(ts.wheelBatch);
+                    ts.fastWheelBatchActive = true;
+                }
+            }
+            return;
+        }
         int n = fastSpinBogeys.size();
         if (n == 0) {
             if (fastWheelBatchActive) {
@@ -363,10 +711,18 @@ public final class ConsistVisualOrchestrator {
             }
             return;
         }
-        float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
         consistPoseBatch.reset(frameId, gameTick);
-        for (int i = 0; i < n; i++) {
-            FastSpinBogey fsb = fastSpinBogeys.get(i);
+        populateWheelBatch(fastSpinBogeys, pt, consistPoseBatch);
+        if (consistPoseBatch.count() > 0) {
+            willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(consistPoseBatch);
+            fastWheelBatchActive = true;
+        }
+    }
+
+    private static void populateWheelBatch(List<FastSpinBogey> list, float pt,
+                                           willow.train.hexie.render.scene.PoseBatch batch) {
+        for (int i = 0, n = list.size(); i < n; i++) {
+            FastSpinBogey fsb = list.get(i);
             CachedBogeyEval eval = fsb.eval();
             double rawAngle = fsb.prevAngle() + (fsb.currAngle() - fsb.prevAngle()) * pt;
             double angle = fsb.farLod() ? Math.rint(rawAngle / 3.0) * 3.0 : rawAngle;
@@ -377,17 +733,16 @@ public final class ConsistVisualOrchestrator {
                 int startMi = Math.max(0, mc - updated);
                 for (int mi = startMi; mi < mc; mi++) {
                     ModelPartRef pr = eval.parts.get(1 + mi);
-                    consistPoseBatch.addPose(eval.partGroupIds[mi], eval.frameGroupId, pr.localPose());
+                    batch.addPose(eval.partGroupIds[mi], eval.frameGroupId, pr.localPose());
                 }
             } else if (updated < 0 && eval.mergedFrame) {
-                // QJ steam running gear or custom animator
                 List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(
                         fsb.modelId(), angle, fsb.reversed(),
                         eval.bodyInBogey != null ? eval.bodyInBogey : Mat4.IDENTITY,
                         !fsb.farLod(), fsb.signedSpeedBpt(), QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
                 int mc = Math.min(eval.wheelCount, parts.size() - 1);
                 for (int mi = 0; mi < mc; mi++) {
-                    consistPoseBatch.addPose(eval.partGroupIds[mi], eval.frameGroupId, parts.get(1 + mi).localPose());
+                    batch.addPose(eval.partGroupIds[mi], eval.frameGroupId, parts.get(1 + mi).localPose());
                 }
             } else if (!eval.mergedFrame && updated > 0) {
                 int pn = eval.parts.size();
@@ -396,13 +751,9 @@ public final class ConsistVisualOrchestrator {
                 for (int pi = startWheel; pi < pn; pi++) {
                     ModelPartRef pr = eval.parts.get(pi);
                     RenderPose pPose = pr.localPose().equals(RenderPose.IDENTITY) ? sup : sup.compose(pr.localPose());
-                    consistPoseBatch.addPose(eval.partGroupIds[pi], fsb.bodyGid(), pPose);
+                    batch.addPose(eval.partGroupIds[pi], fsb.bodyGid(), pPose);
                 }
             }
-        }
-        if (consistPoseBatch.count() > 0) {
-            willow.train.hexie.render.scene.SceneTxnQueue.submitPoseBatch(consistPoseBatch);
-            fastWheelBatchActive = true;
         }
     }
 
@@ -777,6 +1128,31 @@ public final class ConsistVisualOrchestrator {
         return List.copyOf(combined);
     }
 
+    private static boolean lightInputsSignificantlyChanged(
+            List<CarriageLightingEmitter.CarriageLightInput> prev,
+            List<CarriageLightingEmitter.CarriageLightInput> next) {
+        if (prev.size() != next.size()) return true;
+        for (int i = 0, n = next.size(); i < n; i++) {
+            var a = prev.get(i);
+            var b = next.get(i);
+            if (!a.carriageId().equals(b.carriageId())
+                    || a.bodyGroupId() != b.bodyGroupId()
+                    || a.contentRevision() != b.contentRevision()
+                    || a.cells() != b.cells()) {
+                return true;
+            }
+            // Lights are already attached to bodyGroupId and transform with ownerPose every frame;
+            // only re-run distance culling when a carriage has moved >= 16 blocks from its last light anchor.
+            Vec pa = a.interpolatedBodyPose().translation();
+            Vec pb = b.interpolatedBodyPose().translation();
+            double dx = pa.x() - pb.x(), dy = pa.y() - pb.y(), dz = pa.z() - pb.z();
+            if (dx * dx + dy * dy + dz * dz >= 256.0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean bodyInBogeyClose(Mat4 a, Mat4 b) {
         if (a == b) return true;
         if (a == null || b == null) return false;
@@ -811,6 +1187,9 @@ public final class ConsistVisualOrchestrator {
     public void removeCarriage(UUID id) {
         var car = cars.remove(id);
         if (car != null) {
+            if (car.train != null) {
+                dirtyTrains.add(car.train);
+            }
             car.playback.detach();
             discardEmptyTimeline(car.train);
         }
@@ -823,9 +1202,19 @@ public final class ConsistVisualOrchestrator {
         for (UUID id : List.copyOf(cars.keySet())) {
             if (train.equals(cars.get(id).train)) removeCarriage(id);
         }
+        dirtyTrains.remove(train);
+        pendingRemovedTrains.add(train);
     }
 
     public void clear() {
+        for (TrainEmitState ts : trainStates.values()) {
+            if (ts.fastWheelBatchActive) {
+                willow.train.hexie.render.scene.SceneTxnQueue.clearSource(ts.sourceId);
+            }
+        }
+        trainStates.clear();
+        dirtyTrains.clear();
+        pendingRemovedTrains.clear();
         cars.clear();
         compositions.clear();
         timelines.clear();
@@ -834,6 +1223,11 @@ public final class ConsistVisualOrchestrator {
         fastSpinBogeys.clear();
         hasFastSpinBogeys = false;
         fastWheelBatchActive = false;
+        lastTickSub = null;
+        lastTickSig = 0L;
+        lastTickHadInterp = false;
+        lightsSubmitted = false;
+        lastLightsSig = Long.MIN_VALUE;
         willow.train.hexie.render.scene.SceneTxnQueue.clearSource(RenderSubmission.SOURCE_CONSIST);
     }
 }

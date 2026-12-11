@@ -678,9 +678,12 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return walkForward(fromEdge, maxMeters, blockedEdgeIds, profile, turnoutBackend, 0);
     }
 
+    private static final int MAX_WALK_STEPS = 4096;
+
     /**
      * Walks up to {@code maxMeters} forward from {@code fromEdge} along connected continuations,
-     * with directed-edge cycle protection, optional vehicle profile / turnout backend, and manual steering.
+     * allowing closed loops to wrap cleanly up to {@code maxMeters} (guarded by {@link #MAX_WALK_STEPS}),
+     * with optional explicit {@code blockedEdgeIds}, vehicle profile, turnout backend, and manual steering.
      */
     public List<DirectedEdge> walkForward(
             DirectedEdge fromEdge,
@@ -693,19 +696,21 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         if (fromEdge == null || !graph.hasEdge(fromEdge.edgeId()) || !Double.isFinite(maxMeters) || maxMeters <= 0.0) {
             return out;
         }
-        Set<DirectedEdge> visited = new HashSet<>();
-        visited.add(fromEdge);
+        boolean hasBlocked = blockedEdgeIds != null && !blockedEdgeIds.isEmpty();
         DirectedEdge cur = fromEdge;
         double acc = 0.0;
-        while (acc < maxMeters) {
+        int steps = 0;
+        while (acc < maxMeters && steps < MAX_WALK_STEPS) {
             Optional<DirectedEdge> nextOpt = nextContinuation(cur, profile, turnoutBackend, manualSteer);
             if (nextOpt.isEmpty()) break;
             DirectedEdge next = nextOpt.get();
-            if (blockedEdgeIds != null && blockedEdgeIds.contains(next.edgeId())) break;
-            if (!visited.add(next)) break;
+            if (hasBlocked && blockedEdgeIds.contains(next.edgeId())) break;
+            double edgeLen = arcLength(next.edgeId()).length();
+            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
             out.add(next);
-            acc += arcLength(next.edgeId()).length();
+            acc += edgeLen;
             cur = next;
+            steps++;
         }
         return out;
     }
@@ -726,8 +731,9 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
     }
 
     /**
-     * Builds a connected {@link TrackRoute} spanning backward and forward from {@code anchorEdge}
-     * with directed-edge cycle protection (no 1024-edge cap) and optional vehicle profile / turnout backend.
+     * Builds a connected {@link TrackRoute} spanning backward and forward from {@code anchorEdge},
+     * allowing closed loops to wrap seamlessly on both sides up to the requested lookahead distances,
+     * with optional vehicle profile / turnout backend.
      */
     public ConnectedRoute buildConnectedRoute(
             DirectedEdge anchorEdge,
@@ -740,36 +746,40 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         if (!graph.hasEdge(anchorEdge.edgeId())) {
             throw new IllegalArgumentException("Unknown anchor edge: " + anchorEdge.edgeId());
         }
-        Set<DirectedEdge> used = new HashSet<>();
-        used.add(anchorEdge);
 
-        // Walk backward from anchor.reverse()
+        // Walk backward from anchor.reverse() independently (closed loops may wrap multiple edges/laps).
         List<DirectedEdge> backwardReversed = new ArrayList<>();
         double backLen = 0.0;
         DirectedEdge curBack = anchorEdge.reverse();
-        while (backLen < minBackwardMeters) {
+        int backSteps = 0;
+        while (backLen < minBackwardMeters && backSteps < MAX_WALK_STEPS) {
             Optional<DirectedEdge> nextOpt = nextContinuationInternal(curBack, profile, turnoutBackend, true);
             if (nextOpt.isEmpty()) break;
             DirectedEdge next = nextOpt.get();
+            double edgeLen = arcLength(next.edgeId()).length();
+            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
             DirectedEdge forwardEquivalent = next.reverse();
-            if (!used.add(forwardEquivalent)) break;
             backwardReversed.add(forwardEquivalent);
-            backLen += arcLength(next.edgeId()).length();
+            backLen += edgeLen;
             curBack = next;
+            backSteps++;
         }
 
-        // Walk forward from anchor
+        // Walk forward from anchor independently so a closed loop's backward walk never starves forward lookahead.
         List<DirectedEdge> forward = new ArrayList<>();
         double fwdLen = 0.0;
         DirectedEdge curFwd = anchorEdge;
-        while (fwdLen < minForwardMeters) {
+        int fwdSteps = 0;
+        while (fwdLen < minForwardMeters && fwdSteps < MAX_WALK_STEPS) {
             Optional<DirectedEdge> nextOpt = nextContinuation(curFwd, profile, turnoutBackend);
             if (nextOpt.isEmpty()) break;
             DirectedEdge next = nextOpt.get();
-            if (!used.add(next)) break;
+            double edgeLen = arcLength(next.edgeId()).length();
+            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
             forward.add(next);
-            fwdLen += arcLength(next.edgeId()).length();
+            fwdLen += edgeLen;
             curFwd = next;
+            fwdSteps++;
         }
 
         List<DirectedEdge> ordered = new ArrayList<>(backwardReversed.size() + 1 + forward.size());

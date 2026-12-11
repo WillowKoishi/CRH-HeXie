@@ -38,7 +38,10 @@
     "MixinOccupiedCarriageTick",
     "MixinLocalPlayerCarriageSync",
     "MixinRemotePlayerCarriageSync",
-    "MixinSodiumChunkVertexConsumer"
+    "MixinSodiumChunkVertexConsumer",
+    "MixinClientLevelChunkEvents",
+    "MixinClientLevelBlockUpdate",
+    "MixinClientPacketListenerBeSync"
   ],
   "injectors": {
     "defaultRequire": 1

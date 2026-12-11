@@ -74,6 +74,8 @@ public final class WorldVisualEmitter {
 
     private final Map<Cell, Animated> active = new LinkedHashMap<>();
     private final Set<Cell> visibleActive = new LinkedHashSet<>();
+    private final Map<Long, Set<Cell>> animatedCellsByChunk = new HashMap<>();
+    private final Map<Long, CarriageDynamicVisualEmitter> chunkStationaryEmitters = new HashMap<>();
     private final CarriageDynamicVisualEmitter stationary = new CarriageDynamicVisualEmitter();
     private final RainProbe rain;
     private final HandleLookup handles;
@@ -292,6 +294,135 @@ public final class WorldVisualEmitter {
         return out.build();
     }
 
+    /**
+     * Per-chunk incremental static world submission: updates ONLY animated/static blocks belonging
+     * to {@code chunkKey} under {@code sourceId = staticSourceId + ":" + chunkKey}, leaving all
+     * other loaded chunks and their renderer caches completely untouched.
+     */
+    public RenderSubmission emitStaticChunk(long chunkKey, long tick,
+                                            Collection<WorldCell> chunkCells,
+                                            Collection<StickerEntry> chunkStickers,
+                                            Collection<GizmoOverlaySubmission> chunkBenchGizmos,
+                                            Vec camera) {
+        gameTick = tick;
+        String chunkSourceId = staticSourceId + ":" + chunkKey;
+        var out = RenderSubmission.builder(chunkSourceId, tick, 1f);
+        Map<Cell, BlockStateData> still = new LinkedHashMap<>();
+        Set<Cell> prevAnim = animatedCellsByChunk.get(chunkKey);
+        Set<Cell> nextAnim = null;
+
+        for (WorldCell entry : chunkCells) {
+            Cell c = entry.cell();
+            BlockStateData b = entry.state();
+            if (b.isAir()) {
+                active.remove(c);
+                visibleActive.remove(c);
+                continue;
+            }
+            emitBogeys(entry, out);
+            if (!animated(b)) {
+                active.remove(c);
+                visibleActive.remove(c);
+                still.put(c, b);
+                continue;
+            }
+            if (nextAnim == null) nextAnim = new LinkedHashSet<>(4);
+            nextAnim.add(c);
+            visibleActive.add(c);
+            Animated a = active.get(c);
+            if (a == null || !a.cells.get(c).blockId().equals(b.blockId())) {
+                a = new Animated(c, b);
+                active.put(c, a);
+            } else if (!a.cells.get(c).equals(b)) {
+                a.cells = Map.of(c, b);
+            }
+            if (a.tick != tick) {
+                a.tick = tick;
+                tickAnimatedEntry(a, b, tick);
+            }
+        }
+        if (prevAnim != null) {
+            for (Cell oldC : prevAnim) {
+                if (nextAnim == null || !nextAnim.contains(oldC)) {
+                    active.remove(oldC);
+                    visibleActive.remove(oldC);
+                }
+            }
+        }
+        if (nextAnim == null || nextAnim.isEmpty()) {
+            animatedCellsByChunk.remove(chunkKey);
+        } else {
+            animatedCellsByChunk.put(chunkKey, nextAnim);
+        }
+
+        List<CarriageAttachmentsMsg.AttachmentEntry> freePaintAttachments = List.of();
+        if (chunkStickers != null && !chunkStickers.isEmpty() && !still.isEmpty()) {
+            var list = new ArrayList<CarriageAttachmentsMsg.AttachmentEntry>(chunkStickers.size());
+            for (StickerEntry sticker : chunkStickers) {
+                boolean hitsFreePaint = false;
+                for (Cell cell : sticker.affectedCells()) {
+                    if (isFreePaintBlock(still.get(cell))) {
+                        hitsFreePaint = true;
+                        break;
+                    }
+                }
+                if (hitsFreePaint) {
+                    BlockId kind = sticker.mode() == StickerMode.DECAL
+                            ? BlockId.hexie("custom_sticker")
+                            : BlockId.hexie("window_sticker");
+                    list.add(new CarriageAttachmentsMsg.AttachmentEntry(
+                            sticker.anchorCell(),
+                            new AttachmentData(sticker.id(), kind, sticker.toAttachmentPayload())));
+                }
+            }
+            freePaintAttachments = list;
+        }
+
+        if (!still.isEmpty()) {
+            CarriageDynamicVisualEmitter chunkEmitter = chunkStationaryEmitters.computeIfAbsent(
+                    chunkKey, ignored -> new CarriageDynamicVisualEmitter());
+            var textures = new HashMap<String, DynamicTextureSpec>();
+            emitWorldDynamics(chunkEmitter, context(STATIC_ID, still, freePaintAttachments, 1f, camera),
+                    chunkSourceId, tick, 1f, out, textures);
+            textures.values().forEach(out::addDynamicTexture);
+        } else {
+            CarriageDynamicVisualEmitter removed = chunkStationaryEmitters.remove(chunkKey);
+            if (removed != null) removed.clear();
+        }
+        if (chunkBenchGizmos != null && !chunkBenchGizmos.isEmpty()) {
+            chunkBenchGizmos.forEach(out::addGizmoOverlay);
+        }
+        return out.build();
+    }
+
+    /** Unbinds a single unloaded/emptied chunk without affecting any other loaded chunk. */
+    public RenderSubmission removeStaticChunk(long chunkKey, long tick) {
+        Set<Cell> prevAnim = animatedCellsByChunk.remove(chunkKey);
+        if (prevAnim != null) {
+            for (Cell c : prevAnim) {
+                active.remove(c);
+                visibleActive.remove(c);
+            }
+        }
+        CarriageDynamicVisualEmitter removed = chunkStationaryEmitters.remove(chunkKey);
+        if (removed != null) removed.clear();
+        return RenderSubmission.builder(staticSourceId + ":" + chunkKey, tick, 1f).build();
+    }
+
+    /** Emits standalone world attached bogeys under their own independent sourceId. */
+    public RenderSubmission emitAttachedWorldBogeys(String sourceId, long tick,
+                                                    Collection<BogeyAttachmentPayload> attachedBogeys) {
+        var out = RenderSubmission.builder(sourceId, tick, 1f);
+        if (attachedBogeys != null) {
+            for (BogeyAttachmentPayload bp : attachedBogeys) {
+                if (bp != null) {
+                    emitAttachedWorldBogey(bp, out);
+                }
+            }
+        }
+        return out.build();
+    }
+
     private static void emitBogeys(WorldCell entry, RenderSubmission.Builder out) {
         var supports = entry.supports();
         var state = entry.state();
@@ -404,18 +535,7 @@ public final class WorldVisualEmitter {
         if (visibleActive.isEmpty() && !hadAnimatedWorldBlocks) return Optional.empty();
         worldAnimBuilder.reset(tickId, 1.0f);
         worldAnimTexturesScratch.clear();
-        final double maxDistSq = 112.0 * 112.0;
-        final double camX = camera != null ? camera.x() : 0.0;
-        final double camY = camera != null ? camera.y() : 0.0;
-        final double camZ = camera != null ? camera.z() : 0.0;
-        final boolean hasCam = camera != null;
         for (Cell c : visibleActive) {
-            if (hasCam) {
-                double dx = (c.x() + 0.5) - camX;
-                double dy = (c.y() + 0.5) - camY;
-                double dz = (c.z() + 0.5) - camZ;
-                if (dx * dx + dy * dy + dz * dz > maxDistSq) continue;
-            }
             Animated a = active.get(c);
             if (a == null) continue;
             BlockStateData b = a.cells.get(c);
@@ -516,6 +636,9 @@ public final class WorldVisualEmitter {
     public void onResourceReload() {
         fenceMeshSubmitted = false;
         visibleActive.clear();
+        animatedCellsByChunk.clear();
+        chunkStationaryEmitters.values().forEach(CarriageDynamicVisualEmitter::clear);
+        chunkStationaryEmitters.clear();
         stationary.clear();
         cachedStill = Map.of();
         cachedFreePaintAttachments = List.of();
@@ -528,6 +651,9 @@ public final class WorldVisualEmitter {
     public void clear() {
         active.clear();
         visibleActive.clear();
+        animatedCellsByChunk.clear();
+        chunkStationaryEmitters.values().forEach(CarriageDynamicVisualEmitter::clear);
+        chunkStationaryEmitters.clear();
         stationary.clear();
         cachedStill = Map.of();
         cachedFreePaintAttachments = List.of();

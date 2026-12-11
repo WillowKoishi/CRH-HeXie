@@ -752,9 +752,8 @@ public final class TrainSimulationWorld {
         }
 
         List<DirectedEdge> clean = new ArrayList<>(explicitEdges.size());
-        Set<Long> usedIds = new HashSet<>(explicitEdges.size() * 2 + 16);
         for (DirectedEdge de : explicitEdges) {
-            if (de == null || !network.hasEdge(de.edgeId()) || !usedIds.add(de.edgeId())) {
+            if (de == null || !network.hasEdge(de.edgeId())) {
                 break;
             }
             if (!clean.isEmpty()) {
@@ -780,19 +779,18 @@ public final class TrainSimulationWorld {
         List<DirectedEdge> prefix = List.of();
         double prefixLen = 0.0;
         List<DirectedEdge> backWalk = network.walkForward(
-                clean.get(0).reverse(), lookaheadM, usedIds, 0);
+                clean.get(0).reverse(), lookaheadM, Set.of(), 0);
         if (!backWalk.isEmpty()) {
             List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
             for (int i = backWalk.size() - 1; i >= 0; i--) {
                 DirectedEdge de = backWalk.get(i).reverse();
                 reversed.add(de);
-                usedIds.add(de.edgeId());
                 prefixLen += network.arcLength(de.edgeId()).length();
             }
             prefix = reversed;
         }
         List<DirectedEdge> suffix = network.walkForward(
-                clean.get(clean.size() - 1), lookaheadM, usedIds, 0);
+                clean.get(clean.size() - 1), lookaheadM, Set.of(), 0);
 
         List<DirectedEdge> ordered = new ArrayList<>(prefix.size() + clean.size() + suffix.size());
         ordered.addAll(prefix);
@@ -2059,8 +2057,9 @@ public final class TrainSimulationWorld {
         double refBodyOffset = refBogey.offset() + refBogey.mount().trackPivot().z();
 
         try {
+            double lookaheadM = requiredRouteLookahead(topology);
             TrackNetwork.ConnectedRoute connected = net.buildConnectedRoute(
-                    startEdge, arcFromStart, INITIAL_ROUTE_LOOKAHEAD_M, INITIAL_ROUTE_LOOKAHEAD_M);
+                    startEdge, arcFromStart, lookaheadM, lookaheadM);
             double newCarCenterDist = connected.anchorRouteDistanceM() - refBodyOffset;
             double oldCarCenterDist = refPos.distance() - refBodyOffset;
             double deltaOffset = newCarCenterDist - oldCarCenterDist;
@@ -2142,16 +2141,13 @@ public final class TrainSimulationWorld {
             }
         }
 
-        // 2. Extend prepend (behind) and append (ahead) INDEPENDENTLY, accepting the maximal connected
-        //    prefix on each side so a single discontinuity far away NEVER aborts valid extension edges!
+        // 2. Extend prepend (behind) and append (ahead) INDEPENDENTLY without blocking edges still
+        //    occupied by this consist so long trains on closed loops wrap smoothly around the loop!
         if (needPrepend || needAppend) {
-            Set<Long> usedIds = new HashSet<>(workingEdges.size() * 2 + 16);
-            for (DirectedEdge e : workingEdges) usedIds.add(e.edgeId());
-
             if (needPrepend) {
                 DirectedEdge headEdge = workingEdges.get(0);
                 List<DirectedEdge> backWalk = walkWithPlan(
-                        net, headEdge.reverse(), ROUTE_EXTEND_CHUNK_M, usedIds, -state.manualSteer, state.plannedRoute);
+                        net, headEdge.reverse(), ROUTE_EXTEND_CHUNK_M, Set.of(), -state.manualSteer, state.plannedRoute);
                 if (!backWalk.isEmpty()) {
                     List<DirectedEdge> acceptedBack = new ArrayList<>(backWalk.size());
                     List<TrackRoute.DirectedSegment> acceptedBeforeSegs = new ArrayList<>(backWalk.size());
@@ -2181,7 +2177,6 @@ public final class TrainSimulationWorld {
                                 ? acceptedBack
                                 : acceptedBack.subList(dropFront, acceptedBack.size());
                         for (DirectedEdge de : keptPrepend) {
-                            usedIds.add(de.edgeId());
                             acceptedLen += net.arcLength(de.edgeId()).length();
                         }
                         List<DirectedEdge> merged = new ArrayList<>(keptPrepend.size() + workingEdges.size());
@@ -2197,7 +2192,7 @@ public final class TrainSimulationWorld {
             if (needAppend) {
                 DirectedEdge tailEdge = workingEdges.get(workingEdges.size() - 1);
                 List<DirectedEdge> appendEdges = walkWithPlan(
-                        net, tailEdge, ROUTE_EXTEND_CHUNK_M, usedIds, state.manualSteer, state.plannedRoute);
+                        net, tailEdge, ROUTE_EXTEND_CHUNK_M, Set.of(), state.manualSteer, state.plannedRoute);
                 if (!appendEdges.isEmpty()) {
                     List<TrackRoute.DirectedSegment> afterSegs = new ArrayList<>(appendEdges.size());
                     for (DirectedEdge de : appendEdges) {
@@ -2293,28 +2288,23 @@ public final class TrainSimulationWorld {
         }
 
         List<DirectedEdge> occupied = currentEdges.subList(firstOcc, lastOcc + 1);
-        Set<Long> usedIds = new HashSet<>(occupied.size() * 2 + 16);
-        for (DirectedEdge de : occupied) {
-            usedIds.add(de.edgeId());
-        }
 
         List<DirectedEdge> newPrefix = List.of();
         double newPrefixLen = 0.0;
         List<DirectedEdge> backWalk = walkWithPlan(
-                net, occupied.get(0).reverse(), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, -steer, state.plannedRoute);
+                net, occupied.get(0).reverse(), INITIAL_ROUTE_LOOKAHEAD_M, Set.of(), -steer, state.plannedRoute);
         if (!backWalk.isEmpty()) {
             List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
             for (int i = backWalk.size() - 1; i >= 0; i--) {
                 DirectedEdge de = backWalk.get(i).reverse();
                 reversed.add(de);
-                usedIds.add(de.edgeId());
                 newPrefixLen += net.arcLength(de.edgeId()).length();
             }
             newPrefix = reversed;
         }
 
         List<DirectedEdge> newSuffix = walkWithPlan(
-                net, occupied.get(occupied.size() - 1), INITIAL_ROUTE_LOOKAHEAD_M, usedIds, steer, state.plannedRoute);
+                net, occupied.get(occupied.size() - 1), INITIAL_ROUTE_LOOKAHEAD_M, Set.of(), steer, state.plannedRoute);
 
         List<DirectedEdge> newEdges = new ArrayList<>(newPrefix.size() + occupied.size() + newSuffix.size());
         newEdges.addAll(newPrefix);
@@ -2376,12 +2366,12 @@ public final class TrainSimulationWorld {
         }
 
         List<DirectedEdge> out = new ArrayList<>();
-        Set<Long> localUsed = new HashSet<>(usedIds);
+        boolean hasBlocked = usedIds != null && !usedIds.isEmpty();
         double walked = 0.0;
         DirectedEdge cursor = startEdge;
         for (int i = matchIdx + 1; i < plan.size() && walked < targetLenM; i++) {
             DirectedEdge next = plan.get(i);
-            if (!net.hasEdge(next.edgeId()) || localUsed.contains(next.edgeId())) {
+            if (!net.hasEdge(next.edgeId()) || (hasBlocked && usedIds.contains(next.edgeId()))) {
                 break;
             }
             // Verify exact topological continuity at the exit node of cursor.
@@ -2392,13 +2382,16 @@ public final class TrainSimulationWorld {
             if (exitNode != enterNode) {
                 break;
             }
+            double edgeLen = net.arcLength(next.edgeId()).length();
+            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) {
+                break;
+            }
             out.add(next);
-            localUsed.add(next.edgeId());
-            walked += net.arcLength(next.edgeId()).length();
+            walked += edgeLen;
             cursor = next;
         }
         if (walked < targetLenM) {
-            List<DirectedEdge> tail = net.walkForward(cursor, targetLenM - walked, localUsed, 0);
+            List<DirectedEdge> tail = net.walkForward(cursor, targetLenM - walked, usedIds, 0);
             if (!tail.isEmpty()) {
                 out.addAll(tail);
             }

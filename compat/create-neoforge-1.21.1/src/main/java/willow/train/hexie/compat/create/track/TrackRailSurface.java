@@ -23,8 +23,9 @@ public final class TrackRailSurface {
     private static final double CANT_EPSILON = 1e-4;
 
     public static final double HALF_GAUGE = 12.075 / 16.0;
-    /** Railhead height above track block bottom for standard Create tracks (4/16 blocks). */
-    public static final double CREATE_DEFAULT_SURFACE_HEIGHT = 4.0 / 16.0;
+    /** Railhead height above track block bottom for standard Create tracks (5.48125/16 ≈ 0.3426 blocks). */
+    public static final double CREATE_DEFAULT_SURFACE_HEIGHT =
+            BogeyTuning.RAIL_SURFACE_HEIGHT - BogeyTuning.RAIL_HEIGHT_INCREASE;
     /** Railhead height above track block bottom for HeXie standard-gauge tracks (0.75 blocks). */
     public static final double HEXIE_STANDARD_SURFACE_HEIGHT = BogeyTuning.RAIL_SURFACE_HEIGHT;
 

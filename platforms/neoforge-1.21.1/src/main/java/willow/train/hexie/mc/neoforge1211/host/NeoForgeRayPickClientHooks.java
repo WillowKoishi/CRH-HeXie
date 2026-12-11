@@ -255,10 +255,13 @@ public final class NeoForgeRayPickClientHooks {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui) return;
         if (StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getMainHandItem())) return;
+        // Reuse the 20 Hz tick-cached geometric pick instead of scanning thousands of blocks on every
+        // render frame while turning the camera (right-click still performs an exact live raycast).
+        StaticWorldGeometricPickTarget.StaticHitPayload sp = cachedPickResult;
+        if (sp == null || sp.hasControlHit()) return;
+        if (Math.abs(mc.level.getGameTime() - cachedPickGameTime) > 2L) return;
         Vec3 eye = SableCompatHooks.renderEye(mc.player, 1.0f);
-        StaticWorldGeometricPickTarget.StaticHitPayload sp = pickWorldGeometric(mc, eye);
-        if (sp != null && !sp.hasControlHit()
-                && StaticWorldGeometricPickTarget.winsOrOwnsHit(eye, sp, mc.hitResult)) {
+        if (StaticWorldGeometricPickTarget.winsOrOwnsHit(eye, sp, mc.hitResult)) {
             event.setCanceled(true);
         }
     }

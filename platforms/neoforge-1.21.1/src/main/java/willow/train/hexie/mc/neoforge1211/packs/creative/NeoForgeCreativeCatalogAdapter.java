@@ -29,6 +29,11 @@ import willow.train.hexie.creative.SectionedGridPlanner;
  */
 public final class NeoForgeCreativeCatalogAdapter {
     private static volatile CreativeCatalog INSTANCE;
+    private static final Object NO_BACKGROUND = new Object();
+    private static final java.util.concurrent.ConcurrentHashMap<Item, Object> ITEM_BG_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>(256);
+    private static final java.util.concurrent.ConcurrentHashMap<BlockId, ResourceLocation> BLOCK_ID_RL_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>(64);
 
     private NeoForgeCreativeCatalogAdapter() {}
 
@@ -52,7 +57,8 @@ public final class NeoForgeCreativeCatalogAdapter {
 
     @Nullable
     public static ResourceLocation toResourceLocation(@Nullable BlockId id) {
-        return id == null ? null : ResourceLocation.fromNamespaceAndPath(id.namespace(), id.path());
+        if (id == null) return null;
+        return BLOCK_ID_RL_CACHE.computeIfAbsent(id, k -> ResourceLocation.fromNamespaceAndPath(k.namespace(), k.path()));
     }
 
     @Nullable
@@ -123,8 +129,15 @@ public final class NeoForgeCreativeCatalogAdapter {
         if (stack == null || stack.isEmpty()) {
             return null;
         }
-        ResourceLocation key = BuiltInRegistries.ITEM.getKey(stack.getItem());
-        return catalog().itemBackground(toBlockId(key));
+        Item item = stack.getItem();
+        Object cached = ITEM_BG_CACHE.get(item);
+        if (cached != null) {
+            return cached == NO_BACKGROUND ? null : (ItemBackgroundSpec) cached;
+        }
+        ResourceLocation key = BuiltInRegistries.ITEM.getKey(item);
+        ItemBackgroundSpec spec = catalog().itemBackground(toBlockId(key));
+        ITEM_BG_CACHE.put(item, spec != null ? spec : NO_BACKGROUND);
+        return spec;
     }
 
     public static List<ItemStack> resolveCategoryStacks(@Nullable BlockId categoryId) {

@@ -90,6 +90,9 @@ final class WorldLightVolume {
     private int texture, probeOffset;
     private long revision, lastProbe, contentRevision;
     private ByteBuffer samples, shiftScratch, subSamples;
+    private final int[] uploadPbos = new int[2];
+    private int uploadPboIdx;
+    private final byte[] rowScratch = new byte[32];
     private final Set<Long> dirtySectionScratch = new HashSet<>();
     private final ArrayDeque<Long> pendingSections = new ArrayDeque<>();
     private final Set<Long> pendingSectionSet = new HashSet<>();
@@ -318,7 +321,7 @@ final class WorldLightVolume {
             trackBounds(next);
             // Fast DataLayer full fill on world join (~1-2 ms total!)
             fillAllSections(world, next);
-            upload(texture, next, samples);
+            uploadFull(texture, next, samples);
             revision = ClientRenderState.sectionRevision;
             contentRevision++;
             lastProbe = tick;
@@ -334,7 +337,7 @@ final class WorldLightVolume {
                 shiftVolume(world, prev, next);
                 grid = next;
                 trackBounds(next);
-                upload(texture, next, samples);
+                uploadFull(texture, next, samples);
                 revision = ClientRenderState.sectionRevision;
                 contentRevision++;
                 lastProbe = tick;
@@ -396,7 +399,7 @@ final class WorldLightVolume {
                 }
                 if (any) {
                     samples.position(0).limit(2 * grid.width * grid.height * grid.depth);
-                    upload(texture, grid, samples);
+                    uploadFull(texture, grid, samples);
                     contentRevision++;
                 }
             } else {
@@ -564,21 +567,34 @@ final class WorldLightVolume {
             subSamples.clear();
         }
 
+        byte[] blockData = (blockLayer != null && !blockLayer.isEmpty()) ? blockLayer.getData() : null;
+        byte[] skyData = (skyLayer != null && !skyLayer.isEmpty()) ? skyLayer.getData() : null;
+        if (blockData != null && blockData.length < 2048) blockData = null;
+        if (skyData != null && skyData.length < 2048) skyData = null;
+        byte fallbackSkyByte = (byte) (allAir ? 17 * defaultSky : 0);
+        byte[] row = rowScratch;
+
         for (int lz = 0; lz < 16; lz++) {
+            int zOff = lz << 4;
             for (int ly = 0; ly < 16; ly++) {
+                int yzBase = (ly << 8) | zOff;
                 int rowBase = 2 * (((oz + lz) * g.height + (oy + ly)) * g.width + ox);
                 for (int lx = 0; lx < 16; lx++) {
-                    // Keep solid opaque blocks at true (0,0) instead of copying outdoor MAX(neighbors):
-                    // eliminates outdoor skylight bleeding through 1-block walls into dark interior corners!
-                    int b = blockLayer != null ? blockLayer.get(lx, ly, lz) : 0;
-                    int s = skyLayer != null ? skyLayer.get(lx, ly, lz) : (allAir ? defaultSky : 0);
-                    byte bl = (byte) (17 * b);
-                    byte sl = (byte) (17 * s);
-                    samples.put(rowBase + 2 * lx, bl);
-                    samples.put(rowBase + 2 * lx + 1, sl);
-                    if (uploadGpu) {
-                        subSamples.put(bl).put(sl);
-                    }
+                    int idx = yzBase | lx;
+                    int byteIdx = idx >>> 1;
+                    int shift = (idx & 1) << 2;
+                    byte bl = blockData != null
+                            ? (byte) (17 * ((blockData[byteIdx] >>> shift) & 0xF))
+                            : (byte) 0;
+                    byte sl = skyData != null
+                            ? (byte) (17 * ((skyData[byteIdx] >>> shift) & 0xF))
+                            : fallbackSkyByte;
+                    row[lx << 1] = bl;
+                    row[(lx << 1) | 1] = sl;
+                }
+                samples.put(rowBase, row, 0, 32);
+                if (uploadGpu) {
+                    subSamples.put(row);
                 }
             }
         }
@@ -672,6 +688,32 @@ final class WorldLightVolume {
         }
     }
 
+    private void uploadFull(int texture, Grid grid, ByteBuffer data) {
+        if (!GL.getCapabilities().OpenGL45) {
+            upload(texture, grid, data);
+            return;
+        }
+        int bytes = 2 * grid.width * grid.height * grid.depth;
+        int slot = uploadPboIdx;
+        uploadPboIdx = slot ^ 1;
+        int pbo = uploadPbos[slot];
+        if (pbo == 0) {
+            pbo = glCreateBuffers();
+            uploadPbos[slot] = pbo;
+        }
+        data.position(0).limit(bytes);
+        glNamedBufferData(pbo, bytes, GL_STREAM_DRAW);
+        glNamedBufferSubData(pbo, 0L, data);
+        try {
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pbo);
+            applyTightUnpackState();
+            glTextureSubImage3D(texture, 0, 0, 0, 0, grid.width, grid.height, grid.depth, GL_RG, GL_UNSIGNED_BYTE, 0L);
+        } finally {
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            restoreDefaultUnpackState();
+        }
+    }
+
     static void upload(int texture, Grid grid, ByteBuffer data) {
         uploadSub(texture, 0, 0, 0, grid.width, grid.height, grid.depth, data);
     }
@@ -692,6 +734,13 @@ final class WorldLightVolume {
     void dispose() {
         if (texture != 0) glDeleteTextures(texture);
         texture = 0;
+        for (int i = 0; i < uploadPbos.length; i++) {
+            if (uploadPbos[i] != 0) {
+                glDeleteBuffers(uploadPbos[i]);
+                uploadPbos[i] = 0;
+            }
+        }
+        uploadPboIdx = 0;
         grid = null;
         casterLow = casterHigh = null;
         ClientRenderState.clearTrackedBounds();

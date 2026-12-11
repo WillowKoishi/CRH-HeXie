@@ -390,6 +390,7 @@ public final class NeoForgeConsistClientBridge {
                         }
                     }
                     orch.removeConsist(removedTrain);
+                    markConsistSnapshotDirty();
                 }
                 for (TrainComposition tc : msg.changed()) {
                     COMPOSITIONS_BY_TRAIN.put(tc.trainId(), tc);
@@ -459,6 +460,9 @@ public final class NeoForgeConsistClientBridge {
             PREFETCH_IN_FLIGHT.remove(carId);
             boolean isNewVehicle = !BODY_CACHE.hasPersistentBody(carId);
             if (BODY_CACHE.receive(body)) {
+                synchronized (ORCHESTRATOR_LOCK) {
+                    orchestrator().markCarriageDirty(carId);
+                }
                 markConsistSnapshotDirty();
                 PICK_VOLUME_CACHE.remove(carId);
                 scheduleAsyncBake(carId, body.interestSeq(), body.contentRevision(), isPriorityCarriage(carId));
@@ -478,6 +482,9 @@ public final class NeoForgeConsistClientBridge {
             Optional<CarriageBody<CarriageCollisionVolume>> beforeBody = BODY_CACHE.body(patch.carriageId());
             boolean consolePayloadOnly = isConsolePayloadOnlyPatch(beforeBody.orElse(null), patch);
             Optional<SyncMessage.GetBody> resync = BODY_CACHE.receive(patch);
+            synchronized (ORCHESTRATOR_LOCK) {
+                orchestrator().markCarriageDirty(patch.carriageId());
+            }
             markConsistSnapshotDirty();
             if (resync.isPresent()) {
                 PREFETCH_IN_FLIGHT.put(patch.carriageId(), audioTickCounter);
@@ -694,6 +701,10 @@ public final class NeoForgeConsistClientBridge {
             if (!rec.cells().isEmpty() || rec.contentRevision() > 0L) {
                 BODY_CACHE.seedPersistentBody(carriageId,
                         new CarriageBody<>(rec.contentRevision(), rec.cells(), Optional.empty()));
+                synchronized (ORCHESTRATOR_LOCK) {
+                    orchestrator().markCarriageDirty(carriageId);
+                }
+                markConsistSnapshotDirty();
             }
             rec.attachments().ifPresent(att -> PERSISTENT_ATTACHMENTS.putIfAbsent(carriageId, att));
         });
@@ -1061,9 +1072,16 @@ public final class NeoForgeConsistClientBridge {
                 Point3 currPt = new Point3(currPos.x(), currPos.y(), currPos.z());
                 ConsistVisualOrchestrator.Motion currMotion = new ConsistVisualOrchestrator.Motion(
                         curr.speedMps(), bogeySamples, HUNTING.frame(carId));
+                ConsistVisualOrchestrator.Motion prevMotion = PREV_MOTIONS.get(carId);
+                boolean poseOrMotionChanged = pc.snap()
+                        || prev == null
+                        || !currPos.equals(pc.prevPos())
+                        || !currRot.equals(pc.prevRot())
+                        || Math.abs(curr.speedMps()) > 1e-6
+                        || !java.util.Objects.equals(prevMotion, currMotion);
                 if (hasScalarMotionStream && !pc.snap() && prev != null) {
                     Point3 prevPt = new Point3(pc.prevPos().x(), pc.prevPos().y(), pc.prevPos().z());
-                    ConsistVisualOrchestrator.Motion prevMotion = PREV_MOTIONS.getOrDefault(carId, currMotion);
+                    ConsistVisualOrchestrator.Motion effPrevMotion = prevMotion != null ? prevMotion : currMotion;
                     orch.acceptDirectPose(
                             curr.trainId(),
                             carId,
@@ -1071,7 +1089,7 @@ public final class NeoForgeConsistClientBridge {
                             prevPt,
                             pc.velBpt(),
                             pc.prevRot(),
-                            prevMotion,
+                            effPrevMotion,
                             poseTickCounter,
                             currPt,
                             pc.velBpt(),
@@ -1087,6 +1105,9 @@ public final class NeoForgeConsistClientBridge {
                             currRot,
                             currMotion,
                             pc.snap());
+                }
+                if (poseOrMotionChanged) {
+                    orch.markTrainDirty(curr.trainId());
                 }
                 PREV_MOTIONS.put(carId, currMotion);
             }
@@ -1116,11 +1137,15 @@ public final class NeoForgeConsistClientBridge {
             long worldGameTime = (mcClock != null && mcClock.level != null)
                     ? mcClock.level.getGameTime()
                     : poseTickCounter;
-            orch.tick(poseTickCounter, worldGameTime);
-            markConsistSnapshotDirty();
+            orch.tick(poseTickCounter, worldGameTime, camForHunting);
+            if (orch.hasDirtyTrains()) {
+                markConsistSnapshotDirty();
+            }
             PREV_PLAYED_FRAMES.clear();
             CURR_PLAYED_FRAMES.clear();
             for (UUID carId : CURR_POSES.keySet()) {
+                // Physics collision and passenger carry MUST share the carbody's true rigid-body renderedPose
+                // (including hunting sway, roll/cant, and any future physical carbody motion).
                 orch.renderedPose(carId, 0.0f).ifPresent(rp -> PREV_PLAYED_FRAMES.put(carId, supportFrameFromRenderPose(rp)));
                 orch.renderedPose(carId, 1.0f).ifPresent(rp -> CURR_PLAYED_FRAMES.put(carId, supportFrameFromRenderPose(rp)));
             }
@@ -1633,57 +1658,61 @@ public final class NeoForgeConsistClientBridge {
         var rc = HexieNeoForgeClientInit.renderConsumer();
         boolean emitLights = rc == null || rc.needsPointLights();
         long curVer = consistSnapshotVersion;
-        long curAudioTick = audioTickCounter;
         long curAssetGen = CustomClientAssetCache.generation();
 
-        boolean needTickSnapshot = curVer != lastEmittedSnapshotVersion
-                || curAudioTick != lastEmittedAudioTick
-                || curAssetGen != lastEmittedAssetGen
-                || emitLights != lastEmittedLights;
+        boolean assetChanged = curAssetGen != lastEmittedAssetGen;
+        boolean needTrainEmit = curVer != lastEmittedSnapshotVersion || assetChanged;
+        boolean lightsToggleChanged = emitLights != lastEmittedLights;
 
         Vec cam = null;
-        long curCamChunk = 0L;
-        if (emitLights || needTickSnapshot) {
+        long curCamChunk = lastEmittedCamChunk;
+        boolean camChunkChanged = false;
+        if (emitLights || needTrainEmit) {
             cam = cameraVec();
             if (emitLights) {
                 curCamChunk = ((((long) ((int) Math.floor(cam.x()) >> 4)) & 0x3FFFFFL) << 42)
                         | ((((long) ((int) Math.floor(cam.z()) >> 4)) & 0x3FFFFFL) << 20)
                         | (((long) ((int) Math.floor(cam.y()) >> 4)) & 0xFFFFFL);
-                if (curCamChunk != lastEmittedCamChunk) {
-                    needTickSnapshot = true;
-                }
+                camChunkChanged = (curCamChunk != lastEmittedCamChunk);
             }
         }
 
-        if (needTickSnapshot) {
-            RenderSubmission sub;
-            ConsistVisualOrchestrator orch = orchestrator();
+        ConsistVisualOrchestrator orch = orchestrator();
+        boolean anyLightInputsChanged = false;
+        if (needTrainEmit) {
             synchronized (ORCHESTRATOR_LOCK) {
+                if (assetChanged) {
+                    orch.markAllTrainsDirty();
+                }
                 frameCounter++;
-                sub = orch.emitTickSnapshot(frameCounter, cam, emitLights);
+                anyLightInputsChanged = orch.emitDirtyTrainSnapshots(
+                        frameCounter, cam, HexieCore.renderer()::submit);
+                hadActiveConsist = orch.hasAnyActiveTrains() || !CURR_POSES.isEmpty();
             }
             lastEmittedSnapshotVersion = curVer;
-            lastEmittedAudioTick = curAudioTick;
             lastEmittedAssetGen = curAssetGen;
-            lastEmittedLights = emitLights;
-            lastEmittedCamChunk = curCamChunk;
-            HexieCore.renderer().submit(sub);
-            hadActiveConsist = !sub.groups().isEmpty() || !CURR_POSES.isEmpty();
-            // Apply fast-wheel sub-tick override on this frame too ONLY if any train has fast-spinning wheels
-            if (orch.hasFastSpinBogeys()) {
-                synchronized (ORCHESTRATOR_LOCK) {
-                    orch.emitFastWheelOverrides(frameCounter, pt);
-                }
-            }
-            return;
         }
 
-        // Intermediate render frames within the same 20Hz game tick:
-        // ZERO :core consist/dynamic traversal & ZERO lock when no wheels spin > ~45 deg/tick!
-        ConsistVisualOrchestrator orch = orchestrator();
-        if (orch.hasFastSpinBogeys()) {
+        // Light-only update ("consist_lights"): NEVER rebuilds ANY train geometry when camera crosses chunk borders!
+        boolean needLightsEmit = lightsToggleChanged
+                || anyLightInputsChanged
+                || (emitLights && camChunkChanged && orch.hasAnyCachedLights());
+        if (needLightsEmit) {
             synchronized (ORCHESTRATOR_LOCK) {
                 frameCounter++;
+                orch.emitConsistLightsSnapshot(frameCounter, cam, emitLights)
+                        .ifPresent(HexieCore.renderer()::submit);
+            }
+            lastEmittedLights = emitLights;
+            lastEmittedCamChunk = curCamChunk;
+        } else if (camChunkChanged) {
+            lastEmittedCamChunk = curCamChunk;
+        }
+
+        // Fast-wheel sub-tick override ONLY for trains whose wheels spin > ~45 deg/tick (ZERO work when parked!)
+        if (orch.hasFastSpinBogeys()) {
+            synchronized (ORCHESTRATOR_LOCK) {
+                if (!needTrainEmit) frameCounter++;
                 orch.emitFastWheelOverrides(frameCounter, pt);
             }
         }

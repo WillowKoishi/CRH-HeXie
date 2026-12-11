@@ -1035,7 +1035,28 @@ final class WorldCasters {
                         int groupCutFirst = cutBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS;
                         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
                         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-                        if (!sharedInsts.isEmpty() && !scene.deformed().containsKey(cand.group)) {
+                        if (!sharedInsts.isEmpty() && !scene.deformed().containsKey(cand.group)
+                                && cand.box != null
+                                && cand.pose.isLinearIdentity() && cand.pose.translation().equals(Vec.ZERO)) {
+                            PackedShadow ps = sharedInsts.size() == 1 && sharedInsts.getFirst().localPose().equals(Pose.IDENTITY)
+                                    ? getOrPackCompiledShadowVerts(sharedInsts.getFirst().mesh())
+                                    : getOrPackMultiInstanceShadowVerts(cand.group, cand.section, sharedInsts);
+                            float[] pv = ps.verts();
+                            int opFloats = ps.opaqueVertCount() * GpuShadowMap.TRI_STRIDE_FLOATS;
+                            int cutFloats = pv.length - opFloats;
+                            if (opFloats > 0 && opBuf.size < maxOpFloats) {
+                                int take = Math.min(opFloats, ((maxOpFloats - opBuf.size) / TRI_FLOATS) * TRI_FLOATS);
+                                if (take > 0) opBuf.appendRaw(pv, take);
+                            }
+                            if (cutFloats > 0 && cutBuf.size < maxCutFloats) {
+                                int take = Math.min(cutFloats, ((maxCutFloats - cutBuf.size) / TRI_FLOATS) * TRI_FLOATS);
+                                if (take > 0) {
+                                    cutBuf.ensure(take);
+                                    System.arraycopy(pv, opFloats, cutBuf.data, cutBuf.size, take);
+                                    cutBuf.size += take;
+                                }
+                            }
+                        } else if (!sharedInsts.isEmpty() && !scene.deformed().containsKey(cand.group)) {
                             for (var inst : sharedInsts) {
                                 CompiledMesh cm = inst.mesh();
                                 Pose instPose = inst.localPose().equals(Pose.IDENTITY) ? cand.pose : cand.pose.compose(inst.localPose());

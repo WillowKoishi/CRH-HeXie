@@ -21,18 +21,127 @@ import willow.train.hexie.base.collision.*;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.spatial.model.*;
-import willow.train.hexie.consist.player.ClientCarriageCarryEngine;
-import willow.train.hexie.consist.player.ClientCarriageCarryEngine.*;
 import willow.train.hexie.consist.sync.*;
 import willow.train.hexie.consist.sync.CarriagePlayerProtocol.*;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.consist.client.CarriagePlayerRenderPose;
 import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 
-/** Thin NeoForge 1.21.1 pure-client adapter delegating carriage carry, SAT physics, static shells, and relative sync to {@code :core}. */
+/**
+ * Pure-client carriage collision and player follow controller, directly following original
+ * {@code H:\hexie}'s {@code CarriagePlayerSupport} / {@code CarriageClientPlacement} /
+ * {@code CarriageStandingClient} / {@code MixinCarriageLocalPlayer} model:
+ * <ul>
+ *   <li>Carriage collision and carry use the carbody's true rigid-body {@code renderedPose};</li>
+ *   <li>Player-vs-carriage collision shrinks ONLY sides (width) and top/head (height), leaving
+ *       feet {@code minY}, floor probes, and static world collision untouched;</li>
+ *   <li>Local standing state is strictly {@code (carriageId, frame, local, previousLocal)} —
+ *       detached only when ineligible, carriage removed, world block touched, world sweep blocked,
+ *       or world teleport received.</li>
+ * </ul>
+ */
 public final class ClientCarriagePhysicsController {
     @FunctionalInterface
     public interface StaticShellProvider { List<AABB> collectWorldBoxes(ClientLevel level, AABB queryWorldAabb); }
+
+    /** Shrunk player-vs-carriage side collision width scale (0.60m -> 0.36m, min 0.24m). */
+    public static final double PLAYER_CARRIAGE_WIDTH_SCALE = 0.60;
+    public static final double PLAYER_CARRIAGE_MIN_WIDTH = 0.24;
+    /** Shrunk player-vs-carriage top/head collision height scale (1.80m -> 1.65m; feet minY unchanged). */
+    public static final double PLAYER_CARRIAGE_HEIGHT_SCALE = 1.65 / 1.80;
+    public static final double PLAYER_CARRIAGE_MIN_HEIGHT = 0.50;
+
+    private static final double CROUCH_EDGE_STEP = 0.05;
+    private static final int MAX_CROUCH_BACKOFF_ITERS = 128;
+
+    private static final class ActiveCarriage {
+        final UUID carriageId;
+        final SupportFrame prevFrame;
+        final SupportFrame currFrame;
+        final CarriageCollisionVolume volume;
+        final Vec worldCenter;
+        final double radius;
+        final AABB queryWorldAabb;
+
+        ActiveCarriage(UUID carriageId, SupportFrame prevFrame, SupportFrame currFrame, CarriageCollisionVolume volume) {
+            this.carriageId = carriageId;
+            this.prevFrame = prevFrame;
+            this.currFrame = currFrame;
+            this.volume = volume;
+            Vec c0 = prevFrame.world(volume.localCenter());
+            Vec c1 = currFrame.world(volume.localCenter());
+            this.worldCenter = c1;
+            this.radius = volume.boundingRadius();
+            double movePad = c0.subtract(c1).length() + CarriageEntityCollision.BROAD_PHASE_MARGIN + 1.0;
+            AABB env = volume.localEnvelope();
+            this.queryWorldAabb = AabbCollisionSolver.inflate(
+                    unionWorldBounds(env, prevFrame, currFrame),
+                    CarriageEntityCollision.BROAD_PHASE_MARGIN + Math.min(movePad, 6.0));
+        }
+
+        private static AABB unionWorldBounds(AABB local, SupportFrame f0, SupportFrame f1) {
+            double[] xs = {local.min().x(), local.max().x()};
+            double[] ys = {local.min().y(), local.max().y()};
+            double[] zs = {local.min().z(), local.max().z()};
+            double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+            double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+            for (double x : xs) {
+                for (double y : ys) {
+                    for (double z : zs) {
+                        Vec p0 = f0.world(new Vec(x, y, z));
+                        if (p0.x() < minX) minX = p0.x(); if (p0.y() < minY) minY = p0.y(); if (p0.z() < minZ) minZ = p0.z();
+                        if (p0.x() > maxX) maxX = p0.x(); if (p0.y() > maxY) maxY = p0.y(); if (p0.z() > maxZ) maxZ = p0.z();
+                        if (f1 != f0) {
+                            Vec p1 = f1.world(new Vec(x, y, z));
+                            if (p1.x() < minX) minX = p1.x(); if (p1.y() < minY) minY = p1.y(); if (p1.z() < minZ) minZ = p1.z();
+                            if (p1.x() > maxX) maxX = p1.x(); if (p1.y() > maxY) maxY = p1.y(); if (p1.z() > maxZ) maxZ = p1.z();
+                        }
+                    }
+                }
+            }
+            return new AABB(new Vec(minX, minY, minZ), new Vec(maxX, maxY, maxZ));
+        }
+    }
+
+    /** Exact H:\hexie Standing record: one support owner, last frame, current & previous carriage-local feet. */
+    private static final class Standing {
+        final UUID carriageId;
+        SupportFrame frame;
+        Vec local;
+        Vec previousLocal;
+        boolean placingFromLocal;
+
+        Standing(UUID carriageId, SupportFrame frame, Vec local) {
+            this.carriageId = carriageId;
+            this.frame = frame;
+            this.local = local;
+            this.previousLocal = local;
+        }
+    }
+
+    private static final class RemoteStanding {
+        final UUID carriageId;
+        SupportFrame frame;
+        Vec local;
+        Vec previousLocal;
+        float localYaw;
+        float pitch;
+        RemotePlayerInterpolation interp;
+
+        RemoteStanding(UUID carriageId, SupportFrame frame, Vec start, float localYaw, float pitch, long startTick) {
+            this.carriageId = carriageId;
+            this.frame = frame;
+            this.local = start;
+            this.previousLocal = start;
+            this.localYaw = localYaw;
+            this.pitch = pitch;
+            this.interp = new RemotePlayerInterpolation(start, startTick);
+        }
+    }
+
+    private record PendingRestore(UUID carriageId, Vec local, float localYaw, float pitch, long token) {}
+    private record PendingDismount(UUID playerId, UUID carriageId, Vec localFeet) {}
+    private record PlacementReport(UUID carriageId, long token) {}
 
     private record StaticShellStep(Vec targetPos, boolean collided, boolean landedOnFloor, boolean hitCeiling,
                                    boolean horizontalCollision, Vec contactWorldNormal) {}
@@ -44,27 +153,61 @@ public final class ClientCarriagePhysicsController {
             boolean staticWorldBlockedX,
             boolean staticWorldBlockedZ,
             boolean carriageHitWall,
-            boolean onClimbable,
             Vec preMoveVelocity,
             Vec projectedVelocity,
-            UUID landedCarriageId,
-            UUID climbCarriageId
+            List<UUID> contactedCarriages
     ) {}
 
-    private static final ClientCarriageCarryEngine ENGINE = new ClientCarriageCarryEngine();
+    private static final CarriageCollisionVolume.QueryScratch SCRATCH = new CarriageCollisionVolume.QueryScratch();
     private static final CarriageCollisionVolume.QueryScratch STATIC_SCRATCH = new CarriageCollisionVolume.QueryScratch();
-    private static final CarriageCollisionVolume.QueryScratch REMOTE_PROBE_SCRATCH = new CarriageCollisionVolume.QueryScratch();
     private static final List<StaticShellProvider> STATIC_SHELL_PROVIDERS = new CopyOnWriteArrayList<>();
+
+    private static final Map<UUID, ActiveCarriage> ACTIVE_CARRIAGES = new LinkedHashMap<>();
+    private static final Map<Integer, Entity> PRE_ENTITIES = new HashMap<>(64);
     private static final Map<Integer, Vec> PRE_POS = new HashMap<>(64);
     private static final Map<Integer, Boolean> PRE_GROUND = new HashMap<>(64);
     private static final Set<Integer> RESOLVED_IN_MOVE = new HashSet<>(64);
     private static final Set<Integer> GROUNDED_ON_CARRIAGE = new HashSet<>(64);
-    private static final Map<Integer, UUID> MOVE_LANDED_CARRIAGE = new HashMap<>(16);
-    private static final Map<Integer, UUID> MOVE_CLIMB_CARRIAGE = new HashMap<>(16);
     private static final Map<Integer, ActiveMoveContext> ACTIVE_MOVE_CTX = new HashMap<>(16);
-    private static volatile boolean installed;
+
+    private static final Map<UUID, RemoteStanding> REMOTE_PLAYERS = new HashMap<>();
+    private static final Map<UUID, RelativeStateS2C> PENDING_REMOTES = new HashMap<>();
+
+    private static final Map<Long, CarriageCollisionVolume> STATIC_SHELL_VOL_CACHE =
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<Long, CarriageCollisionVolume> eldest) {
+                    return size() > 128;
+                }
+            };
+
+    private static Standing localStanding;
+    private static PendingRestore pendingRestore;
+    private static PendingDismount pendingDismount;
+    private static PlacementReport placementReport;
+    private static Vec preAdvanceLocalPos;
+    private static boolean carriedLocalThisTick;
+
     private static Runnable deferredVanillaMovePacket;
+    private static UUID sentCarriageId;
+    private static Vec sentLocal;
+    private static float sentYaw;
+    private static float sentPitch;
+    private static boolean sentGround;
+
+    private static volatile boolean installed;
+
     private ClientCarriagePhysicsController() {}
+
+    public static double effectivePlayerCarriageWidth(double vanillaWidth) {
+        double safe = Double.isFinite(vanillaWidth) && vanillaWidth > 0.0 ? vanillaWidth : 0.6;
+        return Math.min(safe, Math.max(PLAYER_CARRIAGE_MIN_WIDTH, safe * PLAYER_CARRIAGE_WIDTH_SCALE));
+    }
+
+    public static double effectivePlayerCarriageHeight(double vanillaHeight) {
+        double safe = Double.isFinite(vanillaHeight) && vanillaHeight > 0.0 ? vanillaHeight : 1.8;
+        return Math.min(safe, Math.max(PLAYER_CARRIAGE_MIN_HEIGHT, safe * PLAYER_CARRIAGE_HEIGHT_SCALE));
+    }
 
     public static synchronized void install() {
         if (installed) return;
@@ -87,303 +230,362 @@ public final class ClientCarriagePhysicsController {
     }
 
     public static void clear() {
-        PRE_POS.clear(); PRE_GROUND.clear();
-        CACHED_ACTIVE_VIEWS.clear();
-        RESOLVED_IN_MOVE.clear(); GROUNDED_ON_CARRIAGE.clear();
-        MOVE_LANDED_CARRIAGE.clear(); MOVE_CLIMB_CARRIAGE.clear();
+        ACTIVE_CARRIAGES.clear();
+        PRE_ENTITIES.clear();
+        PRE_POS.clear();
+        PRE_GROUND.clear();
+        RESOLVED_IN_MOVE.clear();
+        GROUNDED_ON_CARRIAGE.clear();
         ACTIVE_MOVE_CTX.clear();
-        deferredVanillaMovePacket = null; ENGINE.clear(); CarriageCamera.clear();
+        REMOTE_PLAYERS.clear();
+        PENDING_REMOTES.clear();
+        localStanding = null;
+        pendingRestore = null;
+        pendingDismount = null;
+        placementReport = null;
+        preAdvanceLocalPos = null;
+        carriedLocalThisTick = false;
+        deferredVanillaMovePacket = null;
+        forgetSentSupport();
+        CarriageCamera.clear();
     }
-    public static void registerStaticShellProvider(StaticShellProvider p) { if (p != null && !STATIC_SHELL_PROVIDERS.contains(p)) STATIC_SHELL_PROVIDERS.add(p); }
-    public static ClientCarriageCarryEngine engine() { return ENGINE; }
-    public static long movementEpoch() { return ENGINE.movementEpoch(); }
-    public static void deferVanillaMovePacket(Runnable vanillaSend) { deferredVanillaMovePacket = vanillaSend; }
-    public static boolean isRemotePlayerAttached(Player p) { return p != null && !p.isLocalPlayer() && ENGINE.isRemoteAttached(p.getUUID()); }
-    public static Vec3 remoteLocalWalkDelta(Player p) { return p == null ? Vec3.ZERO : toVec3(ENGINE.remoteLocalWalkDelta(p.getUUID())); }
-    public static void worldTeleport(Player p) { if (p != null && Minecraft.getInstance().player == p) { deferredVanillaMovePacket = null; ENGINE.onWorldTeleport(); } }
-    public static void beginDismountToStanding(Player p, UUID cid, Vec localFeet) { if (p != null && Minecraft.getInstance().player == p && cid != null) ENGINE.beginDismountToStanding(p.getUUID(), cid, localFeet); }
-    public static Vec3 renderOffset(Player p, float pt) { return renderOffset(p, pt, new Vec3(p.xo, p.yo, p.zo).lerp(p.position(), pt)); }
+
+    public static void registerStaticShellProvider(StaticShellProvider provider) {
+        if (provider != null && !STATIC_SHELL_PROVIDERS.contains(provider)) {
+            STATIC_SHELL_PROVIDERS.add(provider);
+        }
+    }
+
+    public static void deferVanillaMovePacket(Runnable vanillaSend) {
+        deferredVanillaMovePacket = vanillaSend;
+    }
+
+    /** Verbatim {@code CarriagePlayerSupport.moved}: integrate only the player's own resolved displacement. */
+    public static void onLocalWorldDisplacement(Vec displacement) {
+        Standing s = localStanding;
+        if (s == null || s.placingFromLocal || displacement == null || displacement.lengthSquared() == 0.0) {
+            return;
+        }
+        s.local = PlayerCarrySolver.integrateLocalDisplacement(s.local, s.frame, displacement);
+    }
+
+    /** Verbatim {@code CarriagePlayerSupport.worldTeleport}: real world teleport supersedes standing & handoffs. */
+    public static void worldTeleport(Player player) {
+        if (player == null || Minecraft.getInstance().player != player) return;
+        localStanding = null;
+        pendingRestore = null;
+        pendingDismount = null;
+        placementReport = null;
+        preAdvanceLocalPos = null;
+        carriedLocalThisTick = false;
+        deferredVanillaMovePacket = null;
+        forgetSentSupport();
+    }
+
+    /**
+     * Preserves {@code xo/yo/zo} and {@code xOld/yOld/zOld} as the previous tick's world position
+     * whenever {@link #advanceLocal} carried the player before {@code LocalPlayer.baseTick()} ran,
+     * keeping {@code player.getPosition(partialTick)} smoothly interpolated across every tick.
+     */
+    public static void afterLocalPlayerTick(LocalPlayer player) {
+        if (player == null || !carriedLocalThisTick || localStanding == null || preAdvanceLocalPos == null) {
+            return;
+        }
+        player.xo = player.xOld = preAdvanceLocalPos.x();
+        player.yo = player.yOld = preAdvanceLocalPos.y();
+        player.zo = player.zOld = preAdvanceLocalPos.z();
+    }
+
+    /** Verbatim {@code CarriageStandingClient.dismount}: capture seat exit before vanilla passenger ejection. */
+    public static void beginDismountToStanding(Player player, UUID carriageId, Vec localFeet) {
+        if (player == null || Minecraft.getInstance().player != player || carriageId == null) return;
+        pendingDismount = new PendingDismount(player.getUUID(), carriageId, localFeet);
+    }
 
     public static boolean isLocalPlayerAttached() {
-        return ENGINE.isLocalAttachedOrPending() || (Minecraft.getInstance().player instanceof LocalPlayer p && p.getVehicle() instanceof HexieSeatEntity s && s.attachedCarriageId().isPresent());
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null) return false;
+        if (mc.player.getVehicle() instanceof HexieSeatEntity seat && seat.attachedCarriageId().isPresent()) {
+            return true;
+        }
+        return attachedCarriage(mc.player) != null || pendingRestore != null || pendingDismount != null;
     }
 
-    public static boolean isEntityGroundedOnCarriage(Entity e) {
-        if (e == null) return false;
-        if (!GROUNDED_ON_CARRIAGE.isEmpty() && GROUNDED_ON_CARRIAGE.contains(e.getId())) return true;
-        if (!RESOLVED_IN_MOVE.isEmpty() && RESOLVED_IN_MOVE.contains(e.getId())) return false;
-        if (e instanceof LocalPlayer && ENGINE.isLocalGroundedOnCarriage()) return true;
-        if (!ENGINE.hasActiveCarriages()
-                || !ENGINE.isNearAnyActiveCarriage(e.getX(), e.getY(), e.getZ(), e.getBbWidth() + 2.0)) {
-            return false;
+    public static UUID mountedOrStandingCarriageId(Player player) {
+        if (player == null) return null;
+        if (player.getVehicle() instanceof HexieSeatEntity seat) {
+            return seat.attachedCarriageId().orElse(null);
         }
-        return ENGINE.hasFloorAt(toVec(e.position()), e.getBbWidth());
+        if (player.isLocalPlayer() && player == Minecraft.getInstance().player) {
+            ActiveCarriage car = carriage((LocalPlayer) player);
+            return car != null ? car.carriageId : null;
+        }
+        RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
+        return rs != null && ACTIVE_CARRIAGES.containsKey(rs.carriageId) && eligible(player) ? rs.carriageId : null;
     }
 
-    public static boolean isEntityOnCarriageClimbable(Entity e) {
-        if (e == null || !ENGINE.hasActiveCarriages()) return false;
-        if (e instanceof LocalPlayer && e == Minecraft.getInstance().player) {
-            if (ENGINE.isLocalOnClimbable()) return true;
-        }
-        if (!ENGINE.isNearAnyActiveCarriage(e.getX(), e.getY(), e.getZ(), e.getBbWidth() + e.getBbHeight() + 2.0)) {
-            return false;
-        }
-        return ENGINE.isClimbableAt(toHexieAabb(e.getBoundingBox()));
+    public static boolean isRemotePlayerAttached(Player player) {
+        if (player == null || player.isLocalPlayer()) return false;
+        RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
+        return rs != null && ACTIVE_CARRIAGES.containsKey(rs.carriageId) && eligible(player);
+    }
+
+    public static Vec3 remoteLocalWalkDelta(Player player) {
+        if (player == null) return Vec3.ZERO;
+        RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
+        return rs == null ? Vec3.ZERO : toVec3(rs.local.subtract(rs.previousLocal));
+    }
+
+    public static boolean isEntityGroundedOnCarriage(Entity entity) {
+        if (entity == null) return false;
+        if (GROUNDED_ON_CARRIAGE.contains(entity.getId())) return true;
+        if (RESOLVED_IN_MOVE.contains(entity.getId())) return false;
+        if (ACTIVE_CARRIAGES.isEmpty()) return false;
+        return hasFloorAt(toVec(entity.position()), entity.getBbWidth());
     }
 
     public static boolean isLocalPlayerGroundedOnCarriage() {
-        Minecraft mc = Minecraft.getInstance();
-        return ENGINE.isLocalGroundedOnCarriage()
-                || (mc.player != null && !GROUNDED_ON_CARRIAGE.isEmpty() && GROUNDED_ON_CARRIAGE.contains(mc.player.getId()));
+        LocalPlayer player = Minecraft.getInstance().player;
+        return player != null && isEntityGroundedOnCarriage(player);
     }
 
-    public static float localWalkSpeedForAnimation(LivingEntity e) {
-        double horiz;
-        if (e != null && ENGINE.isLocalCarried()
-                && ENGINE.localFrame().isPresent()
-                && ENGINE.previousLocalPosition().isPresent()) {
-            Vec liveLocal = ENGINE.localFrame().get().local(toVec(e.position()));
-            Vec prevLocal = ENGINE.previousLocalPosition().get();
-            if (Double.isFinite(liveLocal.x()) && Double.isFinite(liveLocal.z())) {
-                horiz = Math.hypot(liveLocal.x() - prevLocal.x(), liveLocal.z() - prevLocal.z());
-            } else {
-                Vec d = ENGINE.localWalkDelta();
-                horiz = Math.hypot(d.x(), d.z());
-            }
-        } else {
-            Vec d = ENGINE.localWalkDelta();
-            horiz = Math.hypot(d.x(), d.z());
-        }
+    public static boolean isEntityOnCarriageClimbable(Entity entity) {
+        if (entity == null || ACTIVE_CARRIAGES.isEmpty()) return false;
+        AABB worldBox = toHexieAabb(entity.getBoundingBox());
+        return findClimbableCarriage(worldBox) != null;
+    }
+
+    public static float localWalkSpeedForAnimation(LivingEntity entity) {
+        Standing s = localStanding;
+        if (entity == null || s == null) return 0.0f;
+        Vec delta = s.local.subtract(s.previousLocal);
+        double horiz = Math.hypot(delta.x(), delta.z());
         return (float) Math.min(horiz * 4.0, 1.0);
     }
 
-    public static boolean isCarriageSneakControlled(Entity e, MoverType type) {
-        return e instanceof LocalPlayer local
+    public static boolean isCarriageSneakControlled(Entity entity, MoverType type) {
+        return entity instanceof LocalPlayer local
                 && local == Minecraft.getInstance().player
                 && type == MoverType.SELF
                 && local.isShiftKeyDown()
-                && ENGINE.isLocalCarried()
+                && localStanding != null
                 && (local.onGround() || isEntityGroundedOnCarriage(local))
                 && !local.getAbilities().flying;
     }
 
-    public static Vec3 clampSneakInEntityMove(Entity e, MoverType type, Vec3 desired) {
-        if (isCarriageSneakControlled(e, type)) {
-            LocalPlayer local = (LocalPlayer) e;
-            return toVec3(ENGINE.clampCrouchEdgeForLocalPlayer(
-                    toVec(local.position()), toVec(desired), local.getBbWidth(), local.maxUpStep()));
+    public static Vec3 clampSneakInEntityMove(Entity entity, MoverType type, Vec3 desired) {
+        if (!isCarriageSneakControlled(entity, type)) return desired;
+        LocalPlayer local = (LocalPlayer) entity;
+        ActiveCarriage car = carriage(local);
+        if (car == null) return desired;
+        Vec start = toVec(local.position());
+        Vec move = toVec(desired);
+        double lx = dot(move, car.currFrame.x());
+        double lz = dot(move, car.currFrame.z());
+        double width = local.getBbWidth();
+        if (hasFloorAt(start.add(move), width)) return desired;
+
+        int iters = 0;
+        while (lx != 0.0 && iters++ < MAX_CROUCH_BACKOFF_ITERS
+                && !hasFloorAt(start.add(car.currFrame.x().scale(lx)), width)) {
+            lx = shrinkStep(lx);
         }
-        return desired;
+        iters = 0;
+        while (lz != 0.0 && iters++ < MAX_CROUCH_BACKOFF_ITERS
+                && !hasFloorAt(start.add(car.currFrame.z().scale(lz)), width)) {
+            lz = shrinkStep(lz);
+        }
+        iters = 0;
+        while (lx != 0.0 && lz != 0.0 && iters++ < MAX_CROUCH_BACKOFF_ITERS
+                && !hasFloorAt(start.add(car.currFrame.x().scale(lx)).add(car.currFrame.z().scale(lz)), width)) {
+            lx = shrinkStep(lx);
+            lz = shrinkStep(lz);
+        }
+        Vec clamped = car.currFrame.x().scale(lx).add(car.currFrame.z().scale(lz)).add(new Vec(0.0, move.y(), 0.0));
+        return toVec3(clamped);
     }
 
-    public static Vec3 resolveInEntityMove(Entity e, Vec3 rawMove, Vec3 worldAllowed) {
-        if (e == null || !(e.level() instanceof ClientLevel level) || !isCandidate(e)) {
+    public static Vec3 resolveInEntityMove(Entity entity, Vec3 rawMove, Vec3 worldAllowed) {
+        if (entity == null || !(entity.level() instanceof ClientLevel level) || !isCandidate(entity)) {
             return worldAllowed;
         }
-        // Static head shell collision is strictly for Players (matching H:\hexie MixinHeadPlayerCollision:20),
-        // eliminating 729-block chunk scans on every mob/item/projectile/XP orb every tick!
-        boolean hasStatic = (e instanceof Player) && !STATIC_SHELL_PROVIDERS.isEmpty() && !e.isSpectator();
-        boolean hasActive = ENGINE.hasActiveCarriages()
-                && ENGINE.isNearAnyActiveCarriage(
-                        e.getX(), e.getY(), e.getZ(),
-                        Math.max(e.getBbWidth(), e.getBbHeight()) + worldAllowed.length() + 4.0);
+        boolean hasStatic = (entity instanceof Player) && !STATIC_SHELL_PROVIDERS.isEmpty() && !entity.isSpectator();
+        boolean hasActive = !ACTIVE_CARRIAGES.isEmpty()
+                && isNearAnyActiveCarriage(entity.getX(), entity.getY(), entity.getZ(),
+                        Math.max(entity.getBbWidth(), entity.getBbHeight()) + worldAllowed.length() + 4.0);
         if (!hasActive && !hasStatic) {
             return worldAllowed;
         }
-        Vec start = toVec(e.position());
+
+        Vec start = toVec(entity.position());
         Vec target = start.add(toVec(worldAllowed));
-        Vec preMoveVel = toVec(e.getDeltaMovement());
+        Vec preMoveVel = toVec(entity.getDeltaMovement());
         boolean staticWorldBlockedX = !Mth.equal(rawMove.x, worldAllowed.x);
         boolean staticWorldBlockedZ = !Mth.equal(rawMove.z, worldAllowed.z);
-        boolean staticCollided = false;
-        boolean landedStatic = false;
-        boolean ceilingStatic = false;
-        boolean horizStatic = false;
-        Vec staticHorizNormal = Vec.ZERO;
-        if (hasStatic && !e.isSpectator()) {
-            StaticShellStep sh = resolveStaticHeadShellDelta(level, e, start, target);
+
+        boolean anyCollided = false;
+        boolean landed = false;
+        boolean ceiling = false;
+        boolean hitWall = false;
+        Vec projectedVel = preMoveVel;
+
+        if (hasStatic) {
+            StaticShellStep sh = resolveStaticHeadShellDelta(level, entity, start, target);
             if (sh.collided()) {
-                staticCollided = true;
+                anyCollided = true;
                 target = sh.targetPos();
-                landedStatic = sh.landedOnFloor();
-                ceilingStatic = sh.hitCeiling();
-                horizStatic = sh.horizontalCollision();
-                staticHorizNormal = sh.contactWorldNormal();
+                landed = sh.landedOnFloor();
+                ceiling = sh.hitCeiling();
+                hitWall = sh.horizontalCollision();
+                projectedVel = projectVelocity(projectedVel, sh.landedOnFloor(), sh.hitCeiling(),
+                        sh.horizontalCollision(), sh.contactWorldNormal());
             }
         }
-        boolean isLocal = e instanceof LocalPlayer && e == Minecraft.getInstance().player;
-        LocalPlayer local = isLocal ? (LocalPlayer) e : null;
-        boolean preGround = PRE_GROUND.getOrDefault(e.getId(), e.onGround());
-        EntityStepResult res;
+
+        boolean isLocal = entity instanceof LocalPlayer && entity == Minecraft.getInstance().player;
+        boolean preGround = PRE_GROUND.getOrDefault(entity.getId(), entity.onGround());
+        List<UUID> contactedCarriages = null;
+
         if (hasActive) {
-            res = ENGINE.resolveEntityStep(new EntityStepInput(
-                    isLocal,
-                    e instanceof LivingEntity,
-                    start,
-                    target,
-                    preMoveVel,
-                    e.getBbWidth(),
-                    e.getBbHeight(),
-                    preGround,
-                    e.horizontalCollision,
-                    e.maxUpStep(),
-                    isLocal && local.input != null && local.input.jumping,
-                    isLocal && local.isShiftKeyDown(),
-                    isLocal && local.input != null && local.input.forwardImpulse > 0.1f));
-        } else {
-            res = new EntityStepResult(
-                    false, target, preMoveVel,
-                    false, false, false, false, false, null, null);
-        }
-        RESOLVED_IN_MOVE.add(e.getId());
-        boolean anyCollided = staticCollided || res.collided();
-        Vec finalPos = anyCollided ? res.finalWorldPos() : target;
-        boolean landed = res.landedOnFloor() || landedStatic;
-        boolean ceiling = res.hitCeiling() || ceilingStatic;
-        boolean carriageHitWall = res.horizontalCollision() || horizStatic;
-        boolean grounded = landed
-                || (isLocal && ENGINE.isLocalCarried()
-                        && rawMove.y <= 0.0 && rawMove.y > -0.10
-                        && !anyCollided
-                        && ENGINE.hasFloorAt(finalPos, e.getBbWidth()));
-        if (grounded) {
-            GROUNDED_ON_CARRIAGE.add(e.getId());
-        } else {
-            GROUNDED_ON_CARRIAGE.remove(e.getId());
-        }
-        if (res.landedCarriageId() != null) {
-            MOVE_LANDED_CARRIAGE.put(e.getId(), res.landedCarriageId());
-        } else {
-            MOVE_LANDED_CARRIAGE.remove(e.getId());
-        }
-        if (res.climbCarriageId() != null) {
-            MOVE_CLIMB_CARRIAGE.put(e.getId(), res.climbCarriageId());
-        } else {
-            MOVE_CLIMB_CARRIAGE.remove(e.getId());
-        }
-        Vec projectedVel = res.newVelocity();
-        if (staticCollided) {
-            double pvx = projectedVel.x();
-            double pvy = projectedVel.y();
-            double pvz = projectedVel.z();
-            if ((landedStatic && pvy < 0.0) || (ceilingStatic && pvy > 0.0)) pvy = 0.0;
-            if (horizStatic && staticHorizNormal.lengthSquared() > 1.0e-6) {
-                double into = pvx * staticHorizNormal.x() + pvy * staticHorizNormal.y() + pvz * staticHorizNormal.z();
-                if (into < 0.0) {
-                    pvx -= staticHorizNormal.x() * into;
-                    pvy -= staticHorizNormal.y() * into;
-                    pvz -= staticHorizNormal.z() * into;
+            double colW = entity instanceof Player ? effectivePlayerCarriageWidth(entity.getBbWidth()) : entity.getBbWidth();
+            double colH = entity instanceof Player ? effectivePlayerCarriageHeight(entity.getBbHeight()) : entity.getBbHeight();
+            ActiveCarriage owned = isLocal ? attachedCarriage((LocalPlayer) entity) : null;
+            UUID ownedId = owned != null ? owned.carriageId : null;
+
+            // Resolve owned carriage first (zero relative motion), then any other overlapping carriages
+            // using exact (carMotion - ownedMotion) relative sweep matching H:\hexie MixinCarriagePlayerCollision.
+            if (owned != null) {
+                var step = resolveAgainstSingleCarriage(owned, null, start, target, colW, colH, true, preGround, entity.maxUpStep());
+                if (step.collided()) {
+                    anyCollided = true;
+                    target = start.add(step.resolvedWorldMovement());
+                    landed |= step.landedOnFloor();
+                    ceiling |= step.hitCeiling();
+                    hitWall |= step.horizontalCollision();
+                    projectedVel = projectVelocity(projectedVel, step.landedOnFloor(), step.hitCeiling(),
+                            step.horizontalCollision(), step.contactWorldNormal());
+                    if (isLocal) {
+                        contactedCarriages = new ArrayList<>(2);
+                        contactedCarriages.add(owned.carriageId);
+                    }
                 }
             }
-            projectedVel = new Vec(pvx, pvy, pvz);
+            for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+                if (car.carriageId.equals(ownedId)) continue;
+                AABB entitySweep = entityQueryAabb(start, target, colW, colH, entity.maxUpStep());
+                if (!AabbCollisionSolver.intersects(entitySweep, car.queryWorldAabb)) continue;
+                var step = resolveAgainstSingleCarriage(car, owned, start, target, colW, colH, false, preGround || landed, entity.maxUpStep());
+                if (step.collided()) {
+                    anyCollided = true;
+                    target = start.add(step.resolvedWorldMovement());
+                    landed |= step.landedOnFloor();
+                    ceiling |= step.hitCeiling();
+                    hitWall |= step.horizontalCollision();
+                    projectedVel = projectVelocity(projectedVel, step.landedOnFloor(), step.hitCeiling(),
+                            step.horizontalCollision(), step.contactWorldNormal());
+                    if (isLocal) {
+                        if (contactedCarriages == null) contactedCarriages = new ArrayList<>(2);
+                        contactedCarriages.add(car.carriageId);
+                    }
+                }
+            }
         }
-        if (anyCollided || res.onClimbable() || (isLocal && (ENGINE.isLocalCarried() || grounded))) {
-            ACTIVE_MOVE_CTX.put(e.getId(), new ActiveMoveContext(
-                    anyCollided,
-                    landed,
-                    ceiling,
-                    staticWorldBlockedX,
-                    staticWorldBlockedZ,
-                    carriageHitWall,
-                    res.onClimbable(),
-                    preMoveVel,
-                    projectedVel,
-                    res.landedCarriageId(),
-                    res.climbCarriageId()));
+
+        RESOLVED_IN_MOVE.add(entity.getId());
+        if (landed) {
+            GROUNDED_ON_CARRIAGE.add(entity.getId());
+            entity.resetFallDistance();
         } else {
-            ACTIVE_MOVE_CTX.remove(e.getId());
+            GROUNDED_ON_CARRIAGE.remove(entity.getId());
         }
-        if (res.resetFallDistance() || landedStatic) {
-            e.resetFallDistance();
+
+        if (anyCollided || (contactedCarriages != null && !contactedCarriages.isEmpty())) {
+            ACTIVE_MOVE_CTX.put(entity.getId(), new ActiveMoveContext(
+                    anyCollided, landed, ceiling, staticWorldBlockedX, staticWorldBlockedZ,
+                    hitWall, preMoveVel, projectedVel, contactedCarriages));
+        } else {
+            ACTIVE_MOVE_CTX.remove(entity.getId());
         }
-        // CRITICAL: Never return (start + worldAllowed) - start when uncollided or unchanged on an axis!
-        // Vanilla Entity.move checks exact IEEE-754 `pos.y != vec3.y`; a 1-ULP float round-trip
-        // sets verticalCollisionBelow=true and zeroes gravity deltaMovement.y every tick!
+
         if (!anyCollided) {
             return worldAllowed;
         }
-        double rx = finalPos.x() - start.x();
-        double ry = finalPos.y() - start.y();
-        double rz = finalPos.z() - start.z();
+        double rx = target.x() - start.x();
+        double ry = target.y() - start.y();
+        double rz = target.z() - start.z();
         double outX = Math.abs(rx - worldAllowed.x) > 1.0e-9 ? rx : worldAllowed.x;
         double outY = Math.abs(ry - worldAllowed.y) > 1.0e-9 ? ry : worldAllowed.y;
         double outZ = Math.abs(rz - worldAllowed.z) > 1.0e-9 ? rz : worldAllowed.z;
         return new Vec3(outX, outY, outZ);
     }
 
-    /**
-     * Post-move fixup at {@code Entity.move} TAIL (after {@code setPos} and vanilla's axis-aligned
-     * {@code horizontalCollision} velocity-zeroing block):
-     * <ul>
-     *   <li>Clears false {@code horizontalCollision} caused by tilted/canted/swaying carriage floors
-     *       and restores horizontal walking momentum so sprinting and walking run at 100% vanilla speed;</li>
-     *   <li>Preserves tangential wall-slide velocity when brushing rotated/curved carriage walls;</li>
-     *   <li>Refreshes local carriage support ONCE after {@code setPos} (preventing {@code setPosRaw}
-     *       double-integration of {@code carriedLocalPos}).</li>
-     * </ul>
-     */
-    public static void finishInEntityMove(Entity e) {
-        if (ACTIVE_MOVE_CTX.isEmpty() || e == null || e.level() == null || !e.level().isClientSide) return;
-        ActiveMoveContext ctx = ACTIVE_MOVE_CTX.remove(e.getId());
+    public static void finishInEntityMove(Entity entity) {
+        if (ACTIVE_MOVE_CTX.isEmpty() || entity == null || entity.level() == null || !entity.level().isClientSide) {
+            return;
+        }
+        ActiveMoveContext ctx = ACTIVE_MOVE_CTX.remove(entity.getId());
         if (ctx == null) return;
         if (ctx.anyCollided()) {
             boolean trueHoriz = ctx.staticWorldBlockedX() || ctx.staticWorldBlockedZ() || ctx.carriageHitWall();
-            Vec3 currVel = e.getDeltaMovement();
+            Vec3 currVel = entity.getDeltaMovement();
             double vy = currVel.y;
             if ((ctx.landed() && vy < 0.0) || (ctx.ceiling() && vy > 0.0)) {
                 vy = 0.0;
             }
             if (!trueHoriz) {
-                if (e.horizontalCollision) {
-                    e.horizontalCollision = false;
-                    e.minorHorizontalCollision = false;
-                    e.setDeltaMovement(ctx.preMoveVelocity().x(), vy, ctx.preMoveVelocity().z());
+                if (entity.horizontalCollision) {
+                    entity.horizontalCollision = false;
+                    entity.minorHorizontalCollision = false;
+                    entity.setDeltaMovement(ctx.preMoveVelocity().x(), vy, ctx.preMoveVelocity().z());
                 } else if (vy != currVel.y) {
-                    e.setDeltaMovement(currVel.x, vy, currVel.z);
+                    entity.setDeltaMovement(currVel.x, vy, currVel.z);
                 }
             } else if (ctx.carriageHitWall()) {
                 double vx = ctx.staticWorldBlockedX() ? 0.0 : ctx.projectedVelocity().x();
                 double vz = ctx.staticWorldBlockedZ() ? 0.0 : ctx.projectedVelocity().z();
-                e.setDeltaMovement(vx, vy, vz);
+                entity.setDeltaMovement(vx, vy, vz);
             } else if (vy != currVel.y) {
-                e.setDeltaMovement(currVel.x, vy, currVel.z);
+                entity.setDeltaMovement(currVel.x, vy, currVel.z);
             }
         }
-        if (e instanceof LocalPlayer local && local == Minecraft.getInstance().player) {
-            if (ctx.onClimbable()) {
-                local.setDeltaMovement(toVec3(ctx.projectedVelocity()));
+        if (entity instanceof LocalPlayer local && local == Minecraft.getInstance().player
+                && ctx.contactedCarriages() != null) {
+            for (int i = 0, n = ctx.contactedCarriages().size(); i < n; i++) {
+                ActiveCarriage car = ACTIVE_CARRIAGES.get(ctx.contactedCarriages().get(i));
+                if (car != null) {
+                    contact(car, local);
+                }
             }
-            ENGINE.updateLocalSupportAfterCollision(
-                    snapshotLocal(local),
-                    ctx.landedCarriageId(),
-                    ctx.climbCarriageId(),
-                    touchesStaticWorld(local));
         }
-    }
-    public static UUID mountedOrStandingCarriageId(Player p) {
-        return p == null ? null : (p.getVehicle() instanceof HexieSeatEntity s ? s.attachedCarriageId().orElse(null) : ENGINE.standingCarriageId(p.getUUID(), p.isLocalPlayer()).orElse(null));
     }
 
-    public static Vec3 renderOffset(Player p, float pt, Vec3 vanilla) {
-        if (p == null) return Vec3.ZERO;
-        if (p.getVehicle() instanceof HexieSeatEntity s && s.attachedCarriageId().isPresent()) {
-            return s.interpolatedRiderFeetPos(p, pt).map(f -> f.subtract(vanilla)).orElse(Vec3.ZERO);
+    public static Vec3 renderOffset(Player player, float partial) {
+        return renderOffset(player, partial, new Vec3(player.xo, player.yo, player.zo).lerp(player.position(), partial));
+    }
+
+    /** Verbatim {@code CarriageClientPlacement.renderOffset}. */
+    public static Vec3 renderOffset(Player player, float partial, Vec3 vanillaPosition) {
+        if (player == null) return Vec3.ZERO;
+        if (player.getVehicle() instanceof HexieSeatEntity seat && seat.attachedCarriageId().isPresent()) {
+            return seat.interpolatedRiderFeetPos(player, partial).map(f -> f.subtract(vanillaPosition)).orElse(Vec3.ZERO);
         }
-        if (p.isLocalPlayer() || ENGINE.isRemoteAttached(p.getUUID())) {
-            return toVec3(ENGINE.interpolatedRenderOffset(
-                    p.getUUID(), p.isLocalPlayer(), pt, toVec(vanilla),
-                    id -> NeoForgeConsistClientBridge.interpolatedSupportFrame(id, pt)));
+        if (player.isLocalPlayer() && player == Minecraft.getInstance().player) {
+            ActiveCarriage car = carriage((LocalPlayer) player);
+            if (car == null) return Vec3.ZERO;
+            Standing s = localStanding;
+            Vec local = lerpVec(s.previousLocal, s.local, partial);
+            Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.interpolatedSupportFrame(car.carriageId, partial);
+            if (frameOpt.isEmpty()) return Vec3.ZERO;
+            return toVec3(frameOpt.get().world(local)).subtract(vanillaPosition);
         }
-        // Pure local fallback for remote players standing on a carriage before/without RelativeStateS2C:
-        // apply only the client-local hunting delta (baseFrame -> renderedFrame) so there is zero double-displacement.
-        Vec feetWorld = toVec(vanilla);
-        UUID localCid = findLocalCarriageForRemotePlayer(p, feetWorld, pt);
-        if (localCid == null) return Vec3.ZERO;
-        var baseOpt = NeoForgeConsistClientBridge.interpolatedBaseSupportFrame(localCid, pt);
-        var renderedOpt = NeoForgeConsistClientBridge.interpolatedSupportFrame(localCid, pt);
-        if (baseOpt.isEmpty() || renderedOpt.isEmpty()) return Vec3.ZERO;
-        Vec swayedWorld = renderedOpt.get().world(baseOpt.get().local(feetWorld));
-        return toVec3(swayedWorld).subtract(vanilla);
+        RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
+        if (rs == null || !ACTIVE_CARRIAGES.containsKey(rs.carriageId) || !eligible(player)) {
+            return Vec3.ZERO;
+        }
+        Vec local = lerpVec(rs.previousLocal, rs.local, partial);
+        Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.interpolatedSupportFrame(rs.carriageId, partial);
+        if (frameOpt.isEmpty()) return Vec3.ZERO;
+        return toVec3(frameOpt.get().world(local)).subtract(vanillaPosition);
     }
 
     public static void renderPlayer(Player player, float partial, PoseStack stack, Runnable render) {
@@ -391,7 +593,6 @@ public final class ClientCarriagePhysicsController {
             render.run();
             return;
         }
-        // LevelRenderer interpolates the model from xOld; Camera interpolates from xo.
         Vec3 vanilla = new Vec3(player.xOld, player.yOld, player.zOld).lerp(player.position(), partial);
         Vec3 offset = renderOffset(player, partial, vanilla);
         CarriagePlayerRenderPose.withPosition(stack, offset, render);
@@ -400,10 +601,6 @@ public final class ClientCarriagePhysicsController {
     public static void rotatePlayerModel(Player player, float partial, PoseStack stack, Vec3 rendererOffset, float scale) {
         if (player == null) return;
         UUID carriageId = mountedOrStandingCarriageId(player);
-        if (carriageId == null && !player.isLocalPlayer()) {
-            Vec3 vanilla = new Vec3(player.xOld, player.yOld, player.zOld).lerp(player.position(), partial);
-            carriageId = findLocalCarriageForRemotePlayer(player, toVec(vanilla), partial);
-        }
         if (carriageId == null) return;
         NeoForgeConsistClientBridge.interpolatedRenderPose(carriageId, partial).ifPresent(rp -> {
             var q = rp.rotation().normalize();
@@ -415,139 +612,470 @@ public final class ClientCarriagePhysicsController {
         });
     }
 
-    private static UUID findLocalCarriageForRemotePlayer(Player p, Vec feetWorld, float partial) {
-        if (p == null || p.isLocalPlayer() || !p.isAlive() || p.isRemoved()
-                || p.isSpectator() || p.isPassenger() || p.getAbilities().flying || p.isFallFlying()) {
-            return null;
-        }
-        var active = ENGINE.activeCarriages();
-        if (active.isEmpty()) return null;
-        double safeWidth = ClientCarriageCarryEngine.effectivePlayerCarriageWidth(p.getBbWidth());
-        UUID bestId = null;
-        double bestDistSq = Double.POSITIVE_INFINITY;
-        for (ActiveCarriageView car : active) {
-            if (!car.hasCollision()) continue;
-            AABB worldBox = car.queryWorldAabb();
-            if (feetWorld.x() < worldBox.minX() - 0.5 || feetWorld.x() > worldBox.maxX() + 0.5
-                    || feetWorld.y() < worldBox.minY() - 0.5 || feetWorld.y() > worldBox.maxY() + 0.5
-                    || feetWorld.z() < worldBox.minZ() - 0.5 || feetWorld.z() > worldBox.maxZ() + 0.5) {
-                continue;
-            }
-            UUID cid = car.carriageId();
-            SupportFrame baseFrame = NeoForgeConsistClientBridge.interpolatedBaseSupportFrame(cid, partial)
-                    .orElse(car.currFrame());
-            SupportFrame renderedFrame = NeoForgeConsistClientBridge.interpolatedSupportFrame(cid, partial)
-                    .orElse(car.currFrame());
-            boolean onFloor = car.volume().hasFloor(feetWorld, safeWidth, baseFrame, REMOTE_PROBE_SCRATCH)
-                    || car.volume().hasFloor(feetWorld, safeWidth, renderedFrame, REMOTE_PROBE_SCRATCH);
-            Vec localFeet = baseFrame.local(feetWorld);
-            AABB env = car.volume().localEnvelope();
-            boolean insideEnvelope = env != null
-                    && localFeet.x() >= env.minX() && localFeet.x() <= env.maxX()
-                    && localFeet.z() >= env.minZ() && localFeet.z() <= env.maxZ()
-                    && localFeet.y() >= env.minY() - 0.15 && localFeet.y() <= env.maxY() + 0.25;
-            if (onFloor || insideEnvelope) {
-                double dSq = localFeet.x() * localFeet.x() + localFeet.z() * localFeet.z();
-                if (dSq < bestDistSq) {
-                    bestDistSq = dSq;
-                    bestId = cid;
-                }
-            }
-        }
-        return bestId;
+    // =========================================================================
+    // Tick Lifecycle (Exact H:\hexie Order)
+    // =========================================================================
+
+    private static void onLevelUnload(LevelEvent.Unload event) {
+        if (event.getLevel().isClientSide()) clear();
     }
 
-    private static void onLevelUnload(LevelEvent.Unload e) { if (e.getLevel().isClientSide()) clear(); }
-    private static void onEntityLeaveLevel(EntityLeaveLevelEvent e) {
-        if (!e.getLevel().isClientSide()) return;
-        if (e.getEntity() instanceof Player p) { if (p.isLocalPlayer()) deferredVanillaMovePacket = null; ENGINE.onPlayerRemoved(p.getUUID(), p.isLocalPlayer()); }
-        else if (e.getEntity() instanceof CarriageRuntimeEntity car) car.carriageId().ifPresent(ENGINE::onCarriageRemoved);
+    private static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
+        if (!event.getLevel().isClientSide()) return;
+        if (event.getEntity() instanceof Player player) {
+            if (player.isLocalPlayer() && player == Minecraft.getInstance().player) {
+                localStanding = null;
+                pendingRestore = null;
+                pendingDismount = null;
+                placementReport = null;
+                deferredVanillaMovePacket = null;
+                forgetSentSupport();
+            } else {
+                REMOTE_PLAYERS.remove(player.getUUID());
+                PENDING_REMOTES.remove(player.getUUID());
+            }
+        } else if (event.getEntity() instanceof CarriageRuntimeEntity car) {
+            car.carriageId().ifPresent(cid -> {
+                if (localStanding != null && localStanding.carriageId.equals(cid)) {
+                    localStanding = null;
+                }
+                if (pendingRestore != null && pendingRestore.carriageId.equals(cid)) {
+                    PendingRestore r = pendingRestore;
+                    pendingRestore = null;
+                    LocalPlayer local = Minecraft.getInstance().player;
+                    if (local != null && !local.isRemoved()) {
+                        placementReport = new PlacementReport(r.carriageId, r.token);
+                    }
+                }
+                REMOTE_PLAYERS.entrySet().removeIf(e -> e.getValue().carriageId.equals(cid));
+            });
+        }
     }
 
     private static void onClientTickPre(ClientTickEvent.Pre event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || mc.isPaused()) return;
-        deferredVanillaMovePacket = null; PRE_POS.clear(); PRE_GROUND.clear();
-        RESOLVED_IN_MOVE.clear(); GROUNDED_ON_CARRIAGE.clear();
-        MOVE_LANDED_CARRIAGE.clear(); MOVE_CLIMB_CARRIAGE.clear();
+        deferredVanillaMovePacket = null;
+        PRE_ENTITIES.clear();
+        PRE_POS.clear();
+        PRE_GROUND.clear();
+        RESOLVED_IN_MOVE.clear();
+        GROUNDED_ON_CARRIAGE.clear();
         ACTIVE_MOVE_CTX.clear();
+        preAdvanceLocalPos = null;
+        carriedLocalThisTick = false;
+
         NeoForgeConsistClientBridge.advanceClientTickPoses();
-        LocalPlayer p = mc.player;
-        List<ActiveCarriageView> activeCarriages = collectActiveCarriages();
-        if (activeCarriages.isEmpty() && !ENGINE.hasActiveCarriages() && !ENGINE.isLocalAttachedOrPending()) {
-            return;
+        refreshActiveCarriages();
+
+        LocalPlayer player = mc.player;
+        resolvePendingRemotes(mc.level);
+        finishDismount(player);
+        resolvePendingRestore(player);
+
+        // beginClientTick: snapshot previousLocal for local & tick remote interpolation.
+        if (carriage(player) != null) {
+            localStanding.previousLocal = localStanding.local;
         }
-        TickPreResult preResult = ENGINE.tickPre(snapshotLocal(p), activeCarriages, touchesStaticWorld(p), d -> checkStaticWorldFree(p, d));
-        applyTickPre(p, preResult);
-        if (preResult.setOnGround() && preResult.onGroundValue()) {
-            GROUNDED_ON_CARRIAGE.add(p.getId());
+        for (RemoteStanding rs : REMOTE_PLAYERS.values()) {
+            rs.previousLocal = rs.local;
+            if (rs.interp != null) {
+                rs.local = rs.interp.tick();
+            }
         }
-        if (ENGINE.hasActiveCarriages()) {
-            double px = p.getX(), py = p.getY(), pz = p.getZ();
-            List<net.minecraft.world.phys.AABB> clusters = computeNearbyCarriageClusters(ENGINE.activeCarriages(), px, py, pz);
+
+        // Advance carried local player with the carriage's rigid frame while remembering pre-carry
+        // world feet so afterLocalPlayerTick restores smooth (xo -> pos) tick interpolation.
+        Vec preCarry = toVec(player.position());
+        if (advanceLocal(player)) {
+            preAdvanceLocalPos = preCarry;
+            carriedLocalThisTick = true;
+        }
+
+        // Snapshot pre-move positions for nearby entities ONCE per tick (reused in Post, no duplicate query).
+        if (!ACTIVE_CARRIAGES.isEmpty()) {
+            List<net.minecraft.world.phys.AABB> clusters = computeNearbyCarriageClusters(player.getX(), player.getY(), player.getZ());
             for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
                 for (Entity e : mc.level.getEntities((Entity) null, clusters.get(ci), ClientCarriagePhysicsController::isCandidate)) {
-                    if (intersectsAnyActiveCarriageQuery(ENGINE.activeCarriages(), e)) {
-                        PRE_POS.putIfAbsent(e.getId(), toVec(e.position()));
-                        PRE_GROUND.putIfAbsent(e.getId(), e.onGround());
+                    if (intersectsAnyActiveCarriage(e)) {
+                        int eid = e.getId();
+                        PRE_ENTITIES.putIfAbsent(eid, e);
+                        PRE_POS.putIfAbsent(eid, toVec(e.position()));
+                        PRE_GROUND.putIfAbsent(eid, e.onGround());
                     }
                 }
             }
-            if (isCandidate(p)) { PRE_POS.put(p.getId(), toVec(p.position())); PRE_GROUND.put(p.getId(), p.onGround()); }
+            if (isCandidate(player)) {
+                int pid = player.getId();
+                PRE_ENTITIES.put(pid, player);
+                PRE_POS.put(pid, toVec(player.position()));
+                PRE_GROUND.put(pid, player.onGround());
+            }
         }
-    }
-
-    private static void applyTickPre(LocalPlayer p, TickPreResult r) {
-        if (r.prevWorldAnchor() != null) setAnchor(p, r.prevWorldAnchor(), r.teleported());
-        if (r.newWorldPos() != null) {
-            ENGINE.setPlacingFromLocal(true);
-            try { p.setPos(r.newWorldPos().x(), r.newWorldPos().y(), r.newWorldPos().z()); } finally { ENGINE.setPlacingFromLocal(false); }
-        }
-        if (r.newVelocity() != null) p.setDeltaMovement(toVec3(r.newVelocity()));
-        if (r.hasRotationOverride()) {
-            p.setYRot(r.worldYawDeg()); p.yRotO = p.yHeadRot = p.yHeadRotO = r.worldYawDeg(); p.setXRot(r.pitchDeg()); p.xRotO = r.pitchDeg();
-        } else if (r.deltaYawDeg() != 0.0f) {
-            float dy = r.deltaYawDeg(); p.yBodyRot += dy; p.yBodyRotO += dy;
-            if (!r.applyBodyYawOnly()) { p.setYRot(p.getYRot() + dy); p.yRotO += dy; p.yHeadRot += dy; p.yHeadRotO += dy; }
-        }
-        if (r.setOnGround()) p.setOnGround(r.onGroundValue());
-        if (r.resetFallDistance()) p.resetFallDistance();
     }
 
     private static void onClientTickPost(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || mc.isPaused()) return;
-        if (!STATIC_SHELL_PROVIDERS.isEmpty()
-                && (RESOLVED_IN_MOVE.isEmpty() || !RESOLVED_IN_MOVE.contains(mc.player.getId()))) {
-            resolveStaticHeadShells(mc.level, mc.player);
+        LocalPlayer player = mc.player;
+
+        if (!STATIC_SHELL_PROVIDERS.isEmpty() && !RESOLVED_IN_MOVE.contains(player.getId())) {
+            resolveStaticHeadShells(mc.level, player);
         }
-        if (ENGINE.hasActiveCarriages() || ENGINE.isLocalAttachedOrPending() || !PRE_POS.isEmpty()) {
-            resolveCarriageEntities(mc.level, mc.player);
-            flushLocalSync(mc.player);
+        if (!ACTIVE_CARRIAGES.isEmpty() || !PRE_POS.isEmpty()) {
+            resolveUnmovedCarriageEntities(mc.level, player);
         }
-        tickRemotePlayers(mc.level);
+        flushLocalSync(player);
+        placeRemotePlayers(mc.level);
     }
 
-    private static final java.util.Map<Long, CarriageCollisionVolume> STATIC_SHELL_VOL_CACHE =
-            new java.util.LinkedHashMap<>(64, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(java.util.Map.Entry<Long, CarriageCollisionVolume> eldest) {
-                    return size() > 128;
+    // =========================================================================
+    // Core H:\hexie Carry Operations
+    // =========================================================================
+
+    /** Verbatim {@code CarriagePlayerSupport.attachedCarriage}: ownership/eligibility lookup without terrain query. */
+    private static ActiveCarriage attachedCarriage(LocalPlayer player) {
+        if (localStanding == null || player == null) return null;
+        ActiveCarriage car = ACTIVE_CARRIAGES.get(localStanding.carriageId);
+        return car != null && eligible(player) ? car : null;
+    }
+
+    /** Verbatim {@code CarriagePlayerSupport.carriage}: detaches on ineligible, removed carriage, or world touch. */
+    private static ActiveCarriage carriage(LocalPlayer player) {
+        if (localStanding == null || player == null) return null;
+        ActiveCarriage car = ACTIVE_CARRIAGES.get(localStanding.carriageId);
+        if (car == null || !eligible(player) || touchesWorld(player)) {
+            localStanding = null;
+            return null;
+        }
+        return car;
+    }
+
+    /** Verbatim {@code CarriagePlayerSupport.advance}. Returns true if the player was carried this tick. */
+    private static boolean advanceLocal(LocalPlayer player) {
+        ActiveCarriage car = carriage(player);
+        if (car == null) return false;
+        Standing s = localStanding;
+        SupportFrame next = car.currFrame;
+        if (next.equals(s.frame)) return false;
+        SupportFrame previous = s.frame;
+        Vec carried = next.world(s.local);
+        Vec current = toVec(player.position());
+        Vec displacement = carried.subtract(current);
+        s.frame = next;
+
+        // Sweep against loaded real world blocks (vanilla player bounds) so a fast carriage never pushes through walls.
+        Vec allowed = collideWithLoadedWorld(player, displacement);
+        placeFromLocal(player, s, current.add(allowed));
+        boolean worldHit = allowed.subtract(displacement).lengthSquared() > PlayerCarrySolver.WORLD_HIT_EPSILON_SQ;
+        if (worldHit) {
+            localStanding = null;
+            return false;
+        }
+        Vec rotated = next.rotateHorizontalFrom(previous, toVec(player.getDeltaMovement()));
+        player.setDeltaMovement(rotated.x(), rotated.y(), rotated.z());
+        return true;
+    }
+
+    /** Verbatim {@code CarriagePlayerSupport.contact}. */
+    private static void contact(ActiveCarriage car, LocalPlayer player) {
+        if (car == null || player == null || !eligible(player) || touchesWorld(player)) return;
+        ActiveCarriage previous = carriage(player);
+        if (previous != null && previous.carriageId.equals(car.carriageId)) return;
+        if (previous != null && touchesCarriage(previous, player)) return;
+        Standing old = localStanding;
+        Standing next = new Standing(car.carriageId, car.currFrame, car.currFrame.local(toVec(player.position())));
+        if (previous != null && old != null) {
+            next.previousLocal = car.prevFrame.local(previous.prevFrame.world(old.previousLocal));
+        }
+        localStanding = next;
+    }
+
+    /** Verbatim {@code CarriageClientPlacement.startClientFollowing}. */
+    private static void startClientFollowing(LocalPlayer player, ActiveCarriage car, Vec localFeet, long restoreToken) {
+        Standing s = new Standing(car.carriageId, car.currFrame, localFeet);
+        localStanding = s;
+        Vec world = car.currFrame.world(localFeet);
+        placeFromLocal(player, s, world);
+        player.setDeltaMovement(Vec3.ZERO);
+        player.setOnGround(false);
+        player.resetFallDistance();
+        placementReport = new PlacementReport(car.carriageId, restoreToken);
+        player.xo = player.xOld = player.getX();
+        player.yo = player.yOld = player.getY();
+        player.zo = player.zOld = player.getZ();
+        carriedLocalThisTick = false;
+        preAdvanceLocalPos = null;
+    }
+
+    private static void finishDismount(LocalPlayer player) {
+        PendingDismount exit = pendingDismount;
+        if (exit == null) return;
+        if (!player.getUUID().equals(exit.playerId) || !player.isAlive() || player.isRemoved()) {
+            pendingDismount = null;
+            return;
+        }
+        if (player.isPassenger()) return;
+        pendingDismount = null;
+        ActiveCarriage car = ACTIVE_CARRIAGES.get(exit.carriageId);
+        if (car != null && exit.localFeet != null) {
+            startClientFollowing(player, car, exit.localFeet, 0L);
+        } else {
+            localStanding = null;
+            placementReport = new PlacementReport(exit.carriageId, 0L);
+        }
+    }
+
+    private static void resolvePendingRestore(LocalPlayer player) {
+        PendingRestore restore = pendingRestore;
+        if (restore == null || player.isRemoved()) {
+            if (player.isRemoved()) pendingRestore = null;
+            return;
+        }
+        if (player.isPassenger()) return;
+        ActiveCarriage car = ACTIVE_CARRIAGES.get(restore.carriageId);
+        if (car == null) return;
+        pendingRestore = null;
+        startClientFollowing(player, car, restore.local, restore.token);
+        float worldYaw = wrapDegrees((float) Math.toDegrees(car.currFrame.yawRadians()) + restore.localYaw);
+        player.setYRot(worldYaw);
+        player.yRotO = player.yHeadRot = player.yHeadRotO = worldYaw;
+        player.setXRot(restore.pitch);
+        player.xRotO = restore.pitch;
+    }
+
+    /** Verbatim {@code MixinCarriageLocalPlayer.hexie$sendResolvedMovement}. */
+    private static void flushLocalSync(LocalPlayer player) {
+        Runnable vanillaMovement = deferredVanillaMovePacket;
+        deferredVanillaMovePacket = null;
+        if (Minecraft.getInstance().player != player) return;
+
+        PlacementReport placement = placementReport;
+        placementReport = null;
+        if (placement != null) {
+            if (placement.token != 0L) {
+                HexieCore.network().sendToServer(
+                        CarriagePlayerProtocol.PLAYER_RESTORE_ACK_C2S,
+                        CarriagePlayerProtocol.encodeRestoreAck(new RestoreAckC2S(placement.token)));
+            }
+            sentCarriageId = placement.carriageId;
+            sentLocal = null;
+        }
+        if (player.isPassenger()) {
+            forgetSentSupport();
+            return;
+        }
+        ActiveCarriage car = carriage(player);
+        if (car == null) {
+            if (sentCarriageId != null) {
+                HexieCore.network().sendToServer(
+                        CarriagePlayerProtocol.PLAYER_RELATIVE_MOVE_C2S,
+                        CarriagePlayerProtocol.encodeMove(new RelativeMoveC2S(
+                                false, sentCarriageId, toVec(player.position()),
+                                player.getYRot(), player.getXRot(), player.onGround(), Vec.ZERO, 0L)));
+                forgetSentSupport();
+            } else if (vanillaMovement != null) {
+                vanillaMovement.run();
+            }
+            return;
+        }
+        Standing s = localStanding;
+        Vec local = s.local;
+        boolean grounded = player.onGround()
+                && car.volume.hasFloor(toVec(player.position()), player.getBbWidth(), car.currFrame, SCRATCH);
+        float localYaw = wrapDegrees(player.getYRot() - (float) Math.toDegrees(car.currFrame.yawRadians()));
+        float pitch = player.getXRot();
+        boolean changedCar = sentLocal == null || !car.carriageId.equals(sentCarriageId);
+        if (!changedCar && vanillaMovement == null
+                && local.subtract(sentLocal).lengthSquared() <= 1.0e-8
+                && localYaw == sentYaw && pitch == sentPitch && grounded == sentGround) {
+            return;
+        }
+        Vec localDelta = changedCar ? Vec.ZERO : local.subtract(sentLocal);
+        HexieCore.network().sendToServer(
+                CarriagePlayerProtocol.PLAYER_RELATIVE_MOVE_C2S,
+                CarriagePlayerProtocol.encodeMove(new RelativeMoveC2S(
+                        true, car.carriageId, local, localYaw, pitch, grounded, localDelta, 0L)));
+        sentCarriageId = car.carriageId;
+        sentLocal = local;
+        sentYaw = localYaw;
+        sentPitch = pitch;
+        sentGround = grounded;
+    }
+
+    private static void forgetSentSupport() {
+        sentCarriageId = null;
+        sentLocal = null;
+    }
+
+    private static void placeFromLocal(LocalPlayer player, Standing standing, Vec world) {
+        standing.placingFromLocal = true;
+        try {
+            player.setPos(world.x(), world.y(), world.z());
+        } finally {
+            standing.placingFromLocal = false;
+        }
+    }
+
+    // =========================================================================
+    // Remote Player Sync (Verbatim CarriageClientPlacement)
+    // =========================================================================
+
+    private static void handleRelativeStateS2C(RelativeStateS2C msg) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null && msg.playerId().equals(mc.player.getUUID())) {
+            if (msg.restore() && msg.attached()) {
+                pendingRestore = new PendingRestore(
+                        msg.carriageId(), msg.position(), msg.yaw(), msg.pitch(), msg.restoreToken());
+            }
+            return;
+        }
+        if (mc.level != null && applyRemote(mc.level, msg)) {
+            PENDING_REMOTES.remove(msg.playerId());
+        } else {
+            PENDING_REMOTES.put(msg.playerId(), msg);
+        }
+    }
+
+    private static void resolvePendingRemotes(ClientLevel level) {
+        if (PENDING_REMOTES.isEmpty()) return;
+        PENDING_REMOTES.entrySet().removeIf(entry -> applyRemote(level, entry.getValue()));
+    }
+
+    private static boolean applyRemote(ClientLevel level, RelativeStateS2C msg) {
+        if (!(level.getPlayerByUUID(msg.playerId()) instanceof RemotePlayer rp)) return false;
+        if (!msg.attached()) {
+            REMOTE_PLAYERS.remove(msg.playerId());
+            if (!rp.isPassenger()) {
+                rp.lerpTo(msg.position().x(), msg.position().y(), msg.position().z(),
+                        msg.yaw(), msg.pitch(), RemotePlayerInterpolation.SAMPLE_INTERVAL);
+            }
+            return true;
+        }
+        if (rp.isPassenger()) {
+            REMOTE_PLAYERS.remove(msg.playerId());
+            return false;
+        }
+        ActiveCarriage car = ACTIVE_CARRIAGES.get(msg.carriageId());
+        if (car == null) return false;
+        RemoteStanding existing = REMOTE_PLAYERS.get(msg.playerId());
+        if (existing == null || !existing.carriageId.equals(car.carriageId)) {
+            Vec start = msg.position();
+            long startTick = msg.sampleTick();
+            if (existing != null) {
+                ActiveCarriage prevCar = ACTIVE_CARRIAGES.get(existing.carriageId);
+                if (prevCar != null) {
+                    start = car.currFrame.local(prevCar.currFrame.world(existing.local));
+                    startTick = msg.sampleTick() - RemotePlayerInterpolation.SAMPLE_INTERVAL;
                 }
-            };
+            }
+            existing = new RemoteStanding(car.carriageId, car.currFrame, start, msg.yaw(), msg.pitch(), startTick);
+            REMOTE_PLAYERS.put(msg.playerId(), existing);
+            Vec world = car.currFrame.world(start);
+            rp.setPos(world.x(), world.y(), world.z());
+        }
+        existing.localYaw = msg.yaw();
+        existing.pitch = msg.pitch();
+        existing.interp.accept(msg.position(), msg.sampleTick());
+        return true;
+    }
+
+    private static void placeRemotePlayers(ClientLevel level) {
+        if (REMOTE_PLAYERS.isEmpty()) return;
+        Iterator<Map.Entry<UUID, RemoteStanding>> it = REMOTE_PLAYERS.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            UUID pid = entry.getKey();
+            RemoteStanding rs = entry.getValue();
+            if (!(level.getPlayerByUUID(pid) instanceof RemotePlayer rp) || rp.isRemoved() || !eligible(rp)) {
+                it.remove();
+                continue;
+            }
+            ActiveCarriage car = ACTIVE_CARRIAGES.get(rs.carriageId);
+            if (car == null) {
+                it.remove();
+                continue;
+            }
+            rs.frame = car.currFrame;
+            Vec world = car.currFrame.world(rs.local);
+            rp.setPos(world.x(), world.y(), world.z());
+            float worldYaw = wrapDegrees((float) Math.toDegrees(car.currFrame.yawRadians()) + rs.localYaw);
+            rp.setYRot(worldYaw);
+            rp.yHeadRot = worldYaw;
+            rp.setXRot(rs.pitch);
+        }
+    }
+
+    // =========================================================================
+    // Unmoved Entity Sweep & Static Head Shell Collision
+    // =========================================================================
+
+    private static void resolveUnmovedCarriageEntities(ClientLevel level, LocalPlayer local) {
+        if (ACTIVE_CARRIAGES.isEmpty() || PRE_ENTITIES.isEmpty()) return;
+        for (Entity e : PRE_ENTITIES.values()) {
+            if (e == null || e.isRemoved() || e.level() != level || RESOLVED_IN_MOVE.contains(e.getId()) || !isCandidate(e)) {
+                continue;
+            }
+            boolean isLocal = e == local;
+            double colW = e instanceof Player ? effectivePlayerCarriageWidth(e.getBbWidth()) : e.getBbWidth();
+            double colH = e instanceof Player ? effectivePlayerCarriageHeight(e.getBbHeight()) : e.getBbHeight();
+            boolean preGround = PRE_GROUND.getOrDefault(e.getId(), e.onGround());
+            Vec curr = toVec(e.position());
+            Vec start = PRE_POS.getOrDefault(e.getId(), curr);
+            Vec target = curr;
+            Vec vel = toVec(e.getDeltaMovement());
+            boolean anyCollided = false;
+            boolean landed = false;
+            boolean hitWall = false;
+            ActiveCarriage owned = isLocal ? attachedCarriage(local) : null;
+            UUID ownedId = owned != null ? owned.carriageId : null;
+            List<ActiveCarriage> contacted = null;
+
+            for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+                AABB query = entityQueryAabb(start, target, colW, colH, e.maxUpStep());
+                if (!AabbCollisionSolver.intersects(query, car.queryWorldAabb)) continue;
+                boolean carriedByThis = car.carriageId.equals(ownedId);
+                var step = resolveAgainstSingleCarriage(car, carriedByThis ? null : owned, start, target, colW, colH, carriedByThis, preGround || landed, e.maxUpStep());
+                if (step.collided()) {
+                    anyCollided = true;
+                    target = start.add(step.resolvedWorldMovement());
+                    landed |= step.landedOnFloor();
+                    hitWall |= step.horizontalCollision();
+                    vel = projectVelocity(vel, step.landedOnFloor(), step.hitCeiling(),
+                            step.horizontalCollision(), step.contactWorldNormal());
+                    if (isLocal) {
+                        if (contacted == null) contacted = new ArrayList<>(2);
+                        contacted.add(car);
+                    }
+                }
+            }
+            if (anyCollided) {
+                e.setPos(target.x(), target.y(), target.z());
+                e.setDeltaMovement(vel.x(), vel.y(), vel.z());
+                if (landed) {
+                    e.setOnGround(true);
+                    e.resetFallDistance();
+                    GROUNDED_ON_CARRIAGE.add(e.getId());
+                }
+                if (hitWall) e.horizontalCollision = true;
+            }
+            if (isLocal && contacted != null) {
+                for (int i = 0, n = contacted.size(); i < n; i++) {
+                    contact(contacted.get(i), local);
+                }
+            }
+        }
+    }
 
     private static StaticShellStep resolveStaticHeadShellDelta(ClientLevel level, Entity e, Vec start, Vec target) {
         if (STATIC_SHELL_PROVIDERS.isEmpty() || e.isSpectator()) {
             return new StaticShellStep(target, false, false, false, false, Vec.ZERO);
         }
-        double effW = e instanceof Player
-                ? ClientCarriageCarryEngine.effectivePlayerCarriageWidth(e.getBbWidth())
-                : e.getBbWidth();
-        double effH = e instanceof Player
-                ? ClientCarriageCarryEngine.effectivePlayerCarriageHeight(e.getBbHeight())
-                : e.getBbHeight();
+        double effW = e instanceof Player ? effectivePlayerCarriageWidth(e.getBbWidth()) : e.getBbWidth();
+        double effH = e instanceof Player ? effectivePlayerCarriageHeight(e.getBbHeight()) : e.getBbHeight();
         double hw = effW * 0.5, h = effH, pad = CarriageEntityCollision.BROAD_PHASE_MARGIN + e.maxUpStep();
-        AABB query = new AABB(Math.min(start.x(), target.x()) - hw - pad, Math.min(start.y(), target.y()) - pad, Math.min(start.z(), target.z()) - hw - pad,
+        AABB query = new AABB(
+                Math.min(start.x(), target.x()) - hw - pad, Math.min(start.y(), target.y()) - pad, Math.min(start.z(), target.z()) - hw - pad,
                 Math.max(start.x(), target.x()) + hw + pad, Math.max(start.y(), target.y()) + h + pad, Math.max(start.z(), target.z()) + hw + pad);
         List<AABB> collectedBoxes = null;
         long sig = 17L;
@@ -579,7 +1107,7 @@ public final class ClientCarriagePhysicsController {
             vol = CarriageCollisionVolume.build(0L, shapes, Set.of());
             STATIC_SHELL_VOL_CACHE.put(sig, vol);
         }
-        var res = CarriageEntityCollision.resolveAgainstVolume(LocalPlayerInput.boundsFromFeet(start, effW, h),
+        var res = CarriageEntityCollision.resolveAgainstVolume(boundsFromFeet(start, effW, h),
                 target.subtract(start), SupportFrame.IDENTITY, SupportFrame.IDENTITY, vol,
                 false, PRE_GROUND.getOrDefault(e.getId(), e.onGround()), e.maxUpStep(), STATIC_SCRATCH);
         if (!res.collided()) {
@@ -594,104 +1122,155 @@ public final class ClientCarriagePhysicsController {
         Vec curr = toVec(p.position()), start = PRE_POS.getOrDefault(p.getId(), curr);
         StaticShellStep res = resolveStaticHeadShellDelta(level, p, start, curr);
         if (!res.collided()) return;
-        Vec fin = res.targetPos(); p.setPos(fin.x(), fin.y(), fin.z());
-        Vec3 v = p.getDeltaMovement();
-        double vx = v.x, vy = (res.landedOnFloor() && v.y < 0) || (res.hitCeiling() && v.y > 0) ? 0.0 : v.y, vz = v.z;
-        if (res.horizontalCollision()) {
-            Vec n = res.contactWorldNormal(); double into = vx * n.x() + vy * n.y() + vz * n.z();
-            if (into < 0.0) { vx -= n.x() * into; vy -= n.y() * into; vz -= n.z() * into; }
-            p.horizontalCollision = true;
+        Vec fin = res.targetPos();
+        p.setPos(fin.x(), fin.y(), fin.z());
+        Vec v = projectVelocity(toVec(p.getDeltaMovement()), res.landedOnFloor(), res.hitCeiling(),
+                res.horizontalCollision(), res.contactWorldNormal());
+        p.setDeltaMovement(v.x(), v.y(), v.z());
+        if (res.horizontalCollision()) p.horizontalCollision = true;
+        if (res.landedOnFloor()) {
+            p.setOnGround(true);
+            p.resetFallDistance();
+            GROUNDED_ON_CARRIAGE.add(p.getId());
         }
-        p.setDeltaMovement(vx, vy, vz);
-        if (res.landedOnFloor()) { p.setOnGround(true); p.resetFallDistance(); GROUNDED_ON_CARRIAGE.add(p.getId()); }
     }
 
-    private static void resolveCarriageEntities(ClientLevel level, LocalPlayer local) {
-        if (!ENGINE.hasActiveCarriages()) {
-            if (ENGINE.isLocalCarried()) ENGINE.updateLocalSupportAfterCollision(snapshotLocal(local), null, null, touchesStaticWorld(local));
-            return;
-        }
-        Map<Integer, Entity> entities = new HashMap<>(PRE_POS.size() + 8);
-        double lx = local.getX(), ly = local.getY(), lz = local.getZ();
-        List<net.minecraft.world.phys.AABB> clusters = computeNearbyCarriageClusters(ENGINE.activeCarriages(), lx, ly, lz);
-        for (int ci = 0, cn = clusters.size(); ci < cn; ci++) {
-            for (Entity e : level.getEntities((Entity) null, clusters.get(ci), ClientCarriagePhysicsController::isCandidate)) {
-                if (intersectsAnyActiveCarriageQuery(ENGINE.activeCarriages(), e)) {
-                    entities.put(e.getId(), e);
-                }
-            }
-        }
-        if (isCandidate(local)) entities.put(local.getId(), local);
-        for (Entity e : entities.values()) {
-            boolean isLocal = e == local;
-            if (RESOLVED_IN_MOVE.contains(e.getId())) {
-                if (isLocal) {
-                    ENGINE.updateLocalSupportAfterCollision(snapshotLocal(local),
-                            MOVE_LANDED_CARRIAGE.get(local.getId()), MOVE_CLIMB_CARRIAGE.get(local.getId()), touchesStaticWorld(local));
-                }
+    // =========================================================================
+    // Collision & World Helpers
+    // =========================================================================
+
+    private static CarriageEntityCollision.Resolution resolveAgainstSingleCarriage(
+            ActiveCarriage car, ActiveCarriage carrierRef, Vec start, Vec target, double colW, double colH,
+            boolean carriedByThis, boolean onGround, double maxUpStep) {
+        return CarriageEntityCollision.resolveAgainstVolume(
+                boundsFromFeet(start, colW, colH),
+                target.subtract(start),
+                car.prevFrame,
+                car.currFrame,
+                carrierRef != null ? carrierRef.prevFrame : null,
+                carrierRef != null ? carrierRef.currFrame : null,
+                car.volume,
+                carriedByThis,
+                onGround,
+                maxUpStep,
+                SCRATCH);
+    }
+
+    private static boolean touchesCarriage(ActiveCarriage car, Player player) {
+        double effW = effectivePlayerCarriageWidth(player.getBbWidth());
+        double effH = effectivePlayerCarriageHeight(player.getBbHeight());
+        return car.volume.touches(boundsFromFeet(toVec(player.position()), effW, effH), car.currFrame, SCRATCH);
+    }
+
+    private static boolean hasFloorAt(Vec feetWorld, double width) {
+        for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+            AABB q = car.queryWorldAabb;
+            if (feetWorld.x() < q.minX() || feetWorld.x() > q.maxX()
+                    || feetWorld.y() < q.minY() || feetWorld.y() > q.maxY()
+                    || feetWorld.z() < q.minZ() || feetWorld.z() > q.maxZ()) {
                 continue;
             }
-            boolean preGround = PRE_GROUND.getOrDefault(e.getId(), e.onGround());
-            Vec curr = toVec(e.position()), start = PRE_POS.getOrDefault(e.getId(), curr);
-            if (isLocal && local.isShiftKeyDown() && ENGINE.isLocalCarried() && preGround && !local.getAbilities().flying) {
-                Vec desired = curr.subtract(start), clamped = ENGINE.clampCrouchEdgeForLocalPlayer(start, desired, local.getBbWidth(), local.maxUpStep());
-                if (clamped != desired) { curr = start.add(clamped); local.setPos(curr.x(), curr.y(), curr.z()); }
+            if (car.volume.hasFloor(feetWorld, width, car.currFrame, SCRATCH)) {
+                return true;
             }
-            var res = ENGINE.resolveEntityStep(new EntityStepInput(isLocal, e instanceof LivingEntity, start, curr,
-                    toVec(e.getDeltaMovement()), e.getBbWidth(), e.getBbHeight(), preGround, e.horizontalCollision, e.maxUpStep(),
-                    isLocal && local.input != null && local.input.jumping, isLocal && local.isShiftKeyDown(),
-                    isLocal && local.input != null && local.input.forwardImpulse > 0.1f));
-            if (res.collided()) {
-                e.setPos(res.finalWorldPos().x(), res.finalWorldPos().y(), res.finalWorldPos().z());
-                if (res.landedOnFloor()) { e.setOnGround(true); GROUNDED_ON_CARRIAGE.add(e.getId()); }
-                if (res.horizontalCollision()) e.horizontalCollision = true;
-            }
-            if (res.collided() || (res.onClimbable() && isLocal)) e.setDeltaMovement(toVec3(res.newVelocity()));
-            if (res.resetFallDistance()) e.resetFallDistance();
-            if (isLocal) ENGINE.updateLocalSupportAfterCollision(snapshotLocal(local), res.landedCarriageId(), res.climbCarriageId(), touchesStaticWorld(local));
         }
+        return false;
     }
 
-    private static void flushLocalSync(LocalPlayer p) {
-        Runnable vanilla = deferredVanillaMovePacket; deferredVanillaMovePacket = null;
-        var flush = ENGINE.tickPostSync(snapshotLocal(p), vanilla != null);
-        if (flush.renderPrevWorldAnchor() != null) setAnchor(p, flush.renderPrevWorldAnchor(), true);
-        if (flush.acknowledgedRestoreToken() != 0L) HexieCore.network().sendToServer(CarriagePlayerProtocol.PLAYER_RESTORE_ACK_C2S, CarriagePlayerProtocol.encodeRestoreAck(new RestoreAckC2S(flush.acknowledgedRestoreToken())));
-        if (flush.packetToSend().isPresent()) HexieCore.network().sendToServer(CarriagePlayerProtocol.PLAYER_RELATIVE_MOVE_C2S, CarriagePlayerProtocol.encodeMove(flush.packetToSend().get()));
-        else if (flush.sendDeferredVanillaPacket() && vanilla != null) vanilla.run();
-    }
-    private static void handleRelativeStateS2C(RelativeStateS2C msg) {
-        Minecraft mc = Minecraft.getInstance();
-        ENGINE.onRelativeStateS2C(mc.player != null ? mc.player.getUUID() : null, msg, NeoForgeConsistClientBridge::currentSupportFrame).remoteDetach().ifPresent(d -> {
-            if (mc.level != null && mc.level.getPlayerByUUID(d.playerId()) instanceof RemotePlayer rp && !rp.isPassenger())
-                rp.lerpTo(d.worldPos().x(), d.worldPos().y(), d.worldPos().z(), d.worldYawDeg(), d.pitchDeg(), d.lerpSteps());
-        });
-    }
-    private static void tickRemotePlayers(ClientLevel level) {
-        for (var p : ENGINE.tickRemotePlayers(id -> level.getPlayerByUUID(id) instanceof RemotePlayer rp ? new RemoteEntityState(true, rp.isRemoved(), rp.isPassenger()) : RemoteEntityState.MISSING,
-                NeoForgeConsistClientBridge::currentSupportFrame, NeoForgeConsistClientBridge::previousSupportFrame)) {
-            if (!(level.getPlayerByUUID(p.playerId()) instanceof RemotePlayer rp)) continue;
-            setAnchor(rp, p.prevWorldPos(), true); rp.setPos(p.currWorldPos().x(), p.currWorldPos().y(), p.currWorldPos().z());
-            rp.yRotO = rp.yHeadRotO = p.prevWorldYawDeg(); rp.setYRot(p.currWorldYawDeg()); rp.yHeadRot = p.currWorldYawDeg(); rp.setXRot(p.pitchDeg());
+    private static UUID findClimbableCarriage(AABB worldBox) {
+        for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+            if (!car.volume.hasClimbableCells()) continue;
+            if (!AabbCollisionSolver.intersects(worldBox, car.queryWorldAabb)) continue;
+            AABB localBox = ConvexShape.OrientedBox.fromWorldAabbInFrame(worldBox, car.currFrame).localBounds();
+            if (car.volume.isClimbable(localBox)) {
+                return car.carriageId;
+            }
         }
+        return null;
     }
-    /**
-     * Groups nearby carriage query AABBs into tight per-consist clusters (merging only AABBs within
-     * 6 m of each other) so {@code level.getEntities} NEVER scans hundreds of unrelated entities
-     * sitting in the empty space between distant trains!
-     */
-    private static List<net.minecraft.world.phys.AABB> computeNearbyCarriageClusters(
-            java.util.Collection<ActiveCarriageView> carriages, double px, double py, double pz) {
-        if (carriages.isEmpty()) return List.of();
+
+    /** Verbatim {@code CarriagePlayerSupport.touchesWorld}: real world blocks only, vanilla player bounds. */
+    private static boolean touchesWorld(Player player) {
+        return player.level().getBlockCollisions(player, player.getBoundingBox().inflate(PlayerCarrySolver.WORLD_TOUCH_INFLATE))
+                .iterator().hasNext();
+    }
+
+    /** Verbatim {@code CarriagePlayerSupport.collideWithLoadedWorld}: vanilla player bounds. */
+    private static Vec collideWithLoadedWorld(Player player, Vec displacement) {
+        if (displacement.lengthSquared() < PlayerCarrySolver.WORLD_HIT_EPSILON_SQ) return displacement;
+        return toVec(Entity.collideBoundingBox(player, toVec3(displacement), player.getBoundingBox(),
+                player.level(), List.of()));
+    }
+
+    private static boolean eligible(Player player) {
+        return player != null && player.isAlive() && !player.isRemoved()
+                && !player.isSpectator() && !player.isPassenger()
+                && !player.getAbilities().flying && !player.isFallFlying();
+    }
+
+    private static void refreshActiveCarriages() {
+        var poses = NeoForgeConsistClientBridge.allCurrentPoses();
+        if (poses.isEmpty()) {
+            ACTIVE_CARRIAGES.clear();
+            return;
+        }
+        Map<UUID, ActiveCarriage> next = new LinkedHashMap<>(poses.size());
+        for (ClientCarriagePose pose : poses) {
+            UUID cid = pose.carriageId();
+            var volOpt = NeoForgeConsistClientBridge.collisionVolume(cid);
+            var currOpt = NeoForgeConsistClientBridge.currentSupportFrame(cid);
+            if (volOpt.isEmpty() || currOpt.isEmpty()) continue;
+            CarriageCollisionVolume vol = volOpt.get();
+            if (vol.isEmpty() || vol.localEnvelope() == null) continue;
+            SupportFrame curr = currOpt.get();
+            SupportFrame prev = NeoForgeConsistClientBridge.previousSupportFrame(cid).orElse(curr);
+            ActiveCarriage cached = ACTIVE_CARRIAGES.get(cid);
+            if (cached != null && cached.prevFrame == prev && cached.currFrame == curr && cached.volume == vol) {
+                next.put(cid, cached);
+            } else {
+                next.put(cid, new ActiveCarriage(cid, prev, curr, vol));
+            }
+        }
+        ACTIVE_CARRIAGES.clear();
+        ACTIVE_CARRIAGES.putAll(next);
+    }
+
+    private static boolean isNearAnyActiveCarriage(double x, double y, double z, double margin) {
+        for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+            AABB q = car.queryWorldAabb;
+            if (x >= q.minX() - margin && x <= q.maxX() + margin
+                    && y >= q.minY() - margin && y <= q.maxY() + margin
+                    && z >= q.minZ() - margin && z <= q.maxZ() + margin) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean intersectsAnyActiveCarriage(Entity e) {
+        net.minecraft.world.phys.AABB eb = e.getBoundingBox();
+        for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+            AABB qa = car.queryWorldAabb;
+            if (eb.maxX > qa.minX() && eb.minX < qa.maxX()
+                    && eb.maxY > qa.minY() && eb.minY < qa.maxY()
+                    && eb.maxZ > qa.minZ() && eb.minZ < qa.maxZ()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<net.minecraft.world.phys.AABB> computeNearbyCarriageClusters(double px, double py, double pz) {
+        if (ACTIVE_CARRIAGES.isEmpty()) return List.of();
         List<net.minecraft.world.phys.AABB> clusters = null;
         final double mergeGap = 6.0;
-        for (ActiveCarriageView car : carriages) {
-            double dx = car.worldCenter().x() - px;
-            double dy = car.worldCenter().y() - py;
-            double dz = car.worldCenter().z() - pz;
-            double maxRange = car.radius() + 48.0;
+        for (ActiveCarriage car : ACTIVE_CARRIAGES.values()) {
+            double dx = car.worldCenter.x() - px;
+            double dy = car.worldCenter.y() - py;
+            double dz = car.worldCenter.z() - pz;
+            double maxRange = car.radius + 48.0;
             if (dx * dx + dy * dy + dz * dz > maxRange * maxRange) continue;
-            AABB qa = car.queryWorldAabb();
+            AABB qa = car.queryWorldAabb;
             double x0 = qa.minX(), y0 = qa.minY(), z0 = qa.minZ();
             double x1 = qa.maxX(), y1 = qa.maxY(), z1 = qa.maxZ();
             if (clusters == null) {
@@ -719,88 +1298,64 @@ public final class ClientCarriagePhysicsController {
         return clusters == null ? List.of() : clusters;
     }
 
-    private static boolean intersectsAnyActiveCarriageQuery(java.util.Collection<ActiveCarriageView> carriages, Entity e) {
-        net.minecraft.world.phys.AABB eb = e.getBoundingBox();
-        for (ActiveCarriageView car : carriages) {
-            AABB qa = car.queryWorldAabb();
-            if (eb.maxX > qa.minX() && eb.minX < qa.maxX()
-                    && eb.maxY > qa.minY() && eb.minY < qa.maxY()
-                    && eb.maxZ > qa.minZ() && eb.minZ < qa.maxZ()) {
-                return true;
+    private static AABB boundsFromFeet(Vec feet, double width, double height) {
+        double hw = width * 0.5;
+        return new AABB(feet.x() - hw, feet.y(), feet.z() - hw, feet.x() + hw, feet.y() + height, feet.z() + hw);
+    }
+
+    private static AABB entityQueryAabb(Vec start, Vec target, double width, double height, double stepUp) {
+        double hw = width * 0.5 + 0.25;
+        return new AABB(
+                Math.min(start.x(), target.x()) - hw,
+                Math.min(start.y(), target.y()) - 0.25,
+                Math.min(start.z(), target.z()) - hw,
+                Math.max(start.x(), target.x()) + hw,
+                Math.max(start.y(), target.y()) + height + stepUp + 0.25,
+                Math.max(start.z(), target.z()) + hw);
+    }
+
+    private static Vec projectVelocity(Vec vel, boolean landed, boolean ceiling, boolean horiz, Vec normal) {
+        double vx = vel.x(), vy = vel.y(), vz = vel.z();
+        if ((landed && vy < 0.0) || (ceiling && vy > 0.0)) vy = 0.0;
+        if (horiz && normal != null && normal.lengthSquared() > 1.0e-6) {
+            double into = vx * normal.x() + vy * normal.y() + vz * normal.z();
+            if (into < 0.0) {
+                vx -= normal.x() * into;
+                vy -= normal.y() * into;
+                vz -= normal.z() * into;
             }
         }
-        return false;
+        return new Vec(vx, vy, vz);
     }
 
-    private static final Map<UUID, ActiveCarriageView> CACHED_ACTIVE_VIEWS = new HashMap<>();
-
-    private static List<ActiveCarriageView> collectActiveCarriages() {
-        var poses = NeoForgeConsistClientBridge.allCurrentPoses();
-        if (poses.isEmpty()) {
-            if (!CACHED_ACTIVE_VIEWS.isEmpty()) CACHED_ACTIVE_VIEWS.clear();
-            return List.of();
-        }
-        List<ActiveCarriageView> list = new ArrayList<>(poses.size());
-        for (ClientCarriagePose pose : poses) {
-            UUID cid = pose.carriageId();
-            var volOpt = NeoForgeConsistClientBridge.collisionVolume(cid);
-            var currOpt = NeoForgeConsistClientBridge.currentSupportFrame(cid);
-            if (volOpt.isEmpty() || currOpt.isEmpty()) continue;
-            var vol = volOpt.get();
-            if (vol.isEmpty() || vol.localEnvelope() == null) continue;
-            var curr = currOpt.get();
-            var prev = NeoForgeConsistClientBridge.previousSupportFrame(cid).orElse(curr);
-            double spd = pose.speedMps();
-            ActiveCarriageView cached = CACHED_ACTIVE_VIEWS.get(cid);
-            if (cached != null
-                    && cached.prevFrame() == prev
-                    && cached.currFrame() == curr
-                    && cached.volume() == vol
-                    && cached.speedMps() == spd) {
-                list.add(cached);
-            } else {
-                ActiveCarriageView fresh = ActiveCarriageView.of(cid, prev, curr, vol, spd);
-                CACHED_ACTIVE_VIEWS.put(cid, fresh);
-                list.add(fresh);
-            }
-        }
-        if (CACHED_ACTIVE_VIEWS.size() > poses.size() * 2 + 16) {
-            CACHED_ACTIVE_VIEWS.clear();
-            for (ActiveCarriageView v : list) CACHED_ACTIVE_VIEWS.put(v.carriageId(), v);
-        }
-        return list;
-    }
-    private static LocalPlayerInput snapshotLocal(LocalPlayer p) {
-        UUID rideId = p.getVehicle() instanceof HexieSeatEntity s ? s.attachedCarriageId().orElse(null) : null;
-        var b = p.getBoundingBox();
-        return new LocalPlayerInput(p.getUUID(), toVec(p.position()), toVec(p.getDeltaMovement()), new AABB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ),
-                p.getBbWidth(), p.getBbHeight(), p.getYRot(), p.getXRot(), p.isAlive(), p.isRemoved(), p.isSpectator(), p.isPassenger(), rideId,
-                p.getAbilities().flying, p.isFallFlying(), p.onGround(), p.isShiftKeyDown(),
-                p.input != null && p.input.jumping, p.input != null && p.input.forwardImpulse > 0.1f, CarriageCamera.isControlling(p));
+    private static double shrinkStep(double value) {
+        if (Math.abs(value) <= CROUCH_EDGE_STEP) return 0.0;
+        return value > 0.0 ? value - CROUCH_EDGE_STEP : value + CROUCH_EDGE_STEP;
     }
 
-    private static void setAnchor(Entity e, Vec a, boolean oldToo) { e.xo = a.x(); e.yo = a.y(); e.zo = a.z(); if (oldToo) { e.xOld = a.x(); e.yOld = a.y(); e.zOld = a.z(); } }
-    private static boolean isCandidate(Entity e) { return !e.isRemoved() && !e.isPassenger() && !e.noPhysics && !(e instanceof RemotePlayer); }
-    private static boolean touchesStaticWorld(Player p) {
-        net.minecraft.world.phys.AABB box = ENGINE.isLocalCarried()
-                ? carriagePlayerWorldBox(p, toVec(p.position()))
-                : p.getBoundingBox();
-        return p.level().getBlockCollisions(p, box.inflate(PlayerCarrySolver.WORLD_TOUCH_INFLATE)).iterator().hasNext();
+    private static boolean isCandidate(Entity e) {
+        return !e.isRemoved() && !e.isPassenger() && !e.noPhysics && !(e instanceof RemotePlayer);
     }
-    private static Vec checkStaticWorldFree(Player p, Vec d) {
-        if (d.lengthSquared() < PlayerCarrySolver.WORLD_HIT_EPSILON_SQ) return d;
-        net.minecraft.world.phys.AABB box = ENGINE.isLocalCarried()
-                ? carriagePlayerWorldBox(p, toVec(p.position()))
-                : p.getBoundingBox();
-        return toVec(Entity.collideBoundingBox(p, toVec3(d), box, p.level(), List.of()));
+
+    private static Vec lerpVec(Vec a, Vec b, double t) {
+        return new Vec(
+                a.x() + (b.x() - a.x()) * t,
+                a.y() + (b.y() - a.y()) * t,
+                a.z() + (b.z() - a.z()) * t);
     }
-    private static net.minecraft.world.phys.AABB carriagePlayerWorldBox(Player p, Vec feetWorld) {
-        double effW = ClientCarriageCarryEngine.effectivePlayerCarriageWidth(p.getBbWidth());
-        double effH = ClientCarriageCarryEngine.effectivePlayerCarriageHeight(p.getBbHeight());
-        return toMcAabb(LocalPlayerInput.boundsFromFeet(feetWorld, effW, effH));
+
+    private static float wrapDegrees(float deg) {
+        float w = deg % 360.0f;
+        if (w >= 180.0f) w -= 360.0f;
+        if (w < -180.0f) w += 360.0f;
+        return w;
     }
+
+    private static double dot(Vec a, Vec b) {
+        return a.x() * b.x() + a.y() * b.y() + a.z() * b.z();
+    }
+
     private static Vec toVec(Vec3 v) { return new Vec(v.x, v.y, v.z); }
     private static Vec3 toVec3(Vec v) { return new Vec3(v.x(), v.y(), v.z()); }
     private static AABB toHexieAabb(net.minecraft.world.phys.AABB b) { return new AABB(b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ); }
-    private static net.minecraft.world.phys.AABB toMcAabb(AABB b) { return new net.minecraft.world.phys.AABB(b.minX(), b.minY(), b.minZ(), b.maxX(), b.maxY(), b.maxZ()); }
 }

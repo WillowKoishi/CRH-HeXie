@@ -5,17 +5,26 @@ import java.util.List;
 import java.util.Optional;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.base.picking.PickableTarget;
@@ -48,6 +57,8 @@ public final class HarmonyMediaItem extends Item {
     public static final String DEPLOY_REVERSED_TAG = "HexieDeployReversed";
 
     private static final double CARRIAGE_PICKUP_REACH_M = 6.0;
+    private static final TagKey<Block> CREATE_TRACKS_TAG = TagKey.create(
+            Registries.BLOCK, ResourceLocation.fromNamespaceAndPath("create", "tracks"));
     private final StorageMediaRef.MediaKind mediaKind;
 
     public HarmonyMediaItem(StorageMediaRef.MediaKind mediaKind, Properties props) {
@@ -149,11 +160,71 @@ public final class HarmonyMediaItem extends Item {
         }
     }
 
+    private static boolean isTrackBlock(BlockState state) {
+        if (state == null || state.isAir()) return false;
+        Block block = state.getBlock();
+        if (block instanceof BlueprintTableBlock || block instanceof CarriageAssemblyBenchBlock) {
+            return false;
+        }
+        if (state.is(CREATE_TRACKS_TAG)) {
+            return true;
+        }
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(block);
+        if (id != null && "hexie_straight_track".equals(id.getNamespace()) && "straight_track".equals(id.getPath())) {
+            return true;
+        }
+        return block.getClass().getSimpleName().endsWith("TrackBlock");
+    }
+
+    @Override
+    public InteractionResult onItemUseFirst(ItemStack stack, UseOnContext context) {
+        Player player = context.getPlayer();
+        Level level = context.getLevel();
+        if (player == null || level == null) return InteractionResult.PASS;
+        BlockState state = level.getBlockState(context.getClickedPos());
+        if (!isTrackBlock(state)) {
+            return InteractionResult.PASS;
+        }
+        // Intercept track blocks BEFORE Create's TrackBlock#useItemOn (which returns SUCCESS on client
+        // and swallows right-clicks so Item#use never fires on straight track blocks).
+        if (level.isClientSide) {
+            return InteractionResult.SUCCESS;
+        }
+        return handleUse(level, player, context.getHand(), stack, context.getClickLocation(), true).getResult();
+    }
+
+    @Override
+    public InteractionResult useOn(UseOnContext context) {
+        Player player = context.getPlayer();
+        Level level = context.getLevel();
+        if (player == null || level == null) return InteractionResult.PASS;
+        ItemStack stack = context.getItemInHand();
+        if (!isLoadedOrPrefab(stack)) {
+            return InteractionResult.PASS;
+        }
+        // Reached only when the clicked non-track block did not consume the click (e.g. ground/ballast
+        // directly under a floating straight rail). Handle deployment here so client does not send a
+        // duplicate useItem packet after the floppy is emptied.
+        if (level.isClientSide) {
+            return InteractionResult.SUCCESS;
+        }
+        return handleUse(level, player, context.getHand(), stack, context.getClickLocation(), false).getResult();
+    }
+
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
         if (level.isClientSide) return InteractionResultHolder.pass(stack);
+        return handleUse(level, player, hand, stack, null, false);
+    }
 
+    private InteractionResultHolder<ItemStack> handleUse(
+            Level level,
+            Player player,
+            InteractionHand hand,
+            ItemStack stack,
+            Vec3 clickLocation,
+            boolean clickedTrackBlock) {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
         Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
         if (sim == null || storeOpt.isEmpty()) return InteractionResultHolder.pass(stack);
@@ -214,16 +285,30 @@ public final class HarmonyMediaItem extends Item {
         }
 
         // Loaded or resolved prefab media: 4.5m floating-rail Z0 raycast -> standalone deployment (ZERO 36m auto-coupling!)
+        String dimId = level.dimension().location().toString();
+        TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dimId);
+        DeployAndPickupService.RailHit railHit = null;
         Optional<PickableTarget.Hit> railOpt = NeoForgeRayPickBridge.pickFloatingRail(
                 player, DeployAndPickupService.MAX_FLOATING_RAIL_RAYCAST_METERS);
-        if (railOpt.isEmpty() || !(railOpt.get().payload() instanceof DeployAndPickupService.RailHit railHit)) {
+        if (railOpt.isPresent() && railOpt.get().payload() instanceof DeployAndPickupService.RailHit hit) {
+            railHit = hit;
+        } else if (clickLocation != null && network != null) {
+            // Clicking the wide sleeper edge or tilted RailX straight block may sit just outside the 0.75m
+            // floating-rail ray tube; snap cleanly to the nearest rail centerline around the clicked point.
+            double snapRadius = clickedTrackBlock ? 1.5 : 0.9;
+            railHit = DeployAndPickupService.findNearestRailPoint(
+                    network,
+                    NeoForgeRayPickBridge.toVec(clickLocation),
+                    NeoForgeRayPickBridge.toVec(player.getLookAngle()),
+                    NeoForgeHexieServerState.knownTrackEdgeIds(dimId),
+                    snapRadius).orElse(null);
+        }
+        if (railHit == null) {
             player.displayClientMessage(Component.literal("Aim within 4.5m of a track to deploy")
                     .withStyle(ChatFormatting.YELLOW), true);
             return InteractionResultHolder.pass(stack);
         }
         try {
-            String dimId = level.dimension().location().toString();
-            TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dimId);
             DeployAndPickupService.RailHit effectiveHit = railHit;
             if (isDeployReversed(stack) && railHit.edge() != null) {
                 DirectedEdge origEdge = railHit.edge();
