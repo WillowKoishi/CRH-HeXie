@@ -196,7 +196,12 @@ public final class TrainSimulationWorld {
             DerailState.Status derailStatus
     ) {
         public record BogeySample(UUID bogeyId, String modelId, Point3 position, Point3 tangent, Point3 up,
-                                  double wheelRpm, boolean reversed, Point3 bodyMount) {
+                                  double wheelRpm, boolean reversed, Point3 bodyMount, double routeDistanceM) {
+            /** Absolute pose packets do not carry a local track coordinate. */
+            public BogeySample(UUID bogeyId, String modelId, Point3 position, Point3 tangent, Point3 up,
+                               double wheelRpm, boolean reversed, Point3 bodyMount) {
+                this(bogeyId, modelId, position, tangent, up, wheelRpm, reversed, bodyMount, Double.NaN);
+            }
             public BogeySample(UUID bogeyId, String modelId, Point3 position, Point3 tangent, Point3 up, double wheelRpm) {
                 this(bogeyId, modelId, position, tangent, up, wheelRpm, false, new Point3(0, 0, 0));
             }

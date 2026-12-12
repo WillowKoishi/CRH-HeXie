@@ -33,7 +33,7 @@ import willow.train.hexie.track.graph.TrackGeometry.Vector;
  * and consist compositions (zero server hunting sync bytes).
  *
  * <p>Aligns reversed carriages into a common route-forward frame before feeding {@link VehicleHuntingMotion},
- * integrates continuous bogey rail distance, synthesizes inter-carriage coupler joints for multi-car consists,
+ * integrates continuous bogey rail distance, resolves registered coupling pivots for multi-car consists,
  * detects local consist merges (coupling impact) and teleports/snaps, and transforms resulting
  * {@link HuntingFrame}s back into each carriage's rendered local coordinate frame.
  */
@@ -64,7 +64,13 @@ public final class ClientHuntingController {
             Point3 position,
             Point3 tangent,
             Point3 bodyMount,
-            boolean reversed) {}
+            boolean reversed,
+            double routeDistanceM) {
+        public BogeyInput(UUID bogeyId, String modelId, Point3 position, Point3 tangent, Point3 bodyMount,
+                          boolean reversed) {
+            this(bogeyId, modelId, position, tangent, bodyMount, reversed, Double.NaN);
+        }
+    }
 
     /** Per-carriage client pose sample for one tick. */
     public record CarriageInput(
@@ -75,7 +81,17 @@ public final class ClientHuntingController {
             boolean snapped,
             double speedMps,
             BodyPose bodyPose,
-            List<BogeyInput> bogeys) {}
+            List<BogeyInput> bogeys,
+            List<CouplingEndpoint> couplers) {
+        public CarriageInput(UUID trainId, UUID carriageId, boolean reversed, boolean derailed, boolean snapped,
+                             double speedMps, BodyPose bodyPose, List<BogeyInput> bogeys) {
+            this(trainId, carriageId, reversed, derailed, snapped, speedMps, bodyPose, bogeys, List.of());
+        }
+
+        public CarriageInput {
+            couplers = List.copyOf(couplers);
+        }
+    }
 
     private final Function<String, BogeySpec> bogeySpecLookup;
     private final LocalRuntimeAccess runtimeAccess = new LocalRuntimeAccess();
@@ -184,7 +200,7 @@ public final class ClientHuntingController {
             double tanSign = in.reversed() ? -1.0 : 1.0;
             double maxJump = Math.max(8.0, Math.abs(in.speedMps()) * safeDt * 3.0);
 
-            long defSig = in.reversed() ? 1L : 0L;
+            long defSig = (in.reversed() ? 1L : 0L) * 31L + in.couplers().hashCode();
             for (BogeyInput b : in.bogeys()) {
                 liveBogeyIds.add(b.bogeyId());
                 Point3 alignedMount = in.reversed()
@@ -196,7 +212,11 @@ public final class ClientHuntingController {
                         b.tangent().z() * tanSign);
                 runtimeAccess.bogeyTangents.put(b.bogeyId(), routeTan);
 
-                double dist = bogeyDistance.getOrDefault(b.bogeyId(), 0.0);
+                // Seed phase from the synchronized rail sample on entry. Route windows may
+                // rebase, so thereafter advance by actual travel and preserve phase across snaps.
+                Double accumulated = bogeyDistance.get(b.bogeyId());
+                double dist = accumulated != null ? accumulated
+                        : Double.isFinite(b.routeDistanceM()) ? b.routeDistanceM() : 0.0;
                 Point3 prevPos = prevBogeyPos.get(b.bogeyId());
                 if (prevPos != null && !in.snapped()) {
                     double dx = b.position().x() - prevPos.x();
@@ -214,7 +234,7 @@ public final class ClientHuntingController {
                 defSig = defSig * 31L + b.bogeyId().hashCode();
                 defSig = defSig * 31L + (b.modelId() != null ? b.modelId().hashCode() : 0);
                 defSig = defSig * 31L + (b.reversed() ? 1231 : 1237);
-                defSig = defSig * 31L + Double.hashCode(alignedMount.z());
+                defSig = defSig * 31L + alignedMount.hashCode();
             }
 
             CachedHuntingDef cachedDef = cachedDefinitions.get(carId);
@@ -251,14 +271,8 @@ public final class ClientHuntingController {
                 }
                 double frontExtent = Math.max(1.5, -minMountZ + DEFAULT_END_MARGIN);
                 double rearExtent = Math.max(1.5, maxMountZ + DEFAULT_END_MARGIN);
-                CouplingEndpoint northEp = syntheticEndpoint(
-                        new UUID(carId.getMostSignificantBits() ^ NORTH_EP_SALT, carId.getLeastSignificantBits()),
-                        new Point3(0.0, 0.0, -frontExtent),
-                        CouplingFacing.NORTH);
-                CouplingEndpoint southEp = syntheticEndpoint(
-                        new UUID(carId.getMostSignificantBits() ^ SOUTH_EP_SALT, carId.getLeastSignificantBits()),
-                        new Point3(0.0, 0.0, rearExtent),
-                        CouplingFacing.SOUTH);
+                CouplingEndpoint northEp = endpoint(in, CouplingFacing.NORTH, -frontExtent);
+                CouplingEndpoint southEp = endpoint(in, CouplingFacing.SOUTH, rearExtent);
                 CarriageDefinition def = new CarriageDefinition(
                         carId, bogeyDefs, List.of(northEp, southEp), rearExtent, frontExtent);
                 cachedDef = new CachedHuntingDef(defSig, def, northEp, southEp);
@@ -435,7 +449,28 @@ public final class ClientHuntingController {
         return new Vector(x / len, y / len, z / len);
     }
 
-    private static CouplingEndpoint syntheticEndpoint(UUID id, Point3 blockCenter, CouplingFacing facing) {
+    static CouplingEndpoint endpoint(CarriageInput input, CouplingFacing facing, double fallbackZ) {
+        CouplingFacing localFacing = input.reversed() ? facing.opposite() : facing;
+        CouplingEndpoint best = null;
+        for (var candidate : input.couplers()) {
+            if (candidate.facing() != localFacing) continue;
+            if (best == null || (localFacing == CouplingFacing.NORTH
+                    ? candidate.localComplete().z() < best.localComplete().z()
+                    : candidate.localComplete().z() > best.localComplete().z())) {
+                best = candidate;
+            }
+        }
+        if (best != null) {
+            if (!input.reversed()) return best;
+            Point3 p = best.blockCenter();
+            return new CouplingEndpoint(best.id(), new Point3(-p.x(), p.y(), -p.z()), facing,
+                    best.axis(), best.start(), best.complete(), best.kind(), best.maxExtension(), best.model(), best.adapter());
+        }
+        // Body and pose streams can arrive in either order, and not all custom cars declare hooks.
+        UUID carId = input.carriageId();
+        long salt = facing == CouplingFacing.NORTH ? NORTH_EP_SALT : SOUTH_EP_SALT;
+        UUID id = new UUID(carId.getMostSignificantBits() ^ salt, carId.getLeastSignificantBits());
+        Point3 blockCenter = new Point3(0, 0, fallbackZ);
         return new CouplingEndpoint(
                 id,
                 blockCenter,

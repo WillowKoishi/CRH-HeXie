@@ -46,6 +46,7 @@ import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.state.BlockState;
 import org.joml.Matrix4f;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
+import willow.train.hexie.animation.emitter.ConsistVisualOrchestrator;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.DeformedMeshSubmission;
@@ -162,6 +163,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         long[] groupIds = new long[0];
         boolean[] poseIsDynamic = new boolean[0];
         final ArrayList<GroupPose> poses = new ArrayList<>(32);
+        Map<Long, CarriageDeform> carriageDeforms = Map.of();
         final ArrayList<InstanceStyle> baseStyles = new ArrayList<>(32);
         final ArrayList<LightState> lights = new ArrayList<>(16);
         final ArrayList<CeilingLampEntry> ceilingLights = new ArrayList<>(16);
@@ -1061,6 +1063,9 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                                     matchedExistingUploaded++;
                                 }
                             }
+                            if (!cso.carriageDeforms.isEmpty()) {
+                                appendCarriageDeforms(cso.carriageDeforms, partialTick, outDeforms);
+                            }
                             if (!cso.poses.isEmpty()) {
                                 if (vanillaBasicTier && cso.hasDynamicGroups && basicLevel != null) {
                                     emitCachedPosesBasicTier(cso, hasPoseBatch ? poseBatch : null,
@@ -1124,12 +1129,18 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                     }
                 }
 
-                // Index DeformedMeshSubmissions by groupId so ensureGroupUploaded bakes them into
-                // cached CompiledMeshes (keeping PresentationFrame.deforms() empty — matching H:\hexie
-                // so IrisInstancedGeometry GPU MDI stays 100% active and HexieRenderEngine.present()
-                // never allocates per-frame Triangle lists!).
+                // Moving coupled ends keep their original mesh. Submit positions and normals
+                // through the renderer's deformation channel, including on source-cache hits.
                 List<DeformedMeshSubmission> deforms = sub.deformedMeshes();
                 boolean hasDeforms = !deforms.isEmpty();
+                boolean trainDeforms = hasDeforms && (sourceId.startsWith(ConsistVisualOrchestrator.SOURCE_CONSIST_PREFIX)
+                        || RenderSubmission.SOURCE_CONSIST.equals(sourceId));
+                CachedSourceOutput old = trainDeforms ? cachedSourceOutputs.get(sourceId) : null;
+                Map<Long, CarriageDeform> prior = old != null && old.lastModelGen == curModelGen
+                        && old.lastClearGen == clearGen ? old.carriageDeforms : Map.of();
+                Map<Long, CarriageDeform> next = trainDeforms ? new HashMap<>(deforms.size() * 2) : Map.of();
+                boolean movingBody = trainDeforms && sub.groups().stream().anyMatch(g ->
+                        g.kind() == ActionGroupFrame.GroupKind.CARRIAGE_BODY && g.previousMotionPose().isPresent());
                 if (hasDeforms) {
                     frameDeformsByGroup.clear();
                     for (int i = 0, n = deforms.size(); i < n; i++) {
@@ -1160,7 +1171,19 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                             && !isPreviewSource
                             && groupOpenings.isEmpty();
 
-                    ensureGroupUploaded(engine, group, groupOpenings, groupDeform, bakeFixedWorldPose, clearGen);
+                    CarriageDeform track = null;
+                    if (trainDeforms && groupDeform != null && groupDeform.poseRevision() != 1L
+                            && group.parts().size() == 1 && groupOpenings.isEmpty() && !group.isRoot()) {
+                        CarriageDeform previous = prior.get(gid);
+                        String model = group.parts().getFirst().geometryId();
+                        track = previous != null && old.lastSub == sub ? previous
+                                : CarriageDeform.next(model, groupDeform, movingBody ? previous : null);
+                    }
+                    boolean streaming = track != null && track.from() != null;
+                    ensureGroupUploaded(engine, group, groupOpenings, streaming ? null : groupDeform, bakeFixedWorldPose, clearGen);
+                    if (track != null && uploadedTriCounts.getOrDefault(gid, -1) == groupDeform.triangleCount()) {
+                        next.put(gid, track);
+                    }
 
                     long parentId = group.isRoot() ? GroupPose.ROOT : group.parentGroupId();
                     Pose batchOverridePose = hasPoseBatch ? framePoseOverrides.get(gid) : null;
@@ -1265,6 +1288,8 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
                 if (canCacheSource) {
                     CachedSourceOutput cso = cachedSourceOutputs.computeIfAbsent(sourceId, k -> new CachedSourceOutput());
+                    cso.carriageDeforms = next;
+                    if (!next.isEmpty()) appendCarriageDeforms(next, partialTick, outDeforms);
                     cso.lastSub = sub;
                     cso.lastClearGen = clearGen;
                     cso.lastModelGen = curModelGen;
@@ -1902,6 +1927,13 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         RenderSettings.Tier tier = engine.route().tier();
         if (tier == RenderSettings.Tier.IRIS) return false;
         return tier == RenderSettings.Tier.BASIC || !engine.settings().isDisabled();
+    }
+
+    private static void appendCarriageDeforms(Map<Long, CarriageDeform> tracks, float pt,
+                                               List<ProceduralDeform> out) {
+        for (CarriageDeform track : tracks.values()) {
+            if (track.from() != null) out.add(track.sample(pt));
+        }
     }
 
     private static CompiledMesh applyDeformToCompiledMesh(CompiledMesh baseMesh, DeformedMeshSubmission dm) {
