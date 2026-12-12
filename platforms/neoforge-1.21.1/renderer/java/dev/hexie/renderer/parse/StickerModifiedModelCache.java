@@ -26,7 +26,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Stream;
 
 /**
  * Strictly append-only persistent binary cache for Channel F sticker-modified models
@@ -183,9 +182,10 @@ public final class StickerModifiedModelCache {
             return ramHit;
         }
 
-        if (!persistToCache) {
-            // CP1 F-03: transient Gizmo-drag frame computes strictly in memory (zero RAM/disk persistence).
-            return computeWorldBlockCut(host, ops);
+        if (!persistToCache || !host.diskCacheable()) {
+            WorldCutResult preview = computeWorldBlockCut(host, ops);
+            return new WorldCutResult(preview.cutHost().withoutDiskCache(), preview.windowFrame().withoutDiskCache(),
+                    preview.windowGlass().withoutDiskCache(), preview.modified());
         }
 
         var own = new java.util.concurrent.CompletableFuture<WorldCutResult>();
@@ -246,7 +246,7 @@ public final class StickerModifiedModelCache {
             return host;
         }
 
-        boolean effectivePersist = persistToCache && !isAnyOpeningTransient(openings);
+        boolean effectivePersist = persistToCache && host.diskCacheable() && !isAnyOpeningTransient(openings);
         CacheKey key = hashStructureOpenings(host, openings);
         CompiledMesh ramHit = STRUCTURE_CACHE.get(key);
         if (ramHit != null) {
@@ -255,7 +255,7 @@ public final class StickerModifiedModelCache {
 
         if (!effectivePersist) {
             // CP1 F-03: transient Gizmo-drag frame computes strictly in memory (zero RAM/disk persistence).
-            return computeStructureWithOpenings(host, openings);
+            return computeStructureWithOpenings(host, openings).withoutDiskCache();
         }
 
         var own = new java.util.concurrent.CompletableFuture<CompiledMesh>();
@@ -291,33 +291,6 @@ public final class StickerModifiedModelCache {
             throw t;
         } finally {
             IN_FLIGHT_STRUCTURE.remove(key, own);
-        }
-    }
-
-    /**
-     * Asynchronously pre-warms all existing {@code .hxsm} files from {@link #cacheDir()} into the
-     * append-only RAM maps and queues {@link IndexedLodMesh#prewarmAsync(CompiledMesh)} for large meshes.
-     */
-    public static void prewarmFromDiskAsync() {
-        final Path dir = cacheDir();
-        if (dir == null) return;
-        IO_POOL.execute(() -> prewarmFromDisk(dir));
-    }
-
-    private static void prewarmFromDisk(Path dir) {
-        if (!Files.isDirectory(dir)) return;
-        try (Stream<Path> files = Files.list(dir)) {
-            files.forEach(file -> {
-                if (!Files.isRegularFile(file)) return;
-                String name = file.getFileName().toString();
-                if (!name.endsWith(".hxsm")) return;
-                CacheKey key = parseKeyFromFilename(name);
-                if (key == null) return;
-                if (WORLD_CACHE.containsKey(key) || STRUCTURE_CACHE.containsKey(key)) return;
-                loadAnyIntoRam(key, file);
-            });
-        } catch (Exception ignored) {
-            // Best-effort startup prewarm; never fails game load on I/O errors.
         }
     }
 
@@ -671,36 +644,6 @@ public final class StickerModifiedModelCache {
         }
     }
 
-    private static CacheKey parseKeyFromFilename(String filename) {
-        // Expected: <16 hex>_<16 hex>.hxsm (length 38)
-        if (filename.length() != 38 || filename.charAt(16) != '_' || !filename.endsWith(".hxsm")) {
-            return null;
-        }
-        long h1 = parseHex64(filename, 0);
-        long h2 = parseHex64(filename, 17);
-        if (h1 == Long.MIN_VALUE && !isMinValueHex(filename, 0)) return null;
-        if (h2 == Long.MIN_VALUE && !isMinValueHex(filename, 17)) return null;
-        return new CacheKey(h1, h2);
-    }
-
-    private static long parseHex64(String s, int off) {
-        long v = 0L;
-        for (int i = 0; i < 16; i++) {
-            char c = s.charAt(off + i);
-            int d;
-            if (c >= '0' && c <= '9') d = c - '0';
-            else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
-            else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
-            else return Long.MIN_VALUE;
-            v = (v << 4) | d;
-        }
-        return v;
-    }
-
-    private static boolean isMinValueHex(String s, int off) {
-        return s.regionMatches(true, off, "8000000000000000", 0, 16);
-    }
-
     private static WorldCutResult loadWorldFromDisk(CacheKey key) {
         Path file = fileFor(key);
         if (file == null || !Files.isRegularFile(file)) return null;
@@ -711,49 +654,6 @@ public final class StickerModifiedModelCache {
         Path file = fileFor(key);
         if (file == null || !Files.isRegularFile(file)) return null;
         return readStructureFile(file);
-    }
-
-    private static void loadAnyIntoRam(CacheKey key, Path file) {
-        try {
-            byte[] raw = readBoundedFile(file);
-            if (raw == null) return;
-            ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-            int magic = buf.getInt();
-            int version = buf.getInt();
-            int kind = buf.getInt();
-            int flags = buf.getInt();
-            if (magic != MAGIC || version != FORMAT_VERSION) return;
-
-            String[] strings = readStringTable(buf);
-            if (strings == null) return;
-
-            if (kind == KIND_WORLD_BLOCK) {
-                CompiledMesh cutHost = readCanonicalMesh(buf, strings);
-                CompiledMesh winFrame = readCanonicalMesh(buf, strings);
-                CompiledMesh winGlass = readCanonicalMesh(buf, strings);
-                if (cutHost == null || winFrame == null || winGlass == null || buf.hasRemaining()) return;
-                WorldCutResult res = new WorldCutResult(cutHost, winFrame, winGlass, (flags & 1) != 0);
-                if (WORLD_CACHE.putIfAbsent(key, res) == null) {
-                    prewarmLodIfLarge(cutHost);
-                    prewarmLodIfLarge(winFrame);
-                    prewarmLodIfLarge(winGlass);
-                }
-            } else if (kind == KIND_STRUCTURE) {
-                CompiledMesh mesh = readCanonicalMesh(buf, strings);
-                if (mesh == null || buf.hasRemaining()) return;
-                if (STRUCTURE_CACHE.putIfAbsent(key, mesh) == null) {
-                    prewarmLodIfLarge(mesh);
-                }
-            }
-        } catch (Exception ignored) {
-            // Strictly append-only: corrupt or incompatible files are skipped cleanly without deletion.
-        }
-    }
-
-    private static void prewarmLodIfLarge(CompiledMesh mesh) {
-        if (mesh != null && !mesh.isEmpty()) {
-            IndexedLodMesh.prewarmAsync(mesh);
-        }
     }
 
     private static WorldCutResult readWorldFile(Path file) {

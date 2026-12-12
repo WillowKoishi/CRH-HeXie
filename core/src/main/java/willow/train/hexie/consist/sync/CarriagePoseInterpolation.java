@@ -14,6 +14,13 @@ public final class CarriagePoseInterpolation<T> {
     public static final int BUFFER_TICKS = SAMPLE_INTERVAL * 2;
     public static final int MAX_SAMPLES = 32;
 
+    /** The displacement limit is evaluated in the sample's own clock domain. */
+    public static boolean discontinuous(double distanceSquared, double speedMps, long elapsedTicks) {
+        double expected = Math.abs(speedMps) * Math.max(1L, elapsedTicks) / 20.0;
+        double limit = Math.max(16.0, 3.0 + 1.5 * expected);
+        return distanceSquared > limit * limit;
+    }
+
     private static final Point3 ZERO = new Point3(0.0, 0.0, 0.0);
 
     public record Sample<T>(long tick, Point3 position, Point3 velocity, Quat rotation, T payload) {
@@ -37,6 +44,11 @@ public final class CarriagePoseInterpolation<T> {
     private List<Sample<T>> rendered = List.of();
     private Timeline timeline;
     private long idleRebase = Long.MIN_VALUE;
+    // Already-resampled client windows use the frame fraction directly. They
+    // must never rewrite the train's server-time cursor.
+    private boolean direct;
+    private boolean confirmedStop;
+    private boolean buffered;
 
     public CarriagePoseInterpolation() {
         timeline = new Timeline();
@@ -53,7 +65,6 @@ public final class CarriagePoseInterpolation<T> {
         private boolean started;
         private int waitingTicks;
         private long lastClientTick = Long.MIN_VALUE;
-        private boolean directWindow;
 
         public Timeline() {}
 
@@ -65,7 +76,6 @@ public final class CarriagePoseInterpolation<T> {
         public void tick(long clientTick) {
             if (lastClientTick == clientTick) return;
             lastClientTick = clientTick;
-            if (directWindow) return;
             advance();
         }
 
@@ -73,32 +83,6 @@ public final class CarriagePoseInterpolation<T> {
             if (initialized) return;
             initialized = true;
             cursor = previousCursor = sampleTick;
-        }
-
-        private void snapTo(long sampleTick) {
-            initialized = true;
-            cursor = previousCursor = sampleTick;
-            started = false;
-            waitingTicks = 0;
-            playbackRate = 1.0;
-            directWindow = false;
-        }
-
-        void snapWindow(long fromTick, long toTick) {
-            initialized = true;
-            started = true;
-            previousCursor = fromTick;
-            cursor = toTick;
-            playbackRate = 1.0;
-            waitingTicks = 0;
-            lastClientTick = toTick;
-            directWindow = true;
-        }
-
-        private void snapToDirect(long sampleTick) {
-            snapTo(sampleTick);
-            lastClientTick = sampleTick;
-            directWindow = true;
         }
 
         private void inherit(Timeline old) {
@@ -109,18 +93,26 @@ public final class CarriagePoseInterpolation<T> {
             started = old.started;
             waitingTicks = old.waitingTicks;
             lastClientTick = old.lastClientTick;
-            directWindow = old.directWindow;
         }
 
         private void advance() {
-            if (directWindow) return;
-            var active = members.stream().filter(CarriagePoseInterpolation::initialized).toList();
-            if (active.isEmpty()) return;
+            // A newly attached or snapped member only has a point, not a
+            // playback interval. It must not advance or block its neighbours.
+            if (members.isEmpty()) return;
             long minimumLatest = Long.MAX_VALUE;
             long maximumLatest = Long.MIN_VALUE;
             long requestedRebase = Long.MAX_VALUE;
             boolean allStopped = true;
-            for (var member : active) {
+            long earliest = Long.MAX_VALUE;
+            boolean stillPlaying = false;
+            for (var member : members) {
+                if (member.direct || member.samples.isEmpty()) continue;
+                if (member.samples.size() == 1) {
+                    stillPlaying |= member.buffered;
+                    if (member.rendered.size() > 1 || member.rendered.get(0) != member.samples.get(0)) member.freezeWindow();
+                    continue;
+                }
+                earliest = Math.min(earliest, member.samples.get(0).tick());
                 var latest = member.samples.get(member.samples.size() - 1);
                 minimumLatest = Math.min(minimumLatest, latest.tick());
                 maximumLatest = Math.max(maximumLatest, latest.tick());
@@ -129,16 +121,24 @@ public final class CarriagePoseInterpolation<T> {
                     requestedRebase = Math.min(requestedRebase, member.idleRebase);
                 }
             }
+            if (earliest == Long.MAX_VALUE) {
+                // No buffered intervals. A single member snap cannot reset an active train.
+                if (stillPlaying) return;
+                initialized = started = false;
+                waitingTicks = 0;
+                playbackRate = 1.0;
+                return;
+            }
+            initialize(earliest);
             // A moving member cannot play past any other member's confirmed data.
             // Once every member has stopped, consume staggered final stop frames;
             // unchanged stopped frames are intentionally not broadcast again.
             long horizon = allStopped ? maximumLatest : minimumLatest;
-            if (requestedRebase != Long.MAX_VALUE && requestedRebase <= horizon) {
+            if (requestedRebase != Long.MAX_VALUE && requestedRebase <= earliest && requestedRebase <= horizon) {
                 cursor = Math.max(cursor, requestedRebase);
                 started = false;
                 waitingTicks = 0;
                 playbackRate = 1.0;
-                active.forEach(member -> member.idleRebase = Long.MIN_VALUE);
             }
             previousCursor = cursor;
             double available = Math.max(0.0, horizon - cursor);
@@ -153,7 +153,11 @@ public final class CarriagePoseInterpolation<T> {
             }
             // Freeze all members together, even when their entity ticks arrive in
             // different orders. Packet receipt never mutates this rendered window.
-            active.forEach(CarriagePoseInterpolation::freezeWindow);
+            for (var member : members) {
+                if (member.direct || member.samples.size() < 2) continue;
+                member.idleRebase = Long.MIN_VALUE;
+                member.freezeWindow();
+            }
         }
     }
 
@@ -166,7 +170,7 @@ public final class CarriagePoseInterpolation<T> {
         timeline.members.remove(this);
         timeline = next;
         next.members.add(this);
-        if (!inherit && initialized()) freezeWindow();
+        if (!inherit && !direct && samples.size() > 1) freezeWindow();
     }
 
     /** Release the train group while retaining this carrier's independent playback state. */
@@ -175,7 +179,7 @@ public final class CarriagePoseInterpolation<T> {
     }
 
     public boolean initialized() {
-        return !samples.isEmpty();
+        return !rendered.isEmpty();
     }
 
     public boolean accept(Point3 position, Point3 velocity, long sampleTick) {
@@ -184,11 +188,14 @@ public final class CarriagePoseInterpolation<T> {
 
     /** Arrival changes queued samples only; the current rendered tick stays immutable. */
     public boolean accept(Point3 position, Point3 velocity, Quat rotation, long sampleTick, T payload) {
-        timeline.directWindow = false;
+        if (direct && sampleTick < rendered.get(rendered.size() - 1).tick()) return false;
+        if (direct) {
+            samples.add(rendered.get(rendered.size() - 1));
+            direct = false;
+        }
         var next = new Sample<T>(sampleTick, position, velocity, rotation, payload);
         if (samples.isEmpty()) {
             samples.add(next);
-            timeline.initialize(sampleTick);
             rendered = List.of(next);
             return true;
         }
@@ -196,18 +203,23 @@ public final class CarriagePoseInterpolation<T> {
         if (sampleTick < latest.tick()) return false;
         if (sampleTick - latest.tick() > BUFFER_TICKS
                 && timeline.cursor >= latest.tick()
-                && latest.velocity().lengthSquared() < 1e-12) {
+                && confirmedStop) {
             // Identical stopped frames are not broadcast. A first changed frame follows
             // the last server sampling interval, not a movement spread over the whole idle.
             idleRebase = sampleTick - SAMPLE_INTERVAL;
             samples.clear();
             samples.add(new Sample<>(idleRebase, latest.position(), ZERO, latest.rotation(), latest.payload()));
         }
+        // A zero derivative on the first sample is unknown speed, not proof
+        // of a parked train. Require two distinct, stationary observations.
+        confirmedStop = sampleTick > latest.tick() && next.velocity().lengthSquared() < 1e-12
+                && latest.position().equals(next.position());
         if (sampleTick == latest.tick()) {
             samples.set(samples.size() - 1, next);
         } else {
             samples.add(next);
         }
+        buffered |= samples.size() > 1;
         // Retain the playback anchor and real elapsed time after a very long outage.
         // Dropping detail must not compress the remaining distance into three ticks.
         while (samples.size() > MAX_SAMPLES) {
@@ -223,7 +235,9 @@ public final class CarriagePoseInterpolation<T> {
         samples.add(next);
         rendered = List.of(next);
         idleRebase = Long.MIN_VALUE;
-        timeline.snapTo(sampleTick);
+        direct = false;
+        confirmedStop = false;
+        buffered = false;
     }
 
     /** Sets a direct zero-buffer 1-tick interpolation window [from -> to] for client-solved on-track trajectories. */
@@ -231,16 +245,10 @@ public final class CarriagePoseInterpolation<T> {
         Objects.requireNonNull(from, "from");
         Objects.requireNonNull(to, "to");
         samples.clear();
-        if (from.tick() < to.tick()) {
-            samples.add(from);
-            samples.add(to);
-            rendered = List.of(from, to);
-            timeline.snapWindow(from.tick(), to.tick());
-        } else {
-            samples.add(to);
-            rendered = List.of(to);
-            timeline.snapToDirect(to.tick());
-        }
+        rendered = from.tick() < to.tick() ? List.of(from, to) : List.of(to);
+        direct = true;
+        confirmedStop = false;
+        buffered = false;
         idleRebase = Long.MIN_VALUE;
     }
 
@@ -268,6 +276,9 @@ public final class CarriagePoseInterpolation<T> {
     }
 
     public Window<T> window(float partialTick) {
+        if (direct && rendered.size() == 2) {
+            return new Window<>(rendered.get(0), rendered.get(1), MathClamp.clamp(partialTick, 0.0f, 1.0f));
+        }
         double time = timeline.previousCursor
                 + (timeline.cursor - timeline.previousCursor) * MathClamp.clamp(partialTick, 0.0f, 1.0f);
         var from = rendered.get(0);
@@ -297,6 +308,8 @@ public final class CarriagePoseInterpolation<T> {
     public static Point3 position(Window<?> window) {
         var from = window.from();
         var to = window.to();
+        if (from == to || window.fraction() <= 0.0f) return from.position();
+        if (window.fraction() >= 1.0f) return to.position();
         Point3 chord = to.position().minus(from.position());
         double length = chord.length();
         if (length < 1e-10) return from.position();

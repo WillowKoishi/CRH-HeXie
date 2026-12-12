@@ -77,7 +77,8 @@ public final class ClientRenderState {
     public static volatile long worldSectionChangeCounter;
     public static final FrameTimings timings = new FrameTimings();
     private static final Map<String, HostFrameProvider> HOST_PROVIDERS = new ConcurrentHashMap<>();
-    private static final Map<String, BlockCasterOverride> CASTER_OVERRIDES = new ConcurrentHashMap<>();
+    private static final Map<String, BlockCasterOverride> CASTER_OVERRIDES = new LinkedHashMap<>();
+    private static volatile BlockCasterOverride[] casterOverrides = new BlockCasterOverride[0];
     private static final Map<String, DynamicCasterProvider> DYNAMIC_CASTER_PROVIDERS = new ConcurrentHashMap<>();
     private static final Map<String, DynamicMeshProvider> DYNAMIC_MESH_PROVIDERS = new ConcurrentHashMap<>();
     private static volatile CeilingEmitterChecker CEILING_EMITTER_CHECKER;
@@ -101,9 +102,10 @@ public final class ClientRenderState {
         HOST_PROVIDERS.remove(id);
     }
 
-    public static void registerBlockCasterOverride(String id, BlockCasterOverride override) {
+    public static synchronized void registerBlockCasterOverride(String id, BlockCasterOverride override) {
         if (override == null) CASTER_OVERRIDES.remove(id);
         else CASTER_OVERRIDES.put(id, override);
+        casterOverrides = CASTER_OVERRIDES.values().toArray(BlockCasterOverride[]::new);
     }
 
     public static void registerDynamicCasterProvider(String id, DynamicCasterProvider provider) {
@@ -187,7 +189,7 @@ public final class ClientRenderState {
     }
 
     public static boolean skipVoxelBox(Object level, int x, int y, int z, Object blockState) {
-        for (var ov : CASTER_OVERRIDES.values()) {
+        for (var ov : casterOverrides) {
             if (ov.skipVoxelBox(level, x, y, z, blockState)) return true;
         }
         return false;
@@ -195,7 +197,7 @@ public final class ClientRenderState {
 
     public static void appendExtraCasterTriangles(Object level, int x, int y, int z, Object blockState,
                                                   List<ForwardLight.CasterTri> out) {
-        for (var ov : CASTER_OVERRIDES.values()) {
+        for (var ov : casterOverrides) {
             ov.appendExtraTriangles(level, x, y, z, blockState, out);
         }
     }
@@ -222,9 +224,11 @@ public final class ClientRenderState {
         private long lastFrameNs = Long.MIN_VALUE;
         private int next, count;
         public long presentNs, prepareNs, terrainDrawNs, geomDrawNs, volumeNs, lastCompletedGpuNs, terrainScans;
-        public int mdiCommands, mdiBuckets;
+        public int mdiCommands, mdiBuckets, casterSections;
+        public long shadowUploadBytes;
         private long presentUs, prepareUs, terrainDrawUs, geomDrawUs, volumeUs, gpuUs;
-        private int lastMdiCommands, lastMdiBuckets;
+        private int lastMdiCommands, lastMdiBuckets, lastCasterSections;
+        private long lastShadowUploadKiB;
 
         public void begin(long now) {
             if (lastFrameNs != Long.MIN_VALUE) {
@@ -241,7 +245,12 @@ public final class ClientRenderState {
             volumeUs = volumeNs / 1000;
             lastMdiCommands = mdiCommands;
             lastMdiBuckets = mdiBuckets;
-            gpuUs = lastMdiCommands > 0 ? lastCompletedGpuNs / 1000 : 0;
+            gpuUs = lastMdiCommands > 0 && demo != null && engine().route().tier() == RenderSettings.Tier.IRIS
+                    && lastCompletedGpuNs > 0 ? lastCompletedGpuNs / 1000 : -1;
+            lastCasterSections = casterSections;
+            lastShadowUploadKiB = (shadowUploadBytes + 1023) / 1024;
+            shadowUploadBytes = 0L;
+            casterSections = 0;
             presentNs = prepareNs = terrainDrawNs = geomDrawNs = volumeNs = 0;
             mdiCommands = 0;
             mdiBuckets = 0;
@@ -255,9 +264,9 @@ public final class ClientRenderState {
             long p95 = count == 0 ? 0 : sorted[(count * 95 - 1) / 100];
             long max = count == 0 ? 0 : sorted[count - 1];
             return String.format(Locale.ROOT,
-                    "frame P50/P95/Max=%.1f/%.1f/%.1fms | hexie(us) pres=%d prep=%d terr=%d geom=%d gpu=%d vol=%d mdi=%d/%dbkt scans=%d",
-                    p50 / 1e6, p95 / 1e6, max / 1e6, presentUs, prepareUs, terrainDrawUs, geomDrawUs, gpuUs, volumeUs,
-                    lastMdiCommands, lastMdiBuckets, terrainScans);
+                    "frame P50/P95/Max=%.1f/%.1f/%.1fms | hexie(us) pres=%d prep=%d terr=%d geom=%d gpu=%s vol=%d mdi=%d/%dbkt scans=%d sections=%d shadowUpload=%dKiB",
+                    p50 / 1e6, p95 / 1e6, max / 1e6, presentUs, prepareUs, terrainDrawUs, geomDrawUs, gpuUs < 0 ? "n/a" : Long.toString(gpuUs), volumeUs,
+                    lastMdiCommands, lastMdiBuckets, terrainScans, lastCasterSections, lastShadowUploadKiB);
         }
     }
 

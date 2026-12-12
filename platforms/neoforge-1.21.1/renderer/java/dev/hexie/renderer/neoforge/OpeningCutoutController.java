@@ -97,7 +97,7 @@ public final class OpeningCutoutController {
         }
     }
 
-    /** Optional fallback compiler for custom procedural blocks whose BakedModel emits no quads. */
+    /** Fallback compiler returning block-local geometry when the baked model emits no quads. */
     @FunctionalInterface
     public interface BlockMeshProvider {
         CompiledMesh compile(BlockAndTintGetter region, BlockPos pos, BlockState state,
@@ -876,10 +876,8 @@ public final class OpeningCutoutController {
                                                     BakedModel model, ModelData modelData, RenderType renderType) {
         BlockMeshProvider provider = blockMeshProvider;
         if (provider == null) return CompiledMesh.EMPTY;
-        CompiledMesh worldMesh = provider.compile(region, pos, state, model, modelData, renderType);
-        if (worldMesh == null || worldMesh.isEmpty()) return CompiledMesh.EMPTY;
-        Pose toLocal = new Pose(new Vec(-pos.getX(), -pos.getY(), -pos.getZ()), 0, 0, 0, 1);
-        return worldMesh.transform(toLocal);
+        CompiledMesh local = provider.compile(region, pos, state, model, modelData, renderType);
+        return local == null ? CompiledMesh.EMPTY : local;
     }
 
     private static int resolveTintArgb(BlockColors colors, BlockState state, BlockAndTintGetter region,

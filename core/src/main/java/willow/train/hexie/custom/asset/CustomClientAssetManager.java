@@ -31,7 +31,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -91,16 +90,6 @@ public final class CustomClientAssetManager {
     public static final long DOWNLOAD_IDLE_EXPIRE_MS = CustomAssetLifecyclePolicy.UPLOAD_IDLE_EXPIRE_MS; // 60_000L
     public static final int MAX_DECODED_IMAGE_DIM = 8192;
 
-    private static final int PREWARM_THREADS = Math.min(6, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
-    private static final AtomicInteger PREWARM_THREAD_SEQ = new AtomicInteger(1);
-    private static final ExecutorService DISK_PREWARM_POOL = Executors.newFixedThreadPool(
-            PREWARM_THREADS,
-            r -> {
-                Thread t = new Thread(r, "hexie-custom-asset-prewarm-" + PREWARM_THREAD_SEQ.getAndIncrement());
-                t.setDaemon(true);
-                t.setPriority(Thread.NORM_PRIORITY - 1);
-                return t;
-            });
     private static final AtomicInteger ON_DEMAND_THREAD_SEQ = new AtomicInteger(1);
     private static final ExecutorService ON_DEMAND_DISK_POOL = Executors.newFixedThreadPool(
             2,
@@ -173,10 +162,11 @@ public final class CustomClientAssetManager {
     // O(1) RAM presence/absence mirrors so Render Thread hasCachedBlob()/rawBlob() NEVER hit NTFS every frame!
     private final Set<String> knownPresentDiskHashes = ConcurrentHashMap.newKeySet();
     private final Set<String> knownMissingDiskHashes = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean diskPrewarmStarted = new AtomicBoolean(false);
-    private final Set<String> inFlightDiskLoads = ConcurrentHashMap.newKeySet();
-    private final int maxDecodedImagesCapacity;
-    private final int maxDecodedMeshesCapacity;
+    // Keep probes for different formats independent. An unsuccessful image probe must not
+    // swallow a mesh request for the same content (and vice versa).
+    private final Set<String> loadingImages = ConcurrentHashMap.newKeySet();
+    private final Set<String> loadingMeshes = ConcurrentHashMap.newKeySet();
+    private final Map<String, byte[]> incomingStickers = new ConcurrentHashMap<>();
 
     // ---- Bounded in-memory LRU caches (persistent immutable SHA-256 content) ----
     private final Object blobCacheLock = new Object();
@@ -232,8 +222,6 @@ public final class CustomClientAssetManager {
         if (maxMemBlobs < 1 || maxDecodedImages < 1 || maxDecodedMeshes < 1) {
             throw new IllegalArgumentException("Cache capacities must be >= 1");
         }
-        this.maxDecodedImagesCapacity = maxDecodedImages;
-        this.maxDecodedMeshesCapacity = maxDecodedMeshes;
         this.rawBlobCache = createLruMap(maxMemBlobs);
         this.decodedImages = createLruMap(maxDecodedImages);
         this.decodedMeshes = createLruMap(maxDecodedMeshes);
@@ -315,8 +303,8 @@ public final class CustomClientAssetManager {
             this.unusableDiskHashes.clear();
             this.knownPresentDiskHashes.clear();
             this.knownMissingDiskHashes.clear();
-            this.inFlightDiskLoads.clear();
-            this.diskPrewarmStarted.set(false);
+            this.loadingImages.clear();
+        this.loadingMeshes.clear();
             this.paintIndexLoaded = false;
         }
     }
@@ -341,194 +329,11 @@ public final class CustomClientAssetManager {
         return true;
     }
 
-    /**
-     * Asynchronously scans and prewarms persisted client disk caches ({@code hexie_cache/paints/},
-     * {@code hexie_cache/stickers/}, and {@code hexie_workbench_cache/}) on background daemon threads
-     * during client startup so cached FreePaint / FreeSticker / ModelWorkbench assets behave like
-     * native MC resources with zero main-thread disk I/O or decode stalls.
-     */
-    public void prewarmFromDiskAsync() {
-        CachePaths paths = this.cachePaths;
-        if (paths.paintDir() == null && paths.stickerDir() == null && paths.workbenchDir() == null) {
-            return;
+    /** Only the small preset index is needed for the login manifest. Read blobs on actual use. */
+    public void loadPaintIndexAsync() {
+        if (cachePaths.paintDir() != null && !paintIndexLoaded) {
+            ON_DEMAND_DISK_POOL.execute(this::ensurePaintIndexLoaded);
         }
-        if (!diskPrewarmStarted.compareAndSet(false, true)) {
-            return;
-        }
-        DISK_PREWARM_POOL.submit(() -> {
-            try {
-                prewarmAllDiskCaches(paths);
-            } catch (Throwable ignored) {
-                // Best-effort startup prewarm; cold fallback handles any remaining files
-            }
-        });
-    }
-
-    private void prewarmAllDiskCaches(CachePaths paths) {
-        ensurePaintIndexLoaded();
-        int decodedImageBudget = maxDecodedImagesCapacity;
-        int decodedMeshBudget = maxDecodedMeshesCapacity;
-        AtomicInteger newlyReady = new AtomicInteger(0);
-
-        // Fan out FreePaint, FreeSticker, and ModelWorkbench disk prewarming across worker threads
-        // so all cached custom assets finish decoding before the player enters the world.
-        Path paintBlobs = paths.paintDir() == null ? null : paths.paintDir().resolve("blobs");
-        List<Path> paintFiles = listCacheFilesNewestFirst(paintBlobs, ".png");
-        List<Path> stickerFiles = listCacheFilesNewestFirst(paths.stickerDir(), ".png");
-        List<Path> wbFiles = listCacheFilesNewestFirst(paths.workbenchDir(), ".bin");
-
-        List<Runnable> jobs = new ArrayList<>();
-        if (!paintFiles.isEmpty()) {
-            int paintCount = Math.min(paintFiles.size(), decodedImageBudget);
-            int workers = Math.min(PREWARM_THREADS, Math.max(1, (paintCount + 15) / 16));
-            int chunk = (paintCount + workers - 1) / workers;
-            for (int w = 0; w < workers; w++) {
-                final int startIdx = w * chunk;
-                final int endIdx = Math.min(paintCount, startIdx + chunk);
-                if (startIdx >= endIdx) break;
-                jobs.add(() -> {
-                    for (int i = endIdx - 1; i >= startIdx; i--) {
-                        String key = hashFromFilename(paintFiles.get(i), ".png");
-                        if (key == null) continue;
-                        ContentAddressedBlobStore ps = paintDiskStore;
-                        if (ps == null) break;
-                        byte[] hit = ps.get(key);
-                        if (hit != null) {
-                            knownPresentDiskHashes.add(key);
-                            knownMissingDiskHashes.remove(key);
-                            unusableDiskHashes.remove(key);
-                            indexedPaintHashes.add(key);
-                            synchronized (blobCacheLock) {
-                                rawBlobCache.putIfAbsent(key, hit);
-                            }
-                            if ((newlyReady.incrementAndGet() & 31) == 0) {
-                                generation.incrementAndGet();
-                            }
-                        }
-                    }
-                });
-            }
-        }
-
-        if (!stickerFiles.isEmpty()) {
-            jobs.add(() -> {
-                for (int i = 0, n = stickerFiles.size(); i < n; i++) {
-                    String key = hashFromFilename(stickerFiles.get(i), ".png");
-                    if (key == null) continue;
-                    ContentAddressedBlobStore ss = stickerDiskStore;
-                    if (ss == null) break;
-                    byte[] hit = ss.get(key);
-                    if (hit != null) {
-                        knownPresentDiskHashes.add(key);
-                        knownMissingDiskHashes.remove(key);
-                        unusableDiskHashes.remove(key);
-                        synchronized (blobCacheLock) {
-                            rawBlobCache.putIfAbsent(key, hit);
-                        }
-                        if (i < decodedImageBudget) {
-                            decodeAndCacheImageIfAbsent(key, hit);
-                        }
-                        if ((newlyReady.incrementAndGet() & 31) == 0) {
-                            generation.incrementAndGet();
-                        }
-                    }
-                }
-            });
-        }
-
-        if (!wbFiles.isEmpty()) {
-            jobs.add(() -> {
-                int wbImagesDecoded = 0;
-                int wbMeshesDecoded = 0;
-                for (int i = 0, n = wbFiles.size(); i < n; i++) {
-                    Path f = wbFiles.get(i);
-                    String key = hashFromFilename(f, ".bin");
-                    if (key == null) continue;
-                    byte[] hit = readAndVerifyFile(f, key, CustomAssetLifecyclePolicy.MAX_WORKBENCH_BLOB_BYTES);
-                    if (hit != null) {
-                        knownPresentDiskHashes.add(key);
-                        knownMissingDiskHashes.remove(key);
-                        unusableDiskHashes.remove(key);
-                        synchronized (blobCacheLock) {
-                            rawBlobCache.putIfAbsent(key, hit);
-                        }
-                        if (isGzipMagic(hit)) {
-                            if (wbMeshesDecoded < decodedMeshBudget && decodeAndCacheMeshIfAbsent(key, hit) != null) {
-                                wbMeshesDecoded++;
-                            }
-                        } else if (wbImagesDecoded < decodedImageBudget && decodeAndCacheImageIfAbsent(key, hit) != null) {
-                            wbImagesDecoded++;
-                        }
-                        if ((newlyReady.incrementAndGet() & 31) == 0) {
-                            generation.incrementAndGet();
-                        }
-                    }
-                }
-            });
-        }
-
-        if (jobs.isEmpty()) return;
-        AtomicInteger remaining = new AtomicInteger(jobs.size());
-        for (int ji = 1; ji < jobs.size(); ji++) {
-            Runnable job = jobs.get(ji);
-            DISK_PREWARM_POOL.submit(() -> {
-                try {
-                    job.run();
-                } catch (Throwable ignored) {
-                    // Best-effort startup prewarm
-                } finally {
-                    if (remaining.decrementAndGet() == 0 && newlyReady.get() > 0) {
-                        generation.incrementAndGet();
-                    }
-                }
-            });
-        }
-        try {
-            jobs.get(0).run();
-        } catch (Throwable ignored) {
-            // Best-effort startup prewarm
-        } finally {
-            if (remaining.decrementAndGet() == 0 && newlyReady.get() > 0) {
-                generation.incrementAndGet();
-            }
-        }
-    }
-
-    private static List<Path> listCacheFilesNewestFirst(Path dir, String suffix) {
-        if (dir == null || !Files.isDirectory(dir)) {
-            return List.of();
-        }
-        List<Path> files = new ArrayList<>();
-        try (Stream<Path> stream = Files.list(dir)) {
-            stream.forEach(p -> {
-                String name = p.getFileName() != null ? p.getFileName().toString() : "";
-                if (name.endsWith(suffix) && Files.isRegularFile(p)) {
-                    files.add(p);
-                }
-            });
-        } catch (IOException ignored) {
-            return List.of();
-        }
-        if (files.size() > 1) {
-            files.sort((a, b) -> {
-                try {
-                    return Files.getLastModifiedTime(b).compareTo(Files.getLastModifiedTime(a));
-                } catch (IOException ignored) {
-                    return 0;
-                }
-            });
-        }
-        return files;
-    }
-
-    private static String hashFromFilename(Path path, String suffix) {
-        Path fn = path.getFileName();
-        if (fn == null) return null;
-        String name = fn.toString();
-        if (name.length() != 64 + suffix.length() || !name.endsWith(suffix)) {
-            return null;
-        }
-        return normalizeHash(name.substring(0, 64));
     }
 
     public Optional<Path> paintCacheDir() {
@@ -577,6 +382,7 @@ public final class CustomClientAssetManager {
         serverKnownHashes.clear();
         pendingRequests.clear();
         paintRequestQueue.clear();
+        incomingStickers.clear();
         stickerRequestQueue.clear();
         assetRequestQueue.clear();
         synchronized (downloadLock) {
@@ -638,49 +444,54 @@ public final class CustomClientAssetManager {
         if (rawBytes.length > maxBytes) {
             return false;
         }
-        PaintImageCodec.DecodedPaint decodedPaint = null;
-        if (resolvedKind == AssetKind.PAINT_PNG) {
-            decodedPaint = PaintImageCodec.decodeAndValidate(rawBytes);
-            if (decodedPaint == null) {
-                return false;
-            }
-        }
-        if (resolvedKind == AssetKind.STICKER_PNG
-                && !StickerImageValidation.isValid(rawBytes, CustomAssetLifecyclePolicy.MAX_STICKER_PNG_BYTES)) {
+        if (!AssetHash.ofBytes(rawBytes).hex().equals(key)) {
             return false;
         }
-        if (!AssetHash.ofBytes(rawBytes).hex().equals(key)) {
-            return false; // Reject corrupted or spoofed digest
+        // A hash identifies immutable content. Still validate the requested kind and honour
+        // persistence (including repair of a missing file) on a repeated delivery.
+        BufferedImage sticker = null;
+        PaintImageCodec.DecodedPaint paint = null;
+        if (resolvedKind == AssetKind.PAINT_PNG) {
+            paint = PaintImageCodec.decodeAndValidate(rawBytes);
+            if (paint == null) return false;
+        } else if (resolvedKind == AssetKind.STICKER_PNG) {
+            sticker = StickerImageValidation.decodeAndValidate(rawBytes, CustomAssetLifecyclePolicy.MAX_STICKER_PNG_BYTES);
+            if (sticker == null) return false;
         }
 
-        byte[] copy = rawBytes.clone();
+        byte[] copy;
+        synchronized (blobCacheLock) {
+            copy = rawBlobCache.get(key);
+        }
+        boolean changed = copy == null;
+        if (changed) copy = rawBytes.clone();
         if (persistToDisk) {
             persistBlobAppendOnly(resolvedKind, key, copy);
+            knownPresentDiskHashes.add(key);
         }
-
         synchronized (blobCacheLock) {
             rawBlobCache.put(key, copy);
         }
         unusableDiskHashes.remove(key);
         knownMissingDiskHashes.remove(key);
-        if (persistToDisk) {
-            knownPresentDiskHashes.add(key);
-        }
-        long nextGen = generation.incrementAndGet();
-        synchronized (decodedImageLock) {
-            if (decodedPaint != null) {
-                decodedImages.put(key, new RgbaImage(
-                        decodedPaint.width(), decodedPaint.height(),
-                        argbToRgba(decodedPaint.argbPixels()), nextGen));
-            } else {
-                decodedImages.remove(key);
+        if (paint != null || sticker != null) {
+            boolean needsPixels;
+            synchronized (decodedImageLock) {
+                needsPixels = decodedImages.get(key) == null;
             }
-        }
-        synchronized (decodedMeshLock) {
-            decodedMeshes.remove(key);
+            if (needsPixels) {
+                int w = paint != null ? paint.width() : sticker.getWidth();
+                int h = paint != null ? paint.height() : sticker.getHeight();
+                int[] pixels = paint != null ? paint.argbPixels() : sticker.getRGB(0, 0, w, h, null, 0, w);
+                RgbaImage image = new RgbaImage(w, h, argbToRgba(pixels), generation() + 1);
+                synchronized (decodedImageLock) {
+                    changed |= decodedImages.putIfAbsent(key, image) == null;
+                }
+            }
         }
         negativeImageHashes.remove(key);
         negativeMeshHashes.remove(key);
+        if (changed) generation.incrementAndGet();
         pendingRequests.remove(key);
         paintRequestQueue.onReceived(key);
         stickerRequestQueue.onReceived(key);
@@ -766,6 +577,12 @@ public final class CustomClientAssetManager {
         return null;
     }
 
+    // The index suppresses speculative downloads only. Drawing still verifies the bytes,
+    // and readDiskVerified removes stale entries before the ordinary missing-asset request.
+    private boolean hasPaintForManifest(String key) {
+        return indexedPaintHashes.contains(key) || hasCachedBlob(key);
+    }
+
     public Set<String> indexedPaintHashesSnapshot() {
         ensurePaintIndexLoaded();
         return Set.copyOf(indexedPaintHashes);
@@ -773,14 +590,19 @@ public final class CustomClientAssetManager {
 
     /** Returns raw verified bytes from RAM or disk cache without issuing a network request, or {@code null}. */
     public byte[] rawBlob(String hash) {
-        String key = normalizeHash(hash);
+        byte[] bytes = cachedBytes(normalizeHash(hash));
+        return bytes == null ? null : bytes.clone();
+    }
+
+    /** Internal read-only view. Do not expose to callers or mutate cached bytes. */
+    private byte[] cachedBytes(String key) {
         if (key == null) {
             return null;
         }
         synchronized (blobCacheLock) {
             byte[] mem = rawBlobCache.get(key);
             if (mem != null) {
-                return mem.clone();
+                return mem;
             }
         }
         byte[] disk = readDiskVerified(key);
@@ -792,7 +614,7 @@ public final class CustomClientAssetManager {
             paintRequestQueue.onReceived(key);
             stickerRequestQueue.onReceived(key);
             assetRequestQueue.onReceived(key);
-            return disk.clone();
+            return disk;
         }
         return null;
     }
@@ -831,7 +653,7 @@ public final class CustomClientAssetManager {
         if (negativeImageHashes.contains(key)) {
             return null;
         }
-        byte[] raw = rawBlob(key);
+        byte[] raw = cachedBytes(key);
         if (raw == null) {
             return null;
         }
@@ -839,11 +661,8 @@ public final class CustomClientAssetManager {
     }
 
     /**
-     * Render-thread non-blocking image lookup: returns immediately from RAM cache (or decodes immediately
-     * if raw bytes are already in RAM from a recent upload/import); on a cold disk miss, triggers an
-     * in-flight deduplicated background load on {@link #DISK_PREWARM_POOL} and never stalls the caller
-     * with NTFS/SHA-256/ImageIO work. Invokes {@code onDiskMiss} only if the hash is confirmed absent
-     * on disk.
+     * Render-thread lookup. Return decoded pixels immediately or schedule one background
+     * decode, including when the compressed bytes are already in RAM.
      */
     public RgbaImage rgbaForHashNonBlocking(String hash, Consumer<String> onDiskMiss) {
         String key = normalizeHash(hash);
@@ -859,48 +678,38 @@ public final class CustomClientAssetManager {
         if (negativeImageHashes.contains(key)) {
             return null;
         }
+        if (incomingStickers.containsKey(key)) return null;
         byte[] memRaw;
         synchronized (blobCacheLock) {
             memRaw = rawBlobCache.get(key);
         }
-        if (memRaw != null) {
-            return decodeAndCacheImageIfAbsent(key, memRaw);
-        }
-        if (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key)) {
+        if (memRaw == null && (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key))) {
             if (onDiskMiss != null) {
                 onDiskMiss.accept(key);
             }
             return null;
         }
-        scheduleBackgroundImageLoad(key, onDiskMiss);
+        scheduleBackgroundLoad(key, memRaw, true, onDiskMiss);
         return null;
     }
 
-    private void scheduleBackgroundImageLoad(String key, Consumer<String> onDiskMiss) {
-        if (!inFlightDiskLoads.add(key)) {
-            return;
-        }
+    private void scheduleBackgroundLoad(String key, byte[] compressed, boolean image, Consumer<String> onDiskMiss) {
+        Set<String> loading = image ? loadingImages : loadingMeshes;
+        if (!loading.add(key)) return;
         ON_DEMAND_DISK_POOL.submit(() -> {
-            boolean notifyMiss = false;
+            boolean missing = false;
             try {
-                RgbaImage loaded = rgbaForHash(key);
-                if (loaded != null) {
+                byte[] bytes = compressed != null ? compressed : cachedBytes(key);
+                if (bytes == null) {
+                    missing = true;
+                } else if (image ? decodeAndCacheImageIfAbsent(key, bytes) != null
+                                 : decodeAndCacheMeshIfAbsent(key, bytes) != null) {
                     generation.incrementAndGet();
-                } else if (onDiskMiss != null && !negativeImageHashes.contains(key)) {
-                    notifyMiss = true;
                 }
-            } catch (Throwable ignored) {
-                // Isolate worker exceptions
             } finally {
-                inFlightDiskLoads.remove(key);
+                loading.remove(key);
             }
-            if (notifyMiss) {
-                try {
-                    onDiskMiss.accept(key);
-                } catch (Throwable ignored) {
-                    // Isolate callback exceptions
-                }
-            }
+            if (missing && onDiskMiss != null) onDiskMiss.accept(key);
         });
     }
 
@@ -953,7 +762,8 @@ public final class CustomClientAssetManager {
             int[] argb = img.getRGB(0, 0, imgW, imgH, null, 0, imgW);
             RgbaImage decoded = new RgbaImage(imgW, imgH, argbToRgba(argb), generation());
             synchronized (decodedImageLock) {
-                decodedImages.put(key, decoded);
+                RgbaImage existing = decodedImages.putIfAbsent(key, decoded);
+                if (existing != null) return existing;
             }
             return decoded;
         } catch (Throwable ignored) {
@@ -1009,7 +819,7 @@ public final class CustomClientAssetManager {
         if (negativeMeshHashes.contains(key)) {
             return WorkbenchMeshData.EMPTY;
         }
-        byte[] raw = rawBlob(key);
+        byte[] raw = cachedBytes(key);
         if (raw == null) {
             return WorkbenchMeshData.EMPTY;
         }
@@ -1018,9 +828,7 @@ public final class CustomClientAssetManager {
     }
 
     /**
-     * Render-thread non-blocking mesh lookup: O(1) RAM hit after startup prewarm; decodes synchronously
-     * if raw bytes are already in RAM (e.g. fresh import); otherwise loads/decodes off-thread and invokes
-     * {@code onDiskMiss} only if confirmed absent on disk.
+     * As for images, compressed RAM hits still need background decompression.
      */
     public WorkbenchMeshData meshForHashNonBlocking(String hash, Consumer<String> onDiskMiss) {
         if (hash == null || hash.isEmpty()) {
@@ -1046,46 +854,14 @@ public final class CustomClientAssetManager {
         synchronized (blobCacheLock) {
             memRaw = rawBlobCache.get(key);
         }
-        if (memRaw != null) {
-            WorkbenchMeshData decoded = decodeAndCacheMeshIfAbsent(key, memRaw);
-            return decoded != null ? decoded : WorkbenchMeshData.EMPTY;
-        }
-        if (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key)) {
+        if (memRaw == null && (knownMissingDiskHashes.contains(key) || unusableDiskHashes.contains(key))) {
             if (onDiskMiss != null) {
                 onDiskMiss.accept(key);
             }
             return WorkbenchMeshData.EMPTY;
         }
-        scheduleBackgroundMeshLoad(key, onDiskMiss);
+        scheduleBackgroundLoad(key, memRaw, false, onDiskMiss);
         return WorkbenchMeshData.EMPTY;
-    }
-
-    private void scheduleBackgroundMeshLoad(String key, Consumer<String> onDiskMiss) {
-        if (!inFlightDiskLoads.add(key)) {
-            return;
-        }
-        ON_DEMAND_DISK_POOL.submit(() -> {
-            boolean notifyMiss = false;
-            try {
-                WorkbenchMeshData loaded = meshForHash(key);
-                if (!loaded.isEmpty()) {
-                    generation.incrementAndGet();
-                } else if (onDiskMiss != null && !negativeMeshHashes.contains(key)) {
-                    notifyMiss = true;
-                }
-            } catch (Throwable ignored) {
-                // Isolate worker exceptions
-            } finally {
-                inFlightDiskLoads.remove(key);
-            }
-            if (notifyMiss) {
-                try {
-                    onDiskMiss.accept(key);
-                } catch (Throwable ignored) {
-                    // Isolate callback exceptions
-                }
-            }
-        });
     }
 
     private WorkbenchMeshData decodeAndCacheMeshIfAbsent(String key, byte[] raw) {
@@ -1109,7 +885,8 @@ public final class CustomClientAssetManager {
                 return null;
             }
             synchronized (decodedMeshLock) {
-                decodedMeshes.put(key, decoded);
+                WorkbenchMeshData existing = decodedMeshes.putIfAbsent(key, decoded);
+                if (existing != null) return existing;
             }
             return decoded;
         } catch (IOException ignored) {
@@ -1118,9 +895,13 @@ public final class CustomClientAssetManager {
         }
     }
 
+    private boolean isLoading(String key) {
+        return loadingImages.contains(key) || loadingMeshes.contains(key) || incomingStickers.containsKey(key);
+    }
+
     public boolean isDiskLoadInFlight(String hash) {
         String key = normalizeHash(hash);
-        return key != null && inFlightDiskLoads.contains(key);
+        return key != null && isLoading(key);
     }
 
     // ---- S2C Chunked Download Reassembly (ModelWorkbenchAssetChunkS2CPacket) ----
@@ -1217,7 +998,7 @@ public final class CustomClientAssetManager {
 
     public void requestMissing(String hash, long nowMs) {
         String key = normalizeHash(hash);
-        if (key == null || inFlightDiskLoads.contains(key) || hasCachedBlob(key)) {
+        if (key == null || isLoading(key) || hasCachedBlob(key)) {
             return;
         }
         paintRequestQueue.markMissing(key);
@@ -1246,7 +1027,7 @@ public final class CustomClientAssetManager {
 
     public void requestMissingSticker(String hash) {
         String key = normalizeHash(hash);
-        if (key == null || inFlightDiskLoads.contains(key) || hasCachedBlob(key)) {
+        if (key == null || isLoading(key) || hasCachedBlob(key)) {
             return;
         }
         stickerRequestQueue.markMissing(key);
@@ -1257,12 +1038,13 @@ public final class CustomClientAssetManager {
     }
 
     public List<String> drainPendingStickerRequests(long nowMs, int maxPerTick) {
-        return stickerRequestQueue.pollDue(nowMs, maxPerTick, this::hasCachedBlob);
+        return stickerRequestQueue.pollDue(nowMs, maxPerTick,
+                hash -> incomingStickers.containsKey(hash) || hasCachedBlob(hash));
     }
 
     public void requestMissingAsset(String hash) {
         String key = normalizeHash(hash);
-        if (key == null || inFlightDiskLoads.contains(key) || hasCachedBlob(key)) {
+        if (key == null || isLoading(key) || hasCachedBlob(key)) {
             return;
         }
         assetRequestQueue.markMissing(key);
@@ -1383,7 +1165,7 @@ public final class CustomClientAssetManager {
                 }
                 for (String h : p.allReferencedHashes()) {
                     String key = normalizeHash(h);
-                    if (key != null && !hasCachedBlob(key)) {
+                    if (key != null && !hasPaintForManifest(key)) {
                         paintRequestQueue.markMissing(key);
                         if (immediateMissing.size() < DEFAULT_MAX_BATCH_REQUEST && !immediateMissing.contains(key)) {
                             immediateMissing.add(key);
@@ -1478,8 +1260,9 @@ public final class CustomClientAssetManager {
             }
         }
         if (newlyNeededHashes != null) {
+            ensurePaintIndexLoaded();
             for (String key : newlyNeededHashes) {
-                if (!hasCachedBlob(key)) {
+                if (!hasPaintForManifest(key)) {
                     paintRequestQueue.markMissing(key);
                 }
             }
@@ -1509,6 +1292,24 @@ public final class CustomClientAssetManager {
             }
         }
         return stored;
+    }
+
+    /** Network path only. Keep PNG validation, conversion and durable writes off the client tick. */
+    public void enqueueStickerImage(String hash, byte[] pngBytes) {
+        String key = normalizeHash(hash);
+        if (key == null || pngBytes == null || pngBytes.length > AssetKind.STICKER_PNG.maxBytes()) return;
+        byte[] bytes = pngBytes.clone();
+        if (incomingStickers.putIfAbsent(key, bytes) != null) return;
+        ON_DEMAND_DISK_POOL.execute(() -> {
+            boolean stored = false;
+            try {
+                if (incomingStickers.get(key) == bytes) {
+                    stored = putBlob(AssetKind.STICKER_PNG, key, bytes, true);
+                }
+            } finally {
+                if (incomingStickers.remove(key, bytes) && !stored) stickerRequestQueue.markMissing(key);
+            }
+        });
     }
 
     public boolean onStickerImageReceived(String hash, byte[] pngBytes) {
@@ -1927,9 +1728,9 @@ public final class CustomClientAssetManager {
             }
         }
 
+        knownPresentDiskHashes.remove(key);
         if (sawDiskFile) {
             unusableDiskHashes.add(key);
-            knownPresentDiskHashes.remove(key);
         } else {
             knownMissingDiskHashes.add(key);
         }

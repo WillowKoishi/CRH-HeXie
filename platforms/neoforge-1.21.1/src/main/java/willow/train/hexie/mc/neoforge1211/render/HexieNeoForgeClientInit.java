@@ -88,7 +88,7 @@ public final class HexieNeoForgeClientInit {
         modBus.addListener(SmoothShellNormals::register);
         modBus.addListener(net.neoforged.bus.api.EventPriority.LOW, consumer.compiler()::wrapStaticShellModels);
         CustomClientInit.install(modBus);
-        willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.prewarmFromDiskAsync();
+        willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.manager().loadPaintIndexAsync();
         willow.train.hexie.mc.neoforge1211.packs.client.PackClientInit.install();
         willow.train.hexie.mc.neoforge1211.packs.client.HXInventoryEvents.install();
         willow.train.hexie.mc.neoforge1211.packs.client.HarmonyWrenchTooltip.install();
@@ -206,7 +206,6 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void onModelsBaked(ModelEvent.BakingCompleted event) {
-        willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.prewarmFromDiskAsync();
         HexieClient.precompileShaders();
         if (consumer != null) {
             // Invalidate stale baked meshes BEFORE prewarming the newly baked model set so the trailing

@@ -225,14 +225,31 @@ public final class VehicleHuntingMotion {
         }
     }
 
+    void clear() {
+        cars.clear();
+        references.clear();
+        frames.clear();
+    }
+
+    void removeCarriage(UUID id) {
+        cars.remove(id);
+        frames.remove(id);
+        references.keySet().removeIf(ids -> ids.contains(id));
+    }
+
     public void tick(double seconds, boolean enabled, double intensity, double fallbackMps, Set<UUID> suppressed) {
+        tick(seconds, enabled, intensity, fallbackMps, suppressed, runtime.carriageIds());
+    }
+
+    // Visibility limits the set of groups we simulate, not the lifetime of their phase.
+    void tick(double seconds, boolean enabled, double intensity, double fallbackMps,
+              Set<UUID> suppressed, Set<UUID> retainedCars) {
         if (!Double.isFinite(seconds) || seconds <= 0.0 || seconds > 1.0
                 || !Double.isFinite(intensity) || intensity < 0.0 || intensity > 2.0
                 || !Double.isFinite(fallbackMps) || fallbackMps <= 0.0) {
             throw new IllegalArgumentException("Invalid hunting settings");
         }
-        Set<UUID> liveCarIds = runtime.carriageIds();
-        cars.keySet().retainAll(liveCarIds);
+        cars.keySet().retainAll(retainedCars);
         frames.clear();
         animationIntensity = enabled ? intensity : 0.0;
         if (!enabled || intensity == 0.0) {

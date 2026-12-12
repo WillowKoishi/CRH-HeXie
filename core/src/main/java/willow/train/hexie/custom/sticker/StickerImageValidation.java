@@ -1,5 +1,6 @@
 package willow.train.hexie.custom.sticker;
 
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.Iterator;
@@ -24,19 +25,24 @@ public final class StickerImageValidation {
     }
 
     public static boolean isValid(byte[] bytes, int maxBytes) {
+        return decodeAndValidate(bytes, maxBytes) != null;
+    }
+
+    /** Retain the pixels from the validation pass when the client also needs an RGBA texture. */
+    public static BufferedImage decodeAndValidate(byte[] bytes, int maxBytes) {
         if (bytes == null || bytes.length < 24 || bytes.length > maxBytes) {
-            return false;
+            return null;
         }
         if ((bytes[0] & 0xFF) != 137 || bytes[1] != 80 || bytes[2] != 78 || bytes[3] != 71) {
-            return false;
+            return null;
         }
         try (ImageInputStream stream = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             if (stream == null) {
-                return false;
+                return null;
             }
             Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
             if (!readers.hasNext()) {
-                return false;
+                return null;
             }
             ImageReader reader = readers.next();
             try {
@@ -45,14 +51,14 @@ public final class StickerImageValidation {
                 int height = reader.getHeight(0);
                 if (width < 1 || height < 1 || width > MAX_DIMENSION || height > MAX_DIMENSION
                         || (long) width * (long) height > MAX_PIXELS) {
-                    return false;
+                    return null;
                 }
-                return reader.read(0) != null;
+                return reader.read(0);
             } finally {
                 reader.dispose();
             }
         } catch (IOException | RuntimeException e) {
-            return false;
+            return null;
         }
     }
 }

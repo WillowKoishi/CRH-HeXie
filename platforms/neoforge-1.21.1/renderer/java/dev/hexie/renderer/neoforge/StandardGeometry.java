@@ -594,6 +594,7 @@ final class StandardGeometry {
 
     private static final class CachedImage {
         ImageSource source;
+        Object immutablePixels;
         long revision = Long.MIN_VALUE;
         ResourceLocation location;
         DynamicTexture texture;
@@ -606,6 +607,10 @@ final class StandardGeometry {
     }
 
     private static final Map<String, CachedImage> IMAGE_CACHE = new HashMap<>();
+    // Detached decals retain only an immutable pixel identity and GPU object, never scene state.
+    private static final LinkedHashMap<String, CachedImage> IDLE_DECALS = new LinkedHashMap<>();
+    private static final long MAX_IDLE_DECAL_BYTES = 64L << 20;
+    private static long idleDecalBytes;
     private static final List<String> IMAGE_ID_SCRATCH = new ArrayList<>();
     private static ByteBuffer imageUploadScratch;
     private static float cachedMaxAniso = -1f;
@@ -640,10 +645,7 @@ final class StandardGeometry {
             for (int i = 0, sz = IMAGE_ID_SCRATCH.size(); i < sz; i++) {
                 String id = IMAGE_ID_SCRATCH.get(i);
                 if (eng.imageSource(id).isPresent()) continue;
-                CachedImage removed = IMAGE_CACHE.remove(id);
-                if (removed != null) {
-                    releaseCachedImage(removed, tm);
-                }
+                detachImage(id, tm);
             }
             IMAGE_ID_SCRATCH.clear();
         }
@@ -654,19 +656,50 @@ final class StandardGeometry {
                 String id = IMAGE_ID_SCRATCH.get(i);
                 var srcOpt = eng.imageSource(id);
                 if (srcOpt.isEmpty()) {
-                    CachedImage stale = IMAGE_CACHE.remove(id);
-                    if (stale != null) {
-                        releaseCachedImage(stale, tm);
-                    }
+                    detachImage(id, tm);
                     continue;
                 }
-                CachedImage entry = IMAGE_CACHE.computeIfAbsent(id, k -> new CachedImage());
+                CachedImage entry = IMAGE_CACHE.computeIfAbsent(id, StandardGeometry::attachImage);
                 if (!syncImageEntry(id, srcOpt.get(), entry, tm, curFrame)) {
                     IMAGE_CACHE.remove(id, entry);
                 }
             }
             IMAGE_ID_SCRATCH.clear();
         }
+    }
+
+    private static long textureBytes(CachedImage entry) {
+        long size = 0L;
+        for (int level = 0; level <= entry.mipLevels; level++) {
+            size += 4L * Math.max(1, entry.width >> level) * Math.max(1, entry.height >> level);
+        }
+        return size;
+    }
+
+    private static void detachImage(String id, TextureManager tm) {
+        CachedImage entry = IMAGE_CACHE.remove(id);
+        if (entry == null) return;
+        if (entry.immutablePixels == null || entry.texture == null || textureBytes(entry) > MAX_IDLE_DECAL_BYTES) {
+            releaseCachedImage(entry, tm);
+            return;
+        }
+        entry.source = null;
+        IDLE_DECALS.put(id, entry);
+        dynamicTextureRevision++;
+        idleDecalBytes += textureBytes(entry);
+        while (idleDecalBytes > MAX_IDLE_DECAL_BYTES || IDLE_DECALS.size() > 256) {
+            CachedImage oldest = IDLE_DECALS.pollFirstEntry().getValue();
+            idleDecalBytes -= textureBytes(oldest);
+            releaseCachedImage(oldest, tm);
+        }
+    }
+
+    private static CachedImage attachImage(String id) {
+        CachedImage entry = IDLE_DECALS.remove(id);
+        if (entry == null) return new CachedImage();
+        idleDecalBytes -= textureBytes(entry);
+        dynamicTextureRevision++;
+        return entry;
     }
 
     private static void releaseCachedImage(CachedImage c, TextureManager tm) {
@@ -679,6 +712,7 @@ final class StandardGeometry {
             c.texture.close();
         }
         c.source = null;
+        c.immutablePixels = null;
         c.location = null;
         c.texture = null;
         c.width = 0;
@@ -771,6 +805,14 @@ final class StandardGeometry {
             try {
                 int w = lease.width();
                 int h = lease.height();
+                Object pixels = src.immutablePixels();
+                if (pixels != null && pixels == entry.immutablePixels && entry.texture != null
+                        && entry.width == w && entry.height == h) {
+                    entry.revision = lease.revision();
+                    entry.lastUpdateFrame = curFrame;
+                    return true;
+                }
+                entry.immutablePixels = null;
                 ByteBuffer upload = copyLeaseToUploadScratch(lease);
                 long nowNs = System.nanoTime();
                 boolean isDynamic = src instanceof PixelImageSource pis && pis.isDynamicSurface();
@@ -813,6 +855,7 @@ final class StandardGeometry {
                         entry.revision = lease.revision();
                         entry.lastUpdateFrame = curFrame;
                         entry.lastUpdateNanos = nowNs;
+                    entry.immutablePixels = pixels;
                     } else {
                         if (entry.location != null || entry.texture != null) {
                             releaseCachedImage(entry, tm);
@@ -868,6 +911,7 @@ final class StandardGeometry {
                         entry.revision = lease.revision();
                         entry.lastUpdateFrame = curFrame;
                         entry.lastUpdateNanos = nowNs;
+                    entry.immutablePixels = pixels;
                         dynamicTextureRevision++;
                     }
                 } finally {
@@ -911,9 +955,6 @@ final class StandardGeometry {
             GPU_PREWARM_SEEN.clear();
         }
         GPU_PREWARM_QUEUE.clear();
-        for (CompiledMesh cm : MeshDiskCache.allPrewarmedCompiled()) {
-            enqueueGpuPrewarm(cm);
-        }
         if (fullArena != null) { fullArena.dispose(); fullArena = null; }
         fullArenaBoundGen = -1;
         if (fullIndexArena != null) { fullIndexArena.dispose(); fullIndexArena = null; }
@@ -963,6 +1004,9 @@ final class StandardGeometry {
             releaseCachedImage(c, tm);
         }
         IMAGE_CACHE.clear();
+        for (var c : IDLE_DECALS.values()) releaseCachedImage(c, tm);
+        IDLE_DECALS.clear();
+        idleDecalBytes = 0L;
         IMAGE_ID_SCRATCH.clear();
         if (imageUploadScratch != null) {
             MemoryUtil.memFree(imageUploadScratch);
@@ -1432,7 +1476,7 @@ final class StandardGeometry {
                 Minecraft mc = Minecraft.getInstance();
                 TextureManager tm = mc != null ? mc.getTextureManager() : null;
                 if (tm != null) {
-                    var entry = IMAGE_CACHE.computeIfAbsent(id, k -> new CachedImage());
+                    var entry = IMAGE_CACHE.computeIfAbsent(id, StandardGeometry::attachImage);
                     if (!syncImageEntry(id, srcOpt.get(), entry, tm, eng.route().frameId())) {
                         IMAGE_CACHE.remove(id, entry);
                     } else if (entry.location != null) {
@@ -1440,11 +1484,8 @@ final class StandardGeometry {
                     }
                 }
             } else {
-                CachedImage stale = IMAGE_CACHE.remove(id);
-                if (stale != null) {
-                    Minecraft mc = Minecraft.getInstance();
-                    releaseCachedImage(stale, mc != null ? mc.getTextureManager() : null);
-                }
+                Minecraft mc = Minecraft.getInstance();
+                detachImage(id, mc != null ? mc.getTextureManager() : null);
             }
         }
         if (material.equals("atlas:blocks") || material.startsWith("atlas:blocks:") || isParametricWindowMaterial(material)) {

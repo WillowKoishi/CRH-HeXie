@@ -47,6 +47,8 @@ public final class CarriageCamera {
     private static Vec cabEye;
     private static boolean cabEyeResolvedFromBody;
     private static CabViewRotation.Angles facing;
+    private static Quat lastRotation;
+    private static Vec3 lastCabEye;
     private static Camera pendingCamera;
     private static Vec3 standingOffset = Vec3.ZERO;
     private static boolean panorama;
@@ -88,7 +90,12 @@ public final class CarriageCamera {
         UUID nextCarId = isViewer(player) ? ClientCarriagePhysicsController.mountedOrStandingCarriageId(player) : null;
         if (nextCarId == null) { clearTrack(); return null; }
         Optional<RenderPose> presPoseOpt = NeoForgeConsistClientBridge.interpolatedRenderPose(nextCarId, partial);
-        if (presPoseOpt.isEmpty()) { clearTrack(); return null; }
+        if (presPoseOpt.isEmpty()) {
+            if (player == rider && nextCarId.equals(vehicleCarriageId)
+                    && NeoForgeConsistClientBridge.isActiveMotionCarriage(nextCarId)) return lastRotation;
+            clearTrack();
+            return null;
+        }
 
         willow.train.hexie.base.math.Quat presRot = presPoseOpt.get().rotation().normalize();
         willow.train.hexie.base.math.Quat baseRot = NeoForgeConsistClientBridge.interpolatedBaseRenderPose(nextCarId, partial)
@@ -106,11 +113,14 @@ public final class CarriageCamera {
                 && s.isCabSeat() && s.attachedCarriageId().isPresent()) ? s : null;
         CabSeatKey nextCab = cabSeat != null ? new CabSeatKey(nextCarId, cabSeat.getId(), cabSeat.cabConsolePos()) : null;
         if (nextCab == null) {
-            cab = null; cabEye = null; cabEyeResolvedFromBody = false;
+            cabEye = null;
+            cabEyeResolvedFromBody = false;
         } else if (player != rider || !nextCab.equals(cab) || !cabEyeResolvedFromBody) {
             resolveCabEye(nextCarId, cabSeat, player, partial);
         }
 
+        if (player != rider || !java.util.Objects.equals(cab, nextCab)) lastCabEye = null;
+        lastRotation = rotation;
         rider = player;
         vehicleCarriageId = nextCarId;
         cab = nextCab;
@@ -118,6 +128,8 @@ public final class CarriageCamera {
     }
 
     private static void clearTrack() {
+        lastRotation = null;
+        lastCabEye = null;
         rider = null; vehicleCarriageId = null; cab = null;
         cabEye = null; cabEyeResolvedFromBody = false; facing = null;
     }
@@ -225,9 +237,12 @@ public final class CarriageCamera {
     public static Vec3 position(Entity entity, boolean detached, float partial, Vec3 original) {
         if (entity != rider || cab == null || cabEye == null || vehicleCarriageId == null) return original;
         Optional<Pose> poseOpt = NeoForgeConsistClientBridge.interpolatedSpatialPose(vehicleCarriageId, partial);
-        if (poseOpt.isEmpty()) return original;
-        Vec eyeVec = poseOpt.get().transform(cabEye);
-        Vec3 eye = new Vec3(eyeVec.x(), eyeVec.y(), eyeVec.z());
+        if (poseOpt.isPresent()) {
+            Vec eyeVec = poseOpt.get().transform(cabEye);
+            lastCabEye = new Vec3(eyeVec.x(), eyeVec.y(), eyeVec.z());
+        }
+        Vec3 eye = lastCabEye;
+        if (eye == null) return original;
         return detached ? original.add(eye.subtract(entity.getEyePosition(partial).add(standingOffset))) : eye;
     }
 

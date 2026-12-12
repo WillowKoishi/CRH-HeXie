@@ -386,7 +386,7 @@ public final class StickerClientController {
         for (StickerEntry e : entries) {
             if (e != null && e.mode() == StickerMode.DECAL && e.decal().hasImage()) {
                 String hash = e.decal().imageHash();
-                if (!CustomClientAssetCache.hasCachedBlob(hash)) {
+                if (CustomClientAssetCache.textureForHash("decal:" + hash, hash) == null) {
                     CustomClientAssetCache.requestMissingStickerHash(hash);
                 }
             }

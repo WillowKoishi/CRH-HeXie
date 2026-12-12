@@ -90,16 +90,36 @@ public final class CompiledMesh {
     private final List<Submesh> submeshes;
     private final Set<Integer> seamVertices;
     private final boolean canonical;
+    private final boolean diskCacheable;
 
     public CompiledMesh(List<Tri> triangles, List<Submesh> submeshes, Set<Integer> seamVertices) {
         this(triangles, submeshes, seamVertices, false);
     }
 
     private CompiledMesh(List<Tri> triangles, List<Submesh> submeshes, Set<Integer> seamVertices, boolean canonical) {
+        this(triangles, submeshes, seamVertices, canonical, true);
+    }
+
+    private CompiledMesh(List<Tri> triangles, List<Submesh> submeshes, Set<Integer> seamVertices,
+                         boolean canonical, boolean diskCacheable) {
+        this.diskCacheable = diskCacheable;
         this.triangles = List.copyOf(triangles);
         this.submeshes = List.copyOf(submeshes);
         this.seamVertices = Set.copyOf(seamVertices);
         this.canonical = canonical;
+    }
+
+    /** Preview and incomplete geometry may be drawn normally but must not populate derived disk caches. */
+    public CompiledMesh withoutDiskCache() {
+        return isEmpty() || !diskCacheable ? this
+                : new CompiledMesh(triangles, submeshes, seamVertices, canonical, false);
+    }
+
+    public boolean diskCacheable() { return diskCacheable; }
+
+    public CompiledMesh withTriangles(List<Tri> replacements) {
+        CompiledMesh result = of(replacements);
+        return diskCacheable ? result : result.withoutDiskCache();
     }
 
     public static CompiledMesh of(List<Tri> triangles) {
@@ -224,7 +244,7 @@ public final class CompiledMesh {
 
         Set<Integer> remappedSeams = remapSeamPositions(ordered, seamPositions);
 
-        return new CompiledMesh(ordered, subs, remappedSeams, true);
+        return new CompiledMesh(ordered, subs, remappedSeams, true, diskCacheable);
     }
 
     private static Set<Vec> extractSeamPositions(List<Tri> tris, Set<Integer> seams, Pose pose) {
@@ -307,7 +327,7 @@ public final class CompiledMesh {
         Set<Integer> remappedSeams = (!seamVertices.isEmpty() && (pose.flipsWinding() || Math.abs(det) <= 1e-12))
                 ? remapSeamPositions(out, extractSeamPositions(triangles, seamVertices, pose))
                 : seamVertices;
-        return new CompiledMesh(out, submeshes, remappedSeams, stillCanonical);
+        return new CompiledMesh(out, submeshes, remappedSeams, stillCanonical, diskCacheable);
     }
 
     /**
@@ -342,13 +362,18 @@ public final class CompiledMesh {
                 prev = cur;
             }
         }
-        return new CompiledMesh(out, subs, seamVertices, stillCanonical);
+        return new CompiledMesh(out, subs, seamVertices, stillCanonical, diskCacheable);
     }
 
     public static CompiledMesh merge(List<CompiledMesh> parts) {
         var tris = new ArrayList<Tri>();
-        for (var p : parts) tris.addAll(p.triangles);
-        return CompiledMesh.of(tris);
+        boolean cacheable = true;
+        for (var p : parts) {
+            tris.addAll(p.triangles);
+            cacheable &= p.diskCacheable;
+        }
+        CompiledMesh merged = of(tris);
+        return cacheable ? merged : merged.withoutDiskCache();
     }
 
     /** Emits renderer core Triangle list with contiguous IDs starting at baseId. */

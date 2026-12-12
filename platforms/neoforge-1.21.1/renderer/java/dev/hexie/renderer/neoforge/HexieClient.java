@@ -12,7 +12,6 @@ import dev.hexie.renderer.neoforge.text.SignFontProfiles;
 import dev.hexie.renderer.neoforge.text.SignTextTextures;
 import dev.hexie.renderer.neoforge.text.VectorSurfaceManager;
 import dev.hexie.renderer.parse.MeshDiskCache;
-import dev.hexie.renderer.parse.StickerModifiedModelCache;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
@@ -61,17 +60,8 @@ public final class HexieClient {
         return c != null ? c.cutoutController : null;
     }
 
-    /**
-     * Startup shader-binary &amp; disk-mesh prewarm ONLY:
-     * <ul>
-     *   <li>Asynchronously prewarms persistent {@code .hxsm} sticker-modified models into RAM;</li>
-     *   <li>Pre-compiles and caches shader binaries via {@link ShaderBinaryCache} on the GL thread
-     *       with ZERO VAO / FBO / SSBO / {@code fullArena} VRAM allocation (keeps ~17 MB lazy).</li>
-     * </ul>
-     */
+    /** Compile shader programs without enumerating historical model files. */
     public static void precompileShaders() {
-        MeshDiskCache.prewarmFromDiskAsync();
-        StickerModifiedModelCache.prewarmFromDiskAsync();
         Runnable glPrewarm = () -> {
             if (!ShaderBinaryCache.isBinaryCacheSupported()) return;
             StandardGeometry.prewarmForwardProgram();
@@ -93,8 +83,6 @@ public final class HexieClient {
         Path cacheRoot = FMLPaths.GAMEDIR.get().resolve("hexie_cache");
         ShaderBinaryCache.setCacheDir(cacheRoot.resolve("shaders"));
         MeshDiskCache.setCacheDir(cacheRoot.resolve("models"));
-        MeshDiskCache.prewarmFromDiskAsync();
-        StickerModifiedModelCache.prewarmFromDiskAsync();
 
         config = FMLPaths.CONFIGDIR.get().resolve("hexie-render.json");
         demo = new DemoSceneController(backend);

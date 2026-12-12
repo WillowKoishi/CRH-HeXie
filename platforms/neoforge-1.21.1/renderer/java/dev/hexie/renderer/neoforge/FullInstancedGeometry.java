@@ -446,6 +446,7 @@ final class FullInstancedGeometry {
         long staticPoseClearGen = Long.MIN_VALUE;
         boolean staticHasNormal;
         boolean staticHasFlipped;
+        final StaticBucketBounds staticBounds = new StaticBucketBounds();
         int uploadedPartCount;
         int totalCmdCount;
         int totalInstSlots;
@@ -1451,6 +1452,7 @@ final class FullInstancedGeometry {
                 boolean hasFlippedGroup;
 
                 if (reuseStaticGpuPoses) {
+                    if (hasFrustum && b.staticBounds.outside(frustumPlanes, eyeX, eyeY, eyeZ, false)) continue;
                     // ZERO CPU loop, ZERO float[] packing, ZERO glNamedBufferSubData upload even at 350 km/h!
                     hasNormalGroup = b.staticHasNormal;
                     hasFlippedGroup = b.staticHasFlipped;
@@ -1594,6 +1596,16 @@ final class FullInstancedGeometry {
                         b.staticPoseClearGen = clearGen;
                         b.staticHasNormal = hasNormalGroup;
                         b.staticHasFlipped = hasFlippedGroup;
+                        b.staticBounds.reset();
+                        for (var cg : b.groups) {
+                            if (cg == null) continue;
+                            float x = cg.boundCx, y = cg.boundCy, z = cg.boundCz;
+                            b.staticBounds.include(
+                                    cg.px + cg.r0 * x + cg.r3 * y + cg.r6 * z,
+                                    cg.py + cg.r1 * x + cg.r4 * y + cg.r7 * z,
+                                    cg.pz + cg.r2 * x + cg.r5 * y + cg.r8 * z,
+                                    cg.boundRadius * cg.cachedMaxScale);
+                        }
                     } else if (b.staticPoseSlot == slotA) {
                         b.staticPoseSlot = -1;
                     }

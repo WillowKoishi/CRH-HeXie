@@ -13,6 +13,9 @@ public interface ImageSource {
     /** Returns true for surfaces whose pixels update frequently (e.g. scrolling PIS / dynamic signs). */
     default boolean isDynamicSurface() { return false; }
 
+    /** Optional identity of an immutable pixel snapshot, stable across source re-registration. */
+    default Object immutablePixels() { return null; }
+
     enum Format { SRGB8_ALPHA8 }
     enum RowOrder { TOP_DOWN, BOTTOM_UP }
     record ImageCapabilities(Set<Format> formats, long shareGroup) {

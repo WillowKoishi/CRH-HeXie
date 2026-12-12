@@ -235,7 +235,7 @@ public final class ConsistVisualOrchestrator {
             for (UUID id : previous.orderedCarriages()) {
                 Car car = cars.get(id);
                 if (car != null && train.equals(car.train) && !composition.orderedCarriages().contains(id)) {
-                    if (cache.body(id).isPresent()) {
+                    if (car.playback.initialized() || cache.body(id).isPresent()) {
                         car.playback.detach();
                         discardEmptyTimeline(car.train);
                         car.train = null;
@@ -296,7 +296,7 @@ public final class ConsistVisualOrchestrator {
         Car car = cars.get(carriageId);
         if (car == null || !car.playback.initialized()) return Optional.empty();
         float pt = Float.isFinite(partialTick) ? partialTick : 0.0f;
-        return Optional.of(pose(car.playback.window(pt)));
+        return Optional.of(framePose(car, pt, false));
     }
 
     /** Reads exact live rendered coupler animation state for unified client picking. */
@@ -307,16 +307,15 @@ public final class ConsistVisualOrchestrator {
 
     /**
      * Returns the exact hunting-presented {@link RenderPose} rendered for {@code carriageId} at
-     * {@code partialTick}, identical to {@link #emitFrame(long, float, Vec)} so rendering,
-     * camera/seat offset, player render tilt, and client picking stay 100% phase-locked.
+     * {@code partialTick}, using the two transforms submitted by the tick snapshot.
+     * Camera, seat offsets and picking follow the same rigid interpolation as the renderer.
      */
     public Optional<RenderPose> renderedPose(UUID carriageId, float partialTick) {
         if (carriageId == null) return Optional.empty();
         Car car = cars.get(carriageId);
         if (car == null || !car.playback.initialized()) return Optional.empty();
         float pt = Float.isFinite(partialTick) ? partialTick : 0.0f;
-        var w = car.playback.window(pt);
-        return Optional.of(CarriageDynamicVisualEmitter.applyHuntingToBodyPose(pose(w), sampleHunting(w)));
+        return Optional.of(framePose(car, pt, true));
     }
 
     /** Returns the smoothly interpolated {@link HuntingFrame} for {@code carriageId} at {@code partialTick}. */
@@ -326,6 +325,33 @@ public final class ConsistVisualOrchestrator {
         if (car == null || !car.playback.initialized()) return Optional.empty();
         float pt = Float.isFinite(partialTick) ? partialTick : 0.0f;
         return Optional.of(sampleHunting(car.playback.window(pt)));
+    }
+
+    // GroupPose.localAt interpolates two final poses. Evaluate the very same
+    // endpoints (including suspension) for cameras, picking and support frames.
+    private static RenderPose framePose(Car car, float partialTick, boolean hunting) {
+        if (partialTick <= 0) return endpoint(car.playback.window(0), hunting);
+        if (partialTick >= 1) return endpoint(car.playback.window(1), hunting);
+        return rigidLerp(endpoint(car.playback.window(0), hunting),
+                endpoint(car.playback.window(1), hunting), partialTick);
+    }
+
+    private static RenderPose endpoint(CarriagePoseInterpolation.Window<Motion> w, boolean hunting) {
+        RenderPose base = pose(w);
+        return hunting ? CarriageDynamicVisualEmitter.applyHuntingToBodyPose(base, sampleHunting(w)) : base;
+    }
+
+    // The two tick endpoints can straddle a packet boundary. Resolve each
+    // support, mount and wheel angle using that endpoint's own pair of samples.
+    static BogeySample sampleBogey(CarriagePoseInterpolation.Window<Motion> w, UUID id, BogeySample fallback) {
+        BogeySample to = w.to().payload().bogeys().getOrDefault(id, fallback);
+        if (w.from() == w.to() || w.fraction() >= 1) return to;
+        BogeySample from = w.from().payload().bogeys().getOrDefault(id, to);
+        if (from == to || w.fraction() <= 0) return from;
+        double t = w.fraction();
+        return new BogeySample(to.modelId(), to.reversed(), rigidLerp(from.support(), to.support(), t),
+                from.bodyMount().equals(to.bodyMount()) ? to.bodyMount() : rigidLerp(from.bodyMount(), to.bodyMount(), t),
+                from.wheelDegrees() + (to.wheelDegrees() - from.wheelDegrees()) * t);
     }
 
     private static HuntingFrame sampleHunting(CarriagePoseInterpolation.Window<Motion> w) {
@@ -875,31 +901,24 @@ public final class ConsistVisualOrchestrator {
                 farLod = (dx * dx + dy * dy + dz * dz) > BOGEY_DETAIL_LOD_DIST_SQ;
             }
 
-            Motion ma = wPrev.from().payload(), mb = wCurr.to().payload();
+            Motion mb = wCurr.to().payload();
             double speedMps = mb.speedMps();
             double signedSpeedBpt = BogeyRenderEmitter.signedSpeedBpt(speedMps, train.reversed().get(i));
             var selected = mb.bogeys();
             int bogeyIndex = 0;
             for (var entry : selected.entrySet()) {
                 UUID bogeyId = entry.getKey();
-                BogeySample currSample = entry.getValue();
-                BogeySample prevSample = ma.bogeys().getOrDefault(bogeyId, currSample);
-
-                RenderPose prevSupportRaw = (wPrev.fraction() <= 0.0f || wPrev.from() == wPrev.to())
-                        ? prevSample.support()
-                        : rigidLerp(prevSample.support(), currSample.support(), wPrev.fraction());
-                RenderPose currSupportRaw = (wCurr.fraction() >= 1.0f || wCurr.from() == wCurr.to())
-                        ? currSample.support()
-                        : rigidLerp(prevSample.support(), currSample.support(), wCurr.fraction());
+                BogeySample currSample = sampleBogey(wCurr, bogeyId, entry.getValue());
+                BogeySample prevSample = sampleBogey(wPrev, bogeyId, currSample);
+                RenderPose prevSupportRaw = prevSample.support();
+                RenderPose currSupportRaw = currSample.support();
                 RenderPose prevSupport = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(prevSupportRaw, huntingPrev, bogeyIndex);
                 RenderPose currSupport = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(currSupportRaw, huntingCurr, bogeyIndex);
                 bogeyIndex++;
 
-                RenderPose currMount = (wCurr.fraction() >= 1.0f || prevSample.bodyMount().equals(currSample.bodyMount()))
-                        ? currSample.bodyMount()
-                        : rigidLerp(prevSample.bodyMount(), currSample.bodyMount(), wCurr.fraction());
-                double prevAngleRaw = prevSample.wheelDegrees() + (currSample.wheelDegrees() - prevSample.wheelDegrees()) * wPrev.fraction();
-                double currAngleRaw = prevSample.wheelDegrees() + (currSample.wheelDegrees() - prevSample.wheelDegrees()) * wCurr.fraction();
+                RenderPose currMount = currSample.bodyMount();
+                double prevAngleRaw = prevSample.wheelDegrees();
+                double currAngleRaw = currSample.wheelDegrees();
                 double angle = farLod ? Math.rint(currAngleRaw / 3.0) * 3.0 : currAngleRaw;
 
                 CachedBogeyEval eval = car.bogeyEvalCache.computeIfAbsent(bogeyId, ignored -> new CachedBogeyEval());

@@ -156,11 +156,9 @@ public final class HexieRenderEngine implements RenderBridge {
             registeredCompiled.remove(geometryId);
         } else {
             // NEVER force canonicalize() here: ProceduralDeform relies on exact input LOD0 triangle/vertex order!
-            CompiledMesh prev = registeredCompiled.put(geometryId, mesh);
-            if (prev != mesh) {
-                IndexedLodMesh.prewarmAsync(mesh);
-                MeshDiskCache.notifyCompiledReady(mesh);
-            }
+            // Registration only binds a scene reference. The compiler schedules new meshes;
+            // already shared meshes and disk hits go straight to the indexed draw lookup.
+            registeredCompiled.put(geometryId, mesh);
         }
     }
 
@@ -249,7 +247,7 @@ public final class HexieRenderEngine implements RenderBridge {
             stamped.add(new CompiledMesh.Tri(
                     faceId, t.a(), t.b(), t.c(), t.materialId(), t.argb(), t.translucent()));
         }
-        return CompiledMesh.of(stamped);
+        return mesh.withTriangles(stamped);
     }
 
     private static int decodeStyleIndex(int originalFaceId, int paletteSize) {
@@ -453,7 +451,7 @@ public final class HexieRenderEngine implements RenderBridge {
             sharedInstances = new ArrayList<>(trisByStyle.size());
             int si = 0;
             for (var e : trisByStyle.entrySet()) {
-                CompiledMesh styleMesh = CompiledMesh.of(e.getValue());
+                CompiledMesh styleMesh = baked.withTriangles(e.getValue());
                 if (!styleMesh.isEmpty()) {
                     IndexedLodMesh.prewarmAsync(styleMesh);
                     sharedInstances.add(new RendererBackend.SharedInstance(
@@ -491,13 +489,13 @@ public final class HexieRenderEngine implements RenderBridge {
                 }
                 sharedInstances = new ArrayList<>(2);
                 if (!hostTris.isEmpty()) {
-                    CompiledMesh hm = CompiledMesh.of(hostTris);
+                    CompiledMesh hm = baked.withTriangles(hostTris);
                     IndexedLodMesh.prewarmAsync(hm);
                     sharedInstances.add(new RendererBackend.SharedInstance(
                             "opening:" + revision.groupId() + ":host", hm, Pose.IDENTITY, singleHostStyle));
                 }
                 if (!overlayTris.isEmpty()) {
-                    CompiledMesh om = CompiledMesh.of(overlayTris);
+                    CompiledMesh om = baked.withTriangles(overlayTris);
                     IndexedLodMesh.prewarmAsync(om);
                     sharedInstances.add(new RendererBackend.SharedInstance(
                             "opening:" + revision.groupId() + ":ovl", om, Pose.IDENTITY, InstanceStyle.DEFAULT));

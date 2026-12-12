@@ -870,6 +870,7 @@ final class IrisInstancedGeometry {
         long staticPoseClearGen = Long.MIN_VALUE;
         boolean staticHasNormal;
         boolean staticHasFlipped;
+        final StaticBucketBounds staticBounds = new StaticBucketBounds();
 
         void invalidateStaticPose() {
             staticPoseSlot = -1;
@@ -2313,6 +2314,7 @@ final class IrisInstancedGeometry {
                 boolean hasNormalGroup;
                 boolean hasFlippedGroup;
                 if (reuseStaticPose) {
+                    if (hasFrustum && state.staticBounds.outside(frustumPlanes, eyeX, eyeY, eyeZ, shadow)) continue;
                     activeGroups = bucket.liveGroupCount;
                     hasNormalGroup = state.staticHasNormal;
                     hasFlippedGroup = state.staticHasFlipped;
@@ -2468,6 +2470,16 @@ final class IrisInstancedGeometry {
                         state.staticPoseClearGen = clearGen;
                         state.staticHasNormal = hasNormalGroup;
                         state.staticHasFlipped = hasFlippedGroup;
+                        state.staticBounds.reset();
+                        for (var cg : groups) {
+                            if (cg == null) continue;
+                            float x = cg.groupCenterX, y = cg.groupCenterY, z = cg.groupCenterZ;
+                            state.staticBounds.include(
+                                    cg.tx + cg.r00 * x + cg.r01 * y + cg.r02 * z,
+                                    cg.ty + cg.r10 * x + cg.r11 * y + cg.r12 * z,
+                                    cg.tz + cg.r20 * x + cg.r21 * y + cg.r22 * z,
+                                    cg.hasGroupBounds ? cg.groupRadius * cg.cachedMaxAbsScale : 0);
+                        }
                     } else if (state.staticPoseSlot == ringA) {
                         state.invalidateStaticPose();
                     }

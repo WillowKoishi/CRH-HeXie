@@ -104,12 +104,15 @@ public final class ClientCarriagePhysicsController {
     }
 
     /** Exact H:\hexie Standing record: one support owner, last frame, current & previous carriage-local feet. */
+    private static final int SUPPORT_GRACE_TICKS = 6;
+
     private static final class Standing {
         final UUID carriageId;
         SupportFrame frame;
         Vec local;
         Vec previousLocal;
         boolean placingFromLocal;
+        int missingTicks;
 
         Standing(UUID carriageId, SupportFrame frame, Vec local) {
             this.carriageId = carriageId;
@@ -127,6 +130,7 @@ public final class ClientCarriagePhysicsController {
         float localYaw;
         float pitch;
         RemotePlayerInterpolation interp;
+        int missingTicks;
 
         RemoteStanding(UUID carriageId, SupportFrame frame, Vec start, float localYaw, float pitch, long startTick) {
             this.carriageId = carriageId;
@@ -308,7 +312,7 @@ public final class ClientCarriagePhysicsController {
         if (mc.player.getVehicle() instanceof HexieSeatEntity seat && seat.attachedCarriageId().isPresent()) {
             return true;
         }
-        return attachedCarriage(mc.player) != null || pendingRestore != null || pendingDismount != null;
+        return (localStanding != null && eligible(mc.player)) || pendingRestore != null || pendingDismount != null;
     }
 
     public static UUID mountedOrStandingCarriageId(Player player) {
@@ -317,18 +321,17 @@ public final class ClientCarriagePhysicsController {
             return seat.attachedCarriageId().orElse(null);
         }
         if (player.isLocalPlayer() && player == Minecraft.getInstance().player) {
-            ActiveCarriage car = carriage((LocalPlayer) player);
-            return car != null ? car.carriageId : null;
+            return localStanding != null && eligible(player) ? localStanding.carriageId : null;
         }
         RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
-        return rs != null && NeoForgeConsistClientBridge.latestCarriagePose(rs.carriageId).isPresent() && eligible(player)
+        return rs != null && eligible(player)
                 ? rs.carriageId : null;
     }
 
     public static boolean isRemotePlayerAttached(Player player) {
         if (player == null || player.isLocalPlayer()) return false;
         RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
-        return rs != null && NeoForgeConsistClientBridge.latestCarriagePose(rs.carriageId).isPresent() && eligible(player);
+        return rs != null && eligible(player);
     }
 
     public static Vec3 remoteLocalWalkDelta(Player player) {
@@ -571,22 +574,17 @@ public final class ClientCarriagePhysicsController {
             return seat.interpolatedRiderFeetPos(player, partial).map(f -> f.subtract(vanillaPosition)).orElse(Vec3.ZERO);
         }
         if (player.isLocalPlayer() && player == Minecraft.getInstance().player) {
-            ActiveCarriage car = carriage((LocalPlayer) player);
-            if (car == null) return Vec3.ZERO;
             Standing s = localStanding;
+            if (s == null || !eligible(player)) return Vec3.ZERO;
             Vec local = lerpVec(s.previousLocal, s.local, partial);
-            Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.interpolatedSupportFrame(car.carriageId, partial);
-            if (frameOpt.isEmpty()) return Vec3.ZERO;
-            return toVec3(frameOpt.get().world(local)).subtract(vanillaPosition);
+            SupportFrame frame = NeoForgeConsistClientBridge.interpolatedSupportFrame(s.carriageId, partial).orElse(s.frame);
+            return toVec3(frame.world(local)).subtract(vanillaPosition);
         }
         RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
-        if (rs == null || NeoForgeConsistClientBridge.latestCarriagePose(rs.carriageId).isEmpty() || !eligible(player)) {
-            return Vec3.ZERO;
-        }
+        if (rs == null || !eligible(player)) return Vec3.ZERO;
         Vec local = lerpVec(rs.previousLocal, rs.local, partial);
-        Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.interpolatedSupportFrame(rs.carriageId, partial);
-        if (frameOpt.isEmpty()) return Vec3.ZERO;
-        return toVec3(frameOpt.get().world(local)).subtract(vanillaPosition);
+        SupportFrame frame = NeoForgeConsistClientBridge.interpolatedSupportFrame(rs.carriageId, partial).orElse(rs.frame);
+        return toVec3(frame.world(local)).subtract(vanillaPosition);
     }
 
     public static void renderPlayer(Player player, float partial, PoseStack stack, Runnable render) {
@@ -640,6 +638,7 @@ public final class ClientCarriagePhysicsController {
                 // Only clear client carry/restore/remote state when the carriage itself is genuinely gone
                 // from the motion/composition stream (never on transient vanilla entity tracker hiccups).
                 if (NeoForgeConsistClientBridge.latestCarriagePose(cid).isPresent()
+                        || NeoForgeConsistClientBridge.isActiveMotionCarriage(cid)
                         || NeoForgeConsistClientBridge.compositionForCarriage(cid).isPresent()) {
                     return;
                 }
@@ -681,8 +680,17 @@ public final class ClientCarriagePhysicsController {
         resolvePendingRestore(player);
 
         // beginClientTick: snapshot previousLocal for local & tick remote interpolation.
-        if (carriage(player) != null) {
-            localStanding.previousLocal = localStanding.local;
+        // Count missing support in simulation ticks, never in camera/render calls.
+        if (localStanding != null) {
+            Standing s = localStanding;
+            if (ACTIVE_CARRIAGES.containsKey(s.carriageId)) {
+                s.missingTicks = 0;
+            } else if (++s.missingTicks > SUPPORT_GRACE_TICKS ||
+                    (NeoForgeConsistClientBridge.latestCarriagePose(s.carriageId).isEmpty()
+                            && !NeoForgeConsistClientBridge.isActiveMotionCarriage(s.carriageId))) {
+                localStanding = null;
+            }
+            s.previousLocal = s.local;
         }
         for (RemoteStanding rs : REMOTE_PLAYERS.values()) {
             rs.previousLocal = rs.local;
@@ -751,7 +759,7 @@ public final class ClientCarriagePhysicsController {
     private static ActiveCarriage carriage(LocalPlayer player) {
         if (localStanding == null || player == null) return null;
         ActiveCarriage car = ACTIVE_CARRIAGES.get(localStanding.carriageId);
-        if (car == null || !eligible(player) || touchesWorld(player)) {
+        if (!eligible(player) || touchesWorld(player)) {
             localStanding = null;
             return null;
         }
@@ -761,9 +769,10 @@ public final class ClientCarriagePhysicsController {
     /** Verbatim {@code CarriagePlayerSupport.advance}. Returns true if the player was carried this tick. */
     private static boolean advanceLocal(LocalPlayer player) {
         ActiveCarriage car = carriage(player);
-        if (car == null) return false;
         Standing s = localStanding;
-        SupportFrame next = car.currFrame;
+        if (s == null) return false;
+        SupportFrame next = car != null ? car.currFrame :
+                NeoForgeConsistClientBridge.currentSupportFrame(s.carriageId).orElse(s.frame);
         if (next.equals(s.frame)) return false;
         SupportFrame previous = s.frame;
         Vec carried = next.world(s.local);
@@ -900,6 +909,8 @@ public final class ClientCarriagePhysicsController {
         }
         ActiveCarriage car = carriage(player);
         if (car == null) {
+            // Await a transient missing bake without sending a false dismount.
+            if (localStanding != null) return;
             if (sentCarriageId != null) {
                 HexieCore.network().sendToServer(
                         CarriagePlayerProtocol.PLAYER_RELATIVE_MOVE_C2S,
@@ -1034,9 +1045,11 @@ public final class ClientCarriagePhysicsController {
             }
             Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.currentSupportFrame(rs.carriageId);
             if (frameOpt.isEmpty()) {
-                it.remove();
+                if (++rs.missingTicks > SUPPORT_GRACE_TICKS ||
+                        !NeoForgeConsistClientBridge.isActiveMotionCarriage(rs.carriageId)) it.remove();
                 continue;
             }
+            rs.missingTicks = 0;
             SupportFrame currFrame = frameOpt.get();
             rs.frame = currFrame;
             Vec world = currFrame.world(rs.local);

@@ -15,32 +15,31 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
         private final DmiState data;
         private final DmiState.Target target;
         private final DmiGuidance guidance;
-        private final List<CurvePoint> curve;
+        private static final double[] SAMPLE_GRID = sampleGrid();
+
+        private static double[] sampleGrid() {
+            double[] grid = new double[169];
+            for (int i = 1; i <= 40; i++) grid[i] = i * 25d;
+            for (int i = 1; i <= 128; i++) grid[40 + i] = 1000 * Math.pow(2, i / 32d);
+            return grid;
+        }
+
         private final double descentStart;
 
         public Resolved(DmiState data, DmiState.Target target, DmiGuidance guidance) {
             this.data = data;
             this.target = target;
             this.guidance = guidance;
-            var distances = new TreeSet<Double>();
-            distances.add(0d);
-            distances.add(MAX_DISTANCE);
-            for (int i = 1; i <= 40; i++) distances.add(i * 25d);
-            for (int i = 1; i <= 128; i++) distances.add(1000 * Math.pow(2, i / 32d));
             double firstDescent = Double.POSITIVE_INFINITY;
-            for (var point : constraints(data)) {
-                if (point.distanceM() <= MAX_DISTANCE) distances.add(point.distanceM());
-                if (canBrake(data)) {
-                    double start = data.lineLimitKmh() < 0 ? 0 : Math.max(0, point.distanceM()
-                            - brakingDistance(data, data.lineLimitKmh() / 3.6, point.speedKmh() / 3.6));
-                    firstDescent = Math.min(firstDescent, start);
-                    if (start <= MAX_DISTANCE) distances.add(start);
-                }
+            if (canBrake(data)) {
+                for (var point : constraints(data)) firstDescent = Math.min(firstDescent, descentAt(point));
             }
             descentStart = firstDescent;
-            var points = new ArrayList<CurvePoint>(distances.size());
-            for (double distance : distances) points.add(new CurvePoint(distance, envelope(data, distance)));
-            curve = List.copyOf(points);
+        }
+
+        private double descentAt(CtcsProfile.SpeedTarget point) {
+            return data.lineLimitKmh() < 0 ? 0 : Math.max(0, point.distanceM()
+                    - brakingDistance(data, data.lineLimitKmh() / 3.6, point.speedKmh() / 3.6));
         }
 
         public DmiState data() { return data; }
@@ -50,31 +49,32 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
         public double descentStartDistance() { return descentStart; }
 
         public double speedAtDistance(double aheadM) {
-            if (!Double.isFinite(aheadM) || aheadM < 0) throw new IllegalArgumentException("Invalid look-ahead distance");
-            if (aheadM > MAX_DISTANCE) return envelope(data, aheadM);
-            int low = 0, high = curve.size() - 1;
-            while (low + 1 < high) {
-                int middle = (low + high) >>> 1;
-                if (curve.get(middle).distanceM() <= aheadM) low = middle;
-                else high = middle;
-            }
-            var first = curve.get(low);
-            if (aheadM == first.distanceM()) return first.speedKmh();
-            var second = curve.get(high);
-            if (aheadM == second.distanceM()) return second.speedKmh();
             return envelope(data, aheadM);
         }
 
         public List<CurvePoint> plotPoints(double rangeM) {
             if (!Double.isFinite(rangeM) || rangeM <= 0) throw new IllegalArgumentException("Invalid display range");
             double end = Math.min(rangeM, MAX_DISTANCE);
-            for (var point : constraints(data)) if (point.speedKmh() == 0) end = Math.min(end, point.distanceM());
-            var points = new ArrayList<CurvePoint>();
-            for (var point : curve) {
-                if (point.distanceM() >= end) break;
-                points.add(point);
+            var targets = constraints(data);
+            for (var point : targets) if (point.speedKmh() == 0) end = Math.min(end, point.distanceM());
+
+            // Keep the exact sample grid and breakpoints. Only evaluate the visible interval,
+            // and only when a caller actually requests the plot.
+            var distances = new TreeSet<Double>();
+            for (double distance : SAMPLE_GRID) {
+                if (distance >= end) break;
+                distances.add(distance);
             }
-            points.add(new CurvePoint(end, speedAtDistance(end)));
+            for (var point : targets) {
+                if (point.distanceM() < end) distances.add(point.distanceM());
+                if (canBrake(data)) {
+                    double start = descentAt(point);
+                    if (start < end) distances.add(start);
+                }
+            }
+            distances.add(end);
+            var points = new ArrayList<CurvePoint>(distances.size());
+            for (double distance : distances) points.add(new CurvePoint(distance, speedAtDistance(distance)));
             return List.copyOf(points);
         }
     }
@@ -126,6 +126,12 @@ public record DmiGuidance(boolean available, double speedKmh, double brakingDist
                 : data.ctcs().speedAt(aheadM, data.limits(), data.lineLimitKmh());
         if (data.target() != null && canBrake(data)) {
             var target = data.target();
+            // The first CTCS target uses the very same ceiling for a known line speed.
+            // Later targets can have tighter ceilings, so do not skip those comparisons.
+            if (data.lineLimitKmh() >= 0 && !data.ctcs().targets().isEmpty()) {
+                var first = data.ctcs().targets().get(0);
+                if (first.distanceM() == target.distanceM() && first.speedKmh() == target.speedKmh()) return speed;
+            }
             double curve = data.limits() == null
                     ? BrakingCurve.speed(target.speedKmh() / 3.6, target.distanceM() - aheadM, data.serviceDeceleration()) * 3.6
                     : data.limits().permittedSpeed(target.speedKmh() / 3.6, target.distanceM() - aheadM,

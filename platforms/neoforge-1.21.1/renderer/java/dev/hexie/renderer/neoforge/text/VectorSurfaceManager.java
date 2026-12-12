@@ -223,6 +223,7 @@ public final class VectorSurfaceManager {
         long registeredParentId = GroupPose.ROOT;
 
         long uploadedContentRevision = Long.MIN_VALUE;
+        VectorSurfaceSpec lastRaster;
         long structureRevision = 0L;
         long registeredClearGen = Long.MIN_VALUE;
         long atlasFallbackRevision = Long.MIN_VALUE;
@@ -567,7 +568,9 @@ public final class VectorSurfaceManager {
                         && entry.sharedRasterKey == null
                         && entry.imageSource != null && !entry.imageSource.isRemoved()
                         && entry.imageSource.isDynamicSurface() == spec.dynamicSurface() && entry.imageId != null) {
-                    if (contentChanged) {
+                    if (contentChanged && sameRaster(entry.lastRaster, spec)) {
+                        entry.uploadedContentRevision = spec.revision();
+                    } else if (contentChanged) {
                         int slot = entry.rgbaRingIdx & 1;
                         entry.rgbaRingIdx = slot ^ 1;
                         int needed = spec.pixelWidth() * spec.pixelHeight() * 4;
@@ -579,6 +582,7 @@ public final class VectorSurfaceManager {
                         rasterizeRgbaInto(spec, rgba);
                         entry.imageSource.publishOwned(spec.pixelWidth(), spec.pixelHeight(), rgba);
                         engine.markImageDirty(entry.imageId);
+                        entry.lastRaster = spec;
                         entry.texWidth = spec.pixelWidth();
                         entry.texHeight = spec.pixelHeight();
                         entry.uploadedContentRevision = spec.revision();
@@ -749,6 +753,7 @@ public final class VectorSurfaceManager {
             entry.imageSource = new PixelImageSource(true);
         }
         entry.imageSource.publishOwned(w, h, rgba);
+        entry.lastRaster = spec;
         engine.registerImageSource(entry.imageId, entry.imageSource);
         entry.texWidth = w;
         entry.texHeight = h;
@@ -827,6 +832,7 @@ public final class VectorSurfaceManager {
     }
 
     private void releaseRasterImage(SurfaceEntry entry, HexieRenderEngine engine) {
+        entry.lastRaster = null;
         if (entry.sharedRasterKey != null) {
             RasterContentKey key = entry.sharedRasterKey;
             entry.sharedRasterKey = null;
@@ -1328,6 +1334,15 @@ public final class VectorSurfaceManager {
         byte[] rgba = new byte[spec.pixelWidth() * spec.pixelHeight() * 4];
         rasterizeRgbaInto(spec, rgba);
         return rgba;
+    }
+
+    // Only used after geometry, engine and font reset checks. Pose/revision changes alone
+    // do not affect the pixels of a dynamic surface.
+    static boolean sameRaster(VectorSurfaceSpec a, VectorSurfaceSpec b) {
+        return a != null && a.pixelWidth() == b.pixelWidth() && a.pixelHeight() == b.pixelHeight()
+                && a.opaque() == b.opaque() && a.backgroundArgb() == b.backgroundArgb()
+                && a.textRuns().equals(b.textRuns()) && a.images().equals(b.images())
+                && a.quads().equals(b.quads()) && a.rects().equals(b.rects()) && a.lines().equals(b.lines());
     }
 
     private static void rasterizeRgbaInto(VectorSurfaceSpec spec, byte[] dst) {

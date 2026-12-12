@@ -176,7 +176,14 @@ def extractSodium08 = tasks.register('extractSodium08') {
     }
 }
 
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
 dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.3'
+
     // Core & main mod (strictly NO Create on compileClasspath)
     implementation project(':core')
 

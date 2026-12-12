@@ -8,6 +8,7 @@ import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.mc.ClientRenderState;
 import dev.hexie.renderer.mc.ForwardLight;
 import dev.hexie.renderer.mc.RenderSettings;
+import dev.hexie.renderer.neoforge.ShadowBatch.GeometryRange;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -30,12 +31,15 @@ import static org.lwjgl.opengl.GL45C.*;
  *    or a lamp moves — giving millimeter-accurate shadows through thin curved walls & window cutouts with ZERO light bleed!
  */
 final class GpuShadowMap {
-    record GeometryRange(int first, int count, float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {}
+    private static final float[] EMPTY_FLOATS = new float[0];
+
+    // Vertex arrays contain only the suffix after the resident terrain. Ranges
+    // address the complete GPU buffer, including the terrain prefix.
     record PackedStaticTris(float[] opaqueVerts, int opaqueVertCount, List<GeometryRange> opaqueRanges,
                             float[] cutoutVerts, int cutoutVertCount, List<GeometryRange> cutoutRanges,
                             long signature) {
         static final PackedStaticTris EMPTY = new PackedStaticTris(
-                new float[0], 0, List.of(), new float[0], 0, List.of(), 0L);
+                EMPTY_FLOATS, 0, List.of(), EMPTY_FLOATS, 0, List.of(), 0L);
     }
 
     static final float SHADOW_DEPTH_HALF = 192.0f;
@@ -67,7 +71,7 @@ final class GpuShadowMap {
         }
         """;
 
-    static final int TRI_STRIDE_FLOATS = 6; // x, y, z, u, v, cutoutFlag
+    static final int TRI_STRIDE_FLOATS = ShadowBatch.STRIDE; // x, y, z, u, v, cutoutFlag
     static final int TRI_STRIDE_BYTES = TRI_STRIDE_FLOATS * Float.BYTES;
 
     private static final String TRI_OPAQUE_VS = """
@@ -308,7 +312,14 @@ final class GpuShadowMap {
     private final int[] touchedCells = new int[ForwardLight.GRID_X * ForwardLight.GRID_Y * ForwardLight.GRID_Z];
     private int touchedCellCount;
     private boolean lightGridInitialized;
-    private float[] scratch = new float[0];
+    private final ShadowBatch terrainBoxes, terrainOpaque, terrainCutout;
+    // Grow by whole blocks of 16K records (384 KiB). All three record limits
+    // are multiples of this block size, so their peak allocations stay unchanged.
+    private static final int UPLOAD_BLOCK_FLOATS = 16_384 * ShadowBatch.STRIDE;
+    private static int uploadCapacity(int count) {
+        return Math.ceilDiv(count, UPLOAD_BLOCK_FLOATS) * UPLOAD_BLOCK_FLOATS;
+    }
+
     private java.nio.ByteBuffer directUploadBuf;
     private java.nio.FloatBuffer directUploadFloats;
 
@@ -316,7 +327,7 @@ final class GpuShadowMap {
         int bytes = floatCount * Float.BYTES;
         if (directUploadBuf == null || directUploadBuf.capacity() < bytes) {
             if (directUploadBuf != null) org.lwjgl.system.MemoryUtil.memFree(directUploadBuf);
-            directUploadBuf = org.lwjgl.system.MemoryUtil.memAlloc(Math.max(bytes, 262144))
+            directUploadBuf = org.lwjgl.system.MemoryUtil.memAlloc(uploadCapacity(floatCount) * Float.BYTES)
                     .order(java.nio.ByteOrder.nativeOrder());
             directUploadFloats = directUploadBuf.asFloatBuffer();
         }
@@ -324,20 +335,39 @@ final class GpuShadowMap {
         return directUploadBuf;
     }
 
-    private void uploadFloatSlice(int vbo, float[] src, int floatCount, int capFloats, boolean realloc) {
-        java.nio.ByteBuffer buf = ensureDirectUploadFloats(floatCount);
-        directUploadFloats.clear();
-        directUploadFloats.put(src, 0, floatCount);
-        buf.position(0).limit(floatCount * Float.BYTES);
-        if (realloc) {
-            glNamedBufferData(vbo, buf, GL_DYNAMIC_DRAW);
-        } else {
-            // Orphan previous in-flight backing store so the driver hands back a fresh page
-            // without stalling the CPU waiting for the previous frame's shadow passes!
-            glNamedBufferData(vbo, (long) capFloats * Float.BYTES, GL_DYNAMIC_DRAW);
+    private int uploadBatch(int vbo, int capacity, ShadowBatch terrain, float[] tail, int tailCount) {
+        int prefix = terrain.count() * ShadowBatch.STRIDE;
+        int needed = prefix + tailCount;
+        int from = terrain.dirtyFrom();
+        int to = terrain.dirtyTo();
+        if (needed > capacity || (needed > 0 && from == 0 && to == prefix)) {
+            // Only replace the backing store when all live records will be written.
+            // In particular, an append within the reserved space keeps the prefix.
+            if (needed > capacity) capacity = uploadCapacity(needed);
+            glNamedBufferData(vbo, (long) capacity * Float.BYTES, GL_DYNAMIC_DRAW);
+            var buf = ensureDirectUploadFloats(needed);
+            directUploadFloats.clear();
+            directUploadFloats.put(terrain.data(), 0, prefix);
+            directUploadFloats.put(tail, 0, tailCount);
             glNamedBufferSubData(vbo, 0L, buf);
+            ClientRenderState.timings.shadowUploadBytes += (long) needed * Float.BYTES;
+        } else {
+            uploadSlice(vbo, from, terrain.data(), from, to - from);
+            uploadSlice(vbo, prefix, tail, 0, tailCount);
         }
+        terrain.uploaded();
+        return capacity;
     }
+
+    private void uploadSlice(int vbo, int dest, float[] src, int offset, int count) {
+        if (count == 0) return;
+        var buf = ensureDirectUploadFloats(count);
+        directUploadFloats.clear();
+        directUploadFloats.put(src, offset, count);
+        glNamedBufferSubData(vbo, (long) dest * Float.BYTES, buf);
+        ClientRenderState.timings.shadowUploadBytes += (long) count * Float.BYTES;
+    }
+
     private long renderFrame;
     private Vec renderedOrigin = Vec.ZERO;
     private Vec gridOrigin = Vec.ZERO;
@@ -406,7 +436,10 @@ final class GpuShadowMap {
         multiCountsBuf.clear();
     }
 
-    GpuShadowMap() {
+    GpuShadowMap(ShadowBatch boxes, ShadowBatch opaque, ShadowBatch cutout) {
+        terrainBoxes = boxes;
+        terrainOpaque = opaque;
+        terrainCutout = cutout;
         for (int i = 0; i < MAX_POINT_LAMPS; i++) pointSlots[i] = new PointSlot();
     }
 
@@ -428,7 +461,7 @@ final class GpuShadowMap {
     int staticTriCount() { return (staticOpaqueTriVerts + staticCutoutTriVerts) / 3; }
 
     void render(Vec focus, RenderSettings settings, ForwardLight.Sun sun,
-                List<ForwardLight.Box> terrainBoxes, List<GeometryRange> terrainBoxRanges, long boxSig,
+                List<ForwardLight.Box> shipBoxes, List<GeometryRange> terrainBoxRanges, long boxSig,
                 PackedStaticTris staticTris,
                 List<ClientRenderState.DynamicShadowMesh> dynamicMeshes,
                 List<ForwardLight.Lamp> sortedLamps,
@@ -489,7 +522,9 @@ final class GpuShadowMap {
 
         // Upload static terrain boxes & exact static triangles ONLY when sections change (zero CPU work on steady frames!)
         if (boxSig != lastBoxSig) {
-            uploadBoxes(terrainBoxes);
+            float[] ships = packBoxes(shipBoxes);
+            boxCount = terrainBoxes.count() + shipBoxes.size();
+            boxInstanceCap = uploadBatch(boxInstanceVbo, boxInstanceCap, terrainBoxes, ships, ships.length);
             boxRanges = terrainBoxRanges == null ? List.of() : terrainBoxRanges;
             lastBoxSig = boxSig;
         }
@@ -1080,27 +1115,27 @@ final class GpuShadowMap {
                     localBoxes.clear();
                     for (int i = 0, bs = boxRanges.size(); i < bs; i++) {
                         var gr = boxRanges.get(i);
-                        if (gr.maxX >= rMinX && gr.minX <= rMaxX
-                                && gr.maxY >= rMinY && gr.minY <= rMaxY
-                                && gr.maxZ >= rMinZ && gr.minZ <= rMaxZ) {
+                        if (gr.maxX() >= rMinX && gr.minX() <= rMaxX
+                                && gr.maxY() >= rMinY && gr.minY() <= rMaxY
+                                && gr.maxZ() >= rMinZ && gr.minZ() <= rMaxZ) {
                             localBoxes.add(gr);
                         }
                     }
                     localOpaqueTris.clear();
                     for (int i = 0, os = opaqueTriRanges.size(); i < os; i++) {
                         var gr = opaqueTriRanges.get(i);
-                        if (gr.maxX >= rMinX && gr.minX <= rMaxX
-                                && gr.maxY >= rMinY && gr.minY <= rMaxY
-                                && gr.maxZ >= rMinZ && gr.minZ <= rMaxZ) {
+                        if (gr.maxX() >= rMinX && gr.minX() <= rMaxX
+                                && gr.maxY() >= rMinY && gr.minY() <= rMaxY
+                                && gr.maxZ() >= rMinZ && gr.minZ() <= rMaxZ) {
                             localOpaqueTris.add(gr);
                         }
                     }
                     localCutoutTris.clear();
                     for (int i = 0, cs = cutoutTriRanges.size(); i < cs; i++) {
                         var gr = cutoutTriRanges.get(i);
-                        if (gr.maxX >= rMinX && gr.minX <= rMaxX
-                                && gr.maxY >= rMinY && gr.minY <= rMaxY
-                                && gr.maxZ >= rMinZ && gr.minZ <= rMaxZ) {
+                        if (gr.maxX() >= rMinX && gr.minX() <= rMaxX
+                                && gr.maxY() >= rMinY && gr.minY() <= rMaxY
+                                && gr.maxZ() >= rMinZ && gr.minZ() <= rMaxZ) {
                             localCutoutTris.add(gr);
                         }
                     }
@@ -1132,7 +1167,7 @@ final class GpuShadowMap {
                             boolean boundBox = false;
                             for (int i = 0, lbs = localBoxes.size(); i < lbs; i++) {
                                 var gr = localBoxes.get(i);
-                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX, gr.minY, gr.minZ, gr.maxX, gr.maxY, gr.maxZ)) continue;
+                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX(), gr.minY(), gr.minZ(), gr.maxX(), gr.maxY(), gr.maxZ())) continue;
                                 if (!boundBox) {
                                     GlStateManager._glUseProgram(pointBoxProg);
                                     GlStateManager._glBindVertexArray(boxVao);
@@ -1140,7 +1175,7 @@ final class GpuShadowMap {
                                     glUniform3f(pBoxLocOrigin, lx, ly, lz);
                                     boundBox = true;
                                 }
-                                glDrawArraysInstancedBaseInstance(GL_TRIANGLES, 0, 36, gr.count, gr.first);
+                                glDrawArraysInstancedBaseInstance(GL_TRIANGLES, 0, 36, gr.count(), gr.first());
                             }
                         } else if (boxRanges.isEmpty() && boxCount > 0) {
                             GlStateManager._glUseProgram(pointBoxProg);
@@ -1156,9 +1191,9 @@ final class GpuShadowMap {
                             int drawCount = 0;
                             for (int i = 0; i < los; i++) {
                                 var gr = localOpaqueTris.get(i);
-                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX, gr.minY, gr.minZ, gr.maxX, gr.maxY, gr.maxZ)) continue;
-                                multiFirstsBuf.put(drawCount, gr.first);
-                                multiCountsBuf.put(drawCount, gr.count);
+                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX(), gr.minY(), gr.minZ(), gr.maxX(), gr.maxY(), gr.maxZ())) continue;
+                                multiFirstsBuf.put(drawCount, gr.first());
+                                multiCountsBuf.put(drawCount, gr.count());
                                 drawCount++;
                             }
                             if (drawCount > 0) {
@@ -1188,9 +1223,9 @@ final class GpuShadowMap {
                             int drawCount = 0;
                             for (int i = 0; i < lcs; i++) {
                                 var gr = localCutoutTris.get(i);
-                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX, gr.minY, gr.minZ, gr.maxX, gr.maxY, gr.maxZ)) continue;
-                                multiFirstsBuf.put(drawCount, gr.first);
-                                multiCountsBuf.put(drawCount, gr.count);
+                                if (!inFaceHalfSpace(face, lx, ly, lz, gr.minX(), gr.minY(), gr.minZ(), gr.maxX(), gr.maxY(), gr.maxZ())) continue;
+                                multiFirstsBuf.put(drawCount, gr.first());
+                                multiCountsBuf.put(drawCount, gr.count());
                                 drawCount++;
                             }
                             if (drawCount > 0) {
@@ -1634,53 +1669,29 @@ final class GpuShadowMap {
         return cv;
     }
 
-    private void uploadBoxes(List<ForwardLight.Box> boxes) {
-        int n = boxes == null ? 0 : boxes.size();
-        boxCount = n;
-        if (n == 0) return;
-        int needed = n * 6;
-        if (scratch.length < needed) scratch = new float[Math.max(needed, Math.max(4096, scratch.length * 2))];
+    static float[] packBoxes(List<ForwardLight.Box> boxes) {
+        if (boxes.isEmpty()) return EMPTY_FLOATS;
+        float[] packed = new float[boxes.size() * ShadowBatch.STRIDE];
         int o = 0;
-        for (int i = 0; i < n; i++) {
-            var b = boxes.get(i);
-            scratch[o++] = (float) b.low().x();
-            scratch[o++] = (float) b.low().y();
-            scratch[o++] = (float) b.low().z();
-            scratch[o++] = (float) b.high().x();
-            scratch[o++] = (float) b.high().y();
-            scratch[o++] = (float) b.high().z();
+        for (int i = 0; i < boxes.size(); i++) {
+            var box = boxes.get(i);
+            packed[o++] = (float) box.low().x();
+            packed[o++] = (float) box.low().y();
+            packed[o++] = (float) box.low().z();
+            packed[o++] = (float) box.high().x();
+            packed[o++] = (float) box.high().y();
+            packed[o++] = (float) box.high().z();
         }
-        if (needed > boxInstanceCap) {
-            uploadFloatSlice(boxInstanceVbo, scratch, o, needed, true);
-            boxInstanceCap = needed;
-        } else {
-            uploadFloatSlice(boxInstanceVbo, scratch, o, boxInstanceCap, false);
-        }
+        return packed;
     }
 
     private void uploadPackedStaticTris(PackedStaticTris packed) {
-        int opVerts = packed.opaqueVertCount();
-        staticOpaqueTriVerts = opVerts;
-        if (opVerts > 0 && packed.opaqueVerts() != null) {
-            int needed = opVerts * TRI_STRIDE_FLOATS;
-            if (needed > staticOpaqueTriCap) {
-                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, needed, true);
-                staticOpaqueTriCap = needed;
-            } else {
-                uploadFloatSlice(staticOpaqueTriVbo, packed.opaqueVerts(), needed, staticOpaqueTriCap, false);
-            }
-        }
-        int cutVerts = packed.cutoutVertCount();
-        staticCutoutTriVerts = cutVerts;
-        if (cutVerts > 0 && packed.cutoutVerts() != null) {
-            int needed = cutVerts * TRI_STRIDE_FLOATS;
-            if (needed > staticCutoutTriCap) {
-                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, needed, true);
-                staticCutoutTriCap = needed;
-            } else {
-                uploadFloatSlice(staticCutoutTriVbo, packed.cutoutVerts(), needed, staticCutoutTriCap, false);
-            }
-        }
+        staticOpaqueTriVerts = terrainOpaque.count() + packed.opaqueVertCount();
+        staticCutoutTriVerts = terrainCutout.count() + packed.cutoutVertCount();
+        staticOpaqueTriCap = uploadBatch(staticOpaqueTriVbo, staticOpaqueTriCap, terrainOpaque,
+                packed.opaqueVerts(), packed.opaqueVertCount() * TRI_STRIDE_FLOATS);
+        staticCutoutTriCap = uploadBatch(staticCutoutTriVbo, staticCutoutTriCap, terrainCutout,
+                packed.cutoutVerts(), packed.cutoutVertCount() * TRI_STRIDE_FLOATS);
     }
 
     private boolean ensureResources(int targetSunRes, int targetTileSize) {

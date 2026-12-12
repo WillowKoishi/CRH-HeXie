@@ -206,8 +206,16 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         private final AtomicReference<AcquireResult> current = new AtomicReference<>(Status.PENDING);
         private volatile long registeredClearGen = Long.MIN_VALUE;
         private volatile int publishCount = 0;
+        private volatile DynamicTextureSpec immutableDecal;
+
+        @Override public Object immutablePixels() { return immutableDecal; }
 
         long publish(DynamicTextureSpec spec) {
+            // Only retain a texture for content-addressed decals. Actual reuse also requires
+            // the same immutable spec instance, never just a matching ID or revision.
+            String id = spec.textureId();
+            immutableDecal = id.length() == 70 && id.startsWith("decal:")
+                    && willow.train.hexie.base.asset.AssetHash.isValidHex(id.substring(6)) ? spec : null;
             publishCount++;
             RowOrder rows = spec.rowOrder() == DynamicTextureSpec.RowOrder.BOTTOM_UP
                     ? RowOrder.BOTTOM_UP : RowOrder.TOP_DOWN;
@@ -252,16 +260,22 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         }
     }
 
+    public record CutoutModel(String geometryId, java.util.function.Supplier<ProceduralMeshSpec> build) {}
+
     @FunctionalInterface
     public interface ProceduralCutoutBlockProvider {
-        ProceduralMeshSpec tryBuild(BlockAndTintGetter region, BlockPos pos, BlockState state, RenderType layer);
+        CutoutModel tryBuild(BlockAndTintGetter region, BlockPos pos, BlockState state, RenderType layer);
     }
 
     public void registerProceduralBlockCutout(ProceduralCutoutBlockProvider provider) {
         if (provider == null) return;
         compiler.registerCustomBlockCompiler((region, pos, state, layer) -> {
-            ProceduralMeshSpec spec = provider.tryBuild(region, pos, state, layer);
-            return spec == null ? null : NeoForgeModelMeshCompiler.fromProceduralMesh(spec);
+            CutoutModel model = provider.tryBuild(region, pos, state, layer);
+            if (model == null) return null;
+            if (compiler.tryRestoreProceduralFromCache(model.geometryId(), 1L)) {
+                return compiler.resolvePartMesh(model.geometryId(), "solid");
+            }
+            return compiler.registerProceduralMesh(model.build().get());
         });
     }
 
@@ -278,12 +292,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             BlockAndTintGetter level, BlockPos pos, BlockState state,
             willow.train.hexie.base.spatial.model.Vec outN,
             willow.train.hexie.base.spatial.model.Vec planeOrigin) {
-        NeoForgeModelMeshCompiler.ResolvedWorldBlockMesh resolved = compiler.resolveWorldBlockMesh(level, pos, state);
-        CompiledMesh mesh = resolved.mesh();
+        CompiledMesh mesh = compiler.resolveWorldBlockMesh(level, pos, state);
         if (mesh == null || mesh.isEmpty()) return List.of();
-        double ox = resolved.worldSpace() ? 0.0 : pos.getX();
-        double oy = resolved.worldSpace() ? 0.0 : pos.getY();
-        double oz = resolved.worldSpace() ? 0.0 : pos.getZ();
+        double ox = pos.getX();
+        double oy = pos.getY();
+        double oz = pos.getZ();
         List<CompiledMesh.Tri> tris = mesh.triangles();
         List<willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad> blockOutward = new ArrayList<>();
         double maxOutDist = Double.NEGATIVE_INFINITY;
@@ -810,7 +823,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         uploadedMonotonicRevs.clear();
         carriageBodyAnchorPos.clear();
         uploadedCarriageSpecialModelKeys.clear();
-        compiler.clearCarriageSpecialCaches();
+        compiler.clearSessionProceduralMeshes(engine != null ? engine::unregisterModel : key -> {});
         surfaceContentSigs.clear();
         surfaceMonotonicRevs.clear();
         activeGizmosByChannel.clear();

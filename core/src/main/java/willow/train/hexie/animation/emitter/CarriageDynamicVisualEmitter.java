@@ -181,6 +181,10 @@ public final class CarriageDynamicVisualEmitter {
 
         boolean hasTexture(String hash);
 
+        default boolean hasWorkbenchTexture(String hash) { return hasTexture(hash); }
+
+        default boolean hasDecalTexture(String hash) { return hasTexture(hash); }
+
         WorkbenchMeshData meshForHash(String hash);
 
         long assetGeneration();
@@ -539,6 +543,7 @@ public final class CarriageDynamicVisualEmitter {
         List<String> texHashes;
         boolean hasDoorNode;
         WorkbenchModels.SceneConfig wbCfg;
+        WorkbenchAssets wbAssets;
         ActionGroupFrame frame;
     }
 
@@ -996,22 +1001,57 @@ public final class CarriageDynamicVisualEmitter {
         return h;
     }
 
-    private static void collectNodeAssetHashes(WorkbenchModels.Node node, int depth,
-                                               AssetAvailability assets, Set<String> out) {
-        if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) return;
-        if (!node.meshHash().isEmpty() && !WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(node.meshHash())) {
-            out.add(node.meshHash());
-            WorkbenchMeshData mesh = assets.meshForHash(node.meshHash());
-            if (mesh != null) {
-                out.addAll(mesh.referencedTextureHashes());
+    /** Resolve meshes and textures by their actual roles. A pending mesh is EMPTY, not null.
+     * Use one snapshot for both the geometry key and the triangles, even during async decode. */
+    public static final class WorkbenchAssets {
+        private final Map<String, WorkbenchMeshData> meshes = new LinkedHashMap<>();
+        private final Map<String, Boolean> textures = new LinkedHashMap<>();
+        final List<String> textureHashes;
+        final long readyMask;
+        final boolean complete;
+
+        public WorkbenchAssets(WorkbenchModels.SceneConfig cfg, AssetAvailability assets, boolean staticOnly) {
+            for (var root : cfg.roots()) {
+                if (!staticOnly || root.nodeType() != WorkbenchModels.NodeType.DOOR) collect(root, 0, assets);
             }
+            textureHashes = List.copyOf(textures.keySet());
+            // Distinguish the old mixed image/mesh keys, which could contain incomplete geometry.
+            long signature = 0x5742L;
+            boolean ready = true;
+            for (var mesh : meshes.values()) {
+                boolean loaded = !mesh.isEmpty();
+                signature = signature * 31 + (loaded ? 1 : 0);
+                ready &= loaded;
+            }
+            signature = signature * 31 + 2;
+            for (boolean loaded : textures.values()) {
+                signature = signature * 31 + (loaded ? 1 : 0);
+                ready &= loaded;
+            }
+            readyMask = signature;
+            complete = ready;
         }
-        if (!node.textureHash().isEmpty()) {
-            out.add(node.textureHash());
+
+        private void collect(WorkbenchModels.Node node, int depth, AssetAvailability assets) {
+            if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) return;
+            String hash = node.meshHash();
+            if (!node.group() && !hash.isEmpty() && !WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(hash)
+                    && !meshes.containsKey(hash)) {
+                WorkbenchMeshData mesh = assets.meshForHash(hash);
+                meshes.put(hash, mesh != null ? mesh : WorkbenchMeshData.EMPTY);
+                if (mesh != null) {
+                    for (String texture : mesh.referencedTextureHashes()) {
+                        textures.computeIfAbsent(texture, assets::hasWorkbenchTexture);
+                    }
+                }
+            }
+            if (!node.textureHash().isEmpty()) textures.computeIfAbsent(node.textureHash(), assets::hasWorkbenchTexture);
+            for (var child : node.children()) collect(child, depth + 1, assets);
         }
-        for (WorkbenchModels.Node child : node.children()) {
-            collectNodeAssetHashes(child, depth + 1, assets, out);
-        }
+
+        public List<String> textureHashes() { return textureHashes; }
+        public WorkbenchMeshData meshForHash(String hash) { return meshes.getOrDefault(hash, WorkbenchMeshData.EMPTY); }
+        public boolean hasTexture(String hash) { return Boolean.TRUE.equals(textures.get(hash)); }
     }
 
     private static String kinematicCoMovingKey(String geometryId) {
@@ -2102,13 +2142,15 @@ public final class CarriageDynamicVisualEmitter {
                         .orElse(PanelConfig.DEFAULT);
                 List<String> hashes = List.copyOf(cfg.allReferencedHashes());
                 long readyMask = 0L;
+                boolean paintComplete = true;
                 for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
                     String h = hashes.get(hi);
                     queueTexture("paint:" + h, h, assets, texSink);
                     if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hi + 1L);
+                    else paintComplete = false;
                 }
                 long cfgSig = cfg.renderSignature();
-                String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
+                String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
                 if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                     builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
                             geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
@@ -2158,14 +2200,16 @@ public final class CarriageDynamicVisualEmitter {
                 boolean acOpen = "true".equalsIgnoreCase(props.get("open"));
                 List<String> hashes = List.copyOf(cfg.allReferencedHashes());
                 long readyMask = 0L;
+                boolean paintComplete = true;
                 for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
                     String h = hashes.get(hi);
                     queueTexture("paint:" + h, h, assets, texSink);
                     if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hi + 1L);
+                    else paintComplete = false;
                 }
                 long cfgSig = CustomSceneEmitter.roofSignature(cfg);
                 String geomId = "hexie:fpr_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal()
-                        + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask);
+                        + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
                 if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                     builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
                             geomId, 1L, facing, cfg, acOpen, assets::hasTexture));
@@ -2214,13 +2258,15 @@ public final class CarriageDynamicVisualEmitter {
                         .orElse(OmniConfig.DEFAULT);
                 List<String> hashes = List.copyOf(cfg.allReferencedHashes());
                 long readyMask = 0L;
+                boolean paintComplete = true;
                 for (int hi = 0, hn = hashes.size(); hi < hn; hi++) {
                     String h = hashes.get(hi);
                     queueTexture("paint:" + h, h, assets, texSink);
                     if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hi + 1L);
+                    else paintComplete = false;
                 }
                 long cfgSig = CustomSceneEmitter.omniSignature(cfg);
-                String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
+                String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
                 if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                     builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniMesh(
                             geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
@@ -2283,7 +2329,8 @@ public final class CarriageDynamicVisualEmitter {
                 WorkbenchModels.SceneConfig cfg;
                 boolean hasDoor;
                 List<String> allTexHashes;
-                if (cached != null && cached.srcState == b && cached.assetGen == curAssetGen && cached.wbCfg != null) {
+                if (cached != null && cached.srcState == b && cached.wbCfg != null
+                        && (cached.assetGen == curAssetGen || cached.wbAssets.complete)) {
                     cfg = cached.wbCfg;
                     hasDoor = cached.hasDoorNode;
                     allTexHashes = cached.texHashes;
@@ -2301,20 +2348,14 @@ public final class CarriageDynamicVisualEmitter {
                     Optional<ModelWorkbenchCellData> wbOpt = b.payloadAs(ModelWorkbenchCellData.class);
                     cfg = wbOpt.map(WorkbenchModels::fromCellData).orElse(WorkbenchModels.SceneConfig.EMPTY);
                     hasDoor = hasAnyDoorNode(cfg);
-                    Set<String> hSet = new java.util.LinkedHashSet<>();
-                    for (String h : cfg.referencedAssetHashes()) {
-                        hSet.add(h);
-                        WorkbenchMeshData mesh = assets.meshForHash(h);
-                        if (mesh != null) {
-                            hSet.addAll(mesh.referencedTextureHashes());
-                        }
-                    }
-                    allTexHashes = List.copyOf(hSet);
+                    WorkbenchAssets resolved = new WorkbenchAssets(cfg, assets, false);
+                    allTexHashes = resolved.textureHashes;
                     CachedStaticAttachment entry = cached != null ? cached : new CachedStaticAttachment();
                     entry.srcState = b;
                     entry.bodyGid = bodyGid;
                     entry.assetGen = curAssetGen;
                     entry.wbCfg = cfg;
+                    entry.wbAssets = resolved;
                     entry.hasDoorNode = hasDoor;
                     entry.texHashes = allTexHashes;
                     entry.frame = null;
@@ -2326,21 +2367,16 @@ public final class CarriageDynamicVisualEmitter {
                     queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(h, false), h, assets, texSink);
                     queueTexture(CustomSceneEmitter.workbenchSmoothTextureId(h, true), h, assets, texSink);
                 }
-                long readyMask = 0L;
-                for (int hi = 0, hn = allTexHashes.size(); hi < hn; hi++) {
-                    String h = allTexHashes.get(hi);
-                    if (assets.hasTexture(h) || assets.meshForHash(h) != null) {
-                        readyMask = readyMask * 31L + (hi + 1L);
-                    }
-                }
+                WorkbenchAssets wb = cached.wbAssets;
+                long readyMask = wb.readyMask;
                 if (!hasDoor) {
                     liveChildren.add(chaserGid);
                     long cfgSig = cfg.renderSignature();
-                    String geomId = "hexie:wb_cfg:" + Long.toHexString(cfgSig) + "_" + Long.toHexString(readyMask);
+                    String geomId = "hexie:wb_cfg:" + Long.toHexString(cfgSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
                     long rev = nextRev(chaserGid, cfgSig * 31L + readyMask);
                     if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                         builder.addProceduralMesh(CustomSceneEmitter.buildWorkbenchMesh(
-                                geomId, 1L, cfg, 0.0f, assets::meshForHash, assets::hasTexture));
+                                geomId, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
                     }
                     ActionGroupFrame.GroupKind wbKind = bodyGid == ActionGroupFrame.ROOT_PARENT
                             ? ActionGroupFrame.GroupKind.STATIC_WORLD : ActionGroupFrame.GroupKind.ATTACHMENT;
@@ -2373,11 +2409,11 @@ public final class CarriageDynamicVisualEmitter {
                         if (sc != null && sc.stateSig == staticStateSig && sc.parentGid == bodyGid && sc.frames.length == 1) {
                             builder.addGroup(sc.frames[0]);
                         } else {
-                            String staticGeomId = "hexie:wb_st:" + Long.toHexString(sSig) + "_" + Long.toHexString(readyMask);
+                            String staticGeomId = "hexie:wb_st:" + Long.toHexString(sSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
                             if (emittedSharedProceduralGeomIds.add(staticGeomId) && !assets.hasCompiledGeometry(staticGeomId, 1L)) {
                                 builder.addProceduralMesh(CustomSceneEmitter.buildWorkbenchStaticMesh(
                                         staticGeomId, 1L, cfg, true, false, 0.5, 0.0, 0.5,
-                                        assets::meshForHash, assets::hasTexture));
+                                        wb::meshForHash, wb::hasTexture));
                             }
                             long sRev = nextRev(staticGid, staticStateSig);
                             RenderPose anchor = RenderPose.translated(cell.x(), cell.y(), cell.z());
@@ -2433,11 +2469,11 @@ public final class CarriageDynamicVisualEmitter {
                         }
                         RenderPose prevDoorPose = (tickInterpEnabled && dc != null && dc.parentGid == bodyGid && dc.frames.length == 1)
                                 ? dc.frames[0].currentPose() : null;
-                        String doorGeomId = "hexie:wb_dr:" + Long.toHexString(rSig) + "_" + Long.toHexString(readyMask);
+                        String doorGeomId = "hexie:wb_dr:" + Long.toHexString(rSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
                         if (emittedSharedProceduralGeomIds.add(doorGeomId) && !assets.hasCompiledGeometry(doorGeomId, 1L)) {
                             builder.addProceduralMesh(CustomSceneEmitter.buildWorkbenchDoorRootMesh(
                                     doorGeomId, 1L, root, 0.0, 0.0, 0.0,
-                                    assets::meshForHash, assets::hasTexture));
+                                    wb::meshForHash, wb::hasTexture));
                         }
                         long doorRev = nextRev(doorGid, rSig * 31L + readyMask);
                         RenderPose doorPose = CustomSceneEmitter.emitWorkbenchDoorPose(baseX, baseY, baseZ, root, doorProg);
@@ -2473,7 +2509,7 @@ public final class CarriageDynamicVisualEmitter {
                 String geomId = "hexie:car_wb:" + carKey + ":" + cellUnderscoreKey(cell);
                 if (needsMesh(chaserGid, meshSig)) {
                     builder.addProceduralMesh(CustomSceneEmitter.buildWorkbenchMesh(
-                            geomId, rev, cfg, doorProg, assets::meshForHash, assets::hasTexture));
+                            geomId, rev, cfg, doorProg, wb::meshForHash, wb::hasTexture));
                 }
                 builder.addGroup(new ActionGroupFrame(
                         chaserGid, bodyGid, ActionGroupFrame.GroupKind.DOOR_OR_MOVING_PART, rev,
@@ -2770,7 +2806,7 @@ public final class CarriageDynamicVisualEmitter {
         long readyMask = 0L;
         if (!att.carDecals.isEmpty()) {
             for (int i = 0, n = att.carDecals.size(); i < n; i++) {
-                if (assets.hasTexture(att.carDecals.get(i).decal().imageHash())) {
+                if (assets.hasDecalTexture(att.carDecals.get(i).decal().imageHash())) {
                     readyMask = readyMask * 31L + (i + 1L);
                 }
             }
@@ -2786,7 +2822,7 @@ public final class CarriageDynamicVisualEmitter {
             }
             for (int i = 0, n = att.carDecals.size(); i < n; i++) {
                 StickerEntry se = att.carDecals.get(i);
-                if (assets.hasTexture(se.decal().imageHash())) {
+                if (assets.hasDecalTexture(se.decal().imageHash())) {
                     built.add(se.toChannelFSubmission(bodyGid, seq++, false));
                 }
             }
@@ -2854,6 +2890,7 @@ public final class CarriageDynamicVisualEmitter {
         Set<Cell> stickeredCells = parsedAtt.stickeredCells;
         List<DynamicCellEntry> mergedFpEntries = null;
         long mergedFpSig = 17L;
+        boolean mergedFpComplete = true;
         for (int di = 0, dn = dynamicCells.size(); di < dn; di++) {
             DynamicCellEntry dce = dynamicCells.get(di);
             Cell cell = dce.cell();
@@ -2906,17 +2943,19 @@ public final class CarriageDynamicVisualEmitter {
                         .map(PanelConfig::fromCellData)
                         .orElse(PanelConfig.DEFAULT);
                 long readyMask = 0L;
+                boolean paintComplete = true;
                 int hIdx = 0;
                 for (String h : cfg.allReferencedHashes()) {
                     if (paintHashSet == null) paintHashSet = new java.util.LinkedHashSet<>();
                     paintHashSet.add(h);
                     if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hIdx + 1L);
+                    else paintComplete = false;
                     hIdx++;
                 }
                 long cfgSig = cfg.renderSignature();
                 long partSig = cfgSig * 31L + facing.ordinal() * 17L + readyMask ^ cell.hashCode();
                 if (!stickeredCells.isEmpty() && stickeredCells.contains(cell)) {
-                    String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
+                    String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
                     if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                         builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
                                 geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
@@ -2931,6 +2970,7 @@ public final class CarriageDynamicVisualEmitter {
                 } else {
                     if (mergedFpEntries == null) mergedFpEntries = new ArrayList<>(64);
                     mergedFpEntries.add(dce);
+                    mergedFpComplete &= paintComplete;
                     mergedFpSig = mergedFpSig * 31L + partSig;
                     rigidSig = rigidSig * 31L + partSig;
                 }
@@ -2945,18 +2985,20 @@ public final class CarriageDynamicVisualEmitter {
                         .orElse(RoofConfig.DEFAULT);
                 boolean acOpen = "true".equalsIgnoreCase(props.get("open"));
                 long readyMask = 0L;
+                boolean paintComplete = true;
                 int hIdx = 0;
                 for (String h : cfg.allReferencedHashes()) {
                     if (paintHashSet == null) paintHashSet = new java.util.LinkedHashSet<>();
                     paintHashSet.add(h);
                     if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hIdx + 1L);
+                    else paintComplete = false;
                     hIdx++;
                 }
                 long cfgSig = CustomSceneEmitter.roofSignature(cfg);
                 long partSig = cfgSig * 31L + facing.ordinal() * 13L + (acOpen ? 1L : 0L) + readyMask ^ cell.hashCode();
                 if (!stickeredCells.isEmpty() && stickeredCells.contains(cell)) {
                     String geomId = "hexie:fpr_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal()
-                            + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask);
+                            + "_" + (acOpen ? 1 : 0) + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
                     if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                         builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
                                 geomId, 1L, facing, cfg, acOpen, assets::hasTexture));
@@ -2970,6 +3012,7 @@ public final class CarriageDynamicVisualEmitter {
                 } else {
                     if (mergedFpEntries == null) mergedFpEntries = new ArrayList<>(64);
                     mergedFpEntries.add(dce);
+                    mergedFpComplete &= paintComplete;
                     mergedFpSig = mergedFpSig * 31L + partSig;
                     rigidSig = rigidSig * 31L + partSig;
                 }
@@ -2983,17 +3026,19 @@ public final class CarriageDynamicVisualEmitter {
                         .map(OmniConfig::fromCellData)
                         .orElse(OmniConfig.DEFAULT);
                 long readyMask = 0L;
+                boolean paintComplete = true;
                 int hIdx = 0;
                 for (String h : cfg.allReferencedHashes()) {
                     if (paintHashSet == null) paintHashSet = new java.util.LinkedHashSet<>();
                     paintHashSet.add(h);
                     if (assets.hasTexture(h)) readyMask = readyMask * 31L + (hIdx + 1L);
+                    else paintComplete = false;
                     hIdx++;
                 }
                 long cfgSig = CustomSceneEmitter.omniSignature(cfg);
                 long partSig = cfgSig * 31L + facing.ordinal() * 19L + readyMask ^ cell.hashCode();
                 if (!stickeredCells.isEmpty() && stickeredCells.contains(cell)) {
-                    String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask);
+                    String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + facing.ordinal() + "_" + Long.toHexString(readyMask) + (paintComplete ? "" : "~pending");
                     if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                         builder.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniMesh(
                                 geomId, 1L, 0.0, 0.0, 0.0, facing, cfg, assets::hasTexture));
@@ -3008,6 +3053,7 @@ public final class CarriageDynamicVisualEmitter {
                 } else {
                     if (mergedFpEntries == null) mergedFpEntries = new ArrayList<>(64);
                     mergedFpEntries.add(dce);
+                    mergedFpComplete &= paintComplete;
                     mergedFpSig = mergedFpSig * 31L + partSig;
                     rigidSig = rigidSig * 31L + partSig;
                 }
@@ -3021,30 +3067,17 @@ public final class CarriageDynamicVisualEmitter {
                 boolean anyDoor = hasAnyDoorNode(cfg);
                 boolean nestedDoor = anyDoor && hasNestedDoorNode(cfg);
                 if (!anyDoor) {
-                    Set<String> localHashes = new java.util.LinkedHashSet<>();
-                    for (String h : cfg.referencedAssetHashes()) {
-                        localHashes.add(h);
+                    WorkbenchAssets wb = new WorkbenchAssets(cfg, assets, false);
+                    if (!wb.textureHashes.isEmpty()) {
                         if (wbHashSet == null) wbHashSet = new java.util.LinkedHashSet<>();
-                        wbHashSet.add(h);
-                        WorkbenchMeshData mesh = assets.meshForHash(h);
-                        if (mesh != null) {
-                            localHashes.addAll(mesh.referencedTextureHashes());
-                            wbHashSet.addAll(mesh.referencedTextureHashes());
-                        }
+                        wbHashSet.addAll(wb.textureHashes);
                     }
-                    long readyMask = 0L;
-                    int hIdx = 0;
-                    for (String h : localHashes) {
-                        if (assets.hasTexture(h) || assets.meshForHash(h) != null) {
-                            readyMask = readyMask * 31L + (hIdx + 1L);
-                        }
-                        hIdx++;
-                    }
+                    long readyMask = wb.readyMask;
                     long cfgSig = cfg.renderSignature();
-                    String geomId = "hexie:wb_cfg:" + Long.toHexString(cfgSig) + "_" + Long.toHexString(readyMask);
+                    String geomId = "hexie:wb_cfg:" + Long.toHexString(cfgSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
                     if (emittedSharedProceduralGeomIds.add(geomId) && !assets.hasCompiledGeometry(geomId, 1L)) {
                         builder.addProceduralMesh(CustomSceneEmitter.buildWorkbenchMesh(
-                                geomId, 1L, cfg, 0.0f, assets::meshForHash, assets::hasTexture));
+                                geomId, 1L, cfg, 0.0f, wb::meshForHash, wb::hasTexture));
                     }
                     rigidParts.add(ModelPartRef.of(geomId, "solid", RenderPose.translated(cell.x(), cell.y(), cell.z())));
                     rigidSig = rigidSig * 31L + (cfgSig * 31L + readyMask) ^ cell.hashCode();
@@ -3053,30 +3086,18 @@ public final class CarriageDynamicVisualEmitter {
                 if (!nestedDoor) {
                     // Split static roots into rigid_attach while top-level DOOR roots emit as pose-only moving children!
                     if (hasVisibleStaticRoots(cfg)) {
-                        Set<String> localHashes = new java.util.LinkedHashSet<>();
-                        for (WorkbenchModels.Node root : cfg.roots()) {
-                            if (root != null && root.visible() && root.nodeType() != WorkbenchModels.NodeType.DOOR) {
-                                collectNodeAssetHashes(root, 0, assets, localHashes);
-                            }
-                        }
-                        if (!localHashes.isEmpty()) {
+                        WorkbenchAssets wb = new WorkbenchAssets(cfg, assets, true);
+                        if (!wb.textureHashes.isEmpty()) {
                             if (wbHashSet == null) wbHashSet = new java.util.LinkedHashSet<>();
-                            wbHashSet.addAll(localHashes);
+                            wbHashSet.addAll(wb.textureHashes);
                         }
-                        long readyMask = 0L;
-                        int hIdx = 0;
-                        for (String h : localHashes) {
-                            if (assets.hasTexture(h) || assets.meshForHash(h) != null) {
-                                readyMask = readyMask * 31L + (hIdx + 1L);
-                            }
-                            hIdx++;
-                        }
+                        long readyMask = wb.readyMask;
                         long sSig = workbenchStaticSignature(cfg);
-                        String staticGeomId = "hexie:wb_st:" + Long.toHexString(sSig) + "_" + Long.toHexString(readyMask);
+                        String staticGeomId = "hexie:wb_st:" + Long.toHexString(sSig) + "_" + Long.toHexString(readyMask) + (wb.complete ? "" : "~pending");
                         if (emittedSharedProceduralGeomIds.add(staticGeomId) && !assets.hasCompiledGeometry(staticGeomId, 1L)) {
                             builder.addProceduralMesh(CustomSceneEmitter.buildWorkbenchStaticMesh(
                                     staticGeomId, 1L, cfg, true, false, 0.5, 0.0, 0.5,
-                                    assets::meshForHash, assets::hasTexture));
+                                    wb::meshForHash, wb::hasTexture));
                         }
                         rigidParts.add(ModelPartRef.of(staticGeomId, "solid", RenderPose.translated(cell.x(), cell.y(), cell.z())));
                         rigidSig = rigidSig * 31L + (sSig * 31L + readyMask) ^ cell.hashCode();
@@ -3178,7 +3199,7 @@ public final class CarriageDynamicVisualEmitter {
             // Merge ALL unstickered FreePaint cells in this carriage into ONE content-hash-shared
             // ProceduralMeshSpec (shared across identical cars on 8/16-car trains; collapses ~1,000 PartRecords -> ~5!).
             long carFpSig = mergedFpSig ^ (mergedFpEntries.size() * 0x9E3779B97F4A7C15L);
-            String carFpGeomId = "hexie:fp_car:" + Long.toHexString(carFpSig);
+            String carFpGeomId = "hexie:fp_car:" + Long.toHexString(carFpSig) + (mergedFpComplete ? "" : "~pending");
             if (emittedSharedProceduralGeomIds.add(carFpGeomId) && !assets.hasCompiledGeometry(carFpGeomId, 1L)) {
                 List<ProceduralMeshSpec.Tri> mergedTris = new ArrayList<>(mergedFpEntries.size() * 14);
                 for (int fi = 0, fn = mergedFpEntries.size(); fi < fn; fi++) {
@@ -3231,7 +3252,7 @@ public final class CarriageDynamicVisualEmitter {
             List<StickerEntry> carDecs = parsedAtt.carDecals;
             for (int di = 0, dn = carDecs.size(); di < dn; di++) {
                 StickerEntry se = carDecs.get(di);
-                if (assets.hasTexture(se.decal().imageHash())
+                if (assets.hasDecalTexture(se.decal().imageHash())
                         && intersectsCellSet(se.affectedCells(), stickeredFpCellSet)) {
                     spOps.add(se.toChannelFSubmission(stickeredPaintGid, seq++, false));
                     stickeredFpSig = stickeredFpSig * 31L + se.id().hashCode() * 19L + se.revision();

@@ -78,6 +78,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
 
     @FunctionalInterface
     public interface CustomBlockCompiler {
+        /** Coordinates in the returned mesh are relative to the block. */
         CompiledMesh tryCompile(BlockAndTintGetter region, BlockPos pos, BlockState state, RenderType renderType);
     }
 
@@ -105,6 +106,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
 
     private final Map<String, CompiledMesh> explicitMeshes = new ConcurrentHashMap<>();
     private final Map<String, Long> explicitMeshRevisions = new ConcurrentHashMap<>();
+    private static final String[] MODEL_LAYERS = {"", "|layer=cutout", "|layer=solid", "|layer=translucent"};
+    private final Set<String> sessionProceduralIds = ConcurrentHashMap.newKeySet();
     private final Map<String, CompiledMesh> resolvedModelCache = new ConcurrentHashMap<>();
     private final Map<String, List<PartTriangleSource.TriangleVertex>> partTriangleCache = new ConcurrentHashMap<>();
     private final Map<String, BlockState> keyedBlockStates = new ConcurrentHashMap<>();
@@ -159,6 +162,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     public void registerExplicitMesh(String geometryId, CompiledMesh mesh) {
         if (geometryId == null || geometryId.isBlank()) return;
         explicitMeshRevisions.remove(geometryId);
+        sessionProceduralIds.remove(geometryId);
         if (mesh == null || mesh.isEmpty()) {
             explicitMeshes.remove(geometryId);
         } else {
@@ -166,14 +170,11 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             IndexedLodMesh.prewarmAsync(mesh);
         }
         resolvedModelCache.remove(geometryId);
-        partTriangleCache.remove(geometryId);
-        partTriangleCache.remove(geometryId + "|layer=cutout");
-        partTriangleCache.remove(geometryId + "|layer=solid");
-        partTriangleCache.remove(geometryId + "|layer=translucent");
+        for (String suffix : MODEL_LAYERS) partTriangleCache.remove(geometryId + suffix);
     }
 
     private static boolean isPersistableProceduralGeomId(String gid) {
-        return gid != null && (gid.startsWith("hexie:fp_car:")
+        return gid != null && !gid.endsWith("~pending") && (gid.startsWith("hexie:fp_car:")
                 || gid.startsWith("hexie:fpp_cfg:")
                 || gid.startsWith("hexie:fpr_cfg:")
                 || gid.startsWith("hexie:fpo_cfg:")
@@ -204,11 +205,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         explicitMeshes.put(geometryId, restored);
         explicitMeshRevisions.put(geometryId, revision);
         resolvedModelCache.remove(geometryId);
-        partTriangleCache.remove(geometryId);
-        partTriangleCache.remove(geometryId + "|layer=cutout");
-        partTriangleCache.remove(geometryId + "|layer=solid");
-        partTriangleCache.remove(geometryId + "|layer=translucent");
-        IndexedLodMesh.prewarmAsync(restored);
+        for (String suffix : MODEL_LAYERS) partTriangleCache.remove(geometryId + suffix);
         return true;
     }
 
@@ -236,6 +233,10 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         boolean restoredFromDisk = mesh != null && !mesh.isEmpty();
         if (!restoredFromDisk) {
             mesh = fromProceduralMesh(spec);
+            if (!persistable && !mesh.isEmpty()) {
+                mesh = mesh.withoutDiskCache();
+                sessionProceduralIds.add(gid);
+            }
         }
         if (mesh == null || mesh.isEmpty()) {
             explicitMeshes.remove(gid);
@@ -247,13 +248,10 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             if (diskKey != null && !restoredFromDisk) {
                 MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
             }
-            IndexedLodMesh.prewarmAsync(mesh);
+            if (!restoredFromDisk) IndexedLodMesh.prewarmAsync(mesh);
         }
         resolvedModelCache.remove(gid);
-        partTriangleCache.remove(gid);
-        partTriangleCache.remove(gid + "|layer=cutout");
-        partTriangleCache.remove(gid + "|layer=solid");
-        partTriangleCache.remove(gid + "|layer=translucent");
+        for (String suffix : MODEL_LAYERS) partTriangleCache.remove(gid + suffix);
         return mesh;
     }
 
@@ -380,16 +378,14 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         return new double[]{minX, minY, minZ, maxX, maxY, maxZ};
     }
 
-    public record ResolvedWorldBlockMesh(CompiledMesh mesh, boolean worldSpace) {}
-
     /**
      * Unified single geometry entry point for inspecting any world block's compiled triangles
      * (FreePaint procedural blocks via {@code customBlockCompilers}, unwrapped {@link StaticShellModel}s,
      * and standard {@link BakedModel}s via canonical {@link #compileBlockState}).
      */
-    public ResolvedWorldBlockMesh resolveWorldBlockMesh(BlockAndTintGetter level, BlockPos pos, BlockState state) {
+    public CompiledMesh resolveWorldBlockMesh(BlockAndTintGetter level, BlockPos pos, BlockState state) {
         if (state == null || state.isAir()) {
-            return new ResolvedWorldBlockMesh(CompiledMesh.EMPTY, false);
+            return CompiledMesh.EMPTY;
         }
         if (level != null && pos != null) {
             for (CustomBlockCompiler custom : customBlockCompilers) {
@@ -398,22 +394,33 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     cm = custom.tryCompile(level, pos, state, RenderType.cutout());
                 }
                 if (cm != null && !cm.isEmpty()) {
-                    return new ResolvedWorldBlockMesh(cm, true);
+                    return cm;
                 }
             }
         }
         if (state.getRenderShape() == RenderShape.INVISIBLE) {
-            return new ResolvedWorldBlockMesh(CompiledMesh.EMPTY, false);
+            return CompiledMesh.EMPTY;
         }
-        return new ResolvedWorldBlockMesh(compileBlockState(state), false);
+        return compileBlockState(state);
     }
 
     public void evictCarriageSpecialCache(long bodyGroupId) {
         // Content-addressable sharedCarriageBatchCache is globally shared across carriages and persistent until reload.
     }
 
-    public void clearCarriageSpecialCaches() {
-        // Keep content-addressable sharedCarriageBatchCache across temporary world/session transitions.
+    /** Session revisions and per-cell model names may recur with different content in the next world. */
+    public void clearSessionProceduralMeshes(java.util.function.Consumer<String> unregister) {
+        for (String id : sessionProceduralIds) {
+            explicitMeshRevisions.remove(id);
+            explicitMeshes.remove(id);
+            resolvedModelCache.remove(id);
+            for (String suffix : MODEL_LAYERS) {
+                String key = id + suffix;
+                partTriangleCache.remove(key);
+                unregister.accept(key);
+            }
+        }
+        sessionProceduralIds.clear();
     }
 
     public long modelGeneration() {
@@ -517,16 +524,9 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         });
     }
 
-    /**
-     * Pre-warms ALL standalone models, ALL {@code hexie:*} block states (deduplicated by BakedModel identity),
-     * and all disk-cached FreeSticker-modified models right after {@code ModelEvent.BakingCompleted}
-     * during game loading — guaranteeing every mod block &amp; model enters the renderer in the exact same
-     * canonicalized, indexed state cached under {@code .minecraft/hexie_cache/models/}.
-     */
+    /** Resolve current baked resources only. Custom meshes are looked up by content on demand. */
     public void prewarmModelCaches(Map<ModelResourceLocation, BakedModel> bakedModels) {
         if (bakedModels == null || bakedModels.isEmpty()) return;
-        MeshDiskCache.prewarmFromDiskAsync();
-        StickerModifiedModelCache.prewarmFromDiskAsync();
         int warmedStandalone = 0;
         int warmedBlockStates = 0;
         int uniqueBlockModels = 0;
@@ -693,9 +693,6 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 }
             }
         }
-
-        // Also pre-warm previously cached FreeSticker-modified (随心贴) models from disk
-        StickerModifiedModelCache.prewarmFromDiskAsync();
 
         HexieNeoForgeMod.LOGGER.info(
                 "Pre-warmed HeXie canonical model caches at game load: {} standalone, {} unique block models ({} states), {} disk .hxcm hits + GPU residency queued",
@@ -1818,7 +1815,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             rand.setSeed(state.getSeed(pos));
             for (BakedQuad q : model.getQuads(state, dir, rand, modelData, layer)) {
                 int argb = quadArgb(colors, state, region, pos, q);
-                faceId = unpackQuad(q, pos.getX(), pos.getY(), pos.getZ(), mat, translucent, 0, false, argb, faceId, tris);
+                faceId = unpackQuad(q, 0, 0, 0, mat, translucent, 0, false, argb, faceId, tris);
             }
         }
         return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.of(tris).canonicalize());
@@ -1852,7 +1849,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         List<CompiledMesh.Tri> tris = new ArrayList<>(cells.size() * 24);
         int faceId = 0;
         BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
-        Pose shiftFromWorld = new Pose(new Vec(-origin.getX(), -origin.getY(), -origin.getZ()), 0, 0, 0, 1);
+        boolean cacheable = true;
 
         for (BlockPos bp : cells) {
             BlockState state = level.getBlockState(bp);
@@ -1869,7 +1866,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     cm = custom.tryCompile(level, bp, state, RenderType.cutout());
                 }
                 if (cm != null && !cm.isEmpty()) {
-                    CompiledMesh local = cm.transform(shiftFromWorld);
+                    cacheable &= cm.diskCacheable();
+                    CompiledMesh local = cm.transform(new Pose(new Vec(ox, oy, oz), 0, 0, 0, 1));
                     tris.addAll(local.triangles());
                     emittedCustom = true;
                     break;
@@ -1940,10 +1938,13 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                 }
             }
         }
-        return tris.isEmpty() ? CompiledMesh.EMPTY : internCompiledMesh(CompiledMesh.of(tris).canonicalize());
+        CompiledMesh result = CompiledMesh.of(tris).canonicalize();
+        return cacheable ? internCompiledMesh(result) : result.withoutDiskCache();
     }
 
     public boolean isHeXieBlock(Block block) {
+        Boolean known = hexieBlockCache.get(block);
+        if (known != null) return known;
         return hexieBlockCache.computeIfAbsent(block, b -> {
             ResourceLocation key = BuiltInRegistries.BLOCK.getKey(b);
             return key != null && HexieCore.MOD_ID.equals(key.getNamespace());
@@ -1951,9 +1952,9 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     public boolean usesCachedModelShadow(BlockState state) {
-        if (state == null || state.isAir() || state.getRenderShape() == RenderShape.INVISIBLE) return false;
-        Block block = state.getBlock();
-        if (!isHeXieBlock(block)) return false;
+        // Most terrain belongs to other namespaces. Do not query its model on every voxel.
+        if (state == null || !isHeXieBlock(state.getBlock())) return false;
+        if (state.isAir() || state.getRenderShape() == RenderShape.INVISIBLE) return false;
         if (state.canOcclude() && Block.isShapeFullBlock(state.getOcclusionShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))) {
             return false;
         }

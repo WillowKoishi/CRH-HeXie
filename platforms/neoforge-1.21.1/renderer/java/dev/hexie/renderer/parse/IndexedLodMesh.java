@@ -41,6 +41,8 @@ public final class IndexedLodMesh {
             Collections.synchronizedMap(new WeakHashMap<>());
     private static final ConcurrentHashMap<MeshDiskCache.MeshKey, CompletableFuture<IndexedLodMesh>> IN_FLIGHT =
             new ConcurrentHashMap<>();
+    private static final java.util.Set<CompiledMesh> PREPARED =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final ExecutorService PREWARM_POOL = Executors.newFixedThreadPool(
             Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2)),
             r -> {
@@ -94,7 +96,7 @@ public final class IndexedLodMesh {
         if (cached != null) return cached;
 
         int triCount = end - start;
-        long[] hash = triCount >= 64 ? MeshDiskCache.contentHash(compiled.triangles(), start, end) : null;
+        long[] hash = triCount >= 64 && compiled.diskCacheable() ? MeshDiskCache.contentHash(compiled.triangles(), start, end) : null;
         if (hash != null) {
             IndexedLodMesh ramHit = MeshDiskCache.getRam(hash[0], hash[1]);
             if (ramHit != null) {
@@ -156,14 +158,26 @@ public final class IndexedLodMesh {
 
     /** Pre-warms lossless vertex deduplication and binary disk cache off the render thread when a model registers. */
     public static void prewarmAsync(CompiledMesh compiled) {
-        if (compiled == null || compiled.isEmpty()) return;
-        PREWARM_POOL.execute(() -> {
+        if (compiled == null || compiled.isEmpty() || !PREPARED.add(compiled)) return;
+        for (var sub : compiled.submeshes()) {
+            if (sub.end() > sub.start() && getIfWarm(compiled, sub.start(), sub.end()) == null) {
+                PREWARM_POOL.execute(() -> prepareMissing(compiled));
+                return;
+            }
+        }
+    }
+
+    private static void prepareMissing(CompiledMesh compiled) {
+        try {
             for (var sub : compiled.submeshes()) {
                 if (sub.end() > sub.start()) {
                     getOrBuild(compiled, sub.start(), sub.end());
                 }
             }
-        });
+        } catch (RuntimeException failure) {
+            PREPARED.remove(compiled);
+            throw failure;
+        }
     }
 
     public static IndexedLodMesh build(List<CompiledMesh.Tri> triangles, int start, int end, float defaultSkyLight) {

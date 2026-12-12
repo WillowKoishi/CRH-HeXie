@@ -4,6 +4,8 @@ import dev.hexie.renderer.*;
 import dev.hexie.renderer.mc.*;
 import dev.hexie.renderer.parse.CompiledMesh;
 import dev.hexie.renderer.sable.ShipSpace;
+import dev.hexie.renderer.neoforge.ShadowBatch.GeometryRange;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -196,49 +198,27 @@ final class WorldCasters {
     }
 
     private record CachedSection(int secX, int secY, int secZ,
-                                 List<ForwardLight.Box> boxes,
-                                 List<ForwardLight.Lamp> emitters,
-                                 float[] opaqueVerts,
-                                 float[] cutoutVerts,
-                                 long contentHash) {
+                                 float[] boxes, List<ForwardLight.Lamp> emitters,
+                                 float[] opaqueVerts, float[] cutoutVerts) {
         static CachedSection empty(int sx, int sy, int sz) {
-            return new CachedSection(sx, sy, sz, List.of(), List.of(), EMPTY_FLOATS, EMPTY_FLOATS, 0L);
+            return new CachedSection(sx, sy, sz, EMPTY_FLOATS, List.of(), EMPTY_FLOATS, EMPTY_FLOATS);
         }
 
         boolean hasShadowGeometry() {
-            return !boxes.isEmpty() || !emitters.isEmpty() || opaqueVerts.length > 0 || cutoutVerts.length > 0;
+            return boxes.length != 0 || !emitters.isEmpty() || opaqueVerts.length != 0 || cutoutVerts.length != 0;
         }
-    }
 
-    private static long hashSectionContent(List<ForwardLight.Box> boxes, List<ForwardLight.Lamp> emitters,
-                                           float[] op, float[] cut) {
-        if (boxes.isEmpty() && emitters.isEmpty() && op.length == 0 && cut.length == 0) return 0L;
-        long h = 1469598103934665603L;
-        h = (h ^ boxes.size()) * 1099511628211L;
-        for (int i = 0, n = boxes.size(); i < n; i++) {
-            var b = boxes.get(i);
-            h = (h ^ Double.doubleToLongBits(b.low().x())) * 1099511628211L;
-            h = (h ^ Double.doubleToLongBits(b.low().y())) * 1099511628211L;
-            h = (h ^ Double.doubleToLongBits(b.low().z())) * 1099511628211L;
-            h = (h ^ Double.doubleToLongBits(b.high().x())) * 1099511628211L;
-            h = (h ^ Double.doubleToLongBits(b.high().y())) * 1099511628211L;
-            h = (h ^ Double.doubleToLongBits(b.high().z())) * 1099511628211L;
+        // A light-only edit must not invalidate geometry. Compare all UVs and positions
+        // (the previous sampled hash could miss a change to Y, Z or a cutout UV).
+        CachedSection reuseUnchanged(CachedSection old) {
+            float[] b = Arrays.equals(boxes, old.boxes) ? old.boxes : boxes;
+            float[] op = Arrays.equals(opaqueVerts, old.opaqueVerts) ? old.opaqueVerts : opaqueVerts;
+            float[] cut = Arrays.equals(cutoutVerts, old.cutoutVerts) ? old.cutoutVerts : cutoutVerts;
+            if (b == old.boxes && op == old.opaqueVerts && cut == old.cutoutVerts && emitters.equals(old.emitters)) {
+                return old;
+            }
+            return new CachedSection(secX, secY, secZ, b, emitters, op, cut);
         }
-        h = (h ^ emitters.size()) * 1099511628211L;
-        for (int i = 0, n = emitters.size(); i < n; i++) {
-            var e = emitters.get(i);
-            h = (h ^ e.source().lightId()) * 1099511628211L;
-            h = (h ^ Double.doubleToLongBits(e.source().intensity())) * 1099511628211L;
-        }
-        h = (h ^ op.length) * 1099511628211L;
-        for (int i = 0; i < op.length; i += 3) {
-            h = (h ^ Float.floatToRawIntBits(op[i])) * 1099511628211L;
-        }
-        h = (h ^ cut.length) * 1099511628211L;
-        for (int i = 0; i < cut.length; i += 3) {
-            h = (h ^ Float.floatToRawIntBits(cut[i])) * 1099511628211L;
-        }
-        return h == 0L ? 1L : h;
     }
 
     private record PackedShadow(float[] verts, int opaqueVertCount) {
@@ -303,8 +283,12 @@ final class WorldCasters {
 
     private final float[] linearScratch = new float[9];
 
-    private final GpuShadowMap shadowMap = new GpuShadowMap();
-    private final Map<Long, CachedSection> sectionCache = new HashMap<>();
+    private final ShadowBatch terrainBoxes = new ShadowBatch(0);
+    private final ShadowBatch terrainOpaque = new ShadowBatch(1);
+    private final ShadowBatch terrainCutout = new ShadowBatch(1);
+    private final GpuShadowMap shadowMap = new GpuShadowMap(terrainBoxes, terrainOpaque, terrainCutout);
+    private final Long2ObjectOpenHashMap<CachedSection> sectionCache =
+            new Long2ObjectOpenHashMap<>(2600);
     private final Map<BlockState, CachedBlockModel> blockModelCache = new IdentityHashMap<>(512);
     private final Map<Long, CachedSectionShadowMesh> dynamicSectionMeshCache = new HashMap<>();
     private final Map<Long, CachedDynamicGroup> dynamicGroupPoseCache = new HashMap<>();
@@ -312,7 +296,6 @@ final class WorldCasters {
     private long cachedPartSecVer = Long.MIN_VALUE;
     private int cachedPartSecX = Integer.MIN_VALUE, cachedPartSecY = Integer.MIN_VALUE, cachedPartSecZ = Integer.MIN_VALUE;
     private int cachedPartWorldSize = -1;
-    private boolean cachedPartHadDeformed;
     private long cachedStaticWorldTriSig = 17L;
     private final ArrayList<StaticSectionCand> cachedStaticWorldCands = new ArrayList<>(256);
     private final ArrayList<DynamicGroupRef> cachedDynamicGroupRefs = new ArrayList<>(64);
@@ -321,26 +304,19 @@ final class WorldCasters {
     private final ArrayList<ForwardLight.Lamp> lampsScratch = new ArrayList<>(128);
     private final Map<CompiledMesh, PackedShadow> sharedCompiledShadowCache = new WeakHashMap<>();
     private final Set<Long> dirtySections = new HashSet<>();
-    private final Set<Long> pendingDirtySections = new HashSet<>();
+    private final Set<Long> pendingDirtySections = new LinkedHashSet<>();
     private final List<double[]> accumulatedDirtyBounds = new ArrayList<>();
     private boolean pendingRepack;
     private boolean pendingGlobalStaticDirty;
     private long lastRepackNanos;
-    private final FloatBuf repackOpaqueBuf = new FloatBuf(4096);
-    private final FloatBuf repackCutoutBuf = new FloatBuf(4096);
     private final FloatBuf combinedOpaqueBuf = new FloatBuf(4096);
     private final FloatBuf combinedCutoutBuf = new FloatBuf(4096);
-    private List<ForwardLight.Box> cachedBoxes = List.of();
-    private List<GpuShadowMap.GeometryRange> cachedBoxRanges = List.of();
-    private long cachedBoxSignature = Long.MIN_VALUE;
+    private long cachedBoxSignature;
+    private List<ForwardLight.Box> lastShipBoxes = List.of();
+    private GeometryRange lastShipRange;
     private List<ForwardLight.Lamp> emitters = List.of(), nearest = List.of();
-    private float[] terrainOpaqueVerts = EMPTY_FLOATS;
-    private int terrainOpaqueFloats;
-    private float[] terrainCutoutVerts = EMPTY_FLOATS;
-    private int terrainCutoutFloats;
-    private List<GpuShadowMap.GeometryRange> terrainOpaqueRanges = List.of();
-    private List<GpuShadowMap.GeometryRange> terrainCutoutRanges = List.of();
     private long terrainTriRevision = 1L;
+    private boolean staticWorldAtLimit;
     private GpuShadowMap.PackedStaticTris cachedStaticTris = GpuShadowMap.PackedStaticTris.EMPTY;
     private Vec rankedCenter;
     private long cachedTriSignature = Long.MIN_VALUE;
@@ -348,6 +324,7 @@ final class WorldCasters {
     private int lastCenterSecX = Integer.MIN_VALUE, lastCenterSecY = Integer.MIN_VALUE, lastCenterSecZ = Integer.MIN_VALUE;
     private long lastSectionRevision = Long.MIN_VALUE;
     private boolean windowFullyScanned;
+    private boolean missingScanDeferred;
     private int unloadedRetryCountdown;
     private long lastMemoryBytes;
     private boolean lastExactBlockShapes = true;
@@ -383,18 +360,15 @@ final class WorldCasters {
         pendingRepack = false;
         pendingGlobalStaticDirty = false;
         lastRepackNanos = 0L;
-        cachedBoxes = List.of();
-        cachedBoxRanges = List.of();
+        terrainBoxes.finish(null);
+        terrainOpaque.finish(null);
+        terrainCutout.finish(null);
         cachedStaticTris = GpuShadowMap.PackedStaticTris.EMPTY;
-        terrainOpaqueVerts = EMPTY_FLOATS;
-        terrainOpaqueFloats = 0;
-        terrainCutoutVerts = EMPTY_FLOATS;
-        terrainCutoutFloats = 0;
-        terrainOpaqueRanges = List.of();
-        terrainCutoutRanges = List.of();
         emitters = List.of();
         nearest = List.of();
-        cachedBoxSignature = Long.MIN_VALUE;
+        cachedBoxSignature = 0L;
+        lastShipBoxes = List.of();
+        lastShipRange = null;
         cachedTriSignature = Long.MIN_VALUE;
         previous = null;
         currentWetness = 0f;
@@ -482,6 +456,7 @@ final class WorldCasters {
             accumulatedDirtyBounds.clear();
             pendingRepack = true;
             pendingGlobalStaticDirty = true;
+            missingScanDeferred = false;
             previous = level;
             lastMemoryBytes = memoryBytes;
             lastExactBlockShapes = exactBlockShapes;
@@ -531,61 +506,87 @@ final class WorldCasters {
         }
         lastSectionRevision = ClientRenderState.sectionRevision;
 
-        // Re-scan dirty sections with content-hash diff: ignore lighting/translucent-sort republishes with identical geometry!
-        if (!pendingDirtySections.isEmpty()) {
+        // One soft deadline for both queues. Never drop unfinished work or clear the last
+        // published shadow while its replacement waits. A single section is indivisible.
+        int scanBudget = (fastMoving || windowChanged || pendingRepack) ? MAX_NEW_SECTIONS_FAST_MOVE : MAX_NEW_SECTIONS_PER_FRAME;
+        long scanStartNs = System.nanoTime();
+        long scanTimeLimitNs = fastMoving ? MAX_SCAN_BUDGET_FAST_NS : MAX_SCAN_BUDGET_NS;
+        int scannedThisFrame = 0;
+        if (levelChanged || windowChanged) {
+            windowFullyScanned = false;
+            unloadedRetryCountdown = 0;
+        }
+        // If one expensive rescan consumed the whole frame, give the next turn to
+        // missing sections. This prevents a continuous stream of edits starving them.
+        if (!pendingDirtySections.isEmpty() && !missingScanDeferred) {
             int distantRescanned = 0;
-            var it = pendingDirtySections.iterator();
-            while (it.hasNext()) {
-                long key = it.next();
-                int sx = ClientRenderState.unpackSectionX(key);
-                int sy = ClientRenderState.unpackSectionY(key);
-                int sz = ClientRenderState.unpackSectionZ(key);
-                if (Math.abs(sx - centerSecX) > SECTION_RADIUS_XZ
-                        || Math.abs(sz - centerSecZ) > SECTION_RADIUS_XZ
-                        || sy < minSecY || sy > maxSecY) {
-                    sectionCache.remove(key);
+            // Walk nearby updates first. Reserve part of the frame for newly visible
+            // sections while moving, even with a continuous stream of mesh publications.
+            boolean reserveForMissing = !windowFullyScanned && unloadedRetryCountdown == 0;
+            long dirtyBudgetNs = reserveForMissing ? scanTimeLimitNs / 2 : scanTimeLimitNs;
+            int dirtyLimit = reserveForMissing ? scanBudget / 2 : scanBudget;
+            dirtyLoop:
+            for (int pass = 0; pass < 2; pass++) {
+                var it = pendingDirtySections.iterator();
+                while (it.hasNext()) {
+                    long key = it.next();
+                    int sx = ClientRenderState.unpackSectionX(key);
+                    int sy = ClientRenderState.unpackSectionY(key);
+                    int sz = ClientRenderState.unpackSectionZ(key);
+                    if (Math.abs(sx - centerSecX) > SECTION_RADIUS_XZ
+                            || Math.abs(sz - centerSecZ) > SECTION_RADIUS_XZ
+                            || sy < minSecY || sy > maxSecY) {
+                        sectionCache.remove(key);
+                        it.remove();
+                        continue;
+                    }
+                    boolean isNear = Math.abs(sx - centerSecX) <= 2 && Math.abs(sz - centerSecZ) <= 2 && Math.abs(sy - centerSecY) <= 2;
+                    if (isNear != (pass == 0)) continue;
+                    if (!isNear && distantRescanned >= 4) break;
+                    if (scannedThisFrame >= dirtyLimit || (scannedThisFrame > 0 &&
+                            System.nanoTime() - scanStartNs >= dirtyBudgetNs)) break dirtyLoop;
                     it.remove();
-                    continue;
-                }
-                boolean isNear = Math.abs(sx - centerSecX) <= 2 && Math.abs(sz - centerSecZ) <= 2 && Math.abs(sy - centerSecY) <= 2;
-                if (!isNear && distantRescanned >= 4) continue;
-                it.remove();
-                CachedSection old = sectionCache.get(key);
-                if (old == null) continue; // will be scanned by normal missing-section pass below
-                if (!level.hasChunk(sx, sz)) continue;
-                LevelChunkSection[] sections = level.getChunk(sx, sz).getSections();
-                int idx = level.getSectionIndexFromSectionY(sy);
-                LevelChunkSection sec = (idx >= 0 && idx < sections.length) ? sections[idx] : null;
-                CachedSection rebuilt = scanSection(level, sec, sx, sy, sz, blockModelCache, exactBlockShapes);
-                if (!isNear) distantRescanned++;
-                if (rebuilt.contentHash != old.contentHash) {
-                    sectionCache.put(key, rebuilt);
-                    pendingRepack = true;
-                    if (isNear) urgentRepack = true;
-                    if (!pendingGlobalStaticDirty) {
-                        double x0 = sx << 4, y0 = sy << 4, z0 = sz << 4;
-                        accumulatedDirtyBounds.add(new double[]{x0 - 1.0, y0 - 1.0, z0 - 1.0, x0 + 17.0, y0 + 17.0, z0 + 17.0});
+                    CachedSection old = sectionCache.get(key);
+                    if (old == null) {
+                        windowFullyScanned = false;
+                        unloadedRetryCountdown = 0;
+                        continue;
+                    }
+                    if (!level.hasChunk(sx, sz)) {
+                        sectionCache.remove(key);
+                        windowFullyScanned = false;
+                        if (old.hasShadowGeometry()) {
+                            pendingRepack = true;
+                            if (isNear) urgentRepack = true;
+                        }
+                        continue;
+                    }
+                    LevelChunkSection[] sections = level.getChunk(sx, sz).getSections();
+                    int idx = level.getSectionIndexFromSectionY(sy);
+                    LevelChunkSection sec = (idx >= 0 && idx < sections.length) ? sections[idx] : null;
+                    CachedSection rebuilt = scanSection(level, sec, sx, sy, sz, blockModelCache, exactBlockShapes);
+                    scannedThisFrame++;
+                    if (!isNear) distantRescanned++;
+                    rebuilt = rebuilt.reuseUnchanged(old);
+                    if (rebuilt != old) {
+                        sectionCache.put(key, rebuilt);
+                        pendingRepack = true;
+                        if (isNear) urgentRepack = true;
                     }
                 }
             }
         }
 
-        // Scan ONLY missing 16x16x16 sections under a strict 1.5ms/frame budget; once every section in the
-        // 17x17x7 window is cached, skip all 289 level.getChunk() + 2,023 sectionCache.containsKey() probes!
-        if (levelChanged || windowChanged || !pendingDirtySections.isEmpty()) {
-            windowFullyScanned = false;
-            unloadedRetryCountdown = 0;
-        }
+        missingScanDeferred = false;
         if (!windowFullyScanned) {
             if (unloadedRetryCountdown > 0) {
                 unloadedRetryCountdown--;
+            } else if (scannedThisFrame > 0 && (scannedThisFrame >= scanBudget ||
+                    System.nanoTime() - scanStartNs >= scanTimeLimitNs)) {
+                missingScanDeferred = true;
             } else {
-                int scanBudget = (fastMoving || windowChanged || pendingRepack) ? MAX_NEW_SECTIONS_FAST_MOVE : MAX_NEW_SECTIONS_PER_FRAME;
-                long scanTimeLimitNs = fastMoving ? MAX_SCAN_BUDGET_FAST_NS : MAX_SCAN_BUDGET_NS;
-                int scannedThisFrame = 0;
                 boolean anyUnloadedChunk = false;
                 boolean hitBudget = false;
-                long scanStartNs = System.nanoTime();
                 int camSecX = (int) Math.floor(focus.x()) >> 4;
                 int camSecZ = (int) Math.floor(focus.z()) >> 4;
                 int passes = fastMoving ? 2 : 1;
@@ -617,17 +618,13 @@ final class WorldCasters {
                                     if (built.hasShadowGeometry()) {
                                         pendingRepack = true;
                                         if (radius <= 1) urgentRepack = true;
-                                        if (!pendingGlobalStaticDirty) {
-                                            double x0 = sx << 4, y0 = sy << 4, z0 = sz << 4;
-                                            accumulatedDirtyBounds.add(new double[]{x0 - 1.0, y0 - 1.0, z0 - 1.0, x0 + 17.0, y0 + 17.0, z0 + 17.0});
-                                        }
                                     }
                                     scannedThisFrame++;
                                     if (scannedThisFrame >= scanBudget) {
                                         hitBudget = true;
                                         break scanLoop;
                                     }
-                                    if ((scannedThisFrame & 3) == 0 && System.nanoTime() - scanStartNs >= scanTimeLimitNs) {
+                                    if (System.nanoTime() - scanStartNs >= scanTimeLimitNs) {
                                         hitBudget = true;
                                         break scanLoop;
                                     }
@@ -646,6 +643,8 @@ final class WorldCasters {
             }
         }
 
+        ClientRenderState.timings.casterSections += scannedThisFrame;
+
         // Evict sections far outside the active 17x17x7 window
         if (windowChanged && sectionCache.size() > 2600) {
             sectionCache.entrySet().removeIf(e -> {
@@ -659,17 +658,13 @@ final class WorldCasters {
         long nowNs = System.nanoTime();
         long repackThrottle = fastMoving ? REPACK_THROTTLE_FAST_NS : REPACK_THROTTLE_NS;
         boolean cacheChanged = pendingRepack && (urgentRepack || (nowNs - lastRepackNanos >= repackThrottle));
-        List<double[]> dirtyStaticBoundsForShadow = List.of();
+        accumulatedDirtyBounds.clear();
+        List<double[]> dirtyStaticBoundsForShadow = accumulatedDirtyBounds;
         if (cacheChanged) {
             pendingRepack = false;
             lastRepackNanos = nowNs;
-            if (pendingGlobalStaticDirty) {
-                dirtyStaticBoundsForShadow = null; // null signals global static rebuild
-                pendingGlobalStaticDirty = false;
-            } else if (!accumulatedDirtyBounds.isEmpty()) {
-                dirtyStaticBoundsForShadow = new ArrayList<>(accumulatedDirtyBounds);
-            }
-            accumulatedDirtyBounds.clear();
+            if (pendingGlobalStaticDirty) dirtyStaticBoundsForShadow = null;
+            pendingGlobalStaticDirty = false;
             ClientRenderState.timings.terrainScans++;
             // Order active sections nearest-first so near shadow geometry & emitters always get highest priority!
             var activeSections = new ArrayList<CachedSection>(256);
@@ -691,65 +686,21 @@ final class WorldCasters {
                 return dx * dx + dy * dy + dz * dz;
             }));
 
-            var allBoxes = new ArrayList<ForwardLight.Box>(2048);
-            var allBoxRanges = new ArrayList<GpuShadowMap.GeometryRange>(activeSections.size());
             var allEmitters = new ArrayList<ForwardLight.Lamp>(64);
-            repackOpaqueBuf.size = 0;
-            repackCutoutBuf.size = 0;
-            FloatBuf allOpaqueBuf = repackOpaqueBuf;
-            FloatBuf allCutoutBuf = repackCutoutBuf;
-            var allOpaqueRanges = new ArrayList<GpuShadowMap.GeometryRange>(activeSections.size());
-            var allCutoutRanges = new ArrayList<GpuShadowMap.GeometryRange>(activeSections.size());
-            final int maxOpaqueFloats = MAX_OPAQUE_TRIS * TRI_FLOATS;
-            final int maxCutoutFloats = MAX_CUTOUT_TRIS * TRI_FLOATS;
             for (var cs : activeSections) {
-                float sx0 = cs.secX << 4, sy0 = cs.secY << 4, sz0 = cs.secZ << 4;
-                if (!cs.boxes.isEmpty() && allBoxes.size() < boxLimit) {
-                    int first = allBoxes.size();
-                    int take = Math.min(cs.boxes.size(), boxLimit - first);
-                    for (int i = 0; i < take; i++) allBoxes.add(cs.boxes.get(i));
-                    if (take > 0) {
-                        allBoxRanges.add(new GpuShadowMap.GeometryRange(
-                                first, take, sx0, sy0, sz0, sx0 + 16f, sy0 + 16f, sz0 + 16f));
-                    }
-                }
+                int x = cs.secX << 4, y = cs.secY << 4, z = cs.secZ << 4;
+                terrainBoxes.select(cs.boxes, boxLimit, x, y, z);
+                terrainOpaque.select(cs.opaqueVerts, MAX_OPAQUE_TRIS * 3, x, y, z);
+                terrainCutout.select(cs.cutoutVerts, MAX_CUTOUT_TRIS * 3, x, y, z);
                 allEmitters.addAll(cs.emitters);
-                if (cs.opaqueVerts.length > 0 && allOpaqueBuf.size < maxOpaqueFloats) {
-                    int firstVert = allOpaqueBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS;
-                    int avail = maxOpaqueFloats - allOpaqueBuf.size;
-                    int takeFloats = Math.min(cs.opaqueVerts.length, (avail / TRI_FLOATS) * TRI_FLOATS);
-                    if (takeFloats > 0) {
-                        allOpaqueBuf.appendRaw(cs.opaqueVerts, takeFloats);
-                        allOpaqueRanges.add(new GpuShadowMap.GeometryRange(
-                                firstVert, takeFloats / GpuShadowMap.TRI_STRIDE_FLOATS,
-                                sx0 - 1f, sy0 - 1f, sz0 - 1f, sx0 + 17f, sy0 + 17f, sz0 + 17f));
-                    }
-                }
-                if (cs.cutoutVerts.length > 0 && allCutoutBuf.size < maxCutoutFloats) {
-                    int firstVert = allCutoutBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS;
-                    int avail = maxCutoutFloats - allCutoutBuf.size;
-                    int takeFloats = Math.min(cs.cutoutVerts.length, (avail / TRI_FLOATS) * TRI_FLOATS);
-                    if (takeFloats > 0) {
-                        allCutoutBuf.appendRaw(cs.cutoutVerts, takeFloats);
-                        allCutoutRanges.add(new GpuShadowMap.GeometryRange(
-                                firstVert, takeFloats / GpuShadowMap.TRI_STRIDE_FLOATS,
-                                sx0 - 1f, sy0 - 1f, sz0 - 1f, sx0 + 17f, sy0 + 17f, sz0 + 17f));
-                    }
-                }
             }
-            cachedBoxes = allBoxes.isEmpty() ? List.of() : List.copyOf(allBoxes);
-            cachedBoxRanges = allBoxRanges.isEmpty() ? List.of() : List.copyOf(allBoxRanges);
-            cachedBoxSignature++;
-            emitters = allEmitters.isEmpty() ? List.of() : List.copyOf(allEmitters);
-            // Zero-allocation reuse of backing float[] (eliminates 25-40MB GC spikes on every shadow repack!)
-            terrainOpaqueVerts = allOpaqueBuf.data;
-            terrainOpaqueFloats = allOpaqueBuf.size;
-            terrainCutoutVerts = allCutoutBuf.data;
-            terrainCutoutFloats = allCutoutBuf.size;
-            terrainOpaqueRanges = allOpaqueRanges.isEmpty() ? List.of() : List.copyOf(allOpaqueRanges);
-            terrainCutoutRanges = allCutoutRanges.isEmpty() ? List.of() : List.copyOf(allCutoutRanges);
-            terrainTriRevision++;
-            cachedTriSignature = Long.MIN_VALUE;
+            if (terrainBoxes.finish(dirtyStaticBoundsForShadow)) cachedBoxSignature++;
+            boolean opaqueChanged = terrainOpaque.finish(dirtyStaticBoundsForShadow);
+            boolean cutoutChanged = terrainCutout.finish(dirtyStaticBoundsForShadow);
+            // Re-rank static models on camera window changes if the previous
+            // selection filled the budget, even when the terrain itself is unchanged.
+            if (opaqueChanged || cutoutChanged || staticWorldAtLimit) terrainTriRevision++;
+            emitters = allEmitters;
             rankedCenter = null;
         }
 
@@ -811,6 +762,17 @@ final class WorldCasters {
         double winMaxZ = ((centerSecZ + SECTION_RADIUS_XZ + 1) << 4);
 
         boolean hasSections = scene != null && !scene.sections().isEmpty();
+        // A section may disappear without any voxel edits. Its shadow must be
+        // removed from the point atlas as well as from the sun map.
+        if (!hasSections && cachedPartSecVer != Long.MIN_VALUE) {
+            if (!cachedStaticWorldCands.isEmpty()) dirtyStaticBoundsForShadow = null;
+            cachedStaticWorldCands.clear();
+            cachedDynamicGroupRefs.clear();
+            cachedPartSecVer = Long.MIN_VALUE;
+            cachedStaticWorldTriSig = 17L;
+        }
+        int terrainOpaqueFloats = terrainOpaque.count() * GpuShadowMap.TRI_STRIDE_FLOATS;
+        int terrainCutoutFloats = terrainCutout.count() * GpuShadowMap.TRI_STRIDE_FLOATS;
         boolean hasTerrainTris = terrainOpaqueFloats > 0 || terrainCutoutFloats > 0;
         if (hasSections || hasTerrainTris) {
             long triSig = 17L;
@@ -884,12 +846,12 @@ final class WorldCasters {
                             cachedDynamicGroupRefs.add(new DynamicGroupRef(boxedGroup, group, sec));
                         }
                     }
+                    if (staticSig != cachedStaticWorldTriSig) dirtyStaticBoundsForShadow = null;
                     cachedStaticWorldTriSig = staticSig;
                 }
-                triSig = triSig * 31L + cachedStaticWorldTriSig;
+                if (!cachedStaticWorldCands.isEmpty()) triSig = triSig * 31L + cachedStaticWorldTriSig;
 
                 // Only touch the small dynamic/deformed subset per frame, with O(1) primitive Pose fast path!
-                boolean anyDeformedCand = false;
                 for (int di = 0, ds = cachedDynamicGroupRefs.size(); di < ds; di++) {
                     var ref = cachedDynamicGroupRefs.get(di);
                     if (ref.fixedWorldPose && ref.hasPose) {
@@ -1006,10 +968,13 @@ final class WorldCasters {
                 }
             }
             if (triSig != cachedTriSignature) {
+                var priorTris = cachedStaticTris;
+                boolean wasAtLimit = staticWorldAtLimit;
+                staticWorldAtLimit = false;
                 if (cands.isEmpty()) {
                     cachedStaticTris = new GpuShadowMap.PackedStaticTris(
-                            terrainOpaqueVerts, terrainOpaqueFloats / GpuShadowMap.TRI_STRIDE_FLOATS, terrainOpaqueRanges,
-                            terrainCutoutVerts, terrainCutoutFloats / GpuShadowMap.TRI_STRIDE_FLOATS, terrainCutoutRanges,
+                            EMPTY_FLOATS, 0, terrainOpaque.ranges(),
+                            EMPTY_FLOATS, 0, terrainCutout.ranges(),
                             triSig);
                 } else {
                     cands.sort(Comparator.comparingDouble(SectionCand::dist2));
@@ -1017,18 +982,11 @@ final class WorldCasters {
                     combinedCutoutBuf.size = 0;
                     var opBuf = combinedOpaqueBuf;
                     var cutBuf = combinedCutoutBuf;
-                    var opRangesOut = new ArrayList<GpuShadowMap.GeometryRange>(terrainOpaqueRanges.size() + cands.size());
-                    var cutRangesOut = new ArrayList<GpuShadowMap.GeometryRange>(terrainCutoutRanges.size() + cands.size());
-                    if (terrainOpaqueFloats > 0) {
-                        opBuf.appendRaw(terrainOpaqueVerts, terrainOpaqueFloats);
-                        opRangesOut.addAll(terrainOpaqueRanges);
-                    }
-                    if (terrainCutoutFloats > 0) {
-                        cutBuf.appendRaw(terrainCutoutVerts, terrainCutoutFloats);
-                        cutRangesOut.addAll(terrainCutoutRanges);
-                    }
-                    final int maxOpFloats = MAX_OPAQUE_TRIS * TRI_FLOATS;
-                    final int maxCutFloats = MAX_CUTOUT_TRIS * TRI_FLOATS;
+                    // Store only the non-terrain suffix here. The terrain prefix remains resident.
+                    var opRangesOut = new ArrayList<>(terrainOpaque.ranges());
+                    var cutRangesOut = new ArrayList<>(terrainCutout.ranges());
+                    final int maxOpFloats = MAX_OPAQUE_TRIS * TRI_FLOATS - terrainOpaqueFloats;
+                    final int maxCutFloats = MAX_CUTOUT_TRIS * TRI_FLOATS - terrainCutoutFloats;
                     for (var cand : cands) {
                         var sharedInsts = cand.section.sharedInstances();
                         int groupOpFirst = opBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS;
@@ -1146,13 +1104,15 @@ final class WorldCasters {
                         float bz1 = cand.box != null ? (float) cand.box.maxZ : (float) maxZ;
                         int addedOp = (opBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS) - groupOpFirst;
                         if (addedOp > 0) {
-                            opRangesOut.add(new GpuShadowMap.GeometryRange(groupOpFirst, addedOp, bx0, by0, bz0, bx1, by1, bz1));
+                            opRangesOut.add(new GeometryRange(terrainOpaque.count() + groupOpFirst, addedOp, bx0, by0, bz0, bx1, by1, bz1));
                         }
                         int addedCut = (cutBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS) - groupCutFirst;
                         if (addedCut > 0) {
-                            cutRangesOut.add(new GpuShadowMap.GeometryRange(groupCutFirst, addedCut, bx0, by0, bz0, bx1, by1, bz1));
+                            cutRangesOut.add(new GeometryRange(terrainCutout.count() + groupCutFirst, addedCut, bx0, by0, bz0, bx1, by1, bz1));
                         }
                     }
+                    staticWorldAtLimit = (opBuf.size > 0 && opBuf.size == maxOpFloats)
+                            || (cutBuf.size > 0 && cutBuf.size == maxCutFloats);
                     cachedStaticTris = new GpuShadowMap.PackedStaticTris(
                             opBuf.data, opBuf.size / GpuShadowMap.TRI_STRIDE_FLOATS,
                             opRangesOut.isEmpty() ? List.of() : List.copyOf(opRangesOut),
@@ -1160,25 +1120,31 @@ final class WorldCasters {
                             cutRangesOut.isEmpty() ? List.of() : List.copyOf(cutRangesOut),
                             triSig);
                 }
+                // A different truncated selection can change shadows outside the
+                // edited terrain sections, including when the entire suffix drops out.
+                if (wasAtLimit || staticWorldAtLimit
+                        || priorTris.opaqueVertCount() != cachedStaticTris.opaqueVertCount()
+                        || priorTris.cutoutVertCount() != cachedStaticTris.cutoutVertCount()) {
+                    dirtyStaticBoundsForShadow = null;
+                }
                 cachedTriSignature = triSig;
             }
         } else {
+            staticWorldAtLimit = false;
             cachedStaticTris = GpuShadowMap.PackedStaticTris.EMPTY;
+            cachedTriSignature = Long.MIN_VALUE;
         }
 
-        List<ForwardLight.Box> renderBoxes = cachedBoxes;
-        List<GpuShadowMap.GeometryRange> renderBoxRanges = cachedBoxRanges;
-        long boxSig = cachedBoxSignature;
+        List<ForwardLight.Box> renderBoxes = List.of();
+        List<GeometryRange> renderBoxRanges = terrainBoxes.ranges();
+        GeometryRange shipRange = null;
         if (sable && scene != null) {
             var shipBoxes = new ArrayList<ForwardLight.Box>();
             Vec center = new Vec((winMinX + winMaxX) * 0.5, (winMinY + winMaxY) * 0.5, (winMinZ + winMaxZ) * 0.5);
             if (ShipSpace.appendCasters(level, center, 128.0, scene.frame().partialTick(), shipBoxes,
-                    Math.max(0, boxLimit - cachedBoxes.size())) && !shipBoxes.isEmpty()) {
-                var combined = new ArrayList<ForwardLight.Box>(cachedBoxes.size() + shipBoxes.size());
-                combined.addAll(cachedBoxes);
-                combined.addAll(shipBoxes);
-                var combinedRanges = new ArrayList<GpuShadowMap.GeometryRange>(cachedBoxRanges.size() + 1);
-                combinedRanges.addAll(cachedBoxRanges);
+                    Math.max(0, boxLimit - terrainBoxes.count())) && !shipBoxes.isEmpty()) {
+                var combinedRanges = new ArrayList<GeometryRange>(terrainBoxes.ranges().size() + 1);
+                combinedRanges.addAll(terrainBoxes.ranges());
                 double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
                 double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
                 for (var sb : shipBoxes) {
@@ -1186,18 +1152,28 @@ final class WorldCasters {
                     if (sb.low().y() < minY) minY = sb.low().y(); if (sb.high().y() > maxY) maxY = sb.high().y();
                     if (sb.low().z() < minZ) minZ = sb.low().z(); if (sb.high().z() > maxZ) maxZ = sb.high().z();
                 }
-                combinedRanges.add(new GpuShadowMap.GeometryRange(
-                        cachedBoxes.size(), shipBoxes.size(),
+                shipRange = new GeometryRange(
+                        terrainBoxes.count(), shipBoxes.size(),
                         (float) minX, (float) minY, (float) minZ,
-                        (float) maxX, (float) maxY, (float) maxZ));
-                renderBoxes = combined;
+                        (float) maxX, (float) maxY, (float) maxZ);
+                combinedRanges.add(shipRange);
+                renderBoxes = shipBoxes;
                 renderBoxRanges = combinedRanges;
-                boxSig = boxSig * 31L + shipBoxes.hashCode();
             }
         }
 
+        if (!renderBoxes.equals(lastShipBoxes)) {
+            if (dirtyStaticBoundsForShadow != null) {
+                if (lastShipRange != null) dirtyStaticBoundsForShadow.add(lastShipRange.bounds());
+                if (shipRange != null) dirtyStaticBoundsForShadow.add(shipRange.bounds());
+            }
+            lastShipRange = shipRange;
+            lastShipBoxes = renderBoxes;
+            cachedBoxSignature++;
+        }
+
         // 1. Render Pure-Geometry Sun Shadow Map + 512-Lamp Clustered Point-Light Cubemap Atlas (strictly <= MAP_FACES!)
-        shadowMap.render(focus, settings, sun, renderBoxes, renderBoxRanges, boxSig,
+        shadowMap.render(focus, settings, sun, renderBoxes, renderBoxRanges, cachedBoxSignature,
                 cachedStaticTris, dynamicMeshes, lamps, dirtyStaticBoundsForShadow);
 
         // 2. Publish GPU shadow textures, atmosphere & 3D spatial light grid to all 4 forward receivers (Sodium, StandardGeometry, Flywheel, Sable)
@@ -1352,14 +1328,9 @@ final class WorldCasters {
         if (!partial.isEmpty()) {
             boxes.addAll(partial.size() <= 48 ? mergeExactBoxes(partial) : partial);
         }
-        List<ForwardLight.Box> finalBoxes = boxes.isEmpty() ? List.of() : List.copyOf(boxes);
-        List<ForwardLight.Lamp> finalEmitters = emittersOut.isEmpty() ? List.of() : List.copyOf(emittersOut);
-        float[] finalOp = opBuf.toArray();
-        float[] finalCut = cutBuf.toArray();
-        return new CachedSection(
-                secX, secY, secZ,
-                finalBoxes, finalEmitters, finalOp, finalCut,
-                hashSectionContent(finalBoxes, finalEmitters, finalOp, finalCut));
+        return new CachedSection(secX, secY, secZ,
+                boxes.isEmpty() ? EMPTY_FLOATS : GpuShadowMap.packBoxes(boxes),
+                List.copyOf(emittersOut), opBuf.toArray(), cutBuf.toArray());
     }
 
     private static boolean isSectionCellSolidBlocker(BlockState st, Block emitterBlock) {

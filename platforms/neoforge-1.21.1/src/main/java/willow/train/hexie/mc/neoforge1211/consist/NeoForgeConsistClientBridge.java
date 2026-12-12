@@ -74,11 +74,11 @@ import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.InteractMsg;
+import willow.train.hexie.consist.sync.CarriagePoseInterpolation;
 import willow.train.hexie.consist.sync.ConsistSyncProtocol;
 import willow.train.hexie.consist.sync.SyncClientCache;
 import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.consist.sync.TrainComposition;
-import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
@@ -87,7 +87,6 @@ import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
-import willow.train.hexie.custom.workbench.WorkbenchMeshData;
 import willow.train.hexie.mc.neoforge1211.base.HexieSounds;
 import willow.train.hexie.mc.neoforge1211.base.VehicleConfig;
 import willow.train.hexie.mc.neoforge1211.builder.HarmonyMediaItem;
@@ -107,7 +106,6 @@ import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
 import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelGlassOverlay;
 import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
-import willow.train.hexie.render.DynamicTextureSpec;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.RenderSubmission;
 import willow.train.hexie.running.bogey.BogeyTuning;
@@ -130,7 +128,6 @@ import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleSta
 public final class NeoForgeConsistClientBridge {
     private static final double TICK_DT = 0.05;
     private static final double CLIENT_INTERACT_REACH_M = 6.0;
-    private static final double SNAP_JUMP_DISTANCE_SQ = 16.0 * 16.0;
     private static final int MAX_PREFETCH_IN_FLIGHT = 4;
     private static final int PREFETCH_RETRY_TICKS = 40;
 
@@ -189,8 +186,7 @@ public final class NeoForgeConsistClientBridge {
     private static final Map<UUID, SupportFrame> PREV_PLAYED_FRAMES = new ConcurrentHashMap<>();
     private static final Map<UUID, SupportFrame> CURR_PLAYED_FRAMES = new ConcurrentHashMap<>();
     private static final Map<UUID, ConsistVisualOrchestrator.Motion> PREV_MOTIONS = new ConcurrentHashMap<>();
-    private record FallbackSampleRecord(long serverTick, Point3 pos) {}
-    private static final Map<UUID, FallbackSampleRecord> LAST_FALLBACK_SAMPLES = new ConcurrentHashMap<>();
+    private static long lastLegacyPoseTick;
     private static final AtomicReference<Map<UUID, ClientCarriagePose>> PENDING_NET_POSES = new AtomicReference<>(null);
     private record CachedPickVolumes(long contentRevision, List<CarriagePickVolume> volumes) {}
 
@@ -226,47 +222,7 @@ public final class NeoForgeConsistClientBridge {
         }
     };
 
-    private static final AssetAvailability ASSET_AVAILABILITY = new AssetAvailability() {
-        @Override
-        public boolean hasTexture(String hash) {
-            return CustomClientAssetCache.rgbaForHash(hash) != null;
-        }
-
-        @Override
-        public WorkbenchMeshData meshForHash(String hash) {
-            return CustomClientAssetCache.meshForHash(hash);
-        }
-
-        @Override
-        public long assetGeneration() {
-            return CustomClientAssetCache.generation();
-        }
-
-        @Override
-        public DynamicTextureSpec textureSpec(String textureId, String hash) {
-            CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
-            if (rgba == null) return null;
-            if (textureId != null && textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX)) {
-                return CustomClientAssetCache.toWorkbenchSmoothTextureSpec(textureId, hash, rgba, true);
-            }
-            if (textureId != null && textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX)) {
-                return CustomClientAssetCache.toWorkbenchSmoothTextureSpec(textureId, hash, rgba, false);
-            }
-            return CustomClientAssetCache.toTextureSpec(textureId, rgba);
-        }
-
-        @Override
-        public Map<String, DynamicTextureSpec> builtinDefaultTextures() {
-            return CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs();
-        }
-
-        @Override
-        public boolean hasCompiledGeometry(String geometryId, long revision) {
-            willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer rc =
-                    willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.renderConsumer();
-            return rc != null && rc.compiler().tryRestoreProceduralFromCache(geometryId, revision);
-        }
-    };
+    private static final AssetAvailability ASSET_AVAILABILITY = CustomClientAssetCache.renderAssets(() -> {});
 
     private static final Object ORCHESTRATOR_LOCK = new Object();
     private static final ClientHuntingController HUNTING = new ClientHuntingController(
@@ -343,9 +299,9 @@ public final class NeoForgeConsistClientBridge {
         // Channel 2 compact 5 Hz scalar motion heartbeats + AOI removals
         HexieCore.network().register(PacketDirection.S2C, TrainMotionProtocol.TRAIN_MOTION_S2C, (ctx, payload) -> {
             TrainMotionProtocol.TrainMotionBatchMsg batch = TrainMotionProtocol.TRAIN_MOTION_CODEC.decode(payload);
-            List<UUID> priorityCars = new ArrayList<>();
+            Set<UUID> priorityCars = new HashSet<>();
             synchronized (MOTION_SOLVER_LOCK) {
-                MOTION_SOLVER.onTrainMotionBatch(batch);
+                if (!MOTION_SOLVER.tryApplyTrainMotionBatch(batch)) return;
                 for (TrainMotionProtocol.TrainMotionEntry entry : batch.updatedTrains()) {
                     MOTION_SOLVER.trainMeta(entry.trainId()).ifPresent(meta -> {
                         for (TrainMotionProtocol.CarriageMeta cm : meta.carriages()) {
@@ -361,28 +317,8 @@ public final class NeoForgeConsistClientBridge {
                     }
                 }
             }
-            if (!batch.removedTrainIds().isEmpty()) {
-                synchronized (ORCHESTRATOR_LOCK) {
-                    ConsistVisualOrchestrator orch = orchestrator();
-                    for (UUID removedTrain : batch.removedTrainIds()) {
-                        TrainComposition comp = COMPOSITIONS_BY_TRAIN.get(removedTrain);
-                        if (comp != null) {
-                            for (UUID carId : comp.orderedCarriages()) {
-                                CURR_POSES.remove(carId);
-                                PREV_POSES.remove(carId);
-                                PREV_MOTIONS.remove(carId);
-                                LAST_FALLBACK_SAMPLES.remove(carId);
-                                PREV_PLAYED_FRAMES.remove(carId);
-                                CURR_PLAYED_FRAMES.remove(carId);
-                                PRIORITY_CARRIAGES.remove(carId);
-                                PICK_VOLUME_CACHE.remove(carId);
-                            }
-                        }
-                        orch.hideConsist(removedTrain);
-                    }
-                    markConsistSnapshotDirty();
-                }
-            }
+            // Retire departed carriages once, after solving the entire next tick.
+            // A train ID can disappear while its cars move to another consist.
             hasScalarMotionStream = true;
             for (UUID carId : priorityCars) {
                 PRIORITY_CARRIAGES.add(carId);
@@ -400,30 +336,23 @@ public final class NeoForgeConsistClientBridge {
 
         HexieCore.network().register(PacketDirection.S2C, ConsistSyncProtocol.COMPOSITION, (ctx, payload) -> {
             SyncMessage.Composition msg = ConsistSyncProtocol.COMPOSITION_CODEC.decode(payload);
+            List<SyncMessage.GetBody> requests;
             synchronized (ORCHESTRATOR_LOCK) {
+                if (msg.compositionRevision() <= BODY_CACHE.latestCompositionRevision()) return;
+                requests = BODY_CACHE.receive(msg);
                 ConsistVisualOrchestrator orch = orchestrator();
-                for (UUID removedTrain : msg.removed()) {
-                    TrainComposition removedComp = COMPOSITIONS_BY_TRAIN.remove(removedTrain);
-                    if (removedComp != null) {
-                        for (UUID removedCar : removedComp.orderedCarriages()) {
-                            PICK_VOLUME_CACHE.remove(removedCar);
-                            PRIORITY_CARRIAGES.remove(removedCar);
-                            PREFETCH_IN_FLIGHT.remove(removedCar);
-                            PREV_MOTIONS.remove(removedCar);
-                            PREV_PLAYED_FRAMES.remove(removedCar);
-                            CURR_PLAYED_FRAMES.remove(removedCar);
-                        }
-                    }
-                    orch.removeConsist(removedTrain);
-                    markConsistSnapshotDirty();
-                }
+                // Bind surviving cars before removing their previous consist.
                 for (TrainComposition tc : msg.changed()) {
                     COMPOSITIONS_BY_TRAIN.put(tc.trainId(), tc);
                     orch.setComposition(tc);
-                    markConsistSnapshotDirty();
                 }
+                for (UUID removedTrain : msg.removed()) {
+                    COMPOSITIONS_BY_TRAIN.remove(removedTrain);
+                    orch.removeConsist(removedTrain);
+                }
+                markConsistSnapshotDirty();
             }
-            for (SyncMessage.GetBody req : BODY_CACHE.receive(msg)) {
+            for (SyncMessage.GetBody req : requests) {
                 PREFETCH_IN_FLIGHT.put(req.carriageId(), audioTickCounter);
                 sendGetBody(req);
             }
@@ -656,7 +585,7 @@ public final class NeoForgeConsistClientBridge {
         PREV_PLAYED_FRAMES.clear();
         CURR_PLAYED_FRAMES.clear();
         PREV_MOTIONS.clear();
-        LAST_FALLBACK_SAMPLES.clear();
+        lastLegacyPoseTick = 0;
         PENDING_NET_POSES.set(null);
         WHEEL_ANGLES_DEG.clear();
         QJ_UNWRAPPED_DEG.clear();
@@ -839,23 +768,26 @@ public final class NeoForgeConsistClientBridge {
         return carriageId != null && (CURR_POSES.containsKey(carriageId) || PRIORITY_CARRIAGES.contains(carriageId));
     }
 
-    private static boolean isActiveMotionCarriage(UUID carriageId) {
-        if (carriageId == null) return false;
+    static boolean isActiveMotionCarriage(UUID carriageId) {
+        return activeMotionTrain(carriageId) != null;
+    }
+
+    private static UUID activeMotionTrain(UUID carriageId) {
+        if (carriageId == null) return null;
         synchronized (MOTION_SOLVER_LOCK) {
             for (UUID trainId : MOTION_SOLVER.activeTrainIds()) {
-                var metaOpt = MOTION_SOLVER.trainMeta(trainId);
-                if (metaOpt.isPresent()) {
-                    for (TrainMotionProtocol.CarriageMeta cm : metaOpt.get().carriages()) {
-                        if (carriageId.equals(cm.carriageId())) return true;
+                var meta = MOTION_SOLVER.trainMeta(trainId);
+                if (meta.isPresent()) {
+                    for (var car : meta.get().carriages()) {
+                        if (carriageId.equals(car.carriageId())) return trainId;
                     }
-                }
-                TrainComposition comp = COMPOSITIONS_BY_TRAIN.get(trainId);
-                if (comp != null && comp.orderedCarriages().contains(carriageId)) {
-                    return true;
+                } else {
+                    TrainComposition comp = COMPOSITIONS_BY_TRAIN.get(trainId);
+                    if (comp != null && comp.orderedCarriages().contains(carriageId)) return trainId;
                 }
             }
         }
-        return false;
+        return null;
     }
 
     private static void pumpPrefetchQueue() {
@@ -963,33 +895,39 @@ public final class NeoForgeConsistClientBridge {
      */
     public static void advanceClientTickPoses() {
         poseTickCounter++;
-        PREV_POSES.clear();
+        long interval = 1L;
+        PREV_POSES.keySet().retainAll(CURR_POSES.keySet());
         PREV_POSES.putAll(CURR_POSES);
         if (hasScalarMotionStream) {
             Map<UUID, ClientCarriagePose> solved;
             synchronized (MOTION_SOLVER_LOCK) {
                 solved = MOTION_SOLVER.advanceAndSolve(TICK_DT);
             }
-            CURR_POSES.clear();
             CURR_POSES.putAll(solved);
-            for (UUID carId : CURR_POSES.keySet()) {
-                PRIORITY_CARRIAGES.add(carId);
-                if (!BODY_CACHE.hasPersistentBody(carId)) {
-                    scheduleAsyncSeedAndBake(carId, true);
+            for (var old : PREV_POSES.values()) {
+                UUID id = old.carriageId();
+                if (solved.containsKey(id)) continue;
+                // Retain a transferred car under its new owner while its first
+                // solution is pending. Never recreate the departed train.
+                UUID owner = activeMotionTrain(id);
+                if (owner == null) CURR_POSES.remove(id);
+                else if (!owner.equals(old.trainId())) {
+                    CURR_POSES.put(id, new ClientCarriagePose(owner, id, old.bodyPose(),
+                            old.bogeys(), old.speedMps(), old.derailStatus()));
                 }
             }
         } else {
             Map<UUID, ClientCarriagePose> incoming = PENDING_NET_POSES.getAndSet(null);
             if (incoming != null) {
-                CURR_POSES.clear();
+                if (lastLegacyPoseTick > 0) interval = poseTickCounter - lastLegacyPoseTick;
+                lastLegacyPoseTick = poseTickCounter;
+                CURR_POSES.keySet().retainAll(incoming.keySet());
                 CURR_POSES.putAll(incoming);
-                for (UUID carId : CURR_POSES.keySet()) {
-                    PRIORITY_CARRIAGES.add(carId);
-                    if (!BODY_CACHE.hasPersistentBody(carId)) {
-                        scheduleAsyncSeedAndBake(carId, true);
-                    }
-                }
             }
+        }
+        for (UUID carId : CURR_POSES.keySet()) {
+            PRIORITY_CARRIAGES.add(carId);
+            if (!BODY_CACHE.hasPersistentBody(carId)) scheduleAsyncSeedAndBake(carId, true);
         }
 
         synchronized (ORCHESTRATOR_LOCK) {
@@ -1029,10 +967,12 @@ public final class NeoForgeConsistClientBridge {
                     double dz = currPos.z() - prevPos.z();
                     double rotDot = Math.abs(currRot.x() * prevRot.x() + currRot.y() * prevRot.y()
                             + currRot.z() * prevRot.z() + currRot.w() * prevRot.w());
-                    if (dx * dx + dy * dy + dz * dz > SNAP_JUMP_DISTANCE_SQ || rotDot < 0.5) {
+                    double speed = Math.max(Math.abs(curr.speedMps()), Math.abs(prev.speedMps()));
+                    if (CarriagePoseInterpolation.discontinuous(dx * dx + dy * dy + dz * dz, speed, interval)
+                            || rotDot < 0.5) {
                         snap = true;
                     } else {
-                        velBpt = new Point3(dx, dy, dz);
+                        velBpt = new Point3(dx / interval, dy / interval, dz / interval);
                     }
                 }
 
@@ -1081,7 +1021,8 @@ public final class NeoForgeConsistClientBridge {
                 Quat bodyRotInv = currRot.conjugate();
                 Map<UUID, ConsistVisualOrchestrator.BogeySample> bogeySamples = new LinkedHashMap<>(curr.bogeys().size());
                 for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
-                    double deltaDeg = b.wheelRpm() * 6.0 * TICK_DT;
+                    // A held pose must not accumulate wheel angle on every tick of a missing route.
+                    double deltaDeg = hasScalarMotionStream && curr == prev ? 0 : b.wheelRpm() * 6.0 * TICK_DT;
                     double nextAngle = WHEEL_ANGLES_DEG.getOrDefault(b.bogeyId(), 0.0) - deltaDeg;
                     WHEEL_ANGLES_DEG.put(b.bogeyId(), nextAngle);
 
@@ -1105,18 +1046,8 @@ public final class NeoForgeConsistClientBridge {
                         || !currRot.equals(pc.prevRot())
                         || Math.abs(curr.speedMps()) > 1e-6
                         || !java.util.Objects.equals(prevMotion, currMotion);
-                boolean isFallbackTrain = false;
-                long fallbackServerTick = Long.MIN_VALUE;
-                if (hasScalarMotionStream) {
-                    synchronized (MOTION_SOLVER_LOCK) {
-                        isFallbackTrain = MOTION_SOLVER.isTrainUsingFallback(curr.trainId());
-                        if (isFallbackTrain) {
-                            fallbackServerTick = MOTION_SOLVER.trainServerSampleTick(curr.trainId());
-                        }
-                    }
-                }
-                if (hasScalarMotionStream && !isFallbackTrain && !pc.snap() && prev != null) {
-                    LAST_FALLBACK_SAMPLES.remove(carId);
+                // Track and absolute motion now both publish one pose per client tick.
+                if (hasScalarMotionStream && !pc.snap() && prev != null) {
                     Point3 prevPt = new Point3(pc.prevPos().x(), pc.prevPos().y(), pc.prevPos().z());
                     ConsistVisualOrchestrator.Motion effPrevMotion = prevMotion != null ? prevMotion : currMotion;
                     orch.acceptDirectPose(
@@ -1132,42 +1063,7 @@ public final class NeoForgeConsistClientBridge {
                             pc.velBpt(),
                             currRot,
                             currMotion);
-                } else if (isFallbackTrain && fallbackServerTick != Long.MIN_VALUE) {
-                    FallbackSampleRecord lastFb = LAST_FALLBACK_SAMPLES.get(carId);
-                    boolean newFallbackSample = lastFb == null || fallbackServerTick > lastFb.serverTick() || pc.snap();
-                    if (newFallbackSample) {
-                        Point3 fbVel = new Point3(0.0, 0.0, 0.0);
-                        boolean fbSnap = pc.snap() || lastFb == null;
-                        if (!fbSnap) {
-                            long dtTicks = fallbackServerTick - lastFb.serverTick();
-                            if (dtTicks > 0L && dtTicks <= 40L) {
-                                double inv = 1.0 / dtTicks;
-                                double fdx = currPt.x() - lastFb.pos().x();
-                                double fdy = currPt.y() - lastFb.pos().y();
-                                double fdz = currPt.z() - lastFb.pos().z();
-                                if (fdx * fdx + fdy * fdy + fdz * fdz > SNAP_JUMP_DISTANCE_SQ * Math.max(1.0, dtTicks * dtTicks)) {
-                                    fbSnap = true;
-                                } else {
-                                    fbVel = new Point3(fdx * inv, fdy * inv, fdz * inv);
-                                }
-                            } else {
-                                fbSnap = true;
-                            }
-                        }
-                        orch.acceptPose(
-                                curr.trainId(),
-                                carId,
-                                fallbackServerTick,
-                                currPt,
-                                fbVel,
-                                currRot,
-                                currMotion,
-                                fbSnap);
-                        LAST_FALLBACK_SAMPLES.put(carId, new FallbackSampleRecord(fallbackServerTick, currPt));
-                    }
-                    poseOrMotionChanged = true;
                 } else {
-                    LAST_FALLBACK_SAMPLES.remove(carId);
                     orch.acceptPose(
                             curr.trainId(),
                             carId,
@@ -1188,9 +1084,14 @@ public final class NeoForgeConsistClientBridge {
             if (!PREV_POSES.isEmpty()) {
                 Set<UUID> touchedDepartedTrains = null;
                 for (UUID oldCar : PREV_POSES.keySet()) {
-                    if (!CURR_POSES.containsKey(oldCar)) {
+                    ClientCarriagePose transferred = CURR_POSES.get(oldCar);
+                    if (transferred != null && !java.util.Objects.equals(
+                            transferred.trainId(), PREV_POSES.get(oldCar).trainId())) {
+                        if (touchedDepartedTrains == null) touchedDepartedTrains = new HashSet<>(4);
+                        touchedDepartedTrains.add(PREV_POSES.get(oldCar).trainId());
+                    }
+                    if (transferred == null) {
                         PREV_MOTIONS.remove(oldCar);
-                        LAST_FALLBACK_SAMPLES.remove(oldCar);
                         PREV_PLAYED_FRAMES.remove(oldCar);
                         CURR_PLAYED_FRAMES.remove(oldCar);
                         PRIORITY_CARRIAGES.remove(oldCar);
@@ -1206,6 +1107,8 @@ public final class NeoForgeConsistClientBridge {
                                 touchedDepartedTrains.add(oldPose.trainId());
                             }
                         }
+                        HUNTING.removeCarriage(oldCar);
+                        PREFETCH_IN_FLIGHT.remove(oldCar);
                         orch.removeCarriage(oldCar);
                     }
                 }
@@ -1233,8 +1136,6 @@ public final class NeoForgeConsistClientBridge {
             if (orch.hasDirtyTrains()) {
                 markConsistSnapshotDirty();
             }
-            PREV_PLAYED_FRAMES.clear();
-            CURR_PLAYED_FRAMES.clear();
             for (UUID carId : CURR_POSES.keySet()) {
                 // Physics collision and passenger carry MUST share the carbody's true rigid-body renderedPose
                 // (including hunting sway, roll/cant, and any future physical carbody motion).
@@ -1706,6 +1607,7 @@ public final class NeoForgeConsistClientBridge {
         if (level == null) return;
         Vec cam = cameraVec();
         for (ClientCarriagePose curr : CURR_POSES.values()) {
+            if (hasScalarMotionStream && curr == PREV_POSES.get(curr.carriageId())) continue;
             double speedAbs = Math.abs(curr.speedMps());
             if (speedAbs <= 0.08) continue;
             var cPos = curr.bodyPose().position();

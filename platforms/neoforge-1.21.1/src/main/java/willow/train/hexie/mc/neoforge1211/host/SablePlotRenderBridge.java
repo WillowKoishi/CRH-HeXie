@@ -1,10 +1,8 @@
 package willow.train.hexie.mc.neoforge1211.host;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -22,9 +20,6 @@ import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldCell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.custom.CustomSceneEmitter;
-import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
-import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
-import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
@@ -339,7 +334,10 @@ final class SablePlotRenderBridge {
 
         RenderSubmission.Builder sb = RenderSubmission.builder(SOURCE_SABLE_PLOTS, worldGameTime, 1.0f);
         boolean needBase = false, needRoof = false, needOmni = false;
-        Set<String> paintHashes = null;
+        Map<String, Boolean> paintReady = new LinkedHashMap<>();
+        var paintBatch = owner.paintModels.new Batch(
+                hash -> paintReady.computeIfAbsent(hash, h -> CustomClientAssetCache.paintTexture(h) != null),
+                id -> compiler.tryRestoreProceduralFromCache(id, 1L), sb::addProceduralMesh);
         long totalSig = 17L;
 
         for (ActivePlot plot : activePlots.values()) {
@@ -380,67 +378,12 @@ final class SablePlotRenderBridge {
                 List<ModelPartRef> fpParts = new ArrayList<>(plot.fpCells.size());
                 long fpSig = 17L;
                 for (NeoForgeWorldRenderBridge.WorldFpCell fc : plot.fpCells) {
-                    RenderPose localPose = RenderPose.translated(
-                            fc.x() - plot.originX, fc.y() - plot.originY, fc.z() - plot.originZ);
-                    long readyMask = 0L;
-                    if (fc.kind() == 0) {
-                        needBase = true;
-                        PanelConfig cfg = fc.panelCfg();
-                        int hIdx = 0;
-                        for (String h : cfg.allReferencedHashes()) {
-                            if (paintHashes == null) paintHashes = new LinkedHashSet<>();
-                            paintHashes.add(h);
-                            if (CustomClientAssetCache.rgbaForHash(h) != null) readyMask = readyMask * 31L + (hIdx + 1L);
-                            hIdx++;
-                        }
-                        long cfgSig = cfg.renderSignature();
-                        String geomId = "hexie:fpp_cfg:" + Long.toHexString(cfgSig) + "_" + fc.facing().ordinal() + "_" + Long.toHexString(readyMask);
-                        if (!compiler.tryRestoreProceduralFromCache(geomId, 1L)) {
-                            sb.addProceduralMesh(CustomSceneEmitter.buildFreePaintPanelMesh(
-                                    geomId, 1L, 0.0, 0.0, 0.0, fc.facing(), cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null));
-                        }
-                        fpParts.add(ModelPartRef.of(geomId, CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, localPose));
-                        fpSig = fpSig * 31L + ((cfgSig * 31L + fc.facing().ordinal() * 17L + readyMask) ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
-                    } else if (fc.kind() == 1) {
-                        needBase = true;
-                        needRoof = true;
-                        RoofConfig cfg = fc.roofCfg();
-                        int hIdx = 0;
-                        for (String h : cfg.allReferencedHashes()) {
-                            if (paintHashes == null) paintHashes = new LinkedHashSet<>();
-                            paintHashes.add(h);
-                            if (CustomClientAssetCache.rgbaForHash(h) != null) readyMask = readyMask * 31L + (hIdx + 1L);
-                            hIdx++;
-                        }
-                        long cfgSig = CustomSceneEmitter.roofSignature(cfg);
-                        String geomId = "hexie:fpr_cfg:" + Long.toHexString(cfgSig) + "_" + fc.facing().ordinal()
-                                + "_" + (fc.acOpen() ? 1 : 0) + "_" + Long.toHexString(readyMask);
-                        if (!compiler.tryRestoreProceduralFromCache(geomId, 1L)) {
-                            sb.addProceduralMesh(CustomSceneEmitter.buildFreePaintRoofMesh(
-                                    geomId, 1L, fc.facing(), cfg, fc.acOpen(), h -> CustomClientAssetCache.rgbaForHash(h) != null));
-                        }
-                        fpParts.add(ModelPartRef.of(geomId, "solid", localPose));
-                        fpSig = fpSig * 31L + ((cfgSig * 31L + fc.facing().ordinal() * 13L + (fc.acOpen() ? 1L : 0L) + readyMask) ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
-                    } else {
-                        needBase = true;
-                        needOmni = true;
-                        OmniConfig cfg = fc.omniCfg();
-                        int hIdx = 0;
-                        for (String h : cfg.allReferencedHashes()) {
-                            if (paintHashes == null) paintHashes = new LinkedHashSet<>();
-                            paintHashes.add(h);
-                            if (CustomClientAssetCache.rgbaForHash(h) != null) readyMask = readyMask * 31L + (hIdx + 1L);
-                            hIdx++;
-                        }
-                        long cfgSig = CustomSceneEmitter.omniSignature(cfg);
-                        String geomId = "hexie:fpo_cfg:" + Long.toHexString(cfgSig) + "_" + fc.facing().ordinal() + "_" + Long.toHexString(readyMask);
-                        if (!compiler.tryRestoreProceduralFromCache(geomId, 1L)) {
-                            sb.addProceduralMesh(CustomSceneEmitter.buildFreePaintOmniMesh(
-                                    geomId, 1L, 0.0, 0.0, 0.0, fc.facing(), cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null));
-                        }
-                        fpParts.add(ModelPartRef.of(geomId, CustomSceneEmitter.defaultOmniFaceTexId(PaintFace.FRONT), localPose));
-                        fpSig = fpSig * 31L + ((cfgSig * 31L + fc.facing().ordinal() * 19L + readyMask) ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
-                    }
+                    needBase = true;
+                    needRoof |= fc.kind() == 1;
+                    needOmni |= fc.kind() == 2;
+                    var model = paintBatch.resolve(fc.modelKey());
+                    fpParts.add(model.place(fc.x() - plot.originX, fc.y() - plot.originY, fc.z() - plot.originZ));
+                    fpSig = fpSig * 31L + (model.signature() ^ BlockPos.asLong(fc.x(), fc.y(), fc.z()));
                 }
                 if (!fpParts.isEmpty()) {
                     long rev = Math.max(1L, Math.abs(fpSig ^ (fpParts.size() * 0x9E3779B97F4A7C15L)));
@@ -476,13 +419,9 @@ final class SablePlotRenderBridge {
                 }
             }
         }
-        if (paintHashes != null) {
-            for (String h : paintHashes) {
-                CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(h);
-                if (rgba != null) {
-                    sb.addDynamicTexture(CustomClientAssetCache.toTextureSpec("paint:" + h, rgba));
-                }
-            }
+        for (String h : paintReady.keySet()) {
+            DynamicTextureSpec spec = CustomClientAssetCache.paintTexture(h);
+            if (spec != null) sb.addDynamicTexture(spec);
         }
 
         if (staticSubmitted && totalSig == lastStaticSubmissionSig && sb.proceduralMeshes().isEmpty()) {

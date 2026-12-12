@@ -15,7 +15,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.AssetAvailability;
+import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
+import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.asset.CustomClientAssetManager;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
@@ -70,7 +73,6 @@ public final class CustomClientAssetCache {
     private static final java.util.concurrent.ConcurrentHashMap<String, DynamicTextureSpec> CACHED_TEXTURE_SPECS =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile Map<String, DynamicTextureSpec> cachedBuiltinDefaultSpecs;
-    private static volatile long cachedBuiltinDefaultGen = Long.MIN_VALUE;
 
     static {
         WORKBENCH_SESSION.setAssetRequestHandler(hash -> {
@@ -85,7 +87,7 @@ public final class CustomClientAssetCache {
         CustomNetworkHandlers.setClientRecoveryReceivers(
                 CustomClientAssetCache::onPaintMissing,
                 CustomClientAssetCache::onStickerImageMissing,
-                CustomClientAssetCache::onStickerImageReceived,
+                (hash, png) -> manager().enqueueStickerImage(hash, png),
                 CustomClientAssetCache::getVerifiedPaintBlob);
     }
 
@@ -94,15 +96,6 @@ public final class CustomClientAssetCache {
     public static CustomClientAssetManager manager() {
         ensureConfigured();
         return MANAGER;
-    }
-
-    /**
-     * Asynchronously prewarms persisted FreePaint, FreeSticker, and ModelWorkbench disk caches
-     * during client startup so cached custom assets render with zero main-thread disk I/O or decode stalls.
-     */
-    public static void prewarmFromDiskAsync() {
-        ensureConfigured();
-        MANAGER.prewarmFromDiskAsync();
     }
 
     public static ModelWorkbenchSessionManager workbenchSession() {
@@ -375,9 +368,7 @@ public final class CustomClientAssetCache {
     }
 
     /**
-     * Non-blocking render-thread image lookup: returns immediately from prewarmed RAM cache (or decodes
-     * immediately if raw bytes are already in RAM); cold disk reads happen off-thread and never block
-     * the render thread or trigger spurious server requests while loading locally.
+     * Returns decoded image data immediately on a warm hit. Cold reads and decoding run off-thread.
      */
     public static DecodedRgba rgbaForHash(String hash) {
         ensureConfigured();
@@ -387,9 +378,7 @@ public final class CustomClientAssetCache {
     }
 
     /**
-     * Non-blocking render-thread mesh lookup: returns immediately from prewarmed RAM cache (or decodes
-     * immediately if raw bytes are already in RAM from a fresh import); cold disk reads happen off-thread
-     * and request from server only if confirmed absent on disk.
+     * Returns decoded mesh data immediately on a warm hit. Cold reads and decoding run off-thread.
      */
     public static WorkbenchMeshData meshForHash(String hash) {
         ensureConfigured();
@@ -426,6 +415,74 @@ public final class CustomClientAssetCache {
         return DecodedRgba.from(MANAGER.defaultOmniFace(face));
     }
 
+    public static DynamicTextureSpec paintTexture(String hash) {
+        return textureForHash("paint:" + hash, hash);
+    }
+
+    // A finished texture outlives the decoder LRU. Only exact, immutable content IDs
+    // can bypass the source revision check. Smooth alpha variants are different pixels.
+    public static DynamicTextureSpec textureForHash(String textureId, String hash) {
+        if (textureId == null || hash == null || hash.isEmpty()) return null;
+        boolean translucent = textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX);
+        boolean smooth = translucent || textureId.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX);
+        String prefix = smooth ? (translucent ? CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX
+                                             : CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX)
+                : textureId.startsWith("decal:") ? "decal:" : "paint:";
+        if (!textureId.startsWith(prefix) || textureId.length() != prefix.length() + hash.length()
+                || !textureId.endsWith(hash)) return null;
+        DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
+        if (cached != null && AssetHash.isValidHex(hash)) return cached;
+        DecodedRgba rgba = rgbaForHash(hash);
+        if (rgba == null) return null;
+        return smooth ? toWorkbenchSmoothTextureSpec(textureId, hash, rgba, translucent)
+                : toTextureSpec(textureId, rgba);
+    }
+
+    public static AssetAvailability renderAssets(Runnable onMissing) {
+        return new AssetAvailability() {
+            @Override public boolean hasTexture(String hash) {
+                return textureSpec("paint:" + hash, hash) != null;
+            }
+
+            @Override public boolean hasWorkbenchTexture(String hash) {
+                return textureSpec(CustomSceneEmitter.workbenchSmoothTextureId(hash, false), hash) != null
+                        && textureSpec(CustomSceneEmitter.workbenchSmoothTextureId(hash, true), hash) != null;
+            }
+
+            @Override public boolean hasDecalTexture(String hash) {
+                return textureSpec("decal:" + hash, hash) != null;
+            }
+
+            @Override public DynamicTextureSpec textureSpec(String id, String hash) {
+                DynamicTextureSpec spec = textureForHash(id, hash);
+                if (spec == null) {
+                    onMissing.run();
+                    if (id != null && id.startsWith("decal:") && hash != null && !hash.isEmpty()) {
+                        requestMissingStickerHash(hash);
+                    }
+                }
+                return spec;
+            }
+
+            @Override public WorkbenchMeshData meshForHash(String hash) {
+                WorkbenchMeshData mesh = CustomClientAssetCache.meshForHash(hash);
+                if (mesh == null || mesh.isEmpty()) onMissing.run();
+                return mesh;
+            }
+
+            @Override public long assetGeneration() { return generation(); }
+
+            @Override public Map<String, DynamicTextureSpec> builtinDefaultTextures() {
+                return cachedBuiltinDefaultTextureSpecs();
+            }
+
+            @Override public boolean hasCompiledGeometry(String geometryId, long revision) {
+                var rc = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.renderConsumer();
+                return rc != null && rc.compiler().tryRestoreProceduralFromCache(geometryId, revision);
+            }
+        };
+    }
+
     public static DynamicTextureSpec toTextureSpec(String textureId, DecodedRgba img) {
         if (textureId == null || img == null) return null;
         DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
@@ -447,34 +504,32 @@ public final class CustomClientAssetCache {
                 && cached.width() == img.width() && cached.height() == img.height()) {
             return cached;
         }
-        DynamicTextureSpec built = willow.train.hexie.custom.CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
+        DynamicTextureSpec built = CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
                 hash, img.revision(), img.width(), img.height(), img.rgbaTopDown(), translucent);
         CACHED_TEXTURE_SPECS.put(textureId, built);
         return built;
     }
 
     public static Map<String, DynamicTextureSpec> cachedBuiltinDefaultTextureSpecs() {
-        long gen = generation();
         Map<String, DynamicTextureSpec> existing = cachedBuiltinDefaultSpecs;
-        if (existing != null && cachedBuiltinDefaultGen == gen) {
+        if (existing != null && packDefault25GAttempted) {
             return existing;
         }
         Map<String, DynamicTextureSpec> map = new java.util.LinkedHashMap<>(20);
-        map.put(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
-                toTextureSpec(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, default25GFrontRgba()));
-        map.put(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID,
-                toTextureSpec(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, default25GBackRgba()));
+        map.put(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID,
+                toTextureSpec(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, default25GFrontRgba()));
+        map.put(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID,
+                toTextureSpec(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, default25GBackRgba()));
         for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-            String texId = willow.train.hexie.custom.CustomSceneEmitter.defaultRoofSlotTexId(slot);
+            String texId = CustomSceneEmitter.defaultRoofSlotTexId(slot);
             map.put(texId, toTextureSpec(texId, defaultRoofSlotRgba(slot)));
         }
         for (PaintFace pf : PaintFace.values()) {
-            String texId = willow.train.hexie.custom.CustomSceneEmitter.defaultOmniFaceTexId(pf);
+            String texId = CustomSceneEmitter.defaultOmniFaceTexId(pf);
             map.put(texId, toTextureSpec(texId, defaultOmniFaceRgba(pf)));
         }
         Map<String, DynamicTextureSpec> immutable = java.util.Collections.unmodifiableMap(map);
         cachedBuiltinDefaultSpecs = immutable;
-        cachedBuiltinDefaultGen = gen;
         return immutable;
     }
 
@@ -498,8 +553,7 @@ public final class CustomClientAssetCache {
         synchronized (PACK_TEX_LOCK) {
             packDefault25GAttempted = false;
             cachedBuiltinDefaultSpecs = null;
-            cachedBuiltinDefaultGen = Long.MIN_VALUE;
-            CACHED_TEXTURE_SPECS.remove(willow.train.hexie.custom.CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID);
+            CACHED_TEXTURE_SPECS.remove(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID);
         }
         WORKBENCH_SESSION.onResourceReload();
     }
@@ -522,7 +576,6 @@ public final class CustomClientAssetCache {
         synchronized (PACK_TEX_LOCK) {
             packDefault25GAttempted = false;
             cachedBuiltinDefaultSpecs = null;
-            cachedBuiltinDefaultGen = Long.MIN_VALUE;
             CACHED_TEXTURE_SPECS.clear();
         }
         WORKBENCH_SESSION.onServerDisconnect();

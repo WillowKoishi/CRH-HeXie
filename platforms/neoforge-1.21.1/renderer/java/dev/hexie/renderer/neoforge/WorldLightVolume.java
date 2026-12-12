@@ -486,39 +486,20 @@ final class WorldLightVolume {
         samples = shiftScratch;
         shiftScratch = oldBuf;
 
-        int sx0 = next.x >> 4, sy0 = next.y >> 4, sz0 = next.z >> 4;
-        int sxCount = w >> 4, syCount = h >> 4, szCount = d >> 4;
+        samples.position(0).limit(2 * w * h * d);
+        LightVolumeOverlap.copyOverlap(oldBuf, samples, w, h, d, dx, dy, dz);
 
-        for (int iz = 0; iz < szCount; iz++) {
-            int wsz = sz0 + iz;
-            int oldZ0 = (wsz << 4) - prev.z;
-            int newZ0 = iz << 4;
-            for (int iy = 0; iy < syCount; iy++) {
-                int wsy = sy0 + iy;
-                int oldY0 = (wsy << 4) - prev.y;
-                int newY0 = iy << 4;
-                for (int ix = 0; ix < sxCount; ix++) {
-                    int wsx = sx0 + ix;
-                    int oldX0 = (wsx << 4) - prev.x;
-                    int newX0 = ix << 4;
-                    if (oldX0 >= 0 && oldX0 + 16 <= prev.width
-                            && oldY0 >= 0 && oldY0 + 16 <= prev.height
-                            && oldZ0 >= 0 && oldZ0 + 16 <= prev.depth) {
-                        // Bulk-copy already-sampled 16x16x16 section directly in native RAM (16 rows x 16 slices)
-                        for (int lz = 0; lz < 16; lz++) {
-                            for (int ly = 0; ly < 16; ly++) {
-                                int srcOff = 2 * (((oldZ0 + lz) * prev.height + (oldY0 + ly)) * prev.width + oldX0);
-                                int dstOff = 2 * (((newZ0 + lz) * h + (newY0 + ly)) * w + newX0);
-                                samples.put(dstOff, oldBuf, srcOff, 32);
-                            }
-                        }
-                    } else {
-                        updateOneSection(world, next, wsx, wsy, wsz, false, false);
-                    }
+        // Grid origins and extents are section-aligned. Only sample newly exposed sections.
+        for (int z = 0; z < d; z += 16) {
+            for (int y = 0; y < h; y += 16) {
+                for (int x = 0; x < w; x += 16) {
+                    if (x + dx >= 0 && x + dx < w && y + dy >= 0 && y + dy < h
+                            && z + dz >= 0 && z + dz < d) continue;
+                    updateOneSection(world, next, (next.x + x) >> 4, (next.y + y) >> 4,
+                            (next.z + z) >> 4, false, false);
                 }
             }
         }
-        samples.position(0).limit(2 * w * h * d);
     }
 
     private void fillAllSections(ClientLevel world, Grid g) {

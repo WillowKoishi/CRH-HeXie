@@ -96,7 +96,28 @@ public final class ClientHuntingController {
         this.bogeySpecLookup = bogeySpecLookup != null ? bogeySpecLookup : id -> BogeySpec.DEFAULT;
     }
 
+    /** Called on actual removal, never merely for leaving the nearby animation radius. */
+    public void removeCarriage(UUID id) {
+        CachedHuntingDef old = cachedDefinitions.remove(id);
+        if (old != null) forgetBogeys(old);
+        motion.removeCarriage(id);
+        prevFrames.remove(id);
+        currFrames.remove(id);
+        prevTrainByCarriage.remove(id);
+        prevReversedByCarriage.remove(id);
+        prevWorldVelByCarriage.remove(id);
+    }
+
+    private void forgetBogeys(CachedHuntingDef old) {
+        for (var bogey : old.definition().bogeys()) {
+            prevBogeyPos.remove(bogey.id());
+            bogeyDistance.remove(bogey.id());
+        }
+    }
+
     public void clear() {
+        cachedDefinitions.clear();
+        motion.clear();
         prevBogeyPos.clear();
         bogeyDistance.clear();
         prevTrainByCarriage.clear();
@@ -129,12 +150,11 @@ public final class ClientHuntingController {
         currFrames.clear();
 
         if (inputs == null || inputs.isEmpty()) {
+            // The next visible sample supplies a new position anchor. Preserve
+            // accumulated travel and suspension even if every car is distant.
             prevBogeyPos.clear();
-            bogeyDistance.clear();
-            prevTrainByCarriage.clear();
-            prevReversedByCarriage.clear();
-            prevWorldVelByCarriage.clear();
             runtimeAccess.clear();
+            if (!enabled || intensity <= 0) motion.clear();
             return;
         }
 
@@ -199,6 +219,11 @@ public final class ClientHuntingController {
 
             CachedHuntingDef cachedDef = cachedDefinitions.get(carId);
             if (cachedDef == null || cachedDef.signature() != defSig) {
+                if (cachedDef != null) {
+                    for (var old : cachedDef.definition().bogeys()) {
+                        if (!liveBogeyIds.contains(old.id())) bogeyDistance.remove(old.id());
+                    }
+                }
                 List<BogeyDefinition> bogeyDefs = new ArrayList<>(in.bogeys().size());
                 double minMountZ = Double.POSITIVE_INFINITY;
                 double maxMountZ = Double.NEGATIVE_INFINITY;
@@ -254,7 +279,6 @@ public final class ClientHuntingController {
 
         // Prune departed bogeys
         prevBogeyPos.keySet().retainAll(liveBogeyIds);
-        bogeyDistance.keySet().retainAll(liveBogeyIds);
 
         // Build consist groups & synthetic inter-carriage coupling links from client compositions
         Map<UUID, List<UUID>> trainOrder = new LinkedHashMap<>();
@@ -348,29 +372,19 @@ public final class ClientHuntingController {
             }
         }
 
-        motion.tick(safeDt, enabled, safeIntensity, safeFallback, suppressed);
+        motion.tick(safeDt, enabled, safeIntensity, safeFallback, suppressed, cachedDefinitions.keySet());
 
         // Extract rendered frames (re-applying carriage reversal where needed) & update history
-        Map<UUID, UUID> nextTrains = new HashMap<>(activeInputs.size() * 2);
-        Map<UUID, Boolean> nextReversed = new HashMap<>(activeInputs.size() * 2);
-        Map<UUID, Vector> nextVels = new HashMap<>(activeInputs.size() * 2);
-
         for (CarriageInput in : activeInputs.values()) {
             UUID cid = in.carriageId();
             HuntingFrame raw = motion.frame(cid);
             HuntingFrame effective = (raw.isZero() || !in.reversed()) ? raw : raw.reversed();
             currFrames.put(cid, effective);
-            nextTrains.put(cid, in.trainId());
-            nextReversed.put(cid, in.reversed());
-            nextVels.put(cid, computeWorldVelocity(cid, in.speedMps()));
+            prevTrainByCarriage.put(cid, in.trainId());
+            prevReversedByCarriage.put(cid, in.reversed());
+            prevWorldVelByCarriage.put(cid, computeWorldVelocity(cid, in.speedMps()));
         }
 
-        prevTrainByCarriage.clear();
-        prevTrainByCarriage.putAll(nextTrains);
-        prevReversedByCarriage.clear();
-        prevReversedByCarriage.putAll(nextReversed);
-        prevWorldVelByCarriage.clear();
-        prevWorldVelByCarriage.putAll(nextVels);
     }
 
     private BogeySpec lookupSpec(String modelId) {
