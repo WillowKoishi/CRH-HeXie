@@ -96,7 +96,7 @@ public final class CreativeCatalog {
                     BlockId.hexie("carriage_assembly_bench"),
                     BlockId.hexie("blueprint_table"),
                     BlockId.hexie("harmony_floppy"),
-                    BlockId.hexie("harmony_hard_drive")
+                    BlockId.hexie("harmony_magneto_optical_disc")
             ),
             CATEGORY_LOCOS_SHARED, List.of(
                     BlockId.hexie("qj_pot_carcass")

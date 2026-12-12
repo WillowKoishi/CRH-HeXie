@@ -34,7 +34,7 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
  *
  * <p>Strictly enforces Turn 12 Must-Keep #2 &amp; #7 and Bans #1/#3/#4/#5/#6/#8: capture box starts
  * {@link CarriageAssemblyBench#ELEVATION_Y} (+3) blocks above, floor height {@code 10..30} default
- * {@code 24}, Harmony Floppy only (Hard Drive belongs to Blueprint Table), zero Harmony Wrench coupling,
+ * {@code 24}, Harmony Floppy only (Magneto-Optical Disc belongs to Blueprint Table), zero Harmony Wrench coupling,
  * and zero raw {@code .crh} bytes in item NBT.
  */
 public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock implements EntityBlock {
@@ -77,7 +77,7 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
         }
         if (mediaItem.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
             player.displayClientMessage(Component.literal(
-                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Hard Drive)")
+                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)")
                     .withStyle(ChatFormatting.YELLOW), true);
             return ItemInteractionResult.CONSUME;
         }

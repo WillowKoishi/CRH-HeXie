@@ -23,8 +23,8 @@ import willow.train.hexie.mc.forge1201.world.ForgeHexieServerState;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 
 /**
- * Harmony Floppy ({@link StorageMediaRef.MediaKind#FLOPPY}) and Harmony Hard Drive
- * ({@link StorageMediaRef.MediaKind#HARD_DRIVE}) native MC 1.20.1 item (mirror-symmetric with NeoForge 1.21.1).
+ * Harmony Floppy ({@link StorageMediaRef.MediaKind#FLOPPY}) and Harmony Magneto-Optical Disc
+ * ({@link StorageMediaRef.MediaKind#MAGNETO_OPTICAL_DISC}) native MC 1.20.1 item (mirror-symmetric with NeoForge 1.21.1).
  */
 public final class HarmonyMediaItem extends Item {
     private static final double CARRIAGE_PICKUP_REACH_M = 6.0;
@@ -67,7 +67,7 @@ public final class HarmonyMediaItem extends Item {
                                 payload.carriageId(), sim.consists(), ForgeHexieServerState.assetStore(),
                                 HexieCore.archives(), "", player.getGameProfile().getName(),
                                 System.currentTimeMillis(), "3.0.0")
-                        : DeployAndPickupService.pickUpConsistWithHardDrive(
+                        : DeployAndPickupService.pickUpConsistWithMagnetoOpticalDisc(
                                 payload.trainId(), sim.consists(), ForgeHexieServerState.assetStore(),
                                 HexieCore.archives(), "", player.getGameProfile().getName(),
                                 System.currentTimeMillis(), "3.0.0");

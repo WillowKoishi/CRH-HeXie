@@ -7,7 +7,7 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
- * Lightweight MC 1.20.1 NBT codec for {@link StorageMediaRef} on Harmony Floppy &amp; Harmony Hard Drive.
+ * Lightweight MC 1.20.1 NBT codec for {@link StorageMediaRef} on Harmony Floppy &amp; Harmony Magneto-Optical Disc.
  *
  * <p><strong>Hard V3 invariant:</strong> Stores ONLY summary metadata and SHA-256 {@link AssetHash} —
  * raw {@code .crh} archive bytes are NEVER written into item NBT.

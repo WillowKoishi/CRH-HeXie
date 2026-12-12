@@ -221,7 +221,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         }
         if (mediaItem.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
             return new FloppyOpResult(false,
-                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Hard Drive)",
+                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)",
                     ItemStack.EMPTY);
         }
         if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {

@@ -6,7 +6,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 
 /**
  * Channel D — Item, held-item, and GUI 3D viewport preview request (e.g., Bogey Selection preview,
- * Model Workbench 3D editor viewport, Harmony Floppy / Hard Drive hologram preview).
+ * Model Workbench 3D editor viewport, Harmony Floppy / Magneto-Optical Disc hologram preview).
  */
 public record Viewport3DRequest(
         String requestId,

@@ -40,8 +40,8 @@ import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.graph.TrackNetwork;
 
 /**
- * Harmony Floppy ({@link StorageMediaRef.MediaKind#FLOPPY}) and Harmony Hard Drive
- * ({@link StorageMediaRef.MediaKind#HARD_DRIVE}) native MC 1.21.1 item.
+ * Harmony Floppy ({@link StorageMediaRef.MediaKind#FLOPPY}) and Harmony Magneto-Optical Disc
+ * ({@link StorageMediaRef.MediaKind#MAGNETO_OPTICAL_DISC}) native MC 1.21.1 item.
  *
  * <p>Routes 100% of carriage pickup ({@code ON_TRACK} / {@code AT_TRACK_END} / {@code DERAILED})
  * and 4.5m floating-rail deployment strictly through Z0 {@link willow.train.hexie.base.picking.RayPickService}
@@ -115,7 +115,7 @@ public final class HarmonyMediaItem extends Item {
         return cd.copyTag().getBoolean(DEPLOY_REVERSED_TAG);
     }
 
-    /** Sets the 180° deploy orientation flip flag on a Harmony Floppy / Hard Drive stack. */
+    /** Sets the 180° deploy orientation flip flag on a Harmony Floppy / Magneto-Optical Disc stack. */
     public static void setDeployReversed(ItemStack stack, boolean reversed) {
         if (stack == null || stack.isEmpty()) return;
         CustomData existing = stack.get(DataComponents.CUSTOM_DATA);
@@ -277,7 +277,7 @@ public final class HarmonyMediaItem extends Item {
                                 payload.carriageId(), sim.consists(), assetStore,
                                 HexieCore.archives(), "", player.getGameProfile().getName(),
                                 System.currentTimeMillis(), "3.0.0")
-                        : DeployAndPickupService.pickUpConsistWithHardDrive(
+                        : DeployAndPickupService.pickUpConsistWithMagnetoOpticalDisc(
                                 payload.trainId(), sim.consists(), assetStore,
                                 HexieCore.archives(), "", player.getGameProfile().getName(),
                                 System.currentTimeMillis(), "3.0.0");
@@ -343,7 +343,7 @@ public final class HarmonyMediaItem extends Item {
                             network, effectiveHit.edge(), effectiveHit.arcOffsetMeters());
                 } catch (RuntimeException attachFailure) {
                     try {
-                        sim.consists().pickUpConsistWithHardDrive(res.spawnedConsist().trainId());
+                        sim.consists().pickUpConsistWithMagnetoOpticalDisc(res.spawnedConsist().trainId());
                     } catch (RuntimeException ignored) {
                         // Already absent
                     }

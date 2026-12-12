@@ -361,7 +361,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
     /**
      * Flushes any item/fluid changes from Create's {@link TrainCargoManager} (PSI/PFI transfers,
      * station mail, player storage interaction) back into V3's authoritative {@link CarriageBlockSpace}
-     * so cargo persists cleanly across save/reload and floppy/harddisk pickup.
+     * so cargo persists cleanly across save/reload and floppy/magneto-optical disc pickup.
      */
     public boolean syncCargoBackToBlockSpace(ServerLevel level, CarriageBlockSpace space, TrainCargoManager cargo, boolean force) {
         if (level == null || space == null || cargo == null || mountedStorageCells.isEmpty()) {

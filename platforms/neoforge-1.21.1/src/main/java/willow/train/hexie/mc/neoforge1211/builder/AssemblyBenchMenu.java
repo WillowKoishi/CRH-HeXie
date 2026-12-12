@@ -263,7 +263,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                         BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
                     } else if (!carried.isEmpty() && carried.getItem() instanceof HarmonyMediaItem) {
                         BuilderNetworkHandlers.sendStatus(sp, false,
-                                "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Hard Drive)");
+                                "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)");
                     }
                 } else if (carried.isEmpty()) {
                     var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());

@@ -19,7 +19,7 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
  *       bezel, System 7.6 menu bar, 1-bit dithered desktop, pinstripe windows, inventory slots, and 3.5&quot; drive bay;</li>
  *   <li>{@code textures/gui/builder/mac128k_widgets.png} (256×128): 9-slice System 7.6 buttons &amp; default
  *       double-ring, scrollbar arrows/thumb, LEDs, eject pinhole, Happy/Idle/Sad Mac faces, and 3.5&quot; media disks;</li>
- *   <li>Scissor-clipped 3.5&quot; floppy / hard-drive insert (&quot;吸入&quot;), eject (&quot;弹出&quot;), and reject animations.</li>
+ *   <li>Scissor-clipped 3.5&quot; floppy / magneto-optical disc insert (&quot;吸入&quot;), eject (&quot;弹出&quot;), and reject animations.</li>
  * </ul>
  */
 final class MacClassicUi {
@@ -338,7 +338,7 @@ final class MacClassicUi {
     }
 
     /**
-     * Renders the scissor-clipped textured 3.5&quot; floppy / hard drive insert (&quot;吸入&quot;),
+     * Renders the scissor-clipped textured 3.5&quot; floppy / magneto-optical disc insert (&quot;吸入&quot;),
      * eject (&quot;弹出&quot;), or bounce-back reject animation directly at the lower drive slit.
      */
     static void renderFloppyAnimation(GuiGraphics gui, int x, int y, FloppyDriveAnimator anim) {
@@ -389,7 +389,7 @@ final class MacClassicUi {
 
         int drawX = diskX + rattleX;
         int drawY = Math.round(slitCenterY + offsetY);
-        int diskU = anim.isRejecting() ? 96 : (anim.isHardDrive() ? 48 : 0);
+        int diskU = anim.isRejecting() ? 96 : (anim.isMagnetoOpticalDisc() ? 48 : 0);
 
         int screenW = Minecraft.getInstance().getWindow().getGuiScaledWidth();
         int screenH = Minecraft.getInstance().getWindow().getGuiScaledHeight();
@@ -437,12 +437,12 @@ final class MacClassicUi {
 
         private boolean initialized;
         private boolean hadMedia;
-        private boolean lastWasHardDrive;
+        private boolean lastWasMagnetoOpticalDisc;
 
         private Mode mode = Mode.IDLE;
         private long animStartMs;
         private long animDurationMs;
-        private boolean animHardDrive;
+        private boolean animMagnetoOpticalDisc;
 
         private long sadStartMs;
         private long sadUntilMs;
@@ -451,40 +451,40 @@ final class MacClassicUi {
 
         void observe(ItemStack currentMedia) {
             boolean hasNow = currentMedia != null && !currentMedia.isEmpty();
-            boolean isHdd = hasNow
+            boolean isMoDisc = hasNow
                     && currentMedia.getItem() instanceof HarmonyMediaItem m
-                    && m.mediaKind() == StorageMediaRef.MediaKind.HARD_DRIVE;
+                    && m.mediaKind() == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
             if (!initialized) {
                 initialized = true;
                 hadMedia = hasNow;
-                lastWasHardDrive = isHdd;
+                lastWasMagnetoOpticalDisc = isMoDisc;
                 return;
             }
             if (!hadMedia && hasNow) {
-                startInsert(isHdd);
+                startInsert(isMoDisc);
                 clearSadMac();
             } else if (hadMedia && !hasNow) {
-                startEject(lastWasHardDrive);
+                startEject(lastWasMagnetoOpticalDisc);
             }
             hadMedia = hasNow;
             if (hasNow) {
-                lastWasHardDrive = isHdd;
+                lastWasMagnetoOpticalDisc = isMoDisc;
             }
         }
 
-        void startInsert(boolean hardDrive) {
+        void startInsert(boolean magnetoOpticalDisc) {
             this.mode = Mode.INSERTING;
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = INSERT_DURATION_MS;
-            this.animHardDrive = hardDrive;
+            this.animMagnetoOpticalDisc = magnetoOpticalDisc;
             playInsertSound();
         }
 
-        void startEject(boolean hardDrive) {
+        void startEject(boolean magnetoOpticalDisc) {
             this.mode = Mode.EJECTING;
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = EJECT_DURATION_MS;
-            this.animHardDrive = hardDrive;
+            this.animMagnetoOpticalDisc = magnetoOpticalDisc;
             playEjectSound();
         }
 
@@ -493,9 +493,9 @@ final class MacClassicUi {
             this.mode = Mode.REJECTING;
             this.animStartMs = now;
             this.animDurationMs = REJECT_DURATION_MS;
-            this.animHardDrive = attempted != null
+            this.animMagnetoOpticalDisc = attempted != null
                     && attempted.getItem() instanceof HarmonyMediaItem m
-                    && m.mediaKind() == StorageMediaRef.MediaKind.HARD_DRIVE;
+                    && m.mediaKind() == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
             this.sadStartMs = now;
             this.sadUntilMs = now + SAD_DURATION_MS;
             this.sadHexCode = hexCode == null ? "0F0003" : hexCode;
@@ -536,7 +536,7 @@ final class MacClassicUi {
         boolean isInserting() { return isAnimating() && mode == Mode.INSERTING; }
         boolean isEjecting() { return isAnimating() && mode == Mode.EJECTING; }
         boolean isRejecting() { return isAnimating() && mode == Mode.REJECTING; }
-        boolean isHardDrive() { return animHardDrive; }
+        boolean isMagnetoOpticalDisc() { return animMagnetoOpticalDisc; }
 
         float progress() {
             if (mode == Mode.IDLE || animDurationMs <= 0L) return 1.0f;

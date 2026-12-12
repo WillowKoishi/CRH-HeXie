@@ -48,7 +48,7 @@ import willow.train.hexie.consist.sync.VehicleSyncTypes.TrainRecord;
  * <ul>
  *   <li>External railway compatibility layers are strictly forbidden from creating, destroying,
  *       relocating, or auto-recovering carriages managed here. Manual removal and derailment
- *       recovery occur exclusively through Harmony Floppy (single carriage) or Harmony Hard Drive
+ *       recovery occur exclusively through Harmony Floppy (single carriage) or Harmony Magneto-Optical Disc
  *       (whole consist).</li>
  *   <li>{@link #definitions} ALWAYS stores canonical <b>un-flipped, unshifted</b>
  *       {@link CarriageDefinition}s matching {@link CarriageBlockSpace} local coordinates;
@@ -190,7 +190,7 @@ public final class ConsistManager {
     public SyncServerTracker syncTracker() { return syncTracker; }
 
     /**
-     * Drains incremental composition updates (including train removals from Floppy/Hard Drive pickup
+     * Drains incremental composition updates (including train removals from Floppy/Magneto-Optical Disc pickup
      * and consist coupling/splitting) accumulated since the previous server broadcast.
      */
     public List<SyncMessage.Composition> drainPendingCompositions() {
@@ -448,7 +448,7 @@ public final class ConsistManager {
         // Hard V3 invariant: a DERAILED consist cannot silently transition back to ON_TRACK or AT_TRACK_END.
         if (entry.derailState.isDerailed() && !derailState.isDerailed()) {
             throw new IllegalStateException(
-                    "Derailed consist " + trainId + " cannot auto-recover; pick up with Harmony Floppy or Hard Drive");
+                    "Derailed consist " + trainId + " cannot auto-recover; pick up with Harmony Floppy or Magneto-Optical Disc");
         }
         boolean stateChanged = !entry.derailState.equals(derailState);
         boolean scalarChanged = Double.compare(entry.speedMps, speedMps) != 0
@@ -1163,10 +1163,10 @@ public final class ConsistManager {
     }
 
     /**
-     * Sole authorized whole-consist pickup &amp; derailment recovery path (Harmony Hard Drive).
+     * Sole authorized whole-consist pickup &amp; derailment recovery path (Harmony Magneto-Optical Disc).
      * Works identically on {@code ON_TRACK}, {@code AT_TRACK_END}, and {@code DERAILED} consists.
      */
-    public RecoveredConsist pickUpConsistWithHardDrive(UUID trainId) {
+    public RecoveredConsist pickUpConsistWithMagnetoOpticalDisc(UUID trainId) {
         Objects.requireNonNull(trainId, "trainId");
         Entry entry = consists.remove(trainId);
         if (entry == null) {

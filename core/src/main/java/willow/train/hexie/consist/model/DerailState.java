@@ -12,7 +12,7 @@ import willow.train.hexie.base.math.Point3;
  *
  * <p>V3 hard invariant: when {@link Status#DERAILED}, carriages remain alive with full interior
  * space and must never be auto-teleported, auto-reattached, or destroyed by external mods.
- * Recovery happens strictly via player Harmony Floppy (single carriage) or Harmony Hard Drive
+ * Recovery happens strictly via player Harmony Floppy (single carriage) or Harmony Magneto-Optical Disc
  * (whole consist) pickup and re-deployment.
  */
 public record DerailState(Status status, Reason reason, String detail,

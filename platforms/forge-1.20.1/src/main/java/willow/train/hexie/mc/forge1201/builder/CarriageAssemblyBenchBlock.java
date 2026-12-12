@@ -67,7 +67,7 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
         if (held.getItem() instanceof HarmonyMediaItem mediaItem) {
             if (mediaItem.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
                 player.displayClientMessage(Component.literal(
-                        "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Hard Drive)")
+                        "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)")
                         .withStyle(ChatFormatting.YELLOW), true);
                 return InteractionResult.CONSUME;
             }

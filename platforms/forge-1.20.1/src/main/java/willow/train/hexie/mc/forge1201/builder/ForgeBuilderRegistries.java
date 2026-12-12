@@ -16,7 +16,7 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 
 /**
- * MC 1.20.1 Forge native DeferredRegister bindings for Z6 Builder (造车台、蓝图台、和谐软盘、和谐硬盘).
+ * MC 1.20.1 Forge native DeferredRegister bindings for Z6 Builder (造车台、蓝图台、和谐软盘、和谐磁光盘).
  */
 public final class ForgeBuilderRegistries {
     public static final DeferredRegister<Block> BLOCKS =
@@ -45,9 +45,9 @@ public final class ForgeBuilderRegistries {
     public static final RegistryObject<HarmonyMediaItem> HARMONY_FLOPPY =
             ITEMS.register("harmony_floppy", () -> new HarmonyMediaItem(
                     StorageMediaRef.MediaKind.FLOPPY, new Item.Properties().stacksTo(1)));
-    public static final RegistryObject<HarmonyMediaItem> HARMONY_HARD_DRIVE =
-            ITEMS.register("harmony_hard_drive", () -> new HarmonyMediaItem(
-                    StorageMediaRef.MediaKind.HARD_DRIVE, new Item.Properties().stacksTo(1)));
+    public static final RegistryObject<HarmonyMediaItem> HARMONY_MAGNETO_OPTICAL_DISC =
+            ITEMS.register("harmony_magneto_optical_disc", () -> new HarmonyMediaItem(
+                    StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC, new Item.Properties().stacksTo(1)));
 
     public static final RegistryObject<BlockEntityType<CarriageAssemblyBenchBlockEntity>>
             CARRIAGE_ASSEMBLY_BENCH_BE = BLOCK_ENTITIES.register("carriage_assembly_bench",

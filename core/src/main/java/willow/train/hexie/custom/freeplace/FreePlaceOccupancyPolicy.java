@@ -48,7 +48,7 @@ public final class FreePlaceOccupancyPolicy {
             "window_sticker",
             "crh2a_rescue_coupler",
             "harmony_floppy",
-            "harmony_hard_drive"
+            "harmony_magneto_optical_disc"
     );
 
     private FreePlaceOccupancyPolicy() {}

@@ -1098,7 +1098,7 @@ public final class LegacyCreateTrainMigrator {
             }
             // Roll back topology only when no valid world pose exists at all.
             try {
-                sim.consists().pickUpConsistWithHardDrive(freshTrainId);
+                sim.consists().pickUpConsistWithMagnetoOpticalDisc(freshTrainId);
             } catch (RuntimeException ignored) {}
             return null;
         }

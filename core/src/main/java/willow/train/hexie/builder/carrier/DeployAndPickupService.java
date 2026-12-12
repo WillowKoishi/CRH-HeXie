@@ -56,12 +56,12 @@ import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.graph.TrackNetwork;
 
 /**
- * Z6 unified deployment and pickup service for Harmony Floppy (single carriage) and Harmony Hard Drive (whole consist).
+ * Z6 unified deployment and pickup service for Harmony Floppy (single carriage) and Harmony Magneto-Optical Disc (whole consist).
  *
  * <h3>Locked V3 Rules</h3>
  * <ul>
  *   <li>Manual relocation and derailment recovery happen EXCLUSIVELY through Empty Floppy (single carriage)
- *       or Empty Hard Drive (whole consist) right-click pickup and subsequent rail deployment.</li>
+ *       or Empty Magneto-Optical Disc (whole consist) right-click pickup and subsequent rail deployment.</li>
  *   <li>Rail targeting supports {@link #MAX_FLOATING_RAIL_RAYCAST_METERS} = 4.5m floating-rail raycast
  *       directly against Z1 {@link TrackNetwork} edges without requiring a solid block underneath.</li>
  *   <li>Deployment mints brand-new train/carriage/bogey/endpoint/attachment UUIDs and NEVER performs
@@ -271,10 +271,10 @@ public final class DeployAndPickupService {
 
     /**
      * Picks up an ENTIRE consist ({@code ON_TRACK}, {@code AT_TRACK_END}, or {@code DERAILED}) into an empty
-     * Harmony Hard Drive, preserving carriage ordering, relative reversals, distinct per-carriage floor heights,
+     * Harmony Magneto-Optical Disc, preserving carriage ordering, relative reversals, distinct per-carriage floor heights,
      * canonical unshifted bogey mounts, normalized coupling specs, and deduplicated assets across all cars.
      */
-    public static PickupResult pickUpConsistWithHardDrive(
+    public static PickupResult pickUpConsistWithMagnetoOpticalDisc(
             UUID trainId,
             ConsistManager consistManager,
             ContentAssetStore assetStore,
@@ -337,18 +337,18 @@ public final class DeployAndPickupService {
         assetStore.retain(hash);
 
         try {
-            consistManager.pickUpConsistWithHardDrive(trainId);
+            consistManager.pickUpConsistWithMagnetoOpticalDisc(trainId);
         } catch (RuntimeException ex) {
             assetStore.release(hash);
             throw ex;
         }
 
-        StorageMediaRef ref = StorageMediaRef.fromArchive(StorageMediaRef.MediaKind.HARD_DRIVE, hash, archive);
-        return new PickupResult(true, ref, archive, "Consist picked up into Harmony Hard Drive");
+        StorageMediaRef ref = StorageMediaRef.fromArchive(StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC, hash, archive);
+        return new PickupResult(true, ref, archive, "Consist picked up into Harmony Magneto-Optical Disc");
     }
 
     /**
-     * Deploys a loaded Harmony Floppy (single carriage) or Harmony Hard Drive (whole consist)
+     * Deploys a loaded Harmony Floppy (single carriage) or Harmony Magneto-Optical Disc (whole consist)
      * onto a targeted Z1 track position in the default dimension ({@value ConsistTopology#DEFAULT_DIMENSION_ID}).
      *
      * <p>Mints brand-new train/carriage/bogey/endpoint/attachment UUIDs and NEVER performs 36m auto-coupling.
@@ -365,7 +365,7 @@ public final class DeployAndPickupService {
     }
 
     /**
-     * Deploys a loaded Harmony Floppy or Harmony Hard Drive onto a targeted Z1 track position
+     * Deploys a loaded Harmony Floppy or Harmony Magneto-Optical Disc onto a targeted Z1 track position
      * using {@code couplerRegistry} in the default dimension ({@value ConsistTopology#DEFAULT_DIMENSION_ID}).
      */
     public static DeployResult deployOntoRail(
@@ -381,7 +381,7 @@ public final class DeployAndPickupService {
     }
 
     /**
-     * Dimension-aware deployment of a loaded Harmony Floppy or Harmony Hard Drive onto a targeted Z1
+     * Dimension-aware deployment of a loaded Harmony Floppy or Harmony Magneto-Optical Disc onto a targeted Z1
      * track position.
      *
      * <p>Applies each carriage's own {@link CrhArchive.CarriageEntry#floorHeight()} exactly once via

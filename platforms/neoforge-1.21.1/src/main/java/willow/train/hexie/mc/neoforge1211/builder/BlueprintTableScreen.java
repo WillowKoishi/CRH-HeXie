@@ -23,7 +23,7 @@ import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
 /**
  * Macintosh 128K / Mac OS System 7.6 styled container screen for {@link BlueprintTableMenu}:
  * player inventory and blueprint file controls live inside the upper CRT screen while the 3.5&quot;
- * floppy/hard-drive bay sits in the lower front bezel with suction/ejection animations and
+ * floppy/magneto-optical-disc bay sits in the lower front bezel with suction/ejection animations and
  * Sad Mac feedback on unsupported items.
  */
 public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMenu> {
@@ -255,7 +255,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
             if (hasMedia && selValid) {
                 StorageMediaRef.MediaKind mk = ((HarmonyMediaItem) stack.getItem()).mediaKind();
                 CrhArchive.Kind ak = list.get(selectedIndex).kind();
-                compatible = mk == StorageMediaRef.MediaKind.HARD_DRIVE || ak == CrhArchive.Kind.CARRIAGE;
+                compatible = mk == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC || ak == CrhArchive.Kind.CARRIAGE;
             }
             importBtn.active = compatible;
             importBtn.setMessage(Component.translatable(showLocalTab
@@ -483,9 +483,9 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
         ItemStack stack = menu.mediaStack();
         if (stack.getItem() instanceof HarmonyMediaItem media) {
             StorageMediaRef ref = media.readRef(stack);
-            boolean isHdd = media.mediaKind() == StorageMediaRef.MediaKind.HARD_DRIVE;
-            Component kindComp = Component.translatable(isHdd
-                    ? "item.hexie.harmony_hard_drive"
+            boolean isMoDisc = media.mediaKind() == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
+            Component kindComp = Component.translatable(isMoDisc
+                    ? "item.hexie.harmony_magneto_optical_disc"
                     : "item.hexie.harmony_floppy");
             gui.drawString(font, font.plainSubstrByWidth(kindComp.getString(), infoW),
                     infoX, MacClassicUi.INFO_BOX_Y + 6, MacClassicUi.COL_INK, false);
@@ -513,7 +513,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                                 Component.translatable("gui.hexie.blueprint_table.media_empty").getString(), infoW),
                         infoX, MacClassicUi.INFO_BOX_Y + 25, MacClassicUi.COL_MUTED_INK, false);
             }
-            String capTag = isHdd ? "HDD 64MB" : "3.5\" 1.44M";
+            String capTag = isMoDisc ? "MO 640MB" : "3.5\" 1.44M";
             gui.drawString(font, capTag, infoX, MacClassicUi.INFO_BOX_Y + 56, MacClassicUi.COL_MUTED_INK, false);
         } else {
             gui.drawString(font, font.plainSubstrByWidth(

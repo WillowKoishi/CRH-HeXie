@@ -12,7 +12,7 @@ import net.minecraft.world.item.ItemStack;
 
 /**
  * MC 1.20.1 native container menu for the Blueprint Table (蓝图台), holding 1 media slot
- * accepting both Harmony Floppy and Harmony Hard Drive plus player inventory slots.
+ * accepting both Harmony Floppy and Harmony Magneto-Optical Disc plus player inventory slots.
  */
 public final class BlueprintTableMenu extends AbstractContainerMenu {
     private final BlockPos tablePos;

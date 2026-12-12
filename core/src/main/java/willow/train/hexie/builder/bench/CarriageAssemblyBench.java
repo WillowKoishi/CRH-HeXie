@@ -288,7 +288,7 @@ public final class CarriageAssemblyBench {
 
         if (floppy.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
             return new ExpandResult(false, List.of(),
-                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Hard Drive)");
+                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)");
         }
         if (floppy.isEmpty()) {
             return insertEmptyFloppy(floppy);

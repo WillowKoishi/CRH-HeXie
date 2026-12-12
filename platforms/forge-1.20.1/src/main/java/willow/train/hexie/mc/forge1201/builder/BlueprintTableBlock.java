@@ -24,7 +24,7 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.mc.forge1201.world.ForgeHexieServerState;
 
 /**
- * MC 1.20.1 native Blueprint Table (蓝图台) block supporting both Harmony Floppy and Harmony Hard Drive
+ * MC 1.20.1 native Blueprint Table (蓝图台) block supporting both Harmony Floppy and Harmony Magneto-Optical Disc
  * {@code .crh} blueprint import/export via {@link willow.train.hexie.builder.blueprint.BlueprintTableService}.
  */
 public final class BlueprintTableBlock extends HorizontalDirectionalBlock {
@@ -50,7 +50,7 @@ public final class BlueprintTableBlock extends HorizontalDirectionalBlock {
         if (level.isClientSide) return InteractionResult.SUCCESS;
         ItemStack held = player.getItemInHand(hand);
 
-        // Quick sneak-export when holding a loaded Floppy or Hard Drive
+        // Quick sneak-export when holding a loaded Floppy or Magneto-Optical Disc
         if (player.isShiftKeyDown() && held.getItem() instanceof HarmonyMediaItem mediaItem) {
             StorageMediaRef ref = mediaItem.readRef(held);
             if (ref.isLoaded()) {

@@ -14,7 +14,7 @@ import net.minecraft.world.item.ItemStack;
 
 /**
  * MC 1.21.1 native container menu for the Blueprint Table (蓝图台) supporting bidirectional
- * {@code hexie_blueprints/*.crh} export and import onto Harmony Floppy / Harmony Hard Drive.
+ * {@code hexie_blueprints/*.crh} export and import onto Harmony Floppy / Harmony Magneto-Optical Disc.
  */
 public final class BlueprintTableMenu extends AbstractContainerMenu {
     public static final int GUI_WIDTH = 348;

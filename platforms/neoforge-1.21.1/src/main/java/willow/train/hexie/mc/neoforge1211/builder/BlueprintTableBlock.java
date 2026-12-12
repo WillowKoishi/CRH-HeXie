@@ -33,7 +33,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 /**
  * MC 1.21.1 native Blueprint Table (蓝图台) block supporting both Harmony Floppy (including
  * CarriageFlow prefab floppies resolved via Z9A {@link CarriageFlowPrefabBridge}) &amp;
- * Harmony Hard Drive, with Shift+RMB quick export streaming verified {@code .crh} chunks back
+ * Harmony Magneto-Optical Disc, with Shift+RMB quick export streaming verified {@code .crh} chunks back
  * to the exporting client via {@link BuilderNetworkHandlers#sendBlueprintDownloadChunks}.
  */
 public final class BlueprintTableBlock extends HorizontalDirectionalBlock {

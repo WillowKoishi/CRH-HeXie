@@ -20,7 +20,7 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
 
 /**
  * Z6 Blueprint Table (蓝图台) service managing {@code hexie_blueprints/*.crh} file import and export
- * for BOTH Harmony Floppy ({@code CARRIAGE}) and Harmony Hard Drive ({@code CONSIST}).
+ * for BOTH Harmony Floppy ({@code CARRIAGE}) and Harmony Magneto-Optical Disc ({@code CONSIST}).
  */
 public final class BlueprintTableService {
     private static final Logger LOG = Logger.getLogger(BlueprintTableService.class.getName());
@@ -64,7 +64,7 @@ public final class BlueprintTableService {
     }
 
     /**
-     * Exports a loaded Harmony Floppy (single carriage) or Harmony Hard Drive (whole consist)
+     * Exports a loaded Harmony Floppy (single carriage) or Harmony Magneto-Optical Disc (whole consist)
      * to {@code hexie_blueprints/<sanitizedName>.crh} using zero-copy disk streaming when available.
      */
     public Path exportToFile(StorageMediaRef media, String requestedFileName,
@@ -93,7 +93,7 @@ public final class BlueprintTableService {
     /**
      * Imports a {@code .crh} file from {@code hexie_blueprints/} into {@code ContentAssetStore}
      * and writes its lightweight {@link StorageMediaRef} onto the given target media kind.
-     * Validates Floppy ({@code CARRIAGE} only) vs Hard Drive (accepts both {@code CONSIST} and {@code CARRIAGE}).
+     * Validates Floppy ({@code CARRIAGE} only) vs Magneto-Optical Disc (accepts both {@code CONSIST} and {@code CARRIAGE}).
      */
     public StorageMediaRef importFromFile(String fileName, StorageMediaRef.MediaKind targetMedia,
                                           ContentAssetStore assetStore) throws IOException {
@@ -119,7 +119,7 @@ public final class BlueprintTableService {
         CrhArchive archive = CrhArchiveCodec.decode(source);
 
         if (targetMedia == StorageMediaRef.MediaKind.FLOPPY && archive.kind() != CrhArchive.Kind.CARRIAGE) {
-            throw new IOException("Cannot import a multi-carriage CONSIST pack onto a Harmony Floppy; use Harmony Hard Drive");
+            throw new IOException("Cannot import a multi-carriage CONSIST pack onto a Harmony Floppy; use Harmony Magneto-Optical Disc");
         }
 
         // Import and retain all embedded assets so GC never evicts live references after the 5-minute grace period

@@ -7,7 +7,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 /**
  * API-3: Domain extension contract for Z0's unified ray-picking hub.
  * Every interactive subsystem (static worlds, running carriages, driving consoles, panel attachment regions,
- * couplers/doors/seats, custom gizmos, floppy/hard-drive track and carriage selection) participates through
+ * couplers/doors/seats, custom gizmos, floppy/magneto-optical-disc track and carriage selection) participates through
  * this interface instead of implementing ad-hoc raycasts.
  */
 public interface PickableTarget {

@@ -23,7 +23,7 @@ import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
  * Self-contained {@code .crh} v3 archive model supporting both single carriages (Harmony Floppy)
- * and full consists (Harmony Hard Drive).
+ * and full consists (Harmony Magneto-Optical Disc).
  *
  * <h3>Hard V3 Cleanliness &amp; Floor-Height Invariants</h3>
  * <ul>
@@ -32,7 +32,7 @@ import willow.train.hexie.running.bogey.BogeyTuning;
  *       facing North ({@code -Z}).</li>
  *   <li>Each {@link CarriageEntry} carries its own canonical integer {@link CarriageEntry#floorHeight()}
  *       clamped to {@code [10, 30]} (default {@link #DEFAULT_FLOOR_HEIGHT} = {@code 24}), enabling
- *       heterogeneous multi-carriage Hard Drive consists without losing per-carriage floor height.</li>
+ *       heterogeneous multi-carriage Magneto-Optical Disc consists without losing per-carriage floor height.</li>
  *   <li>Archive-level {@link #floorHeight()} ALWAYS equals {@code carriages.get(0).floorHeight()}
  *       for summary display ({@code StorageMediaRef}).</li>
  *   <li>Every {@link BogeySnapshot#localPosition()} stores canonical <strong>unshifted</strong>

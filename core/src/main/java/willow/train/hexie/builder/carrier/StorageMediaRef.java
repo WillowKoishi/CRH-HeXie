@@ -7,7 +7,7 @@ import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
  * Lightweight item metadata stored on Harmony Floppy ({@link MediaKind#FLOPPY}) and
- * Harmony Hard Drive ({@link MediaKind#HARD_DRIVE}) stacks.
+ * Harmony Magneto-Optical Disc ({@link MediaKind#MAGNETO_OPTICAL_DISC}) stacks.
  *
  * <p><strong>Hard V3 invariant:</strong> Item NBT NEVER holds raw {@code .crh} bytes; it carries
  * ONLY this lightweight summary plus the SHA-256 {@link AssetHash} referencing {@code ContentAssetStore}.
@@ -24,8 +24,8 @@ public record StorageMediaRef(
     public enum MediaKind {
         /** Harmony Floppy (和谐软盘): stores a single carriage (.crh CARRIAGE). */
         FLOPPY(CrhArchive.Kind.CARRIAGE),
-        /** Harmony Hard Drive (和谐硬盘): stores a complete multi-carriage consist (.crh CONSIST). */
-        HARD_DRIVE(CrhArchive.Kind.CONSIST);
+        /** Harmony Magneto-Optical Disc (和谐磁光盘): stores a complete multi-carriage consist (.crh CONSIST). */
+        MAGNETO_OPTICAL_DISC(CrhArchive.Kind.CONSIST);
 
         private final CrhArchive.Kind archiveKind;
         MediaKind(CrhArchive.Kind archiveKind) { this.archiveKind = archiveKind; }

@@ -19,7 +19,7 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 
 /**
- * MC 1.21.1 NeoForge native DeferredRegister bindings for Z6 Builder (造车台、蓝图台、和谐软盘、和谐硬盘).
+ * MC 1.21.1 NeoForge native DeferredRegister bindings for Z6 Builder (造车台、蓝图台、和谐软盘、和谐磁光盘).
  *
  * <p>Strictly registers Z6 Builder blocks, items, block entities, and menus ONLY — ZERO standalone
  * track blocks or vanilla rail bridges.
@@ -55,9 +55,9 @@ public final class NeoForgeBuilderRegistries {
     public static final DeferredItem<HarmonyMediaItem> HARMONY_FLOPPY =
             ITEMS.register("harmony_floppy", () -> new HarmonyMediaItem(
                     StorageMediaRef.MediaKind.FLOPPY, new Item.Properties().stacksTo(1)));
-    public static final DeferredItem<HarmonyMediaItem> HARMONY_HARD_DRIVE =
-            ITEMS.register("harmony_hard_drive", () -> new HarmonyMediaItem(
-                    StorageMediaRef.MediaKind.HARD_DRIVE, new Item.Properties().stacksTo(1)));
+    public static final DeferredItem<HarmonyMediaItem> HARMONY_MAGNETO_OPTICAL_DISC =
+            ITEMS.register("harmony_magneto_optical_disc", () -> new HarmonyMediaItem(
+                    StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC, new Item.Properties().stacksTo(1)));
 
     public static final DeferredHolder<BlockEntityType<?>, BlockEntityType<CarriageAssemblyBenchBlockEntity>>
             CARRIAGE_ASSEMBLY_BENCH_BE = BLOCK_ENTITIES.register("carriage_assembly_bench",
