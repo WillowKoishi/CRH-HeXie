@@ -764,6 +764,8 @@ final class FullInstancedGeometry {
         long changeSeq = -1L;
         long clearGen = Long.MIN_VALUE;
         long paintTexRevision = Long.MIN_VALUE;
+        long paintChangeSeq = -1L;
+        long paintClearGen = Long.MIN_VALUE;
         long dynamicTexRevision = Long.MIN_VALUE;
         int totalSharedEntries;
         final Map<Long, GroupContrib> liveGroups = new HashMap<>();
@@ -783,6 +785,8 @@ final class FullInstancedGeometry {
             changeSeq = -1L;
             clearGen = Long.MIN_VALUE;
             paintTexRevision = Long.MIN_VALUE;
+            paintChangeSeq = -1L;
+            paintClearGen = Long.MIN_VALUE;
             dynamicTexRevision = Long.MIN_VALUE;
             bucketsDirty = false;
         }
@@ -790,6 +794,7 @@ final class FullInstancedGeometry {
 
     private static final it.unimi.dsi.fastutil.longs.LongOpenHashSet layerChangedScratch =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet(64);
+    private static final Set<String> changedPaintIdsScratch = new HashSet<>(16);
 
     private static final LayerCache[] LAYER_CACHES = {
             new LayerCache(), new LayerCache(), new LayerCache()
@@ -1019,13 +1024,38 @@ final class FullInstancedGeometry {
         Map<Long, InstanceStyle> groupStyles = scene.groupStyles();
 
         long curClearGen = eng.clearGeneration();
+        boolean fullPaintRebuild = false;
+        changedPaintIdsScratch.clear();
+        if (paintChanged) {
+            long nextPaintSeq = BakedPaintTextureCache.copyChangedPaintIdsSince(
+                    cache.paintChangeSeq, cache.paintClearGen, changedPaintIdsScratch);
+            if (nextPaintSeq >= 0L) {
+                cache.paintChangeSeq = nextPaintSeq;
+            } else {
+                cache.paintClearGen = BakedPaintTextureCache.clearGeneration();
+                cache.paintChangeSeq = BakedPaintTextureCache.currentChangeLogSeq();
+                fullPaintRebuild = true;
+            }
+        }
         layerChangedScratch.clear();
-        long nextSeq = !paintChanged
+        long nextSeq = !fullPaintRebuild
                 ? eng.copyChangedGroupsSince(cache.changeSeq, cache.clearGen, layerChangedScratch)
                 : -1L;
 
         if (nextSeq >= 0L) {
             cache.changeSeq = nextSeq;
+            // If specific paint textures updated, add ONLY existing live groups referencing those exact paintIds
+            // (never invalidating unrelated FreePaint chunks across the entire world!).
+            if (!changedPaintIdsScratch.isEmpty() && !cache.liveGroups.isEmpty()) {
+                for (var e : cache.liveGroups.entrySet()) {
+                    Long boxedGid = e.getKey();
+                    if (layerChangedScratch.contains(boxedGid.longValue())) continue;
+                    StandardGeometry.GroupBucketCache gc = groupMap.get(boxedGid);
+                    if (gc != null && matchesAnyPaintId(gc.entriesForLayer(layerIdx), changedPaintIdsScratch)) {
+                        layerChangedScratch.add(boxedGid.longValue());
+                    }
+                }
+            }
             var it = layerChangedScratch.iterator();
             while (it.hasNext()) {
                 Long boxedGid = Long.valueOf(it.nextLong());
@@ -1038,7 +1068,9 @@ final class FullInstancedGeometry {
                     }
                     continue;
                 }
-                if (prev != null && prev.section == gc.section) continue;
+                boolean paintHit = !changedPaintIdsScratch.isEmpty()
+                        && matchesAnyPaintId(gc.entriesForLayer(layerIdx), changedPaintIdsScratch);
+                if (prev != null && prev.section == gc.section && !paintHit) continue;
                 StandardGeometry.PassEntry[] entries = gc.entriesForLayer(layerIdx);
                 if (prev != null) {
                     removeContrib(cache, boxedGid, prev);
@@ -1199,6 +1231,18 @@ final class FullInstancedGeometry {
         if (entries == null) return false;
         for (int i = 0; i < entries.length; i++) {
             if (BakedPaintTextureCache.isPaintMaterial(entries[i].mesh().material())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesAnyPaintId(StandardGeometry.PassEntry[] entries, Set<String> changedPaintIds) {
+        if (entries == null || changedPaintIds.isEmpty()) return false;
+        for (int i = 0; i < entries.length; i++) {
+            String mat = entries[i].mesh().material();
+            if (BakedPaintTextureCache.isPaintMaterial(mat)
+                    && changedPaintIds.contains(BakedPaintTextureCache.extractPaintId(mat))) {
                 return true;
             }
         }

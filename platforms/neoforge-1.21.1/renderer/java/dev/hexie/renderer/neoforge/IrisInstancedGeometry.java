@@ -1260,6 +1260,8 @@ final class IrisInstancedGeometry {
         long clearGen = Long.MIN_VALUE;
         long dynamicTexRev = Long.MIN_VALUE;
         long paintTexRev = Long.MIN_VALUE;
+        long paintChangeSeq = -1L;
+        long paintClearGen = Long.MIN_VALUE;
         String[] dynamicDecalMaterials = new String[0];
         boolean eligible = true;
         int entityLightGroupCount;
@@ -1286,6 +1288,8 @@ final class IrisInstancedGeometry {
             entityLightGroupCount = 0;
             totalEntries = 0;
             bucketsArrayDirty = false;
+            paintChangeSeq = -1L;
+            paintClearGen = Long.MIN_VALUE;
             invalidateVerification();
         }
 
@@ -1917,6 +1921,18 @@ final class IrisInstancedGeometry {
      * - Removed groups are tombstoned in O(1) with 0 bytes uploaded until tombstone ratio > 33%.
      * - Added groups append ONLY their delta PartRecords to the tail of partSsbo!
      */
+    private static boolean irisMatchesAnyPaintId(StandardGeometry.PassEntry[] entries, Set<String> changedPaintIds) {
+        if (entries == null || changedPaintIds == null || changedPaintIds.isEmpty()) return false;
+        for (int i = 0; i < entries.length; i++) {
+            String mat = entries[i].mesh().material();
+            if (BakedPaintTextureCache.isPaintMaterial(mat)
+                    && changedPaintIds.contains(BakedPaintTextureCache.extractPaintId(mat))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static CompiledPassCache ensurePassCache(Pass pass,
                                                      Map<Long, StandardGeometry.GroupBucketCache> groupBuckets,
                                                      Map<Long, InstanceStyle> groupStyles) {
@@ -1949,13 +1965,38 @@ final class IrisInstancedGeometry {
 
         Set<String> newDecals = null;
         long curClearGen = eng.clearGeneration();
+        boolean fullPaintRebuild = false;
+        Set<String> changedPaintIds = null;
+        if (paintRefreshed) {
+            changedPaintIds = new HashSet<>(8);
+            long nextPaintSeq = BakedPaintTextureCache.copyChangedPaintIdsSince(
+                    cache.paintChangeSeq, cache.paintClearGen, changedPaintIds);
+            if (nextPaintSeq >= 0L) {
+                cache.paintChangeSeq = nextPaintSeq;
+            } else {
+                cache.paintClearGen = BakedPaintTextureCache.clearGeneration();
+                cache.paintChangeSeq = BakedPaintTextureCache.currentChangeLogSeq();
+                fullPaintRebuild = true;
+            }
+        }
         irisChangedScratch.clear();
-        long nextSeq = (!decalRefreshed && !paintRefreshed)
+        long nextSeq = (!decalRefreshed && !fullPaintRebuild)
                 ? eng.copyChangedGroupsSince(cache.changeSeq, cache.clearGen, irisChangedScratch)
                 : -1L;
 
         if (nextSeq >= 0L) {
             cache.changeSeq = nextSeq;
+            if (changedPaintIds != null && !changedPaintIds.isEmpty() && !cache.liveGroups.isEmpty()) {
+                for (var e : cache.liveGroups.entrySet()) {
+                    if (!e.getValue().hasPaint) continue;
+                    Long boxedId = e.getKey();
+                    if (irisChangedScratch.contains(boxedId.longValue())) continue;
+                    StandardGeometry.GroupBucketCache gbc = groupBuckets.get(boxedId);
+                    if (gbc != null && irisMatchesAnyPaintId(gbc.entriesForLayer(layerIdx), changedPaintIds)) {
+                        irisChangedScratch.add(boxedId.longValue());
+                    }
+                }
+            }
             var it = irisChangedScratch.iterator();
             while (it.hasNext()) {
                 Long boxedId = Long.valueOf(it.nextLong());
@@ -1965,9 +2006,11 @@ final class IrisInstancedGeometry {
                 boolean wantTranslucentOpaque = gStyle != null && gStyle.isTranslucentTint()
                         && gbc != null && (gbc.entriesForLayer(0).length > 0 || gbc.entriesForLayer(1).length > 0);
                 boolean hasLayerEntries = gbc != null && (gbc.entriesForLayer(layerIdx).length > 0 || wantTranslucentOpaque);
+                boolean paintHit = changedPaintIds != null && !changedPaintIds.isEmpty()
+                        && gbc != null && irisMatchesAnyPaintId(gbc.entriesForLayer(layerIdx), changedPaintIds);
 
                 if (prev != null) {
-                    if (gbc != null && gbc.section == prev.section && hasLayerEntries
+                    if (gbc != null && gbc.section == prev.section && hasLayerEntries && !paintHit
                             && prev.includesTranslucentTintOpaque == wantTranslucentOpaque) {
                         continue;
                     }

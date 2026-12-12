@@ -2358,7 +2358,10 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
             if (!poseChanged && effectiveStyle == gp.style()) {
                 outPoses.add(gp);
             } else {
-                GroupPose updated = new GroupPose(gid, parentId, effectivePose, Optional.empty(), effectiveStyle);
+                GroupPose updated = new GroupPose(
+                        gid, parentId, effectivePose,
+                        poseChanged ? Optional.empty() : gp.prevForInterp(),
+                        effectiveStyle);
                 if (!poseChanged) {
                     cachedPoses.set(pi, updated);
                 }

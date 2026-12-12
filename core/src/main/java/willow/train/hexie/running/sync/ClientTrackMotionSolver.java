@@ -47,11 +47,20 @@ import willow.train.hexie.track.graph.TrackRoute;
  */
 public final class ClientTrackMotionSolver {
     public static final int DEFAULT_ARC_CACHE_CAPACITY = 4_096;
-    private static final double SNAP_DISCREPANCY_M = 1.0;
-    private static final double CONVERGENCE_ALPHA = 0.20;
+    private static final double SNAP_DISCREPANCY_MIN_M = 4.0;
+    private static final double SNAP_DISCREPANCY_TIME_S = 0.5;
+    private static final double MOVING_CONVERGENCE_ALPHA = 0.08;
+    private static final double STOPPED_CONVERGENCE_ALPHA = 0.20;
+    private static final double MAX_STEP_CORRECTION_RATIO = 0.25;
+    private static final double CLOCK_RESYNC_TICKS = 40.0;
+    private static final double CLOCK_DEADBAND_TICKS = 2.5;
+    private static final double CLOCK_TRIM_GAIN = 0.15;
+    private static final double CLOCK_DRIFT_GAIN = 0.01;
     private static final double BOGEY_OFFSET_SMOOTH_ALPHA = 0.35;
     private static final double BOGEY_OFFSET_SNAP_M = 0.5;
     private static final double MAX_ACCEL_EXTRAPOLATION_S = 0.25;
+    private static final double MIN_SAMPLE_AGE_S = -0.15;
+    private static final double MAX_SAMPLE_AGE_S = 1.0;
 
     private static final class ActiveTrainMotion {
         final UUID trainId;
@@ -77,6 +86,7 @@ public final class ClientTrackMotionSolver {
         boolean hasLocalAnchor;
         double localAnchorRouteDistM;
         double serverAnchorRouteDistM;
+        long serverSampleTick = Long.MIN_VALUE;
         double serverSampleAgeSeconds;
         boolean poseDirty = true;
 
@@ -93,6 +103,9 @@ public final class ClientTrackMotionSolver {
     private final ArcLengthTable.Cache arcCache;
     private final Map<UUID, TrainMetaMsg> metas = new LinkedHashMap<>();
     private final Map<UUID, ActiveTrainMotion> activeTrains = new LinkedHashMap<>();
+    private boolean hasClockSync;
+    private double estimatedServerTick;
+    private double ticksSinceLastBatch;
 
     public ClientTrackMotionSolver() {
         this(DEFAULT_ARC_CACHE_CAPACITY);
@@ -176,6 +189,21 @@ public final class ClientTrackMotionSolver {
     /** Applies an incoming Channel 2 {@link TrainMotionBatchMsg}, updating scalar samples and removals. */
     public void onTrainMotionBatch(TrainMotionBatchMsg batch) {
         Objects.requireNonNull(batch, "batch");
+        long batchTick = batch.serverTick();
+        if (!hasClockSync || ticksSinceLastBatch >= CLOCK_RESYNC_TICKS) {
+            estimatedServerTick = batchTick;
+            hasClockSync = true;
+        } else {
+            double clockErr = batchTick - estimatedServerTick;
+            if (Math.abs(clockErr) > CLOCK_RESYNC_TICKS) {
+                estimatedServerTick = batchTick;
+            } else if (Math.abs(clockErr) > CLOCK_DEADBAND_TICKS) {
+                estimatedServerTick += clockErr * CLOCK_TRIM_GAIN;
+            } else {
+                estimatedServerTick += clockErr * CLOCK_DRIFT_GAIN;
+            }
+        }
+        ticksSinceLastBatch = 0.0;
         for (UUID removed : batch.removedTrainIds()) {
             activeTrains.remove(removed);
             metas.remove(removed);
@@ -233,7 +261,9 @@ public final class ClientTrackMotionSolver {
                 }
             }
             m.fallbackPoses = entry.fallbackPoses();
-            m.serverSampleAgeSeconds = 0.0;
+            m.serverSampleTick = batchTick;
+            double initialAgeSec = MathClamp.clamp((estimatedServerTick - batchTick) * 0.05, MIN_SAMPLE_AGE_S, 0.50);
+            m.serverSampleAgeSeconds = initialAgeSec;
             m.poseDirty = true;
 
             if (!m.onTrack || !m.fallbackPoses.isEmpty()) {
@@ -247,18 +277,22 @@ public final class ClientTrackMotionSolver {
                         m.anchorEdgeId, m.anchorForward, m.anchorEdgeDistM);
                 if (serverS != null) {
                     m.serverAnchorRouteDistM = serverS;
+                    double extrapArrival = m.stopped
+                            ? MathClamp.clamp(serverS, 0.0, route.length())
+                            : extrapolateServerAnchor(serverS, m.speedMps, m.accelMps2, initialAgeSec, route.length());
                     if (!m.hasLocalAnchor) {
-                        m.localAnchorRouteDistM = serverS;
+                        m.localAnchorRouteDistM = extrapArrival;
                         m.hasLocalAnchor = true;
                     } else {
                         double localS = m.localAnchorRouteDistM;
                         if (routeEdgesReplaced && hadRouteBefore) {
                             Double remapped = locateAnchorOnRoute(route, m.routeEdges,
                                     prevLocalEdgeId, prevLocalForward, prevLocalEdgeDist);
-                            localS = remapped != null ? remapped : serverS;
+                            localS = remapped != null ? remapped : extrapArrival;
                         }
-                        if (metaRevisionChanged || Math.abs(serverS - localS) >= SNAP_DISCREPANCY_M) {
-                            m.localAnchorRouteDistM = serverS;
+                        double snapThreshold = snapDiscrepancyThreshold(m.speedMps);
+                        if (metaRevisionChanged || Math.abs(extrapArrival - localS) >= snapThreshold) {
+                            m.localAnchorRouteDistM = extrapArrival;
                         } else {
                             m.localAnchorRouteDistM = localS;
                         }
@@ -274,6 +308,11 @@ public final class ClientTrackMotionSolver {
      */
     public Map<UUID, ClientCarriagePose> advanceAndSolve(double dtSeconds) {
         double dt = (Double.isFinite(dtSeconds) && dtSeconds > 0.0) ? dtSeconds : 0.0;
+        if (hasClockSync && dt > 0.0) {
+            double dtTicks = dt * 20.0;
+            estimatedServerTick += dtTicks;
+            ticksSinceLastBatch += dtTicks;
+        }
         Map<UUID, ClientCarriagePose> result = new LinkedHashMap<>();
 
         for (ActiveTrainMotion m : activeTrains.values()) {
@@ -346,6 +385,21 @@ public final class ClientTrackMotionSolver {
         edgeCache.clear();
         regionEdges.clear();
         regionCache = new RegionSync.Cache();
+        hasClockSync = false;
+        estimatedServerTick = 0.0;
+        ticksSinceLastBatch = 0.0;
+    }
+
+    public boolean isTrainUsingFallback(UUID trainId) {
+        if (trainId == null) return false;
+        ActiveTrainMotion m = activeTrains.get(trainId);
+        return m != null && !m.fallbackPoses.isEmpty();
+    }
+
+    public long trainServerSampleTick(UUID trainId) {
+        if (trainId == null) return Long.MIN_VALUE;
+        ActiveTrainMotion m = activeTrains.get(trainId);
+        return m != null ? m.serverSampleTick : Long.MIN_VALUE;
     }
 
     public Optional<EdgeGeometry> cachedEdge(long edgeId) {
@@ -368,40 +422,59 @@ public final class ClientTrackMotionSolver {
     // Internal motion advancement & rigid carriage pose reconstruction
     // -------------------------------------------------------------------------
 
-    private static double advanceAnchor(ActiveTrainMotion m, TrackRoute route, double dt) {
+    private static double snapDiscrepancyThreshold(double speedMps) {
+        return Math.max(SNAP_DISCREPANCY_MIN_M, Math.abs(speedMps) * SNAP_DISCREPANCY_TIME_S);
+    }
+
+    private static double extrapolateServerAnchor(
+            double serverAnchorDist, double speedMps, double accelMps2, double ageSec, double maxLen) {
+        double accelT = MathClamp.clamp(ageSec, -MAX_ACCEL_EXTRAPOLATION_S, MAX_ACCEL_EXTRAPOLATION_S);
+        return MathClamp.clamp(
+                serverAnchorDist + speedMps * ageSec + 0.5 * accelMps2 * accelT * accelT,
+                0.0,
+                maxLen);
+    }
+
+    private double advanceAnchor(ActiveTrainMotion m, TrackRoute route, double dt) {
         double maxLen = route.length();
         if (m.stopped) {
             double target = MathClamp.clamp(m.serverAnchorRouteDistM, 0.0, maxLen);
             double diff = target - m.localAnchorRouteDistM;
-            if (Math.abs(diff) < 1e-4 || Math.abs(diff) >= SNAP_DISCREPANCY_M) {
+            if (Math.abs(diff) < 1e-4 || Math.abs(diff) >= SNAP_DISCREPANCY_MIN_M) {
                 m.localAnchorRouteDistM = target;
             } else {
                 m.localAnchorRouteDistM = MathClamp.clamp(
-                        m.localAnchorRouteDistM + CONVERGENCE_ALPHA * diff, 0.0, maxLen);
+                        m.localAnchorRouteDistM + STOPPED_CONVERGENCE_ALPHA * diff, 0.0, maxLen);
             }
             return 0.0;
         }
 
-        double t0 = m.serverSampleAgeSeconds;
-        double t1 = t0 + dt;
+        double t1 = (hasClockSync && m.serverSampleTick != Long.MIN_VALUE)
+                ? MathClamp.clamp((estimatedServerTick - m.serverSampleTick) * 0.05, MIN_SAMPLE_AGE_S, MAX_SAMPLE_AGE_S)
+                : (m.serverSampleAgeSeconds + dt);
+        double t0 = t1 - dt;
         m.serverSampleAgeSeconds = t1;
 
-        double accelT0 = Math.min(t0, MAX_ACCEL_EXTRAPOLATION_S);
-        double accelT1 = Math.min(t1, MAX_ACCEL_EXTRAPOLATION_S);
+        double accelT0 = MathClamp.clamp(t0, -MAX_ACCEL_EXTRAPOLATION_S, MAX_ACCEL_EXTRAPOLATION_S);
+        double accelT1 = MathClamp.clamp(t1, -MAX_ACCEL_EXTRAPOLATION_S, MAX_ACCEL_EXTRAPOLATION_S);
         double v0 = m.speedMps + m.accelMps2 * accelT0;
         double v1 = m.speedMps + m.accelMps2 * accelT1;
 
-        double serverExtrap = MathClamp.clamp(
-                m.serverAnchorRouteDistM + m.speedMps * t1 + 0.5 * m.accelMps2 * accelT1 * accelT1,
-                0.0,
-                maxLen);
-        double localStep = dt > 0.0 ? (v0 * dt + 0.5 * m.accelMps2 * dt * dt) : 0.0;
+        double serverExtrap = extrapolateServerAnchor(m.serverAnchorRouteDistM, m.speedMps, m.accelMps2, t1, maxLen);
+        double localStep = dt > 0.0 ? 0.5 * (v0 + v1) * dt : 0.0;
         double predicted = MathClamp.clamp(m.localAnchorRouteDistM + localStep, 0.0, maxLen);
         double err = serverExtrap - predicted;
-        if (Math.abs(err) >= SNAP_DISCREPANCY_M) {
+        double snapThreshold = snapDiscrepancyThreshold(v1);
+        if (Math.abs(err) >= snapThreshold) {
             m.localAnchorRouteDistM = serverExtrap;
         } else {
-            m.localAnchorRouteDistM = MathClamp.clamp(predicted + CONVERGENCE_ALPHA * err, 0.0, maxLen);
+            double corr = MOVING_CONVERGENCE_ALPHA * err;
+            double absStep = Math.abs(localStep);
+            if (absStep > 1e-4) {
+                double maxCorr = absStep * MAX_STEP_CORRECTION_RATIO;
+                corr = MathClamp.clamp(corr, -maxCorr, maxCorr);
+            }
+            m.localAnchorRouteDistM = MathClamp.clamp(predicted + corr, 0.0, maxLen);
         }
         return v1;
     }

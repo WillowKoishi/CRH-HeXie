@@ -1035,6 +1035,14 @@ public final class ServerCarriagePlayerTracker {
         }
     }
 
+    public Optional<UUID> pendingRestoreCarriageId(UUID playerId) {
+        if (playerId == null) return Optional.empty();
+        synchronized (lock) {
+            PendingLoginRestore pending = pendingLoginRestores.get(playerId);
+            return pending == null ? Optional.empty() : Optional.of(pending.anchor.carriageId());
+        }
+    }
+
     public boolean isPendingLoginRestoreTeleported(UUID playerId) {
         if (playerId == null) return false;
         synchronized (lock) {

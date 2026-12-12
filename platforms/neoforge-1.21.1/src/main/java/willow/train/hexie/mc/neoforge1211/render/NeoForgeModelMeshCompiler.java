@@ -174,7 +174,12 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
 
     private static boolean isPersistableProceduralGeomId(String gid) {
         return gid != null && (gid.startsWith("hexie:fp_car:")
-                || gid.startsWith("hexie:wb_cfg:"));
+                || gid.startsWith("hexie:fpp_cfg:")
+                || gid.startsWith("hexie:fpr_cfg:")
+                || gid.startsWith("hexie:fpo_cfg:")
+                || gid.startsWith("hexie:wb_cfg:")
+                || gid.startsWith("hexie:wb_st:")
+                || gid.startsWith("hexie:wb_dr:"));
     }
 
     /**

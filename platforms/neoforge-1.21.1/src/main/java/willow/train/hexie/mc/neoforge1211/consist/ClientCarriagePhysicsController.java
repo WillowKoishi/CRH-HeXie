@@ -321,13 +321,14 @@ public final class ClientCarriagePhysicsController {
             return car != null ? car.carriageId : null;
         }
         RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
-        return rs != null && ACTIVE_CARRIAGES.containsKey(rs.carriageId) && eligible(player) ? rs.carriageId : null;
+        return rs != null && NeoForgeConsistClientBridge.latestCarriagePose(rs.carriageId).isPresent() && eligible(player)
+                ? rs.carriageId : null;
     }
 
     public static boolean isRemotePlayerAttached(Player player) {
         if (player == null || player.isLocalPlayer()) return false;
         RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
-        return rs != null && ACTIVE_CARRIAGES.containsKey(rs.carriageId) && eligible(player);
+        return rs != null && NeoForgeConsistClientBridge.latestCarriagePose(rs.carriageId).isPresent() && eligible(player);
     }
 
     public static Vec3 remoteLocalWalkDelta(Player player) {
@@ -579,7 +580,7 @@ public final class ClientCarriagePhysicsController {
             return toVec3(frameOpt.get().world(local)).subtract(vanillaPosition);
         }
         RemoteStanding rs = REMOTE_PLAYERS.get(player.getUUID());
-        if (rs == null || !ACTIVE_CARRIAGES.containsKey(rs.carriageId) || !eligible(player)) {
+        if (rs == null || NeoForgeConsistClientBridge.latestCarriagePose(rs.carriageId).isEmpty() || !eligible(player)) {
             return Vec3.ZERO;
         }
         Vec local = lerpVec(rs.previousLocal, rs.local, partial);
@@ -636,6 +637,12 @@ public final class ClientCarriagePhysicsController {
             }
         } else if (event.getEntity() instanceof CarriageRuntimeEntity car) {
             car.carriageId().ifPresent(cid -> {
+                // Only clear client carry/restore/remote state when the carriage itself is genuinely gone
+                // from the motion/composition stream (never on transient vanilla entity tracker hiccups).
+                if (NeoForgeConsistClientBridge.latestCarriagePose(cid).isPresent()
+                        || NeoForgeConsistClientBridge.compositionForCarriage(cid).isPresent()) {
+                    return;
+                }
                 if (localStanding != null && localStanding.carriageId.equals(cid)) {
                     localStanding = null;
                 }
@@ -834,7 +841,27 @@ public final class ClientCarriagePhysicsController {
         }
         if (player.isPassenger()) return;
         ActiveCarriage car = ACTIVE_CARRIAGES.get(restore.carriageId);
-        if (car == null) return;
+        if (car == null) {
+            // Carriage pose may arrive before body download/collision bake completes on a server:
+            // pin player cleanly at the carriage's live SupportFrame so gravity never drops them out.
+            Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.currentSupportFrame(restore.carriageId);
+            if (frameOpt.isPresent()) {
+                SupportFrame frame = frameOpt.get();
+                Vec world = frame.world(restore.local);
+                player.setPos(world.x(), world.y(), world.z());
+                player.setDeltaMovement(Vec3.ZERO);
+                player.resetFallDistance();
+                player.xo = player.xOld = player.getX();
+                player.yo = player.yOld = player.getY();
+                player.zo = player.zOld = player.getZ();
+                float worldYaw = wrapDegrees((float) Math.toDegrees(frame.yawRadians()) + restore.localYaw);
+                player.setYRot(worldYaw);
+                player.yRotO = player.yHeadRot = player.yHeadRotO = worldYaw;
+                player.setXRot(restore.pitch);
+                player.xRotO = restore.pitch;
+            }
+            return;
+        }
         pendingRestore = null;
         startClientFollowing(player, car, restore.local, restore.token);
         float worldYaw = wrapDegrees((float) Math.toDegrees(car.currFrame.yawRadians()) + restore.localYaw);
@@ -852,17 +879,23 @@ public final class ClientCarriagePhysicsController {
 
         PlacementReport placement = placementReport;
         placementReport = null;
+        long ackToken = 0L;
         if (placement != null) {
-            if (placement.token != 0L) {
+            ackToken = placement.token;
+            if (ackToken != 0L) {
                 HexieCore.network().sendToServer(
                         CarriagePlayerProtocol.PLAYER_RESTORE_ACK_C2S,
-                        CarriagePlayerProtocol.encodeRestoreAck(new RestoreAckC2S(placement.token)));
+                        CarriagePlayerProtocol.encodeRestoreAck(new RestoreAckC2S(ackToken)));
             }
             sentCarriageId = placement.carriageId;
             sentLocal = null;
         }
         if (player.isPassenger()) {
             forgetSentSupport();
+            return;
+        }
+        if (pendingRestore != null) {
+            // Do not send stale vanilla world packets while waiting for login restore body bake.
             return;
         }
         ActiveCarriage car = carriage(player);
@@ -872,7 +905,7 @@ public final class ClientCarriagePhysicsController {
                         CarriagePlayerProtocol.PLAYER_RELATIVE_MOVE_C2S,
                         CarriagePlayerProtocol.encodeMove(new RelativeMoveC2S(
                                 false, sentCarriageId, toVec(player.position()),
-                                player.getYRot(), player.getXRot(), player.onGround(), Vec.ZERO, 0L)));
+                                player.getYRot(), player.getXRot(), player.onGround(), Vec.ZERO, ackToken)));
                 forgetSentSupport();
             } else if (vanillaMovement != null) {
                 vanillaMovement.run();
@@ -886,7 +919,7 @@ public final class ClientCarriagePhysicsController {
         float localYaw = wrapDegrees(player.getYRot() - (float) Math.toDegrees(car.currFrame.yawRadians()));
         float pitch = player.getXRot();
         boolean changedCar = sentLocal == null || !car.carriageId.equals(sentCarriageId);
-        if (!changedCar && vanillaMovement == null
+        if (!changedCar && vanillaMovement == null && ackToken == 0L
                 && local.subtract(sentLocal).lengthSquared() <= 1.0e-8
                 && localYaw == sentYaw && pitch == sentPitch && grounded == sentGround) {
             return;
@@ -895,7 +928,7 @@ public final class ClientCarriagePhysicsController {
         HexieCore.network().sendToServer(
                 CarriagePlayerProtocol.PLAYER_RELATIVE_MOVE_C2S,
                 CarriagePlayerProtocol.encodeMove(new RelativeMoveC2S(
-                        true, car.carriageId, local, localYaw, pitch, grounded, localDelta, 0L)));
+                        true, car.carriageId, local, localYaw, pitch, grounded, localDelta, ackToken)));
         sentCarriageId = car.carriageId;
         sentLocal = local;
         sentYaw = localYaw;
@@ -923,10 +956,17 @@ public final class ClientCarriagePhysicsController {
 
     private static void handleRelativeStateS2C(RelativeStateS2C msg) {
         Minecraft mc = Minecraft.getInstance();
-        if (mc.player != null && msg.playerId().equals(mc.player.getUUID())) {
-            if (msg.restore() && msg.attached()) {
-                pendingRestore = new PendingRestore(
-                        msg.carriageId(), msg.position(), msg.yaw(), msg.pitch(), msg.restoreToken());
+        // Owner login-restore packets are exclusively targeted to the local player and may arrive
+        // before mc.player finishes spawning on dedicated servers — never route them to PENDING_REMOTES.
+        if (msg.restore() || (mc.player != null && msg.playerId().equals(mc.player.getUUID()))) {
+            if (msg.restore()) {
+                if (msg.attached()) {
+                    pendingRestore = new PendingRestore(
+                            msg.carriageId(), msg.position(), msg.yaw(), msg.pitch(), msg.restoreToken());
+                } else {
+                    pendingRestore = null;
+                    localStanding = null;
+                }
             }
             return;
         }
@@ -956,22 +996,23 @@ public final class ClientCarriagePhysicsController {
             REMOTE_PLAYERS.remove(msg.playerId());
             return false;
         }
-        ActiveCarriage car = ACTIVE_CARRIAGES.get(msg.carriageId());
-        if (car == null) return false;
+        Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.currentSupportFrame(msg.carriageId());
+        if (frameOpt.isEmpty()) return false;
+        SupportFrame currFrame = frameOpt.get();
         RemoteStanding existing = REMOTE_PLAYERS.get(msg.playerId());
-        if (existing == null || !existing.carriageId.equals(car.carriageId)) {
+        if (existing == null || !existing.carriageId.equals(msg.carriageId())) {
             Vec start = msg.position();
             long startTick = msg.sampleTick();
             if (existing != null) {
-                ActiveCarriage prevCar = ACTIVE_CARRIAGES.get(existing.carriageId);
-                if (prevCar != null) {
-                    start = car.currFrame.local(prevCar.currFrame.world(existing.local));
+                Optional<SupportFrame> prevFrameOpt = NeoForgeConsistClientBridge.currentSupportFrame(existing.carriageId);
+                if (prevFrameOpt.isPresent()) {
+                    start = currFrame.local(prevFrameOpt.get().world(existing.local));
                     startTick = msg.sampleTick() - RemotePlayerInterpolation.SAMPLE_INTERVAL;
                 }
             }
-            existing = new RemoteStanding(car.carriageId, car.currFrame, start, msg.yaw(), msg.pitch(), startTick);
+            existing = new RemoteStanding(msg.carriageId(), currFrame, start, msg.yaw(), msg.pitch(), startTick);
             REMOTE_PLAYERS.put(msg.playerId(), existing);
-            Vec world = car.currFrame.world(start);
+            Vec world = currFrame.world(start);
             rp.setPos(world.x(), world.y(), world.z());
         }
         existing.localYaw = msg.yaw();
@@ -991,15 +1032,16 @@ public final class ClientCarriagePhysicsController {
                 it.remove();
                 continue;
             }
-            ActiveCarriage car = ACTIVE_CARRIAGES.get(rs.carriageId);
-            if (car == null) {
+            Optional<SupportFrame> frameOpt = NeoForgeConsistClientBridge.currentSupportFrame(rs.carriageId);
+            if (frameOpt.isEmpty()) {
                 it.remove();
                 continue;
             }
-            rs.frame = car.currFrame;
-            Vec world = car.currFrame.world(rs.local);
+            SupportFrame currFrame = frameOpt.get();
+            rs.frame = currFrame;
+            Vec world = currFrame.world(rs.local);
             rp.setPos(world.x(), world.y(), world.z());
-            float worldYaw = wrapDegrees((float) Math.toDegrees(car.currFrame.yawRadians()) + rs.localYaw);
+            float worldYaw = wrapDegrees((float) Math.toDegrees(currFrame.yawRadians()) + rs.localYaw);
             rp.setYRot(worldYaw);
             rp.yHeadRot = worldYaw;
             rp.setXRot(rs.pitch);

@@ -47,9 +47,9 @@ public final class ServerCarriagePlayerManager {
         });
         NeoForge.EVENT_BUS.addListener(ServerCarriagePlayerManager::onPlayerLoggedIn);
         NeoForge.EVENT_BUS.addListener(ServerCarriagePlayerManager::onPlayerLoggedOut);
-        NeoForge.EVENT_BUS.addListener((PlayerEvent.StartTracking e) -> { if (e.getEntity() instanceof ServerPlayer o) { if (e.getTarget() instanceof ServerPlayer t) TRACKER.onObserverStartTrackingPlayer(o.getUUID(), t.getUUID(), serverTick).ifPresent(m -> sendState(o.getUUID(), m)); else if (e.getTarget() instanceof CarriageRuntimeEntity c) c.carriageId().ifPresent(id -> { TRACKED_CARS.computeIfAbsent(o.getUUID(), k -> ConcurrentHashMap.newKeySet()).add(id); for (RelativeStateS2C m : TRACKER.onObserverStartTrackingCarriage(o.getUUID(), id, serverTick)) sendState(o.getUUID(), m); }); } });
+        NeoForge.EVENT_BUS.addListener((PlayerEvent.StartTracking e) -> { if (e.getEntity() instanceof ServerPlayer o) { long tick = resolveServerTick(o.server); if (e.getTarget() instanceof ServerPlayer t) TRACKER.onObserverStartTrackingPlayer(o.getUUID(), t.getUUID(), tick).ifPresent(m -> sendState(o.getUUID(), m)); else if (e.getTarget() instanceof CarriageRuntimeEntity c) c.carriageId().ifPresent(id -> { TRACKED_CARS.computeIfAbsent(o.getUUID(), k -> ConcurrentHashMap.newKeySet()).add(id); for (RelativeStateS2C m : TRACKER.onObserverStartTrackingCarriage(o.getUUID(), id, tick)) sendState(o.getUUID(), m); }); } });
         NeoForge.EVENT_BUS.addListener((PlayerEvent.StopTracking e) -> { if (e.getEntity() instanceof ServerPlayer o && e.getTarget() instanceof CarriageRuntimeEntity c) c.carriageId().ifPresent(id -> { Set<UUID> s = TRACKED_CARS.get(o.getUUID()); if (s != null) s.remove(id); }); });
-        NeoForge.EVENT_BUS.addListener((PlayerTickEvent.Post e) -> { TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld(); if (e.getEntity() instanceof ServerPlayer p && sim != null && TRACKER.hasPendingLoginRestore(p.getUUID())) applyRestore(p, sim, TRACKER.tickPendingLoginRestore(p.getUUID(), ctxOf(p, true), resolver(sim), isRestoreCarReady(p, sim), serverTick)); });
+        NeoForge.EVENT_BUS.addListener((PlayerTickEvent.Post e) -> { TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld(); if (e.getEntity() instanceof ServerPlayer p && sim != null && TRACKER.hasPendingLoginRestore(p.getUUID())) applyRestore(p, sim, TRACKER.tickPendingLoginRestore(p.getUUID(), ctxOf(p, true), resolver(sim), isRestoreCarReady(p, sim), resolveServerTick(p.server))); });
         NeoForge.EVENT_BUS.addListener((LivingDeathEvent e) -> { if (!e.isCanceled() && e.getEntity() instanceof ServerPlayer p) { clearRestore(p); TRACKER.onPlayerDeath(p.getUUID(), poseOf(p), serverTick).ifPresent(m -> broadcast(p.server, p.getUUID(), m)); } });
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent e) -> { if (e.getEntity() instanceof ServerPlayer p && !(p.connection instanceof CarriagePlayerConnectionAccess c && c.hexie$isRestoreTeleporting())) { clearRestore(p); TRACKER.onPlayerChangedDimension(p.getUUID(), false, poseOf(p), serverTick).ifPresent(m -> broadcast(p.server, p.getUUID(), m)); } });
         NeoForge.EVENT_BUS.addListener((PlayerEvent.Clone e) -> { if (e.getOriginal() instanceof ServerPlayer o) { TRACKER.onPlayerCloned(o.getUUID()); clearRestore(o); e.getEntity().getPersistentData().remove(PlayerCarriageSavedData.PLAYER_BACKUP_NBT_KEY); } });
@@ -60,6 +60,7 @@ public final class ServerCarriagePlayerManager {
     public static boolean isAttached(UUID pid) { return TRACKER.isAttached(pid); }
     public static boolean isCarried(UUID pid) { return TRACKER.isCarried(pid); }
     public static Optional<UUID> attachedCarriageId(UUID pid) { return TRACKER.attachedCarriageId(pid); }
+    public static Optional<UUID> pendingRestoreCarriageId(UUID pid) { return TRACKER.pendingRestoreCarriageId(pid); }
     public static boolean hasSupportedPlayers(UUID cid) { return TRACKER.hasSupportedPlayers(cid); }
     public static boolean wasCarriedBy(UUID pid, UUID cid) { return TRACKER.wasCarriedBy(pid, cid); }
     public static boolean isAwaitingRestore(UUID pid) { return TRACKER.isAwaitingCarriageRestore(pid); }
@@ -132,22 +133,24 @@ public final class ServerCarriagePlayerManager {
     private static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent e) {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld(); if (!(e.getEntity() instanceof ServerPlayer p) || sim == null) return;
         UUID pid = p.getUUID();
-        Optional<SavedAnchor> saved = loadAnchor(p); LoginResult res = TRACKER.onPlayerLogin(pid, saved, resolver(sim), serverTick);
+        long tick = resolveServerTick(p.server);
+        Optional<SavedAnchor> saved = loadAnchor(p); LoginResult res = TRACKER.onPlayerLogin(pid, saved, resolver(sim), tick);
         for (RelativeStateS2C m : res.initialOtherPlayerStates()) sendState(pid, m); if (saved.isPresent()) applyRestore(p, sim, res.restorePlan());
     }
     private static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent e) {
         if (!(e.getEntity() instanceof ServerPlayer p)) return;
         UUID pid = p.getUUID();
+        long tick = resolveServerTick(p.server);
         releaseTicket(pid); TRACKED_CARS.remove(pid); SENT_ATTACHED_OBSERVERS.values().forEach(obs -> obs.remove(pid));
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-        LogoutResult r = TRACKER.onPlayerLogout(pid, seatOf(p), poseOf(p), dimOf(p), sim == null ? null : resolver(sim), shuttingDown, serverTick);
+        LogoutResult r = TRACKER.onPlayerLogout(pid, seatOf(p), poseOf(p), dimOf(p), sim == null ? null : resolver(sim), shuttingDown, tick);
         if (!r.preserveExistingSavedAnchor()) r.savedAnchor().ifPresentOrElse(a -> saveAnchor(p, a), () -> clearRestore(p));
         r.detachBroadcast().ifPresent(m -> broadcast(p.server, pid, m));
         SENT_ATTACHED_OBSERVERS.remove(pid);
     }
     private static void applyRestore(ServerPlayer p, TrainSimulationWorld sim, RestorePlan plan) {
         switch (plan) {
-            case RestorePlan.TeleportToCarriage tp -> { ServerLevel lvl = NeoForgeHexieServerState.levelByDimension(tp.dimensionId()); if (lvl != null) { keepTicket(p, lvl, chunkOf(tp.worldPos())); restoreTeleport(p, lvl, tp.worldPos(), tp.worldYaw(), tp.pitch()); } }
+            case RestorePlan.TeleportToCarriage tp -> { ServerLevel lvl = NeoForgeHexieServerState.levelByDimension(tp.dimensionId()); if (lvl != null) { keepTicket(p, lvl, chunkOf(tp.worldPos())); restoreTeleport(p, lvl, tp.worldPos(), tp.worldYaw(), tp.pitch()); NeoForgeConsistRuntimeBridge.syncPlayerAfterRestore(p); } }
             case RestorePlan.FallbackWorld fb -> { clearRestore(p); ServerLevel lvl = NeoForgeHexieServerState.levelByDimension(fb.dimensionId()); if (lvl != null && (p.serverLevel() != lvl || p.position().distanceToSqr(fb.worldPos().x(), fb.worldPos().y(), fb.worldPos().z()) > 1e-8)) restoreTeleport(p, lvl, fb.worldPos(), p.getYRot(), fb.pitch()); }
             case RestorePlan.RestoreSeated rs -> {
                 ServerLevel lvl = NeoForgeHexieServerState.levelByDimension(rs.dimensionId()); ChunkPos cp = chunkOf(rs.worldPos()); boolean ok = false;
@@ -158,12 +161,18 @@ public final class ServerCarriagePlayerManager {
                     seat.bindToCarriage(rs.trainId(), rs.carriageId(), rs.localPos(), rs.cabMode(), con, rs.simpleMode());
                     ok = lvl.addFreshEntity(seat) && p.startRiding(seat, true); if (!ok && !seat.isRemoved()) seat.discard();
                 }
-                if (!ok) applyRestore(p, sim, TRACKER.fallbackSeatedRestoreToStanding(p.getUUID(), rs, resolver(sim), serverTick)); else clearRestore(p);
+                if (!ok) applyRestore(p, sim, TRACKER.fallbackSeatedRestoreToStanding(p.getUUID(), rs, resolver(sim), resolveServerTick(p.server))); else clearRestore(p);
             }
-            case RestorePlan.RestoreStanding st -> { clearRestore(p); p.setPos(st.worldPos().x(), st.worldPos().y(), st.worldPos().z()); p.serverLevel().getChunkSource().move(p); p.connection.resetPosition(); if (p.connection instanceof CarriagePlayerConnectionAccess c) c.hexie$grounded(); sendState(p.getUUID(), st.ownerRestorePacket()); broadcast(p.server, p.getUUID(), st.observerStatePacket()); }
+            case RestorePlan.RestoreStanding st -> { clearRestore(p); p.setPos(st.worldPos().x(), st.worldPos().y(), st.worldPos().z()); p.serverLevel().getChunkSource().move(p); p.connection.resetPosition(); if (p.connection instanceof CarriagePlayerConnectionAccess c) c.hexie$grounded(); NeoForgeConsistRuntimeBridge.syncPlayerAfterRestore(p); sendState(p.getUUID(), st.ownerRestorePacket()); broadcast(p.server, p.getUUID(), st.observerStatePacket()); }
             case RestorePlan.None n -> { if (!TRACKER.hasPendingLoginRestore(p.getUUID())) clearRestore(p); }
             case RestorePlan.WaitForCarriage w -> {}
         }
+    }
+    private static long resolveServerTick(MinecraftServer srv) {
+        if (srv != null && srv.overworld() != null) {
+            serverTick = srv.overworld().getGameTime();
+        }
+        return serverTick;
     }
     private static boolean isRestoreCarReady(ServerPlayer p, TrainSimulationWorld sim) {
         UUID cid = loadAnchor(p).map(SavedAnchor::carriageId).orElse(null);

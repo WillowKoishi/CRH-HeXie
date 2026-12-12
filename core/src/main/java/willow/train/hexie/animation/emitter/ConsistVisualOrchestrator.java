@@ -267,6 +267,7 @@ public final class ConsistVisualOrchestrator {
 
     public void acceptPose(UUID train, UUID carriage, long sampleTick, Point3 position, Point3 velocity,
                            Quat rotation, Motion motion, boolean snap) {
+        pendingRemovedTrains.remove(train);
         var playback = bind(train, carriage).playback;
         if (snap) playback.snap(position, velocity, rotation, sampleTick, motion);
         else playback.accept(position, velocity, rotation, sampleTick, motion);
@@ -279,6 +280,7 @@ public final class ConsistVisualOrchestrator {
     public void acceptDirectPose(UUID train, UUID carriage,
                                  long prevTick, Point3 prevPos, Point3 prevVel, Quat prevRot, Motion prevMotion,
                                  long currTick, Point3 currPos, Point3 currVel, Quat currRot, Motion currMotion) {
+        pendingRemovedTrains.remove(train);
         var playback = bind(train, carriage).playback;
         var fromSample = new CarriagePoseInterpolation.Sample<>(prevTick, prevPos, prevVel, prevRot, prevMotion);
         var toSample = new CarriagePoseInterpolation.Sample<>(currTick, currPos, currVel, currRot, currMotion);
@@ -1201,6 +1203,23 @@ public final class ConsistVisualOrchestrator {
         }
         lighting.invalidateCarriage(id);
         dynamics.removeCarriage(id, null);
+    }
+
+    /**
+     * Hides a train that left the player's AOI/render distance without deleting its global
+     * {@link TrainComposition}: removes live playback/render state and emits an empty train
+     * submission so no ghost model remains in place, while allowing seamless re-entry later.
+     */
+    public void hideConsist(UUID train) {
+        if (train == null) return;
+        for (UUID id : List.copyOf(cars.keySet())) {
+            Car c = cars.get(id);
+            if (c != null && train.equals(c.train)) removeCarriage(id);
+        }
+        dirtyTrains.remove(train);
+        if (trainStates.containsKey(train)) {
+            pendingRemovedTrains.add(train);
+        }
     }
 
     public void removeConsist(UUID train) {

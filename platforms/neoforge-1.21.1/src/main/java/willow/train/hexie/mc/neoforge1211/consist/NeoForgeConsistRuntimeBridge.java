@@ -478,6 +478,16 @@ public final class NeoForgeConsistRuntimeBridge {
         syncAllPlayersNow(server, sim);
     }
 
+    /** Immediately pushes L0 regions, composition, and train motion for a player after login restore teleport/placement. */
+    public static void syncPlayerAfterRestore(ServerPlayer player) {
+        if (player == null) return;
+        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
+        if (sim == null) return;
+        ensureConsistListenerBound(sim.consists());
+        ensurePeer(player, sim.consists().syncTracker(), !sim.consists().allConsists().isEmpty());
+        syncPlayerNow(player, sim, resolveServerTick(player.getServer()));
+    }
+
     private static void syncPlayerNow(ServerPlayer sp, TrainSimulationWorld sim, long serverTick) {
         if (sp == null || sim == null) return;
         ServerLevel level = sp.serverLevel();
@@ -598,6 +608,14 @@ public final class NeoForgeConsistRuntimeBridge {
             Optional<UUID> tid = sim.consists().consistOfCarriage(attachedCar.get()).map(ConsistTopology::trainId);
             if (tid.isPresent()) {
                 forced = new HashSet<>(2);
+                forced.add(tid.get());
+            }
+        }
+        Optional<UUID> pendingCar = ServerCarriagePlayerManager.pendingRestoreCarriageId(sp.getUUID());
+        if (pendingCar.isPresent()) {
+            Optional<UUID> tid = sim.consists().consistOfCarriage(pendingCar.get()).map(ConsistTopology::trainId);
+            if (tid.isPresent()) {
+                if (forced == null) forced = new HashSet<>(2);
                 forced.add(tid.get());
             }
         }

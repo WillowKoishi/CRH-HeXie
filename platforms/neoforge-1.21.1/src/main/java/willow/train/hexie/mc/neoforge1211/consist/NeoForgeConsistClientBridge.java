@@ -3,6 +3,7 @@ package willow.train.hexie.mc.neoforge1211.consist;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -188,6 +189,8 @@ public final class NeoForgeConsistClientBridge {
     private static final Map<UUID, SupportFrame> PREV_PLAYED_FRAMES = new ConcurrentHashMap<>();
     private static final Map<UUID, SupportFrame> CURR_PLAYED_FRAMES = new ConcurrentHashMap<>();
     private static final Map<UUID, ConsistVisualOrchestrator.Motion> PREV_MOTIONS = new ConcurrentHashMap<>();
+    private record FallbackSampleRecord(long serverTick, Point3 pos) {}
+    private static final Map<UUID, FallbackSampleRecord> LAST_FALLBACK_SAMPLES = new ConcurrentHashMap<>();
     private static final AtomicReference<Map<UUID, ClientCarriagePose>> PENDING_NET_POSES = new AtomicReference<>(null);
     private record CachedPickVolumes(long contentRevision, List<CarriagePickVolume> volumes) {}
 
@@ -356,6 +359,28 @@ public final class NeoForgeConsistClientBridge {
                     if (comp != null) {
                         priorityCars.addAll(comp.orderedCarriages());
                     }
+                }
+            }
+            if (!batch.removedTrainIds().isEmpty()) {
+                synchronized (ORCHESTRATOR_LOCK) {
+                    ConsistVisualOrchestrator orch = orchestrator();
+                    for (UUID removedTrain : batch.removedTrainIds()) {
+                        TrainComposition comp = COMPOSITIONS_BY_TRAIN.get(removedTrain);
+                        if (comp != null) {
+                            for (UUID carId : comp.orderedCarriages()) {
+                                CURR_POSES.remove(carId);
+                                PREV_POSES.remove(carId);
+                                PREV_MOTIONS.remove(carId);
+                                LAST_FALLBACK_SAMPLES.remove(carId);
+                                PREV_PLAYED_FRAMES.remove(carId);
+                                CURR_PLAYED_FRAMES.remove(carId);
+                                PRIORITY_CARRIAGES.remove(carId);
+                                PICK_VOLUME_CACHE.remove(carId);
+                            }
+                        }
+                        orch.hideConsist(removedTrain);
+                    }
+                    markConsistSnapshotDirty();
                 }
             }
             hasScalarMotionStream = true;
@@ -631,6 +656,7 @@ public final class NeoForgeConsistClientBridge {
         PREV_PLAYED_FRAMES.clear();
         CURR_PLAYED_FRAMES.clear();
         PREV_MOTIONS.clear();
+        LAST_FALLBACK_SAMPLES.clear();
         PENDING_NET_POSES.set(null);
         WHEEL_ANGLES_DEG.clear();
         QJ_UNWRAPPED_DEG.clear();
@@ -1079,7 +1105,18 @@ public final class NeoForgeConsistClientBridge {
                         || !currRot.equals(pc.prevRot())
                         || Math.abs(curr.speedMps()) > 1e-6
                         || !java.util.Objects.equals(prevMotion, currMotion);
-                if (hasScalarMotionStream && !pc.snap() && prev != null) {
+                boolean isFallbackTrain = false;
+                long fallbackServerTick = Long.MIN_VALUE;
+                if (hasScalarMotionStream) {
+                    synchronized (MOTION_SOLVER_LOCK) {
+                        isFallbackTrain = MOTION_SOLVER.isTrainUsingFallback(curr.trainId());
+                        if (isFallbackTrain) {
+                            fallbackServerTick = MOTION_SOLVER.trainServerSampleTick(curr.trainId());
+                        }
+                    }
+                }
+                if (hasScalarMotionStream && !isFallbackTrain && !pc.snap() && prev != null) {
+                    LAST_FALLBACK_SAMPLES.remove(carId);
                     Point3 prevPt = new Point3(pc.prevPos().x(), pc.prevPos().y(), pc.prevPos().z());
                     ConsistVisualOrchestrator.Motion effPrevMotion = prevMotion != null ? prevMotion : currMotion;
                     orch.acceptDirectPose(
@@ -1095,7 +1132,42 @@ public final class NeoForgeConsistClientBridge {
                             pc.velBpt(),
                             currRot,
                             currMotion);
+                } else if (isFallbackTrain && fallbackServerTick != Long.MIN_VALUE) {
+                    FallbackSampleRecord lastFb = LAST_FALLBACK_SAMPLES.get(carId);
+                    boolean newFallbackSample = lastFb == null || fallbackServerTick > lastFb.serverTick() || pc.snap();
+                    if (newFallbackSample) {
+                        Point3 fbVel = new Point3(0.0, 0.0, 0.0);
+                        boolean fbSnap = pc.snap() || lastFb == null;
+                        if (!fbSnap) {
+                            long dtTicks = fallbackServerTick - lastFb.serverTick();
+                            if (dtTicks > 0L && dtTicks <= 40L) {
+                                double inv = 1.0 / dtTicks;
+                                double fdx = currPt.x() - lastFb.pos().x();
+                                double fdy = currPt.y() - lastFb.pos().y();
+                                double fdz = currPt.z() - lastFb.pos().z();
+                                if (fdx * fdx + fdy * fdy + fdz * fdz > SNAP_JUMP_DISTANCE_SQ * Math.max(1.0, dtTicks * dtTicks)) {
+                                    fbSnap = true;
+                                } else {
+                                    fbVel = new Point3(fdx * inv, fdy * inv, fdz * inv);
+                                }
+                            } else {
+                                fbSnap = true;
+                            }
+                        }
+                        orch.acceptPose(
+                                curr.trainId(),
+                                carId,
+                                fallbackServerTick,
+                                currPt,
+                                fbVel,
+                                currRot,
+                                currMotion,
+                                fbSnap);
+                        LAST_FALLBACK_SAMPLES.put(carId, new FallbackSampleRecord(fallbackServerTick, currPt));
+                    }
+                    poseOrMotionChanged = true;
                 } else {
+                    LAST_FALLBACK_SAMPLES.remove(carId);
                     orch.acceptPose(
                             curr.trainId(),
                             carId,
@@ -1112,23 +1184,43 @@ public final class NeoForgeConsistClientBridge {
                 PREV_MOTIONS.put(carId, currMotion);
             }
 
-            // Prune temporary wheel tracking ONLY for carriages absent from live pose sync (never persistent caches!)
+            // Prune temporary playback/render state for carriages absent from live pose sync (including AOI exit!)
             if (!PREV_POSES.isEmpty()) {
+                Set<UUID> touchedDepartedTrains = null;
                 for (UUID oldCar : PREV_POSES.keySet()) {
                     if (!CURR_POSES.containsKey(oldCar)) {
                         PREV_MOTIONS.remove(oldCar);
+                        LAST_FALLBACK_SAMPLES.remove(oldCar);
                         PREV_PLAYED_FRAMES.remove(oldCar);
                         CURR_PLAYED_FRAMES.remove(oldCar);
+                        PRIORITY_CARRIAGES.remove(oldCar);
+                        PICK_VOLUME_CACHE.remove(oldCar);
                         ClientCarriagePose oldPose = PREV_POSES.get(oldCar);
                         if (oldPose != null) {
                             for (UUID bogeyId : oldPose.bogeys().keySet()) {
                                 WHEEL_ANGLES_DEG.remove(bogeyId);
                                 QJ_UNWRAPPED_DEG.remove(bogeyId);
                             }
+                            if (oldPose.trainId() != null) {
+                                if (touchedDepartedTrains == null) touchedDepartedTrains = new HashSet<>(4);
+                                touchedDepartedTrains.add(oldPose.trainId());
+                            }
                         }
-                        if (compositionForCarriage(oldCar).isEmpty()) {
-                            PICK_VOLUME_CACHE.remove(oldCar);
-                            orch.removeCarriage(oldCar);
+                        orch.removeCarriage(oldCar);
+                    }
+                }
+                if (touchedDepartedTrains != null) {
+                    for (UUID departedTrain : touchedDepartedTrains) {
+                        boolean anyStillPresent = false;
+                        for (ClientCarriagePose livePose : CURR_POSES.values()) {
+                            if (departedTrain.equals(livePose.trainId())) {
+                                anyStillPresent = true;
+                                break;
+                            }
+                        }
+                        if (!anyStillPresent) {
+                            orch.hideConsist(departedTrain);
+                            markConsistSnapshotDirty();
                         }
                     }
                 }

@@ -29,10 +29,46 @@ public final class BakedPaintTextureCache {
         DynamicTexture texture;
     }
 
+    private static final int CHANGE_LOG_CAP = 256;
+    private static final int CHANGE_LOG_MASK = CHANGE_LOG_CAP - 1;
     private static final Map<String, Entry> ENTRIES = new HashMap<>();
     private static volatile long cacheRevision = 1L;
+    private static volatile long clearGen = 1L;
+    private static final String[] CHANGE_LOG_IDS = new String[CHANGE_LOG_CAP];
+    private static long changeLogSeq = 0L;
 
     private BakedPaintTextureCache() {}
+
+    private static synchronized void recordPaintChange(String paintId) {
+        CHANGE_LOG_IDS[(int) (changeLogSeq & CHANGE_LOG_MASK)] = paintId;
+        changeLogSeq++;
+    }
+
+    public static long clearGeneration() {
+        return clearGen;
+    }
+
+    public static synchronized long currentChangeLogSeq() {
+        return changeLogSeq;
+    }
+
+    /**
+     * Copies ONLY the {@code paintId}s added, updated, or evicted since {@code sinceSeq} into {@code out}.
+     * Returns the latest sequence number, or {@code -1L} on clear/overflow (requiring full paint resync).
+     */
+    public static synchronized long copyChangedPaintIdsSince(long sinceSeq, long expectedClearGen, java.util.Set<String> out) {
+        if (expectedClearGen != clearGen || sinceSeq < 0L || sinceSeq > changeLogSeq) {
+            return -1L;
+        }
+        long delta = changeLogSeq - sinceSeq;
+        if (delta == 0L) return changeLogSeq;
+        if (delta > CHANGE_LOG_CAP) return -1L;
+        for (long s = sinceSeq; s < changeLogSeq; s++) {
+            String id = CHANGE_LOG_IDS[(int) (s & CHANGE_LOG_MASK)];
+            if (id != null) out.add(id);
+        }
+        return changeLogSeq;
+    }
 
     public static boolean isPaintMaterial(String material) {
         return material != null && material.startsWith(MATERIAL_PREFIX);
@@ -126,6 +162,7 @@ public final class BakedPaintTextureCache {
         entry.width = width;
         entry.height = height;
         entry.revision = contentRevision;
+        recordPaintChange(paintId);
         cacheRevision++;
         return entry.location;
     }
@@ -152,6 +189,7 @@ public final class BakedPaintTextureCache {
             } else if (entry.texture != null) {
                 entry.texture.close();
             }
+            recordPaintChange(paintId);
             cacheRevision++;
         }
     }
@@ -167,6 +205,10 @@ public final class BakedPaintTextureCache {
             }
         }
         ENTRIES.clear();
+        synchronized (BakedPaintTextureCache.class) {
+            clearGen++;
+            changeLogSeq = 0L;
+        }
         cacheRevision++;
     }
 }
