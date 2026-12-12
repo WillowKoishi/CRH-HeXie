@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import net.minecraft.Util;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.ItemOverrides;
@@ -20,6 +21,7 @@ import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.neoforge.client.RenderTypeGroup;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.model.BakedModelWrapper;
 import net.neoforged.neoforge.client.model.IModelBuilder;
 import net.neoforged.neoforge.client.model.geometry.UnbakedGeometryHelper;
@@ -34,7 +36,8 @@ import static willow.train.hexie.builder.carrier.MediaMotion.FRAMES;
 public final class DiscHandMotion {
     private static final DiscHandMotion MAIN = new DiscHandMotion();
     private static final DiscHandMotion OFF = new DiscHandMotion();
-    private int slot, variant, initialFrame;
+    private static int reflection;
+    private int slot, variant, initialFrame, currentFrame;
     private boolean reversed;
     private long startMs = -1;
 
@@ -46,31 +49,62 @@ public final class DiscHandMotion {
         DiscHandMotion motion = offhand ? OFF : MAIN;
         int slot = offhand ? Inventory.SLOT_OFFHAND : player.getInventory().selected;
         long now = Util.getMillis();
-        motion.initialFrame = motion.frame(now, slot, variant);
+        motion.initialFrame = motion.matches(slot, variant) ? motion.currentFrame : 0;
+        motion.currentFrame = motion.initialFrame;
         motion.slot = slot;
         motion.variant = variant;
         motion.reversed = reversed;
         motion.startMs = now;
     }
 
-    private int frame(long now, int slot, int variant) {
-        if (startMs == -1) return 0;
-        if (now - startMs >= MediaMotion.FLIP_MS || this.slot != slot || this.variant != variant) {
-            startMs = -1;
-            return 0;
+    // Sample once before either render pass. At full speed a frame is only 20 ms.
+    public static void beforeFrame(RenderFrameEvent.Pre event) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (player == null) {
+            MAIN.startMs = OFF.startMs = -1;
+            return;
         }
-        return MediaMotion.handFrame(now - startMs, initialFrame, reversed);
+        // Capture before the inventory screen temporarily turns the paper doll.
+        reflection = MediaMotion.reflectionFrame(player.getYRot());
+        if (MAIN.startMs < 0 && OFF.startMs < 0) return;
+        long now = Util.getMillis();
+        MAIN.sample(now);
+        OFF.sample(now);
+    }
+
+    private void sample(long now) {
+        if (startMs < 0) return;
+        currentFrame = MediaMotion.handFrame(now - startMs, initialFrame, reversed);
+        if (now - startMs >= MediaMotion.FLIP_MS) startMs = -1;
+    }
+
+    private boolean matches(int slot, int variant) {
+        if (startMs < 0) return false;
+        if (this.slot == slot && this.variant == variant) return true;
+        startMs = -1;
+        return false;
     }
 
     static @Nullable BakedModel resolve(BakedModel[] frames, @Nullable LivingEntity entity, ItemStack stack, int index) {
         if (index < 128 || !(entity instanceof LocalPlayer player)) return null;
-        int frame;
+        int offset = 0;
         if (stack == player.getMainHandItem()) {
-            frame = MAIN.frame(Util.getMillis(), player.getInventory().selected, index);
+            if (MAIN.matches(player.getInventory().selected, index)) offset = MAIN.currentFrame;
         } else if (stack == player.getOffhandItem()) {
-            frame = OFF.frame(Util.getMillis(), Inventory.SLOT_OFFHAND, index);
-        } else return null;
+            if (OFF.matches(Inventory.SLOT_OFFHAND, index)) offset = OFF.currentFrame;
+        } else if (reflection == 0 || !inPlayerInventory(player.getInventory(), stack)) {
+            return null;
+        }
+        int frame = (reflection + offset) % FRAMES;
         return frame == 0 ? null : frames[(index - 128) * FRAMES + frame];
+    }
+
+    // Use identity so a matching stack in a container or a recipe preview stays still.
+    private static boolean inPlayerInventory(Inventory inventory, ItemStack stack) {
+        for (int i = 0; i < inventory.items.size(); i++) {
+            if (inventory.items.get(i) == stack) return true;
+        }
+        return false;
     }
 
     // All variants share 32 shell/face meshes and four sets of thin two-sided highlights.
@@ -117,7 +151,7 @@ public final class DiscHandMotion {
         public BakedModel applyTransform(ItemDisplayContext context, PoseStack pose, boolean leftHand) {
             BakedModel idle = originalModel.applyTransform(context, pose, leftHand);
             return switch (context) {
-                case FIRST_PERSON_LEFT_HAND, FIRST_PERSON_RIGHT_HAND,
+                case GUI, FIRST_PERSON_LEFT_HAND, FIRST_PERSON_RIGHT_HAND,
                         THIRD_PERSON_LEFT_HAND, THIRD_PERSON_RIGHT_HAND -> animated;
                 default -> idle;
             };

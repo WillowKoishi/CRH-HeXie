@@ -1,7 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -11,7 +10,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ItemStack;
-import willow.train.hexie.builder.carrier.MediaMotion;
 
 /**
  * Texture-backed pixel-art iMac G3 (Rev. A/B Bondi Blue — frosted ribbed snow-white front mask,
@@ -29,8 +27,6 @@ import willow.train.hexie.builder.carrier.MediaMotion;
 final class IMacG3AquaUi {
     static final ResourceLocation CHASSIS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/imac_g3_chassis.png");
-    private static final ResourceLocation MEDIA_TEX =
-            ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/media_tray.png");
     static final ResourceLocation WIDGETS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/imac_g3_widgets.png");
     private static final int CHASSIS_TEX_W = 348;
@@ -258,7 +254,7 @@ final class IMacG3AquaUi {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
         if (mood != FaceMood.SAD && drive.hasPreview()) {
-            drive.drawMedium(gui, centerX - 24, boxY + 1, 48, 48);
+            drive.medium.draw(gui, centerX - 24, boxY + 1, 48);
         } else {
             gui.blit(WIDGETS_TEX, centerX - 18 + shakeX, boxY + 5,
                     spriteU, 0, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
@@ -334,7 +330,7 @@ final class IMacG3AquaUi {
                 if (anim.isRejecting()) {
                     gui.blit(WIDGETS_TEX, drawX + 43, drawY, 194, 156, 50, 18, WIDGETS_TEX_W, WIDGETS_TEX_H);
                 } else {
-                    anim.drawMedium(gui, drawX + 60, drawY + 2, 16, 16);
+                    anim.medium.draw(gui, drawX + 60, drawY + 2, 16);
                 }
             }
         } finally {
@@ -372,43 +368,17 @@ final class IMacG3AquaUi {
         private enum State { CLOSED, OPENING, OPEN, CLOSING, REJECTING }
 
         private boolean initialized;
-        private boolean hadMedia;
-        private int lastTile, animationTile;
-        private long insertedAt, ejectedAt;
-        private float travel, travelAtEject;
-        private int frame;
+        final DriveMediaAnimation medium = new DriveMediaAnimation();
 
-        // Sample once for the status panel, slot and moving tray. No per-tick work or item mutation.
         void sample() {
             updateState();
-            if (!hasPreview()) return;
-            long now = Util.getMillis();
-            frame = MediaMotion.tableFrame(now - insertedAt);
-            travel = hadMedia ? MediaMotion.slide(now - insertedAt)
-                    : travelAtEject * (1 - MediaMotion.slide(now - ejectedAt));
+            if (hasPreview()) medium.sample();
         }
 
         boolean hasPreview() {
-            return hadMedia || (state == State.OPENING && discPresentDuringAnim);
+            return medium.present() || (state == State.OPENING && discPresentDuringAnim);
         }
 
-        void drawMedium(GuiGraphics gui, int x, int y, int width, int height) {
-            int variant = isMoving() ? animationTile : lastTile;
-            if (variant < 0) return;
-            boolean disc = variant >= 128;
-            int accent = (variant >> 5) & 3;
-            RenderSystem.enableBlend();
-            RenderSystem.defaultBlendFunc();
-            layer(gui, x, y, width, height, (disc ? 32 : 0) + (variant & 31));
-            layer(gui, x, y, width, height, (disc ? 74 + accent * MediaMotion.FRAMES : 64) + frame);
-            int step = Math.round(2 * travel);
-            layer(gui, x, y, width, height, 114 + step * 12 + (disc ? 4 + (variant & 7) : accent));
-        }
-
-        private static void layer(GuiGraphics gui, int x, int y, int w, int h, int tile) {
-            gui.blit(MEDIA_TEX, x, y, w, h, tile % 16 * 16f, tile / 16 * 16f,
-                    16, 16, 256, 160);
-        }
         private State state = State.CLOSED;
         private long animStartMs;
         private long animDurationMs;
@@ -420,19 +390,11 @@ final class IMacG3AquaUi {
         private Component sadMessage = Component.empty();
 
         void observe(ItemStack currentMedia) {
-            boolean hasNow = currentMedia != null && !currentMedia.isEmpty();
-            if (hasNow) {
-                int tile = NeoForgeMediaItemCodec.variant(currentMedia);
-                if (!hadMedia || (tile >= 128) != (lastTile >= 128)) insertedAt = Util.getMillis();
-                lastTile = tile;
-                if (state == State.CLOSING) animationTile = tile;
-            } else if (hadMedia) {
-                ejectedAt = Util.getMillis();
-                travelAtEject = MediaMotion.slide(ejectedAt - insertedAt);
-            }
+            boolean hadMedia = medium.present();
+            medium.observe(currentMedia);
+            boolean hasNow = medium.present();
             if (!initialized) {
                 initialized = true;
-                hadMedia = hasNow;
                 if (hasNow) {
                     state = State.CLOSED;
                     discPresentDuringAnim = true;
@@ -447,7 +409,6 @@ final class IMacG3AquaUi {
             } else if (hadMedia && !hasNow) {
                 startOpen(true, true);
             }
-            hadMedia = hasNow;
         }
 
         void toggleManualTray(boolean hasMedia) {
@@ -464,7 +425,6 @@ final class IMacG3AquaUi {
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = OPEN_MS;
             this.discPresentDuringAnim = showDisc;
-            this.animationTile = lastTile;
             if (withSound) playTrayOpenSound();
         }
 
@@ -473,7 +433,6 @@ final class IMacG3AquaUi {
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = CLOSE_MS;
             this.discPresentDuringAnim = showDisc;
-            this.animationTile = lastTile;
             playTrayCloseSound();
         }
 
@@ -511,7 +470,7 @@ final class IMacG3AquaUi {
             } else if (state == State.CLOSING && elapsed >= animDurationMs) {
                 state = State.CLOSED;
             } else if (state == State.REJECTING && elapsed >= animDurationMs) {
-                state = hadMedia ? State.CLOSED : State.OPEN;
+                state = medium.present() ? State.CLOSED : State.OPEN;
                 discPresentDuringAnim = false;
             }
         }

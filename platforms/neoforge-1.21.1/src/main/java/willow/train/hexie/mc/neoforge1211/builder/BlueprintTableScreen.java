@@ -368,7 +368,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
         if (slot.index == 0) {
             if (trayAnim.isMoving()) return;
             if (slot.hasItem() && prefabTitle == null && trayAnim.hasPreview()) {
-                trayAnim.drawMedium(gui, slot.x, slot.y, 16, 16);
+                trayAnim.medium.draw(gui, slot.x, slot.y, 16);
                 return;
             }
         }

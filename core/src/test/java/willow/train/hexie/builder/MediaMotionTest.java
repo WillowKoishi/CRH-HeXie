@@ -13,15 +13,28 @@ class MediaMotionTest {
             assertTrue(step > previous);
             previous = step;
         }
-        assertEquals(1.5, tableTurns(2200) - tableTurns(1200), 1e-9);
-        assertEquals(1.5, tableTurns(6200) - tableTurns(5200), 1e-9);
+        assertEquals(3.0, tableTurns(2200) - tableTurns(1200), 1e-9);
+        assertEquals(3.0, tableTurns(6200) - tableTurns(5200), 1e-9);
         assertEquals(0, slide(0));
         assertEquals(0.5f, slide(180));
         assertEquals(1, slide(360));
         assertEquals(1, slide(10000));
     }
 
-    @Test void twoTurnsInOneSecondInBothDirections() {
+    @Test void reflectionTracksYawAcrossBothSeams() {
+        assertEquals(0, reflectionFrame(0));
+        assertEquals(0, reflectionFrame(-1));
+        assertEquals(0, reflectionFrame(359));
+        assertEquals(5, reflectionFrame(179));
+        assertEquals(5, reflectionFrame(-179));
+        for (int i = -30; i <= 30; i++) {
+            assertEquals(Math.floorMod(i, 10), reflectionFrame(i * 36));
+            assertEquals(Math.floorMod(i, 10), reflectionFrame(i * 36 + 17));
+            assertEquals(Math.floorMod(i, 10), reflectionFrame(i * 36 - 17));
+        }
+    }
+
+    @Test void fourTurnsInOneSecondInBothDirections() {
         for (boolean reverse : new boolean[]{false, true}) {
             int previous = 0, steps = 0;
             for (int t = 0; t <= 1000; t++) {
@@ -31,7 +44,7 @@ class MediaMotionTest {
                 steps++;
                 previous = frame;
             }
-            assertEquals(20, steps);
+            assertEquals(40, steps);
             assertEquals(0, previous);
             for (int f = 0; f < FRAMES; f++) {
                 assertEquals(f, handFrame(0, f, reverse));

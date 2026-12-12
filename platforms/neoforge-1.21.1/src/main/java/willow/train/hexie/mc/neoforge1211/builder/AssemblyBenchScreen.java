@@ -28,6 +28,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     private static final int STEP_H = 14;
 
     private StorageMediaRef mediaSummary;
+    private boolean prefab;
     private final MacClassicUi.FloppyDriveAnimator driveAnim = new MacClassicUi.FloppyDriveAnimator();
 
     private EditBox titleBox;
@@ -61,6 +62,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         menu.observeMedia(slot -> {
             ItemStack stack = slot.getItem(0);
             driveAnim.observe(stack);
+            prefab = HarmonyMediaItem.hasPrefabSchematic(stack);
             mediaSummary = stack.getItem() instanceof HarmonyMediaItem media ? media.readRef(stack) : null;
         });
         this.imageWidth = AssemblyBenchMenu.GUI_WIDTH;
@@ -386,8 +388,12 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     @Override
     protected void renderSlot(GuiGraphics gui, Slot slot) {
-        if (slot.index == 0 && (driveAnim.isInserting() || driveAnim.isEjecting())) {
-            return;
+        if (slot.index == 0) {
+            if (driveAnim.isInserting() || driveAnim.isEjecting()) return;
+            if (slot.hasItem() && !prefab && driveAnim.medium.present()) {
+                driveAnim.medium.draw(gui, slot.x, slot.y, 16);
+                return;
+            }
         }
         super.renderSlot(gui, slot);
     }
@@ -425,7 +431,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         MacClassicUi.drawValueBox(gui, x + RIGHT_VAL_X, y + 62, VAL_BOX_W, STEP_H);
         MacClassicUi.drawValueBox(gui, x + RIGHT_VAL_X, y + 80, VAL_BOX_W, STEP_H);
 
-        // Left CRT companion: pixel-art mini Mac Happy / Idle / Sad face
+        // Left CRT companion: inserted media or the idle/error face
         MacClassicUi.FaceMood mood = sadActive ? MacClassicUi.FaceMood.SAD
                 : (hasMedia ? MacClassicUi.FaceMood.HAPPY : MacClassicUi.FaceMood.IDLE);
         String faceCaption = driveAnim.isSadActive()
@@ -436,7 +442,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                 : (hasMedia ? Component.translatable("gui.hexie.assembly_bench.badge_editing").getString()
                 : Component.translatable("gui.hexie.mac.insert_disk").getString()))));
         String sadCode = driveAnim.isSadActive() ? driveAnim.sadHexCode() : "0F00C0";
-        MacClassicUi.renderMacStatusFace(gui, font, x, y, mood, faceCaption, sadCode, driveAnim.sadStartMs());
+        MacClassicUi.renderMacStatusFace(gui, font, x, y, mood, faceCaption, sadCode, driveAnim.sadStartMs(), driveAnim);
     }
 
     @Override
@@ -524,6 +530,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        if (driveAnim.hasPreview()) driveAnim.medium.sample();
         super.render(gui, mouseX, mouseY, partialTick);
         MacClassicUi.renderFloppyAnimation(gui, leftPos, topPos, driveAnim);
         if (driveAnim.isSadActive() && !driveAnim.sadMessage().getString().isEmpty()) {

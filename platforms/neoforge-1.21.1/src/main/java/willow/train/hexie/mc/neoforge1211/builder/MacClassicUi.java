@@ -24,8 +24,6 @@ import net.minecraft.world.item.ItemStack;
 final class MacClassicUi {
     static final ResourceLocation CHASSIS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/mac128k_chassis.png");
-    private static final ResourceLocation MEDIA_TEX =
-            ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/media_drive.png");
     static final ResourceLocation WIDGETS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/mac128k_widgets.png");
     private static final int CHASSIS_TEX_W = 348;
@@ -249,7 +247,8 @@ final class MacClassicUi {
      * the left CRT companion card (Happy Mac, blinking Idle '?' Mac, or shaking Sad Mac with hex code).
      */
     static void renderMacStatusFace(GuiGraphics gui, Font font, int x, int y,
-                                    FaceMood mood, String caption, String sadHexCode, long sadStartedMs) {
+                                    FaceMood mood, String caption, String sadHexCode, long sadStartedMs,
+                                    FloppyDriveAnimator drive) {
         int boxX = x + STATUS_BOX_X;
         int boxY = y + STATUS_BOX_Y;
         int centerX = boxX + STATUS_BOX_W / 2;
@@ -275,7 +274,11 @@ final class MacClassicUi {
         int artY = boxY + 6;
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-        gui.blit(WIDGETS_TEX, artX, artY, spriteU, 0, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
+        if (mood != FaceMood.SAD && drive.hasPreview()) {
+            drive.medium.draw(gui, centerX - 24, boxY + 1, 48);
+        } else {
+            gui.blit(WIDGETS_TEX, artX, artY, spriteU, 0, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
+        }
 
         if (mood == FaceMood.SAD) {
             String code = (sadHexCode == null || sadHexCode.isBlank()) ? "0F0003" : sadHexCode;
@@ -330,8 +333,9 @@ final class MacClassicUi {
         }
 
         int slitCenterY = y + DRIVE_SLIT_Y + 2;
-        int diskW = 46;
-        int diskH = 40;
+        boolean rejecting = anim.isRejecting();
+        int diskW = rejecting ? 46 : 32;
+        int diskH = rejecting ? 40 : 32;
         int diskX = x + DRIVE_SLOT_X + 8 - diskW / 2;
 
         float offsetY;
@@ -369,7 +373,6 @@ final class MacClassicUi {
 
         int drawX = diskX + rattleX;
         int drawY = Math.round(slitCenterY + offsetY);
-        int tile = anim.animationTile;
 
         int screenW = Minecraft.getInstance().getWindow().getGuiScaledWidth();
         int screenH = Minecraft.getInstance().getWindow().getGuiScaledHeight();
@@ -378,11 +381,10 @@ final class MacClassicUi {
         RenderSystem.defaultBlendFunc();
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, alpha);
         try {
-            if (tile < 0 || tile >= 128) {
+            if (rejecting) {
                 gui.blit(WIDGETS_TEX, drawX, drawY, 96, 76, diskW, diskH, WIDGETS_TEX_W, WIDGETS_TEX_H);
             } else {
-                gui.blit(MEDIA_TEX, drawX, drawY, tile % 16 * 48 + 1, tile / 16 * 42 + 1,
-                        diskW, diskH, 768, 336);
+                anim.medium.draw(gui, drawX, drawY, diskW);
             }
         } finally {
             RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
@@ -421,54 +423,40 @@ final class MacClassicUi {
         private enum Mode { IDLE, INSERTING, EJECTING, REJECTING }
 
         private boolean initialized;
-        private boolean hadMedia;
-        private int lastTile;
+        final DriveMediaAnimation medium = new DriveMediaAnimation();
 
         private Mode mode = Mode.IDLE;
         private long animStartMs;
         private long animDurationMs;
-        private int animationTile;
 
         private long sadStartMs;
         private long sadUntilMs;
         private String sadHexCode = "0F0003";
         private Component sadMessage = Component.empty();
 
+        boolean hasPreview() {
+            return medium.present() || isEjecting();
+        }
+
         void observe(ItemStack currentMedia) {
-            boolean hasNow = currentMedia != null && !currentMedia.isEmpty();
-            int tile = hasNow ? NeoForgeMediaItemCodec.variant(currentMedia) : -1;
+            boolean hadMedia = medium.present();
+            medium.observe(currentMedia);
             if (!initialized) {
                 initialized = true;
-                hadMedia = hasNow;
-                lastTile = tile;
                 return;
             }
-            if (!hadMedia && hasNow) {
-                startInsert(tile);
+            if (hadMedia == medium.present()) return;
+            animStartMs = System.currentTimeMillis();
+            if (medium.present()) {
+                mode = Mode.INSERTING;
+                animDurationMs = INSERT_DURATION_MS;
                 clearSadMac();
-            } else if (hadMedia && !hasNow) {
-                startEject(lastTile);
+                playInsertSound();
+            } else {
+                mode = Mode.EJECTING;
+                animDurationMs = EJECT_DURATION_MS;
+                playEjectSound();
             }
-            hadMedia = hasNow;
-            if (hasNow) {
-                lastTile = tile;
-            }
-        }
-
-        void startInsert(int tile) {
-            this.mode = Mode.INSERTING;
-            this.animStartMs = System.currentTimeMillis();
-            this.animDurationMs = INSERT_DURATION_MS;
-            this.animationTile = tile;
-            playInsertSound();
-        }
-
-        void startEject(int tile) {
-            this.mode = Mode.EJECTING;
-            this.animStartMs = System.currentTimeMillis();
-            this.animDurationMs = EJECT_DURATION_MS;
-            this.animationTile = tile;
-            playEjectSound();
         }
 
         void triggerUnsupportedReject(ItemStack attempted, Component message, String hexCode) {
@@ -476,7 +464,6 @@ final class MacClassicUi {
             this.mode = Mode.REJECTING;
             this.animStartMs = now;
             this.animDurationMs = REJECT_DURATION_MS;
-            this.animationTile = -1; // Fixed red rejection glyph, without changing the inserted stack
             this.sadStartMs = now;
             this.sadUntilMs = now + SAD_DURATION_MS;
             this.sadHexCode = hexCode == null ? "0F0003" : hexCode;

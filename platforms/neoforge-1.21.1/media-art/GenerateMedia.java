@@ -294,9 +294,7 @@ class GenerateMedia {
         Path textures=Path.of(args[0]), output=Path.of(args[1],"assets/hexie");
         BufferedImage disk=ImageIO.read(textures.resolve("item/harmony_floppy.png").toFile());
         BufferedImage mo=ImageIO.read(textures.resolve("item/harmony_magneto_optical_disc.png").toFile());
-        BufferedImage mac=ImageIO.read(textures.resolve("gui/builder/mac128k_widgets.png").toFile()).getSubimage(0,76,46,40);
         motion(output,disk,mo);
-        BufferedImage drive=image(16*48,8*42);
         Files.createDirectories(output.resolve("models/item/media"));
         Set<IntBuffer> discs = new HashSet<>();
         for (int i=0; i<256; i++) {
@@ -308,12 +306,7 @@ class GenerateMedia {
                 Files.writeString(output.resolve("models/item/"+path+".json"),
                         "{\"parent\":\"minecraft:item/generated\",\"textures\":{\"layer0\":\"hexie:item/"+path+"\"}}\n");
             }
-            if (i<128) {
-                stamp(mac,drive,(i%16)*48+1,(i/16)*42+1,i);
-            } else {
-                checkDistinct(discs, icon, "disc", i);
-            }
+            checkDistinct(discs, icon, "media", i);
         }
-        png(output.resolve("textures/gui/builder/media_drive.png"),drive);
     }
 }

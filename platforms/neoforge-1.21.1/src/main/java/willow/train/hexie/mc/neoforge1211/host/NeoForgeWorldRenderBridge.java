@@ -368,6 +368,7 @@ public final class NeoForgeWorldRenderBridge {
         NeoForge.EVENT_BUS.addListener(this::onClientChunkLoad);
         NeoForge.EVENT_BUS.addListener(this::onClientChunkUnload);
         NeoForge.EVENT_BUS.addListener(this::onClientAttackInput);
+        NeoForge.EVENT_BUS.addListener(DiscHandMotion::beforeFrame);
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> clearState());
     }
 

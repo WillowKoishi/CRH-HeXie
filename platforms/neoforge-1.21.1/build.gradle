@@ -262,7 +262,7 @@ def mediaOutput = layout.buildDirectory.dir('generated/media')
 def generateMedia = tasks.register('generateMedia', Exec) {
     inputs.file(mediaArt)
     inputs.files(fileTree(mediaSources) {
-        include 'item/harmony_floppy.png', 'item/harmony_magneto_optical_disc.png', 'gui/builder/*_widgets.png'
+        include 'item/harmony_floppy.png', 'item/harmony_magneto_optical_disc.png'
     })
     outputs.dir(mediaOutput)
     executable = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }.get().executablePath.asFile
