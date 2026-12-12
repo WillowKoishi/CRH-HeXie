@@ -68,11 +68,6 @@ public final class HarmonyMediaItem extends Item {
 
     public StorageMediaRef.MediaKind mediaKind() { return mediaKind; }
 
-    @Override
-    public void verifyComponentsAfterLoad(ItemStack stack) {
-        NeoForgeMediaItemCodec.migrate(stack, mediaKind);
-    }
-
     public StorageMediaRef readRef(ItemStack stack) {
         return NeoForgeMediaItemCodec.read(stack, mediaKind);
     }

@@ -151,7 +151,7 @@ final class IMacG3AquaUi {
         }
 
         // 5. Centered "iMac" wordmark directly under CRT screen
-        String brand = "iMac";
+        String brand = "iBuild";
         gui.drawString(font, brand, x + (GUI_WIDTH - font.width(brand)) / 2, y + 214, 0xFF4F5A64, false);
 
         // 6. Dynamic Center Tray-Loading Optical Drive Bay overlays
@@ -331,7 +331,7 @@ final class IMacG3AquaUi {
                     int tile = anim.isMoving() ? anim.animationTile : anim.lastTile;
                     if (tile >= 128) tile = 128 + (tile - 128) * 3 + (int) ((System.currentTimeMillis() / 160L) % 3);
                     gui.blit(MEDIA_TEX, drawX + 43, drawY, tile % 16 * 52 + 1, tile / 16 * 20 + 1,
-                            50, 18, 832, 200);
+                            50, 18, 832, 640);
                 }
             }
         } finally {

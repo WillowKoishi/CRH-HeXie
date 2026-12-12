@@ -1,7 +1,10 @@
 import java.awt.image.BufferedImage;
 import java.io.IOException;
+import java.nio.IntBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 import javax.imageio.ImageIO;
 
 /** Build-only. Run with java GenerateMedia.java textures output. Palette index masks use source RGB. */
@@ -47,7 +50,35 @@ class GenerateMedia {
         };
     }
 
-    static int disc(int source, int[] s) {
+    // Index 0 keeps the original transparent face and spectral highlights, pixel for pixel.
+    static final int[][] FACE = {
+        null, {0x617b99,0x97aec4,0xdae3ef,0xf9fcff},
+        {0x996436,0xd39948,0xf1c978,0xfff1bc}, {0x694990,0x9868cc,0xcba5eb,0xffddfa}
+    };
+    static final int[][] GLINT = {
+        null, {0x57efc3,0xaeff93,0x7bccff}, {0xff967d,0xffcf68,0xff8cb6}, {0x6ab6ff,0x9df5ff,0xe4f8ff}
+    };
+
+    static int disc(int source, int[] s, int x, int y, int variant) {
+        int[] face = FACE[(variant >> 3) & 3], glint = GLINT[(variant >> 5) & 3];
+        if (glint != null) {
+            switch (source) {
+                case 0xa047e8, 0xf67c6d -> { return glint[0]; }
+                case 0xf66de7, 0x6df68e -> { return glint[1]; }
+                case 0xf6ed6d, 0xf9f9e6 -> { return glint[2]; }
+            }
+        }
+        // Keep the spindle, mechanism and diagonal outer case outside the disc mask.
+        int dx = 2*x - 14, dy = 2*y - 14;
+        int radius2 = dx*dx + dy*dy;
+        if (face != null && radius2 >= 16 && radius2 <= 104) {
+            switch (source) {
+                case 0x284a88, 0x7996bb -> { return face[0]; }
+                case 0x33a6c2, 0x3f7bba -> { return face[1]; }
+                case 0x42e8e2, 0xa1d0db -> { return face[2]; }
+                case 0xc2f7ea -> { return face[3]; }
+            }
+        }
         return switch (source) {
             case 0x1e2b5a -> s[0];
             case 0x284a88 -> s[1];
@@ -64,7 +95,7 @@ class GenerateMedia {
             int rgba = src.getRGB(x,y);
             if ((rgba >>> 24) == 0) continue;
             int rgb = rgba & 0xffffff;
-            dst.setRGB(ox+x,oy+y, (rgba & 0xff000000) | (variant<128 ? floppy(rgb,s,p,m) : disc(rgb,s)));
+            dst.setRGB(ox+x,oy+y, (rgba & 0xff000000) | (variant<128 ? floppy(rgb,s,p,m) : disc(rgb,s,x,y,variant)));
         }
     }
 
@@ -87,9 +118,9 @@ class GenerateMedia {
         }
     }
 
-    static void trayDisc(BufferedImage widgets, BufferedImage out, int color, int frame, int ox, int oy) {
+    static void trayDisc(BufferedImage widgets, BufferedImage out, int style, int frame, int ox, int oy) {
         int u=frame==1 ? 194 : 140, v=frame==2 ? 156 : 134;
-        int[] s=SHELL[color];
+        int[] s=SHELL[style & 7], face=FACE[(style >> 3) & 3], glint=GLINT[(style >> 5) & 3];
         for (int y=0; y<18; y++) for (int x=0; x<50; x++) {
             int pixel=widgets.getRGB(u+x,v+y);
             if ((pixel>>>24)==0) continue;
@@ -97,8 +128,27 @@ class GenerateMedia {
                     ((widgets.getRGB(u+x-1,v+y)&widgets.getRGB(u+x+1,v+y)
                     &widgets.getRGB(u+x,v+y-1)&widgets.getRGB(u+x,v+y+1))>>>24)==0;
             if (rim) pixel=0xff000000 | s[y<6?3:1];
-            else if ((pixel&0xffffff)==0xe2ebf2) pixel=0xff000000 | s[y>11?2:4];
+            else if ((pixel&0xffffff)==0xe2ebf2) {
+                int color = face == null ? s[y>11?2:4] : face[y>11?1:y<5?3:2];
+                pixel=0xff000000 | color;
+            } else if (glint != null) {
+                pixel = switch (pixel & 0xffffff) {
+                    case 0x7be8ff -> 0xff000000 | glint[0];
+                    case 0xf3a6ff -> 0xff000000 | glint[1];
+                    case 0xfff2a6 -> 0xff000000 | glint[2];
+                    default -> pixel;
+                };
+            }
             out.setRGB(ox+x,oy+y,pixel);
+        }
+    }
+
+    // Compare decoded pixels at build time so a palette or mask regression cannot silently
+    // give two different choices the same sprite. Nothing here runs in the game.
+    static void checkDistinct(Set<IntBuffer> seen, BufferedImage image, String asset, int index) {
+        int w = image.getWidth(), h = image.getHeight();
+        if (!seen.add(IntBuffer.wrap(image.getRGB(0, 0, w, h, null, 0, w)))) {
+            throw new IllegalStateException("Duplicate pixels for " + asset + " " + index);
         }
     }
 
@@ -113,9 +163,10 @@ class GenerateMedia {
         BufferedImage mo=ImageIO.read(textures.resolve("item/harmony_magneto_optical_disc.png").toFile());
         BufferedImage mac=ImageIO.read(textures.resolve("gui/builder/mac128k_widgets.png").toFile()).getSubimage(0,76,46,40);
         BufferedImage aqua=ImageIO.read(textures.resolve("gui/builder/imac_g3_widgets.png").toFile());
-        BufferedImage drive=image(16*48,8*42), tray=image(16*52,10*20);
+        BufferedImage drive=image(16*48,8*42), tray=image(16*52,32*20);
         Files.createDirectories(output.resolve("models/item/media"));
-        for (int i=0; i<136; i++) {
+        Set<IntBuffer> discs = new HashSet<>(), frames = new HashSet<>();
+        for (int i=0; i<256; i++) {
             String path = i==0 ? "harmony_floppy" : i==129 ? "harmony_magneto_optical_disc" : "media/"+i;
             BufferedImage icon=image(16,16);
             stamp(i<128?disk:mo,icon,0,0,i);
@@ -128,9 +179,12 @@ class GenerateMedia {
                 stamp(mac,drive,(i%16)*48+1,(i/16)*42+1,i);
                 trayFloppy(tray,i,(i%16)*52+1,(i/16)*20+1);
             } else {
+                checkDistinct(discs, icon, "disc", i);
                 for (int frame=0; frame<3; frame++) {
                     int tile=128+(i-128)*3+frame;
-                    trayDisc(aqua,tray,i-128,frame,(tile%16)*52+1,(tile/16)*20+1);
+                    int x = (tile % 16) * 52 + 1, y = (tile / 16) * 20 + 1;
+                    trayDisc(aqua,tray,i-128,frame,x,y);
+                    checkDistinct(frames, tray.getSubimage(x, y, 50, 18), "tray frame", tile);
                 }
             }
         }

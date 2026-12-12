@@ -8,7 +8,6 @@ import net.minecraft.world.item.component.CustomData;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.builder.carrier.MediaAppearanceResolver;
-import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
@@ -23,7 +22,6 @@ public final class NeoForgeMediaItemCodec {
     public static final String TAG_KEY = "HexieMediaRef";
 
     private static final String DRAFT = "HexieMediaDraft";
-    private static long lastInvalidLog;
     private NeoForgeMediaItemCodec() {}
 
     public static byte style(ItemStack stack) {
@@ -33,27 +31,13 @@ public final class NeoForgeMediaItemCodec {
     public static int variant(ItemStack stack) {
         if (!(stack.getItem() instanceof HarmonyMediaItem media)) return -1;
         Byte saved = stack.get(NeoForgeBuilderRegistries.MEDIA_STYLE.get());
-        if (saved == null) return media.mediaKind() == StorageMediaRef.MediaKind.FLOPPY ? 0 : 129;
+        if (saved == null) saved = (byte) MediaAppearanceResolver.defaultShell(media.mediaKind());
         return MediaAppearanceResolver.variant(media.mediaKind(), saved);
     }
 
     public static boolean loaded(ItemStack stack) {
         CustomData data = stack.get(DataComponents.CUSTOM_DATA);
         return data != null && data.contains(TAG_KEY) && stack.has(NeoForgeBuilderRegistries.MEDIA_STYLE.get());
-    }
-
-    /** Called at component decode for legacy media only. Copies of stamped stacks do no work. */
-    static void migrate(ItemStack stack, StorageMediaRef.MediaKind kind) {
-        if (stack.has(NeoForgeBuilderRegistries.MEDIA_STYLE.get())) return;
-        CustomData data = stack.get(DataComponents.CUSTOM_DATA);
-        if (data == null || !data.contains(TAG_KEY)) return;
-        StorageMediaRef ref = read(stack, kind);
-        if (ref.isLoaded()) {
-            stack.set(NeoForgeBuilderRegistries.MEDIA_STYLE.get(), MediaAppearanceResolver.update(ref, (byte) 0));
-        } else if (System.currentTimeMillis() - lastInvalidLog > 60000L) {
-            lastInvalidLog = System.currentTimeMillis();
-            HexieNeoForgeMod.LOGGER.warn("Invalid archive reference on {}. Using default appearance.", kind);
-        }
     }
 
     public static void setStyle(ItemStack stack, StorageMediaRef ref, byte style) {
@@ -79,20 +63,14 @@ public final class NeoForgeMediaItemCodec {
 
     public static void write(ItemStack stack, StorageMediaRef ref) {
         if (stack == null || stack.isEmpty()) return;
-        if (ref == null) stack.remove(NeoForgeBuilderRegistries.MEDIA_STYLE.get());
-        else setStyle(stack, ref, MediaAppearanceResolver.update(ref, style(stack)));
+        byte previous = style(stack);
+        byte next = MediaAppearanceResolver.onWrite(ref, previous);
+        if (next != previous) stack.set(NeoForgeBuilderRegistries.MEDIA_STYLE.get(), next);
         writeSummary(stack, ref);
     }
 
-    /** Restore the matching, already-stamped shell. Only old saves lack a style byte. */
-    static void restore(ItemStack stack, StorageMediaRef ref) {
-        if (ref.isLoaded() && !stack.has(NeoForgeBuilderRegistries.MEDIA_STYLE.get())) {
-            setStyle(stack, ref, MediaAppearanceResolver.update(ref, (byte) 0));
-        }
-        writeSummary(stack, ref);
-    }
-
-    private static void writeSummary(ItemStack stack, StorageMediaRef ref) {
+    /** Restoring a bench or editing credits never initializes or changes the shell. */
+    static void writeSummary(ItemStack stack, StorageMediaRef ref) {
         CustomData existing = stack.get(DataComponents.CUSTOM_DATA);
         CompoundTag root = existing != null ? existing.copyTag() : new CompoundTag();
         root.remove(DRAFT);

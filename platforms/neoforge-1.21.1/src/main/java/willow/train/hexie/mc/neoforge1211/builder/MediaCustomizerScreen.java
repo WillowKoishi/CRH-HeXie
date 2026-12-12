@@ -25,8 +25,15 @@ public final class MediaCustomizerScreen extends TextInputScreen<MediaCustomizer
             {0xfff0cb, 0xd1ebff, 0xffdf82, 0xffcbdf},
             {0xcbd9dc, 0x667487, 0xe2bc79, 0x394052}
     };
-    private final List<Button> colors = new ArrayList<>();
-    private final int[] selection = {-1, 0, 0};
+    private static final int[] DISC_FACES = {0x95d7dd, 0xdae3ef, 0xf1c978, 0xcba5eb};
+    private static final int[][] DISC_GLINTS = {
+            {0x7be8ff, 0xf3a6ff, 0xfff2a6}, {0x57efc3, 0xaeff93, 0x7bccff},
+            {0xff967d, 0xffcf68, 0xff8cb6}, {0x6ab6ff, 0x9df5ff, 0xe4f8ff}
+    };
+    private boolean disc;
+    private final List<Swatch> colors = new ArrayList<>();
+    private final int[] selection = {MediaAppearanceResolver.KEEP_SHELL, 0, 0};
+    private byte savedStyle;
     private EditBox name, work, author;
     private Checkbox suffix;
     private Button apply, reset;
@@ -73,18 +80,17 @@ public final class MediaCustomizerScreen extends TextInputScreen<MediaCustomizer
                 .pos(leftPos + 249, topPos + 23).selected(true)
                 .onValueChange((box, selected) -> updatePreviewName()).build());
         name.setResponder(value -> updatePreviewName());
-        colors.add(addRenderableWidget(new IMacG3AquaUi.AquaButton(leftPos + 153, topPos + 81,
-                33, 15, text("auto"), btn -> select(0, -1), false)));
         for (int row = 0; row < COLORS.length; row++) {
             for (int i = 0; i < COLORS[row].length; i++) {
-                int x = (row == 0 ? 190 : 153) + (row == 0 ? 16 : 22) * i;
+                int x = 153 + 21 * i;
                 colors.add(addRenderableWidget(new Swatch(leftPos + x, topPos + 81 + row * 18, row, i)));
             }
         }
         reset = addRenderableWidget(new IMacG3AquaUi.AquaButton(leftPos + 10, topPos + 138, 78, 16,
                 text("reset"), btn -> {
                     selection[1] = selection[2] = 0;
-                    select(0, -1);
+                    select(0, MediaAppearanceResolver.fixed(savedStyle)
+                            ? MediaAppearanceResolver.defaultShell(ref.mediaKind()) : MediaAppearanceResolver.KEEP_SHELL);
                 }, false));
         addRenderableWidget(new IMacG3AquaUi.AquaButton(leftPos + 206, topPos + 138, 52, 16,
                 Component.translatable("gui.cancel"), btn -> onClose(), false));
@@ -99,23 +105,25 @@ public final class MediaCustomizerScreen extends TextInputScreen<MediaCustomizer
         boolean prefab = HarmonyMediaItem.hasPrefabSchematic(input);
         boolean editable = !input.isEmpty() && !prefab;
         var kind = input.getItem() instanceof HarmonyMediaItem m ? m.mediaKind() : StorageMediaRef.MediaKind.FLOPPY;
-        boolean floppy = editable && kind == StorageMediaRef.MediaKind.FLOPPY;
+        disc = kind == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
         ref = NeoForgeMediaItemCodec.read(input, kind);
         name.setValue(MediaCustomizerMenu.baseName(input, kind));
         author.setValue(ref.author());
         work.setValue(ref.title());
         if (suffix.selected() != MediaCustomizerMenu.hasSuffix(input, kind)) suffix.onPress();
         name.active = author.active = work.active = suffix.active = apply.active = editable;
-        for (Button color : colors) color.active = floppy;
-        reset.active = floppy;
-        int style = NeoForgeMediaItemCodec.style(input) & 255;
-        selection[0] = floppy && (style & 128) != 0 ? style & 7 : -1;
-        selection[1] = floppy ? (style >> 3) & 3 : 0;
-        selection[2] = floppy ? (style >> 5) & 3 : 0;
+        for (Swatch color : colors) {
+            color.active = editable;
+            color.updateLabel();
+        }
+        reset.active = editable;
+        savedStyle = editable ? NeoForgeMediaItemCodec.style(input) : 0;
+        selection[0] = MediaAppearanceResolver.fixed(savedStyle) ? savedStyle & 7 : MediaAppearanceResolver.KEEP_SHELL;
+        selection[1] = (savedStyle >> 3) & 3;
+        selection[2] = (savedStyle >> 5) & 3;
         preview = input.copy();
         updatePreviewName();
-        if (!editable) status = text(prefab ? "prefab" : "insert");
-        else status = floppy ? Component.empty() : text("disc");
+        status = editable ? Component.empty() : text(prefab ? "prefab" : "insert");
         ok = true;
     }
 
@@ -129,7 +137,7 @@ public final class MediaCustomizerScreen extends TextInputScreen<MediaCustomizer
 
     private void select(int row, int value) {
         selection[row] = value;
-        byte style = MediaAppearanceResolver.choose(ref.mediaKind(), ref.archiveHash(),
+        byte style = MediaAppearanceResolver.edit(ref.mediaKind(), savedStyle,
                 selection[0], selection[1], selection[2]);
         NeoForgeMediaItemCodec.setStyle(preview, ref, style);
     }
@@ -171,17 +179,20 @@ public final class MediaCustomizerScreen extends TextInputScreen<MediaCustomizer
             gui.fill(sx - 1, sy - 1, sx + 17, sy + 17, 0xff99aeba);
             gui.renderOutline(sx - 1, sy - 1, 18, 18, 0xff506d7c);
         }
-        if (selection[0] == -1 && reset.active) gui.renderOutline(x + 152, y + 80, 35, 17, INK);
     }
 
     @Override protected void renderLabels(GuiGraphics gui, int mx, int my) {
         gui.drawCenteredString(font, title, 166, 6, 0xffffffff);
+        if (reset.active) {
+            boolean pending = selection[0] == MediaAppearanceResolver.KEEP_SHELL;
+            gui.drawString(font, text(pending ? "first_write" : "fixed"), 243, 112, 0xff356176, false);
+        }
         gui.drawString(font, text("name"), 95, 28, INK, false);
         gui.drawString(font, text("title"), 95, 47, INK, false);
         gui.drawString(font, text("author"), 95, 66, INK, false);
         gui.drawString(font, text("shell"), 95, 85, INK, false);
-        gui.drawString(font, text("label"), 95, 103, INK, false);
-        gui.drawString(font, text("shutter"), 95, 121, INK, false);
+        gui.drawString(font, text(disc ? "face" : "label"), 95, 103, INK, false);
+        gui.drawString(font, text(disc ? "glint" : "shutter"), 95, 121, INK, false);
         if (!preview.isEmpty()) {
             gui.drawString(font, previewName, 49 - font.width(previewName) / 2, 113, INK, false);
         }
@@ -200,15 +211,28 @@ public final class MediaCustomizerScreen extends TextInputScreen<MediaCustomizer
     private final class Swatch extends Button {
         private final int row, index;
         Swatch(int x, int y, int row, int index) {
-            super(x, y, row == 0 ? 14 : 20, 15, text("color." + row + "." + index),
+            super(x, y, 18, 15, text("color." + row + "." + index),
                     btn -> select(row, index), DEFAULT_NARRATION);
             this.row = row;
             this.index = index;
+        }
+        void updateLabel() {
+            String group = disc && row != 0 ? "disc_color." : "color.";
+            setMessage(text(group + row + "." + index));
             setTooltip(Tooltip.create(getMessage()));
         }
         @Override protected void renderWidget(GuiGraphics gui, int mx, int my, float delta) {
             int x = getX(), y = getY();
-            gui.fill(x, y, x + width, y + height, active ? 0xff000000 | COLORS[row][index] : 0xffd1d8dd);
+            if (active && disc && row == 2) {
+                int[] band = DISC_GLINTS[index];
+                for (int i = 0; i < band.length; i++) {
+                    gui.fill(x + width * i / band.length, y, x + width * (i + 1) / band.length, y + height,
+                            0xff000000 | band[i]);
+                }
+            } else {
+                int color = disc && row == 1 ? DISC_FACES[index] : COLORS[row][index];
+                gui.fill(x, y, x + width, y + height, active ? 0xff000000 | color : 0xffd1d8dd);
+            }
             gui.renderOutline(x, y, width, height, isHoveredOrFocused() ? 0xff1081ac : 0xff8a9ba4);
             if (active && selection[row] == index) {
                 gui.renderOutline(x - 1, y - 1, width + 2, height + 2, INK);

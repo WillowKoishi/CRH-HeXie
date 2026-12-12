@@ -22,17 +22,23 @@ import static willow.train.hexie.builder.carrier.MediaAppearanceResolver.*;
 import static willow.train.hexie.builder.carrier.StorageMediaRef.MediaKind.*;
 
 class MediaAppearanceTest {
+    private static StorageMediaRef vehicle(StorageMediaRef.MediaKind kind, AssetHash hash) {
+        return new StorageMediaRef(kind, hash, "Test", "Alice", kind == FLOPPY ? 1 : 2, 12, 9, 20);
+    }
+
     @Test void frozenVectors() {
         assertEquals(List.of("cobalt", "aqua", "lime", "grape", "berry", "tangerine", "glacier", "graphite"), SHELLS);
-        assertEquals(0, automatic(FLOPPY, null));
-        assertEquals(1, automatic(MAGNETO_OPTICAL_DISC, null));
+        assertEquals(0, defaultShell(FLOPPY));
+        assertEquals(1, defaultShell(MAGNETO_OPTICAL_DISC));
         assertFalse(AssetHash.isValidHex("bad"));
         assertFalse(AssetHash.isValidHex("0".repeat(63) + "z"));
-        assertEquals(7, automatic(FLOPPY, new AssetHash("f".repeat(64))));
-        for (int i = 0; i < 256; i++) {
-            var hash = new AssetHash("%02x".formatted(i) + "0".repeat(62));
-            assertEquals(i % 8, automatic(FLOPPY, hash));
-            assertEquals(i % 8, automatic(MAGNETO_OPTICAL_DISC, hash));
+        for (var kind : StorageMediaRef.MediaKind.values()) {
+            for (int i = 0; i < 256; i++) {
+                var hash = new AssetHash(i == 255 ? "f".repeat(64) : "%02x".formatted(i) + "0".repeat(62));
+                byte style = onWrite(vehicle(kind, hash), (byte) 0);
+                assertTrue(fixed(style));
+                assertEquals(i % 8, style & 7);
+            }
         }
     }
 
@@ -40,28 +46,76 @@ class MediaAppearanceTest {
         int[] counts = new int[8];
         for (int i = 0; i < 10000; i++) {
             var hash = new AssetHash("%02x%062x".formatted(i % 256, i));
-            int index = variant(FLOPPY, choose(FLOPPY, hash, AUTO, 0, 0));
+            int index = variant(FLOPPY, onWrite(vehicle(FLOPPY, hash), (byte) 0));
             counts[index]++;
-            assertEquals(128 + index, variant(MAGNETO_OPTICAL_DISC, choose(MAGNETO_OPTICAL_DISC, hash, AUTO, 0, 0)));
+            assertEquals(128 + index, variant(MAGNETO_OPTICAL_DISC,
+                    onWrite(vehicle(MAGNETO_OPTICAL_DISC, hash), (byte) 0)));
         }
         for (int count : counts) assertEquals(1250, count);
     }
 
-    @Test void independentPartsSurviveRepacking() {
-        var hash = new AssetHash("f".repeat(64));
-        var loaded = new StorageMediaRef(FLOPPY, hash, "Test", "Alice", 1, 12, 9, 20);
-        var variants = new HashSet<Integer>();
-        for (int s = 0; s < 8; s++) for (int l = 0; l < 4; l++) for (int m = 0; m < 4; m++) {
-            byte locked = choose(FLOPPY, null, s, l, m);
-            assertEquals(locked, update(loaded, locked));
-            assertEquals(locked, update(StorageMediaRef.empty(FLOPPY), locked));
-            variants.add(variant(FLOPPY, locked));
-            assertEquals(7 + 8*l + 32*m, variant(FLOPPY, update(loaded, choose(FLOPPY, null, AUTO, l, m))));
+    @Test void firstSuccessfulWriteFixesThePhysicalDiskEvenIfItMatchesTheDefault() {
+        for (var kind : StorageMediaRef.MediaKind.values()) {
+            var blank = StorageMediaRef.empty(kind);
+            var next = vehicle(kind, new AssetHash("f".repeat(64)));
+            byte pending = edit(kind, (byte) 0, KEEP_SHELL, 0, 0);
+            assertFalse(fixed(pending));
+            assertEquals(pending, onWrite(blank, pending));
+            assertEquals(pending, onWrite(StorageMediaRef.draft(kind, "Label", "Alice"), pending));
+            for (int i = 0; i < 8; i++) {
+                var first = vehicle(kind, new AssetHash("0" + i + "0".repeat(62)));
+                byte saved = onWrite(first, pending);
+                assertTrue(fixed(saved));
+                assertEquals(i, saved & 7);
+                assertEquals(saved, onWrite(next, saved));
+                assertEquals(saved, onWrite(next, onWrite(blank, saved)));
+                assertEquals(saved, onWrite(next, onWrite(null, saved)));
+                assertEquals(saved, edit(kind, saved, KEEP_SHELL, 0, 0));
+                byte reset = edit(kind, saved, defaultShell(kind), 0, 0);
+                assertTrue(fixed(reset));
+                assertEquals(reset, onWrite(next, onWrite(blank, reset)));
+            }
         }
-        assertEquals(128, variants.size());
-        assertThrows(IllegalArgumentException.class, () -> choose(FLOPPY, hash, 8, 1, 1));
-        assertThrows(IllegalArgumentException.class, () -> choose(FLOPPY, hash, AUTO, 4, -1));
-        assertThrows(IllegalArgumentException.class, () -> choose(MAGNETO_OPTICAL_DISC, hash, 1, 0, 0));
+    }
+
+    @Test void pendingDecorationSurvivesFirstWriteAndOnlyManualEditsCanRecolor() {
+        for (var kind : StorageMediaRef.MediaKind.values()) {
+            var first = vehicle(kind, new AssetHash("3".repeat(64)));
+            var second = vehicle(kind, new AssetHash("5".repeat(64)));
+            byte pending = edit(kind, (byte) 0, KEEP_SHELL, 2, 3);
+            assertFalse(fixed(pending));
+            byte saved = onWrite(first, pending);
+            assertEquals(3 + 8 * 2 + 32 * 3, saved & 127);
+            byte changed = edit(kind, saved, 6, 1, 2);
+            assertEquals(6 + 8 + 32 * 2, changed & 127);
+            assertEquals(changed, onWrite(second, onWrite(StorageMediaRef.empty(kind), changed)));
+            byte keep = edit(kind, changed, KEEP_SHELL, 2, 1);
+            assertEquals(6 + 8 * 2 + 32, keep & 127);
+            assertEquals(keep, onWrite(second, keep));
+        }
+    }
+
+    @Test void independentManualPartsSurviveRepackingOnBothMedia() {
+        var variants = new HashSet<Integer>();
+        for (var kind : StorageMediaRef.MediaKind.values()) {
+            var loaded = vehicle(kind, new AssetHash("f".repeat(64)));
+            var blank = StorageMediaRef.empty(kind);
+            for (int s = 0; s < 8; s++) for (int a = 0; a < 4; a++) for (int b = 0; b < 4; b++) {
+                byte manual = edit(kind, (byte) 0, s, a, b);
+                assertTrue(fixed(manual));
+                assertEquals(manual, onWrite(loaded, manual));
+                assertEquals(manual, onWrite(blank, manual));
+                int expected = (kind == FLOPPY ? 0 : FLOPPIES) + s + 8 * a + 32 * b;
+                assertEquals(expected, variant(kind, manual));
+                variants.add(variant(kind, manual));
+            }
+            assertThrows(IllegalArgumentException.class, () -> edit(kind, (byte) 0, 8, 0, 0));
+            assertThrows(IllegalArgumentException.class, () -> edit(kind, (byte) 0, -2, 0, 0));
+            assertThrows(IllegalArgumentException.class, () -> edit(kind, (byte) 0, KEEP_SHELL, 4, 0));
+            assertThrows(IllegalArgumentException.class, () -> edit(kind, (byte) 0, 0, 0, -1));
+        }
+        assertEquals(256, variants.size());
+        assertEquals(256, VARIANTS);
     }
 
     @Test void blankDraftNeedsNoArchive() throws IOException {
@@ -110,8 +164,6 @@ class MediaAppearanceTest {
                 byte[] bytes = CrhArchiveCodec.encode(original);
                 var hash = store.put(AssetKind.CRH_ARCHIVE, bytes);
                 var ref = StorageMediaRef.fromArchive(kind, hash, original);
-                var old = new StorageMediaRef(kind, hash, ref.title(), ref.carriageCount(), 0, ref.totalLengthMeters(), ref.floorHeight());
-                assertEquals(ref, BlueprintTableService.refreshCredits(old, store));
                 assertSame(ref, BlueprintTableService.editCredits(ref, ref.title(), ref.author(), null));
                 var changed = BlueprintTableService.editCredits(ref, "新作品", "柳", store);
                 assertNotEquals(hash, changed.archiveHash());

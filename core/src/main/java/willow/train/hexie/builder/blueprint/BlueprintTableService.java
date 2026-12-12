@@ -165,18 +165,6 @@ public final class BlueprintTableService {
         return StorageMediaRef.fromArchive(ref.mediaKind(), hash, updated);
     }
 
-    /** Read the existing credit before editing legacy items whose summaries didn't include it. */
-    public static StorageMediaRef refreshCredits(StorageMediaRef ref, ContentAssetStore store) throws IOException {
-        if (ref.isEmpty() || !ref.author().isEmpty()) return ref;
-        Optional<Path> file = store.blobFilePath(ref.archiveHash());
-        if (file.isPresent()) {
-            var header = CrhArchiveCodec.readHeader(file.get());
-            return new StorageMediaRef(ref.mediaKind(), ref.archiveHash(), header.title(), header.author(),
-                    ref.carriageCount(), ref.blockCount(), ref.totalLengthMeters(), ref.floorHeight());
-        }
-        return StorageMediaRef.fromArchive(ref.mediaKind(), ref.archiveHash(), readInMemory(ref, store));
-    }
-
     private static CrhArchive readInMemory(StorageMediaRef ref, ContentAssetStore store) throws IOException {
         return CrhArchiveCodec.decode(store.get(ref.archiveHash()).orElseThrow(
                 () -> new IOException("Missing .crh archive: " + ref.archiveHash())));

@@ -406,7 +406,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             ItemStack shell = tag.contains("FloppyShell", Tag.TAG_COMPOUND)
                     ? ItemStack.parseOptional(registries, tag.getCompound("FloppyShell")) : ItemStack.EMPTY;
             insertedStack = shellOf(shell);
-            NeoForgeMediaItemCodec.restore(insertedStack, restored.insertedFloppy().get());
+            NeoForgeMediaItemCodec.writeSummary(insertedStack, restored.insertedFloppy().get());
         }
     }
 

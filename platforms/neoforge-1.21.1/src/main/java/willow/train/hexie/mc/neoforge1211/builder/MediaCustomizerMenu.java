@@ -17,12 +17,10 @@ import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.carrier.MediaAppearanceResolver;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
-import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 
 public final class MediaCustomizerMenu extends MediaSlotMenu {
     private final DataSlot revision = addDataSlot(DataSlot.standalone());
-    private boolean unresolved;
 
     public MediaCustomizerMenu(int id, Inventory inv, FriendlyByteBuf buf) {
         this(id, inv, buf.readBlockPos());
@@ -39,27 +37,10 @@ public final class MediaCustomizerMenu extends MediaSlotMenu {
     protected void mediaChanged(Player player) {
         if (!(player instanceof ServerPlayer)) return;
         revision.set((revision.get() + 1) & 0x7fff);
-        unresolved = false;
-        ItemStack stack = mediaStack();
-        if (!(stack.getItem() instanceof HarmonyMediaItem item)) return;
-        // Pre-credit summaries are completed once, on insertion, never by the screen.
-        var data = stack.get(DataComponents.CUSTOM_DATA);
-        if (data == null || !data.contains(NeoForgeMediaItemCodec.TAG_KEY)
-                || data.copyTag().getCompound(NeoForgeMediaItemCodec.TAG_KEY).contains("Author")) return;
-        try {
-            StorageMediaRef ref = item.readRef(stack);
-            if (ref.isLoaded()) {
-                var store = NeoForgeHexieServerState.assetStore().orElseThrow();
-                NeoForgeMediaItemCodec.restore(stack, BlueprintTableService.refreshCredits(ref, store));
-            }
-        } catch (IOException | RuntimeException ex) {
-            unresolved = true;
-            HexieNeoForgeMod.LOGGER.warn("Unable to recover archived media credits", ex);
-        }
     }
 
     record Edit(int revision, String name, boolean suffix, String title, String author,
-                int shell, int label, int shutter) {}
+                int shell, int surface, int accent) {}
 
     static String suffixKey(StorageMediaRef.MediaKind kind) {
         return kind == StorageMediaRef.MediaKind.FLOPPY ? "item.hexie.media.named_floppy" : "item.hexie.media.named_disc";
@@ -108,7 +89,7 @@ public final class MediaCustomizerMenu extends MediaSlotMenu {
 
     /** Validate the complete request before replacing the single, server-owned input. */
     boolean apply(ServerPlayer player, Edit edit) throws IOException {
-        if (player.containerMenu != this || !stillValid(player) || revision() != edit.revision() || unresolved) return false;
+        if (player.containerMenu != this || !stillValid(player) || revision() != edit.revision()) return false;
         ItemStack stack = mediaStack();
         if (stack.getCount() != 1 || !(stack.getItem() instanceof HarmonyMediaItem item)
                 || HarmonyMediaItem.hasPrefabSchematic(stack)) return false;
@@ -119,8 +100,8 @@ public final class MediaCustomizerMenu extends MediaSlotMenu {
         String title = clean(edit.title(), CrhArchiveCodec.MAX_TITLE_BYTES);
         String author = clean(edit.author(), CrhArchiveCodec.MAX_AUTHOR_BYTES);
         if (author.isBlank()) author = player.getGameProfile().getName();
-        byte style = MediaAppearanceResolver.choose(item.mediaKind(), ref.archiveHash(),
-                edit.shell(), edit.label(), edit.shutter());
+        byte style = MediaAppearanceResolver.edit(item.mediaKind(), NeoForgeMediaItemCodec.style(stack),
+                edit.shell(), edit.surface(), edit.accent());
         ItemStack next = stack.copy();
         if (!name.equals(baseName(stack, item.mediaKind())) || edit.suffix() != hasSuffix(stack, item.mediaKind())) {
             if (name.isEmpty()) next.remove(DataComponents.CUSTOM_NAME);
@@ -129,11 +110,11 @@ public final class MediaCustomizerMenu extends MediaSlotMenu {
         NeoForgeMediaItemCodec.setStyle(next, ref, style);
         if (!title.equals(ref.title()) || !author.equals(ref.author())) {
             if (ref.isEmpty()) {
-                NeoForgeMediaItemCodec.restore(next, StorageMediaRef.draft(ref.mediaKind(), title, author));
+                NeoForgeMediaItemCodec.writeSummary(next, StorageMediaRef.draft(ref.mediaKind(), title, author));
             } else {
                 var store = NeoForgeHexieServerState.assetStore().orElseThrow();
                 StorageMediaRef updated = BlueprintTableService.editCredits(ref, title, author, store);
-                NeoForgeMediaItemCodec.write(next, updated);
+                NeoForgeMediaItemCodec.writeSummary(next, updated);
                 if (!updated.archiveHash().equals(ref.archiveHash())) {
                     store.retain(updated.archiveHash());
                     store.release(ref.archiveHash());

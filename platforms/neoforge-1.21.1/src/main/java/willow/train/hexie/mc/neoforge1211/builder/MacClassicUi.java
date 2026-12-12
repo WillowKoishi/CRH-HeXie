@@ -192,8 +192,8 @@ final class MacClassicUi {
         }
 
         // 5. Lower-left nameplate text beside baked rainbow badge
-        gui.drawString(font, "CRH 128K", x + 42, y + 226, 0xFF4A473F, false);
-        gui.drawString(font, "System 7.6", x + 42, y + 236, 0xFF757166, false);
+        gui.drawString(font, "McIntosh", x + 42, y + 226, 0xFF4A473F, false);
+        gui.drawString(font, "128K", x + 42, y + 236, 0xFF757166, false);
 
         // 6. Dynamic 3.5" Drive Bay overlays (hover outline, LED sprite, Slot 0 status ring, eject pinhole sprite)
         int bx = x + DRIVE_BAY_X;

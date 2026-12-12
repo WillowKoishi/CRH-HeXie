@@ -495,8 +495,8 @@ public final class BuilderNetworkHandlers {
             out.writeUTF(edit.title());
             out.writeUTF(edit.author());
             out.writeByte(edit.shell());
-            out.writeByte(edit.label());
-            out.writeByte(edit.shutter());
+            out.writeByte(edit.surface());
+            out.writeByte(edit.accent());
         });
     }
 
