@@ -19,6 +19,7 @@ import willow.train.hexie.animation.emitter.BlockLightInspector;
 import willow.train.hexie.render.PartTriangleSource;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
 import willow.train.hexie.mc.neoforge1211.builder.AssemblyBenchScreen;
+import willow.train.hexie.mc.neoforge1211.builder.MediaCustomizerScreen;
 import willow.train.hexie.mc.neoforge1211.builder.BlueprintTableScreen;
 import willow.train.hexie.mc.neoforge1211.builder.NeoForgeBuilderRegistries;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
@@ -149,6 +150,7 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void registerScreens(RegisterMenuScreensEvent event) {
+        event.register(NeoForgeBuilderRegistries.CUSTOMIZER_MENU.get(), MediaCustomizerScreen::new);
         event.register(NeoForgeBuilderRegistries.BLUEPRINT_TABLE_MENU.get(), BlueprintTableScreen::new);
         event.register(NeoForgeBuilderRegistries.ASSEMBLY_BENCH_MENU.get(), AssemblyBenchScreen::new);
         event.register(NeoForgeRunningRegistries.BOGEY_SELECTION_MENU.get(), BogeySelectionScreen::new);

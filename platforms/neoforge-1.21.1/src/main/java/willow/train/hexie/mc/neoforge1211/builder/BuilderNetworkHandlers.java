@@ -484,6 +484,36 @@ public final class BuilderNetworkHandlers {
         });
     }
 
+    // The active server menu determines the configuration schema. No per-keystroke messages.
+    static void sendMediaEdit(MediaCustomizerMenu menu, MediaCustomizerMenu.Edit edit) {
+        sendToServer(BENCH_CONFIG_C2S, out -> {
+            out.writeInt(menu.containerId);
+            out.writeLong(menu.tablePos().asLong());
+            out.writeShort(edit.revision());
+            out.writeUTF(edit.name());
+            out.writeBoolean(edit.suffix());
+            out.writeUTF(edit.title());
+            out.writeUTF(edit.author());
+            out.writeByte(edit.shell());
+            out.writeByte(edit.label());
+            out.writeByte(edit.shutter());
+        });
+    }
+
+    private static void handleMediaEdit(ServerPlayer player, MediaCustomizerMenu menu, byte[] payload) {
+        boolean saved = false;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            if (payload.length > 2048 || !menu.stillValid(player) || in.readInt() != menu.containerId
+                    || in.readLong() != menu.tablePos().asLong()) return;
+            var edit = new MediaCustomizerMenu.Edit(in.readUnsignedShort(), in.readUTF(), in.readBoolean(),
+                    in.readUTF(), in.readUTF(), in.readByte(), in.readByte(), in.readByte());
+            saved = in.available() == 0 && menu.apply(player, edit);
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.debug("Could not apply media edit", ex);
+        }
+        sendStatusKey(player, saved, saved ? "gui.hexie.media.saved" : "gui.hexie.media.failed");
+    }
+
     public static void sendBenchConfig(int containerId, BlockPos pos, String title,
                                        int floorHeight, int widthX, int heightY, int lengthZ,
                                        boolean xAxis) {
@@ -1178,12 +1208,17 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void handleBenchConfig(ServerPlayer player, byte[] payload) {
+        if (player.containerMenu instanceof MediaCustomizerMenu menu) {
+            handleMediaEdit(player, menu, payload);
+            return;
+        }
         if (requireBenchMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
             int containerId = in.readInt();
             BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
             if (requireBenchMenu(player, containerId, pos) == null) return;
             String title = in.readUTF();
+            if (title.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > CrhArchiveCodec.MAX_TITLE_BYTES) return;
             int floorH = Math.max(CarriageAssemblyBench.MIN_FLOOR_HEIGHT,
                     Math.min(CarriageAssemblyBench.MAX_FLOOR_HEIGHT, in.readInt()));
             int widthX = Math.max(CarriageAssemblyBench.MIN_WIDTH_X,
@@ -1322,6 +1357,10 @@ public final class BuilderNetworkHandlers {
                 out.writeInt(e.carriageCount());
                 out.writeLong(e.fileSizeBytes());
             }
+            // Optional trailing credits preserve the original per-entry layout.
+            for (BlueprintEntry e : entries) {
+                out.writeUTF(e.author());
+            }
         }
         return baos.toByteArray();
     }
@@ -1329,7 +1368,8 @@ public final class BuilderNetworkHandlers {
     private static List<BlueprintEntry> decodeBlueprintList(byte[] payload) {
         List<BlueprintEntry> list = new ArrayList<>();
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
-            int count = Math.max(0, Math.min(2048, in.readInt()));
+            int total = in.readInt();
+            int count = Math.max(0, Math.min(2048, total));
             for (int i = 0; i < count; i++) {
                 String name = in.readUTF();
                 int kindOrd = in.readUnsignedByte();
@@ -1338,7 +1378,14 @@ public final class BuilderNetworkHandlers {
                 String title = in.readUTF();
                 int cars = in.readInt();
                 long size = in.readLong();
-                list.add(new BlueprintEntry(name, kind, title, cars, size));
+                list.add(new BlueprintEntry(name, kind, title, "", cars, size));
+            }
+            if (in.available() > 0 && count == total) {
+                for (int i = 0; i < count; i++) {
+                    BlueprintEntry e = list.get(i);
+                    list.set(i, new BlueprintEntry(e.fileName(), e.kind(), e.title(), in.readUTF(),
+                            e.carriageCount(), e.fileSizeBytes()));
+                }
             }
         } catch (IOException ex) {
             LOGGER.debug("Failed to decode blueprint list payload", ex);

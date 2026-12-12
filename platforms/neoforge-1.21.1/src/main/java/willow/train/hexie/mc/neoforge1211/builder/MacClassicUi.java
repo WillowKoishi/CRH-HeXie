@@ -10,21 +10,22 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ItemStack;
-import willow.train.hexie.builder.carrier.StorageMediaRef;
 
 /**
- * Texture-backed Macintosh 128K / Mac OS System 7.6 classic UI toolkit for {@link BlueprintTableScreen}:
+ * Texture-backed Macintosh 128K / Mac OS System 7.6 classic UI toolkit for {@link AssemblyBenchScreen}:
  * <ul>
  *   <li>{@code textures/gui/builder/mac128k_chassis.png} (348×264): warm putty-beige casing, recessed CRT
  *       bezel, System 7.6 menu bar, 1-bit dithered desktop, pinstripe windows, inventory slots, and 3.5&quot; drive bay;</li>
  *   <li>{@code textures/gui/builder/mac128k_widgets.png} (256×128): 9-slice System 7.6 buttons &amp; default
  *       double-ring, scrollbar arrows/thumb, LEDs, eject pinhole, Happy/Idle/Sad Mac faces, and 3.5&quot; media disks;</li>
- *   <li>Scissor-clipped 3.5&quot; floppy / magneto-optical disc insert (&quot;吸入&quot;), eject (&quot;弹出&quot;), and reject animations.</li>
+ *   <li>Scissor-clipped 3.5&quot; floppy insert (&quot;吸入&quot;), eject (&quot;弹出&quot;), and reject animations.</li>
  * </ul>
  */
 final class MacClassicUi {
     static final ResourceLocation CHASSIS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/mac128k_chassis.png");
+    private static final ResourceLocation MEDIA_TEX =
+            ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/media_drive.png");
     static final ResourceLocation WIDGETS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/mac128k_widgets.png");
     private static final int CHASSIS_TEX_W = 348;
@@ -237,31 +238,10 @@ final class MacClassicUi {
         gui.drawString(font, text, tx, ty, COL_INK, false);
     }
 
-    /** Renders the textured System 7.6 vertical scrollbar (arrows + 9-slice thumb from {@code mac128k_widgets.png}). */
-    static void renderScrollbar(GuiGraphics gui, int sbx, int ly, int listH, int scrollW,
-                                int totalItems, int visibleRows, int scrollOffset) {
-        RenderSystem.enableBlend();
-        RenderSystem.defaultBlendFunc();
-
-        // Track fill + left separator
-        gui.fill(sbx, ly + 1, sbx + scrollW - 1, ly + listH - 1, 0xFFE2E2DE);
-        gui.fill(sbx, ly, sbx + 1, ly + listH, COL_INK);
-
-        // Up & Down arrow button sprites (10x10 at 36,0 and 36,12)
-        gui.blit(WIDGETS_TEX, sbx, ly, 36, 0, 10, 10, WIDGETS_TEX_W, WIDGETS_TEX_H);
-        gui.blit(WIDGETS_TEX, sbx, ly + listH - 10, 36, 12, 10, 10, WIDGETS_TEX_W, WIDGETS_TEX_H);
-
-        // 9-slice scroll thumb sprite (8x12 at 36,24)
-        int trackTop = ly + 11;
-        int trackH = listH - 22;
-        if (trackH > 6 && totalItems > visibleRows) {
-            int maxScroll = Math.max(1, totalItems - visibleRows);
-            int thumbH = Math.max(6, trackH * visibleRows / totalItems);
-            int thumbY = trackTop + (trackH - thumbH) * scrollOffset / maxScroll;
-            blitNineSlice(gui, WIDGETS_TEX,
-                    sbx + 1, thumbY, Math.max(4, scrollW - 2), thumbH,
-                    36, 24, 8, 12, 2, 2, WIDGETS_TEX_W, WIDGETS_TEX_H);
-        }
+    static void drawValueBox(GuiGraphics gui, int x, int y, int w, int h) {
+        gui.fill(x, y, x + w, y + h, 0xFFFFFFFF);
+        gui.renderOutline(x, y, w, h, COL_INK);
+        gui.fill(x + 1, y + 1, x + w - 1, y + 2, 0xFFB8B8B5);
     }
 
     /**
@@ -338,7 +318,7 @@ final class MacClassicUi {
     }
 
     /**
-     * Renders the scissor-clipped textured 3.5&quot; floppy / magneto-optical disc insert (&quot;吸入&quot;),
+     * Renders the scissor-clipped textured 3.5&quot; floppy insert (&quot;吸入&quot;),
      * eject (&quot;弹出&quot;), or bounce-back reject animation directly at the lower drive slit.
      */
     static void renderFloppyAnimation(GuiGraphics gui, int x, int y, FloppyDriveAnimator anim) {
@@ -389,7 +369,7 @@ final class MacClassicUi {
 
         int drawX = diskX + rattleX;
         int drawY = Math.round(slitCenterY + offsetY);
-        int diskU = anim.isRejecting() ? 96 : (anim.isMagnetoOpticalDisc() ? 48 : 0);
+        int tile = anim.animationTile;
 
         int screenW = Minecraft.getInstance().getWindow().getGuiScaledWidth();
         int screenH = Minecraft.getInstance().getWindow().getGuiScaledHeight();
@@ -398,7 +378,12 @@ final class MacClassicUi {
         RenderSystem.defaultBlendFunc();
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, alpha);
         try {
-            gui.blit(WIDGETS_TEX, drawX, drawY, diskU, 76, diskW, diskH, WIDGETS_TEX_W, WIDGETS_TEX_H);
+            if (tile < 0 || tile >= 128) {
+                gui.blit(WIDGETS_TEX, drawX, drawY, 96, 76, diskW, diskH, WIDGETS_TEX_W, WIDGETS_TEX_H);
+            } else {
+                gui.blit(MEDIA_TEX, drawX, drawY, tile % 16 * 48 + 1, tile / 16 * 42 + 1,
+                        diskW, diskH, 768, 336);
+            }
         } finally {
             RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
             gui.disableScissor();
@@ -437,12 +422,12 @@ final class MacClassicUi {
 
         private boolean initialized;
         private boolean hadMedia;
-        private boolean lastWasMagnetoOpticalDisc;
+        private int lastTile;
 
         private Mode mode = Mode.IDLE;
         private long animStartMs;
         private long animDurationMs;
-        private boolean animMagnetoOpticalDisc;
+        private int animationTile;
 
         private long sadStartMs;
         private long sadUntilMs;
@@ -451,40 +436,38 @@ final class MacClassicUi {
 
         void observe(ItemStack currentMedia) {
             boolean hasNow = currentMedia != null && !currentMedia.isEmpty();
-            boolean isMoDisc = hasNow
-                    && currentMedia.getItem() instanceof HarmonyMediaItem m
-                    && m.mediaKind() == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
+            int tile = hasNow ? NeoForgeMediaItemCodec.variant(currentMedia) : -1;
             if (!initialized) {
                 initialized = true;
                 hadMedia = hasNow;
-                lastWasMagnetoOpticalDisc = isMoDisc;
+                lastTile = tile;
                 return;
             }
             if (!hadMedia && hasNow) {
-                startInsert(isMoDisc);
+                startInsert(tile);
                 clearSadMac();
             } else if (hadMedia && !hasNow) {
-                startEject(lastWasMagnetoOpticalDisc);
+                startEject(lastTile);
             }
             hadMedia = hasNow;
             if (hasNow) {
-                lastWasMagnetoOpticalDisc = isMoDisc;
+                lastTile = tile;
             }
         }
 
-        void startInsert(boolean magnetoOpticalDisc) {
+        void startInsert(int tile) {
             this.mode = Mode.INSERTING;
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = INSERT_DURATION_MS;
-            this.animMagnetoOpticalDisc = magnetoOpticalDisc;
+            this.animationTile = tile;
             playInsertSound();
         }
 
-        void startEject(boolean magnetoOpticalDisc) {
+        void startEject(int tile) {
             this.mode = Mode.EJECTING;
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = EJECT_DURATION_MS;
-            this.animMagnetoOpticalDisc = magnetoOpticalDisc;
+            this.animationTile = tile;
             playEjectSound();
         }
 
@@ -493,9 +476,7 @@ final class MacClassicUi {
             this.mode = Mode.REJECTING;
             this.animStartMs = now;
             this.animDurationMs = REJECT_DURATION_MS;
-            this.animMagnetoOpticalDisc = attempted != null
-                    && attempted.getItem() instanceof HarmonyMediaItem m
-                    && m.mediaKind() == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
+            this.animationTile = -1; // Fixed red rejection glyph, without changing the inserted stack
             this.sadStartMs = now;
             this.sadUntilMs = now + SAD_DURATION_MS;
             this.sadHexCode = hexCode == null ? "0F0003" : hexCode;
@@ -536,7 +517,6 @@ final class MacClassicUi {
         boolean isInserting() { return isAnimating() && mode == Mode.INSERTING; }
         boolean isEjecting() { return isAnimating() && mode == Mode.EJECTING; }
         boolean isRejecting() { return isAnimating() && mode == Mode.REJECTING; }
-        boolean isMagnetoOpticalDisc() { return animMagnetoOpticalDisc; }
 
         float progress() {
             if (mode == Mode.IDLE || animDurationMs <= 0L) return 1.0f;

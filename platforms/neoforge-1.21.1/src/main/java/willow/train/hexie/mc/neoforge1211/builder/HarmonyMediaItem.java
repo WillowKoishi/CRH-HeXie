@@ -68,6 +68,11 @@ public final class HarmonyMediaItem extends Item {
 
     public StorageMediaRef.MediaKind mediaKind() { return mediaKind; }
 
+    @Override
+    public void verifyComponentsAfterLoad(ItemStack stack) {
+        NeoForgeMediaItemCodec.migrate(stack, mediaKind);
+    }
+
     public StorageMediaRef readRef(ItemStack stack) {
         return NeoForgeMediaItemCodec.read(stack, mediaKind);
     }
@@ -163,7 +168,7 @@ public final class HarmonyMediaItem extends Item {
     private static boolean isTrackBlock(BlockState state) {
         if (state == null || state.isAir()) return false;
         Block block = state.getBlock();
-        if (block instanceof BlueprintTableBlock || block instanceof CarriageAssemblyBenchBlock) {
+        if (block instanceof BlueprintTableBlock || block instanceof CarriageAssemblyBenchBlock || block instanceof MediaCustomizerBlock) {
             return false;
         }
         if (state.is(CREATE_TRACKS_TAG)) {
@@ -272,14 +277,15 @@ public final class HarmonyMediaItem extends Item {
                 return InteractionResultHolder.pass(stack);
             }
             try {
+                String author = ref.author().isBlank() ? player.getGameProfile().getName() : ref.author();
                 DeployAndPickupService.PickupResult res = mediaKind == StorageMediaRef.MediaKind.FLOPPY
                         ? DeployAndPickupService.pickUpCarriageWithFloppy(
                                 payload.carriageId(), sim.consists(), assetStore,
-                                HexieCore.archives(), "", player.getGameProfile().getName(),
+                                HexieCore.archives(), ref.title(), author,
                                 System.currentTimeMillis(), "3.0.0")
                         : DeployAndPickupService.pickUpConsistWithMagnetoOpticalDisc(
                                 payload.trainId(), sim.consists(), assetStore,
-                                HexieCore.archives(), "", player.getGameProfile().getName(),
+                                HexieCore.archives(), ref.title(), author,
                                 System.currentTimeMillis(), "3.0.0");
                 if (res.success() && res.populatedMedia() != null) {
                     writeRef(stack, res.populatedMedia());
@@ -368,12 +374,18 @@ public final class HarmonyMediaItem extends Item {
 
     @Override
     public boolean isFoil(ItemStack stack) {
-        return readRef(stack).isLoaded();
+        return NeoForgeMediaItemCodec.loaded(stack);
     }
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext ctx, List<Component> tooltip, TooltipFlag flag) {
         StorageMediaRef ref = readRef(stack);
+        if (ref.isLoaded() || !ref.title().isBlank() || !ref.author().isBlank()) {
+            tooltip.add(Component.translatable("tooltip.hexie.media.title", ref.title().isBlank()
+                    ? Component.translatable("gui.hexie.media.untitled") : ref.title()).withStyle(ChatFormatting.AQUA));
+            tooltip.add(Component.translatable("tooltip.hexie.media.author", ref.author().isBlank()
+                    ? Component.translatable("gui.hexie.media.unknown") : ref.author()).withStyle(ChatFormatting.GRAY));
+        }
         if (ref.isEmpty()) {
             if (hasPrefabSchematic(stack)) {
                 String title = readPrefabTitle(stack);
@@ -389,8 +401,6 @@ public final class HarmonyMediaItem extends Item {
             tooltip.add(Component.translatable("tooltip.hexie.media.empty").withStyle(ChatFormatting.GRAY));
             return;
         }
-        String label = ref.title().isEmpty() ? "(Untitled)" : ref.title();
-        tooltip.add(Component.literal(label).withStyle(ChatFormatting.AQUA));
         tooltip.add(Component.literal(
                 ref.carriageCount() + " car(s) | " + ref.blockCount() + " blocks | floor " + ref.floorHeight())
                 .withStyle(ChatFormatting.GRAY));

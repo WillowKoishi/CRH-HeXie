@@ -5,7 +5,7 @@ import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.Container;
+import net.minecraft.world.ContainerListener;
 import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
@@ -26,19 +26,19 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
 public final class AssemblyBenchMenu extends AbstractContainerMenu {
     public static final int GUI_WIDTH = 348;
     public static final int GUI_HEIGHT = 264;
-    public static final int FLOPPY_SLOT_X = 166;
+    public static final int FLOPPY_SLOT_X = 245;
     public static final int FLOPPY_SLOT_Y = 227;
     public static final int INV_START_X = 93;
     public static final int INV_START_Y = 134;
     public static final int HOTBAR_OFFSET_Y = 56;
 
-    private static final int MAX_TITLE_LENGTH = 64;
+    static final int MAX_TITLE_LENGTH = willow.train.hexie.builder.archive.CrhArchiveCodec.MAX_TITLE_BYTES;
 
     private final BlockPos benchPos;
     private ContainerLevelAccess access;
     @Nullable
     private CarriageAssemblyBenchBlockEntity serverBenchEntity;
-    private final Container floppyContainer = new SimpleContainer(1);
+    private final SimpleContainer floppyContainer = new SimpleContainer(1);
 
     private final String initialTitle;
     private final int initialFloorHeight;
@@ -158,10 +158,8 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
 
     void syncFloppySlotFromBench() {
         if (serverBenchEntity == null) return;
-        ItemStack desired = serverBenchEntity.mirrorFloppyStack();
-        ItemStack current = floppyContainer.getItem(0);
-        if (!ItemStack.matches(current, desired)) {
-            floppyContainer.setItem(0, desired);
+        if (!serverBenchEntity.matchesFloppy(floppyContainer.getItem(0))) {
+            floppyContainer.setItem(0, serverBenchEntity.mirrorFloppyStack());
         }
     }
 
@@ -343,6 +341,12 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
             }
             default -> broadcastFullState();
         }
+    }
+
+    /** Initialize once and follow slot updates, including menu sync and quick moves. */
+    void observeMedia(ContainerListener listener) {
+        floppyContainer.addListener(listener);
+        listener.containerChanged(floppyContainer);
     }
 
     @Override

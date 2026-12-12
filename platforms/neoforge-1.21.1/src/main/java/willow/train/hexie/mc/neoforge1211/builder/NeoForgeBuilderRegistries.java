@@ -1,6 +1,10 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import java.util.Objects;
+import com.mojang.serialization.Codec;
+import net.minecraft.core.component.DataComponentType;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.item.BlockItem;
@@ -25,6 +29,12 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
  * track blocks or vanilla rail bridges.
  */
 public final class NeoForgeBuilderRegistries {
+    private static final DeferredRegister.DataComponents COMPONENTS =
+            DeferredRegister.createDataComponents(Registries.DATA_COMPONENT_TYPE, HexieCore.MOD_ID);
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<Byte>> MEDIA_STYLE =
+            COMPONENTS.registerComponentType("media_style_v1", b -> b.persistent(Codec.BYTE)
+                    .networkSynchronized(ByteBufCodecs.BYTE));
+
     public static final DeferredRegister.Blocks BLOCKS = DeferredRegister.createBlocks(HexieCore.MOD_ID);
     public static final DeferredRegister.Items ITEMS = DeferredRegister.createItems(HexieCore.MOD_ID);
     public static final DeferredRegister<BlockEntityType<?>> BLOCK_ENTITIES =
@@ -52,6 +62,13 @@ public final class NeoForgeBuilderRegistries {
     public static final DeferredItem<BlockItem> BLUEPRINT_TABLE_ITEM =
             ITEMS.registerSimpleBlockItem(BLUEPRINT_TABLE);
 
+    public static final DeferredBlock<MediaCustomizerBlock> CUSTOMIZER =
+            BLOCKS.register("floppy_customizer", () -> new MediaCustomizerBlock(BlockBehaviour.Properties.of()
+                    .mapColor(MapColor.METAL).strength(3.5f, 6.0f).sound(SoundType.ANVIL).noOcclusion()));
+    public static final DeferredItem<BlockItem> CUSTOMIZER_ITEM = ITEMS.registerSimpleBlockItem(CUSTOMIZER);
+    public static final DeferredHolder<MenuType<?>, MenuType<MediaCustomizerMenu>> CUSTOMIZER_MENU =
+            MENUS.register("floppy_customizer", () -> IMenuTypeExtension.create(MediaCustomizerMenu::new));
+
     public static final DeferredItem<HarmonyMediaItem> HARMONY_FLOPPY =
             ITEMS.register("harmony_floppy", () -> new HarmonyMediaItem(
                     StorageMediaRef.MediaKind.FLOPPY, new Item.Properties().stacksTo(1)));
@@ -73,6 +90,9 @@ public final class NeoForgeBuilderRegistries {
 
     public static void register(IEventBus modBus) {
         Objects.requireNonNull(modBus, "modBus");
+        ITEMS.addAlias(ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "harmony_hard_drive"),
+                HARMONY_MAGNETO_OPTICAL_DISC.getId());
+        COMPONENTS.register(modBus);
         BLOCKS.register(modBus);
         ITEMS.register(modBus);
         BLOCK_ENTITIES.register(modBus);

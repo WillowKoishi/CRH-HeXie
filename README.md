@@ -4,6 +4,18 @@ CRH-Hexie (Hexie meaning Harmony,a slogan of China Railway from 2008) is a Chine
 
 Railway features such as tracks, train assembly and driving use Create 6.0.10. Hexie also supports tracks from Create: Simurail.
 
+## Harmony Media Studio / 和谐介质定制台（NeoForge 1.21.1）
+
+将软盘或磁光盘放进使用铁砧模型的「和谐介质定制台」。物品名称可选自动加后缀。作品名称和作者会随车包导出，作者留空时使用保存者的游戏昵称。软盘可分别选择外壳、标签和滑盖颜色，磁光盘自动配色。点「应用」保存，关闭界面取回物品。
+
+要修改已有文件的署名，在蓝图台导入 `.crh`，在定制台修改，再回蓝图台导出。修改作品信息会生成新的档案哈希，自动配色可能随之变化。原文件保持不变，直到你主动覆盖它。只改物品名和配色时，已署名的车包保持原样。
+
+Insert a floppy or magneto-optical disc into the Harmony Media Studio, currently shown as an anvil. Choose an item name and optional suffix, then enter the work title and author. A blank author uses your in-game name. Floppies have independent shell, label and shutter colors. Discs use automatic colors. Click Apply and close the screen to retrieve the item.
+
+To update an existing .crh file, import it at the Blueprint Table, edit the credits in the Studio, then export a copy. Changed credits produce a new archive hash and may change the automatic color. Renaming or recoloring an item leaves a signed archive intact.
+
+[配色、资源预算与验证记录 / Media implementation notes](platforms/neoforge-1.21.1/media-art/README.md)
+
 ## In-game handbook / 游戏内手册
 
 The **Hexie Handbook** uses the optional Patchouli mod (NeoForge 1.21.1, build 93). Install Patchouli on the client and server to use the book in multiplayer. Find it in the CRH Hexie creative tab, or combine one book and one iron nugget in any crafting grid. It follows your Minecraft language in Simplified Chinese and English.

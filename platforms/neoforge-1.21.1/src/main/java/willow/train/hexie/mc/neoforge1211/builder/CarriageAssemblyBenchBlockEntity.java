@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -48,6 +49,8 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             Collections.synchronizedMap(new WeakHashMap<>());
 
     private CarriageAssemblyBench bench;
+    // Snapshot changes only on successful insertion/extraction and chunk load.
+    private ItemStack insertedStack = ItemStack.EMPTY;
 
     public CarriageAssemblyBenchBlockEntity(BlockPos pos, BlockState state) {
         super(NeoForgeBuilderRegistries.CARRIAGE_ASSEMBLY_BENCH_BE.get(), pos, state);
@@ -206,13 +209,20 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     public record FloppyOpResult(boolean success, String message, ItemStack floppy) {}
 
     public ItemStack mirrorFloppyStack() {
-        if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING
-                && bench.insertedFloppy().isPresent()) {
-            ItemStack stack = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
-            NeoForgeMediaItemCodec.write(stack, bench.insertedFloppy().get());
-            return stack;
+        return insertedStack.copy();
+    }
+
+    boolean matchesFloppy(ItemStack current) {
+        return ItemStack.matches(current, insertedStack);
+    }
+
+    private static ItemStack shellOf(ItemStack source) {
+        ItemStack shell = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
+        if (source.has(DataComponents.CUSTOM_NAME)) shell.set(DataComponents.CUSTOM_NAME, source.get(DataComponents.CUSTOM_NAME));
+        if (source.has(NeoForgeBuilderRegistries.MEDIA_STYLE.get())) {
+            shell.set(NeoForgeBuilderRegistries.MEDIA_STYLE.get(), NeoForgeMediaItemCodec.style(source));
         }
-        return ItemStack.EMPTY;
+        return shell;
     }
 
     public FloppyOpResult insertFloppyStack(Level level, ItemStack stack) {
@@ -246,6 +256,10 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             }
             var res = bench.insertAndExpand(
                     ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives());
+            if (res.success()) {
+                insertedStack = shellOf(stack);
+                NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
+            }
             syncToClients();
             return new FloppyOpResult(res.success(), res.message(), res.success() ? mirrorFloppyStack() : ItemStack.EMPTY);
         } catch (IOException e) {
@@ -270,8 +284,14 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                 System.currentTimeMillis(),
                 "3.0.0");
         if (res.success() && res.floppyRef() != null) {
-            ItemStack out = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
-            NeoForgeMediaItemCodec.write(out, res.floppyRef());
+            ItemStack out = shellOf(insertedStack);
+            StorageMediaRef packed = res.floppyRef();
+            if (packed.isEmpty()) {
+                StorageMediaRef previous = NeoForgeMediaItemCodec.read(insertedStack, StorageMediaRef.MediaKind.FLOPPY);
+                packed = StorageMediaRef.draft(previous.mediaKind(), bench.carriageTitle(), previous.author());
+            }
+            NeoForgeMediaItemCodec.write(out, packed);
+            insertedStack = ItemStack.EMPTY;
             syncToClients();
             return new FloppyOpResult(true, res.message(), out);
         }
@@ -317,6 +337,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         tag.putString("CarriageTitle", bench.carriageTitle());
         tag.putString("SlotState", bench.slotState().name());
         bench.insertedFloppy().ifPresent(ref -> tag.put("InsertedFloppy", NeoForgeMediaItemCodec.writeTag(ref)));
+        if (!insertedStack.isEmpty()) tag.put("FloppyShell", shellOf(insertedStack).save(registries));
         List<Cell> conflicts = bench.lastConflicts();
         if (!conflicts.isEmpty()) {
             int[] packed = new int[conflicts.size() * 3];
@@ -380,6 +401,13 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             restored.clearConflicts();
         }
         this.bench = restored;
+        insertedStack = ItemStack.EMPTY;
+        if (restored.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING && restored.insertedFloppy().isPresent()) {
+            ItemStack shell = tag.contains("FloppyShell", Tag.TAG_COMPOUND)
+                    ? ItemStack.parseOptional(registries, tag.getCompound("FloppyShell")) : ItemStack.EMPTY;
+            insertedStack = shellOf(shell);
+            NeoForgeMediaItemCodec.restore(insertedStack, restored.insertedFloppy().get());
+        }
     }
 
     @Override

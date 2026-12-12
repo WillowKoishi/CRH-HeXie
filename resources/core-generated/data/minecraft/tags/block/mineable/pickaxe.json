@@ -1,5 +1,6 @@
 {
   "values": [
+    { "id": "hexie:floppy_customizer", "required": false },
     "hexie:ss7d_front_bogey",
     "hexie:hx_standard_bogey",
     "hexie:df11g_bogey",

@@ -132,9 +132,7 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
                 && level.getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be) {
             CarriageAssemblyBench bench = be.bench();
             if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING && bench.insertedFloppy().isPresent()) {
-                ItemStack floppy = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
-                NeoForgeMediaItemCodec.write(floppy, bench.insertedFloppy().get());
-                Block.popResource(level, pos, floppy);
+                Block.popResource(level, pos, be.mirrorFloppyStack());
             }
         }
         super.onRemove(state, level, pos, newState, movedByPiston);

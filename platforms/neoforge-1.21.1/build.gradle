@@ -255,6 +255,20 @@ dependencies {
     compileOnly('dev.ryanhcode.sable-companion:sable-companion-common-1.21.1:1.6.0') { transitive = false }
 }
 
+// Offline indexed pixel-art compiler. Only finished PNGs and vanilla item models ship in the mod.
+def mediaArt = layout.projectDirectory.file('media-art/GenerateMedia.java')
+def mediaSources = rootProject.file('resources/common/assets/hexie/textures')
+def mediaOutput = layout.buildDirectory.dir('generated/media')
+def generateMedia = tasks.register('generateMedia', Exec) {
+    inputs.file(mediaArt)
+    inputs.files(fileTree(mediaSources) {
+        include 'item/harmony_floppy.png', 'item/harmony_magneto_optical_disc.png', 'gui/builder/*_widgets.png'
+    })
+    outputs.dir(mediaOutput)
+    executable = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }.get().executablePath.asFile
+    args '-Djava.awt.headless=true', mediaArt.asFile, mediaSources, mediaOutput.get().asFile
+}
+
 tasks.named('processResources', ProcessResources).configure {
     dependsOn(rootProject.ext.hexieMergeLangTask, rootProject.ext.hexieMergeCatalogTask)
     duplicatesStrategy = DuplicatesStrategy.FAIL
@@ -276,9 +290,11 @@ tasks.named('processResources', ProcessResources).configure {
     rootProject.ext.hexieSharedResourceDirs().each { dir ->
         from(dir) {
             exclude 'assets/hexie/lang/**'
+            exclude 'assets/hexie/textures/item/harmony_floppy.png', 'assets/hexie/textures/item/harmony_magneto_optical_disc.png'
             exclude 'data/hexie/creative_catalog/**'
         }
     }
+    from(generateMedia)
     from(rootProject.ext.hexieMergedLangDir)
     from(rootProject.ext.hexieMergedCreativeCatalogDir)
 }
@@ -453,6 +469,11 @@ def artSourcesZip = tasks.register('artSourcesZip', Zip) {
     archiveBaseName = base.archivesName
     archiveVersion = artifactArchiveVersion
     archiveClassifier = 'art-sources'
+    from(mediaArt) { into 'media-art' }
+    from(mediaSources) {
+        include 'item/harmony_floppy.png', 'item/harmony_magneto_optical_disc.png', 'gui/builder/*_widgets.png'
+        into 'media-art/textures'
+    }
     destinationDirectory = layout.buildDirectory.dir('sources')
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     if (rootProject.file('art_assets').isDirectory()) {

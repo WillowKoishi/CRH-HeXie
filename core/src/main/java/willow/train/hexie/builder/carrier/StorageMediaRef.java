@@ -16,6 +16,7 @@ public record StorageMediaRef(
         MediaKind mediaKind,
         AssetHash archiveHash,
         String title,
+        String author,
         int carriageCount,
         int blockCount,
         double totalLengthMeters,
@@ -35,6 +36,7 @@ public record StorageMediaRef(
     public StorageMediaRef {
         Objects.requireNonNull(mediaKind, "mediaKind");
         title = title == null ? "" : title.trim();
+        author = author == null ? "" : author.trim();
         if (carriageCount < 0 || blockCount < 0 || !Double.isFinite(totalLengthMeters) || totalLengthMeters < 0.0) {
             throw new IllegalArgumentException("Invalid StorageMediaRef metrics");
         }
@@ -48,7 +50,16 @@ public record StorageMediaRef(
     }
 
     public static StorageMediaRef empty(MediaKind kind) {
-        return new StorageMediaRef(kind, null, "", 0, 0, 0.0, BogeyTuning.DEFAULT_HEIGHT);
+        return draft(kind, "", "");
+    }
+
+    /** A blank disk can be labelled before the first pickup or packing operation. */
+    public static StorageMediaRef draft(MediaKind kind, String title, String author) {
+        return new StorageMediaRef(kind, null, title, author, 0, 0, 0.0, BogeyTuning.DEFAULT_HEIGHT);
+    }
+
+    public StorageMediaRef(MediaKind kind, AssetHash hash, String title, int cars, int blocks, double length, int floor) {
+        this(kind, hash, title, "", cars, blocks, length, floor);
     }
 
     public static StorageMediaRef fromArchive(MediaKind kind, AssetHash archiveHash, CrhArchive archive) {
@@ -61,6 +72,7 @@ public record StorageMediaRef(
                 kind,
                 archiveHash,
                 archive.title(),
+                archive.author(),
                 archive.carriages().size(),
                 archive.totalBlockCount(),
                 archive.totalLengthMeters(),

@@ -1,0 +1,21 @@
+{
+  "name": "hexie.handbook.entry.studio.media.name",
+  "category": "hexie:studio",
+  "icon": "hexie:harmony_floppy",
+  "sortnum": 8,
+  "pages": [
+    {
+      "type": "patchouli:crafting",
+      "recipe": "hexie:floppy_customizer",
+      "text": "hexie.handbook.entry.studio.media.page_1"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.media.page_2"
+    },
+    {
+      "type": "patchouli:text",
+      "text": "hexie.handbook.entry.studio.media.page_3"
+    }
+  ]
+}

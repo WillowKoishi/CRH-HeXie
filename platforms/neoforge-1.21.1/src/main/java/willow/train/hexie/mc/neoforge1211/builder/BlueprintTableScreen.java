@@ -20,12 +20,7 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
 
-/**
- * Macintosh 128K / Mac OS System 7.6 styled container screen for {@link BlueprintTableMenu}:
- * player inventory and blueprint file controls live inside the upper CRT screen while the 3.5&quot;
- * floppy/magneto-optical-disc bay sits in the lower front bezel with suction/ejection animations and
- * Sad Mac feedback on unsupported items.
- */
+/** Aqua file manager with a shared tray for floppies and magneto-optical discs. */
 public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMenu> {
     private static final int LIST_X = 140;
     private static final int LIST_Y = 59;
@@ -36,7 +31,9 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
 
     private final List<BlueprintEntry> serverEntries = new ArrayList<>();
     private final List<BlueprintEntry> localEntries = new ArrayList<>();
-    private final MacClassicUi.FloppyDriveAnimator driveAnim = new MacClassicUi.FloppyDriveAnimator();
+    private StorageMediaRef mediaSummary;
+    private String prefabTitle;
+    private final IMacG3AquaUi.OpticalTrayAnimator trayAnim = new IMacG3AquaUi.OpticalTrayAnimator();
 
     private boolean showLocalTab = true;
     private int selectedIndex = -1;
@@ -53,10 +50,17 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
 
     public BlueprintTableScreen(BlueprintTableMenu menu, Inventory playerInventory, Component title) {
         super(menu, playerInventory, title);
+        menu.observeMedia(slot -> {
+            ItemStack stack = slot.getItem(0);
+            trayAnim.observe(stack);
+            mediaSummary = stack.getItem() instanceof HarmonyMediaItem media ? media.readRef(stack) : null;
+            prefabTitle = HarmonyMediaItem.hasPrefabSchematic(stack) ? HarmonyMediaItem.readPrefabTitle(stack) : null;
+            refreshActionButtons();
+        });
         this.imageWidth = BlueprintTableMenu.GUI_WIDTH;
         this.imageHeight = BlueprintTableMenu.GUI_HEIGHT;
         this.inventoryLabelX = BlueprintTableMenu.INV_START_X;
-        this.inventoryLabelY = MacClassicUi.INV_WIN_Y + 1;
+        this.inventoryLabelY = IMacG3AquaUi.INV_WIN_Y + 1;
     }
 
     private BlueprintTableService localBlueprintService() {
@@ -92,7 +96,6 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
         int x = leftPos;
         int y = topPos;
 
-        driveAnim.observe(menu.mediaStack());
 
         exportNameBox = new EditBox(font, x + 25, y + 56, 108, 15,
                 Component.translatable("gui.hexie.blueprint_table.file_name"));
@@ -102,13 +105,13 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
         exportNameBox.setHint(Component.translatable("gui.hexie.blueprint_table.export_hint"));
         addRenderableWidget(exportNameBox);
 
-        exportBtn = addRenderableWidget(new MacClassicUi.MacButton(
+        exportBtn = addRenderableWidget(new IMacG3AquaUi.AquaButton(
                 x + 25, y + 76, 60, 16,
                 Component.translatable("gui.hexie.blueprint_table.export"),
                 b -> BuilderNetworkHandlers.sendBlueprintExport(menu.containerId, exportNameBox.getValue()),
                 false));
 
-        addRenderableWidget(new MacClassicUi.MacButton(
+        addRenderableWidget(new IMacG3AquaUi.AquaButton(
                 x + 89, y + 76, 44, 16,
                 Component.translatable("gui.hexie.blueprint_table.refresh"),
                 b -> {
@@ -117,7 +120,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                 },
                 false));
 
-        sourceToggleBtn = addRenderableWidget(new MacClassicUi.MacButton(
+        sourceToggleBtn = addRenderableWidget(new IMacG3AquaUi.AquaButton(
                 x + 266, y + 43, 57, 14,
                 sourceToggleLabel(),
                 b -> {
@@ -134,7 +137,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                 },
                 false));
 
-        importBtn = addRenderableWidget(new MacClassicUi.MacButton(
+        importBtn = addRenderableWidget(new IMacG3AquaUi.AquaButton(
                 x + LIST_X + 2, y + 104, LIST_W - 4, 14,
                 Component.translatable("gui.hexie.blueprint_table.write_selected"),
                 b -> {
@@ -214,7 +217,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
         statusComponent = msg == null ? Component.empty() : msg;
         statusExpiresAtMs = System.currentTimeMillis() + 6000L;
         if (!ok) {
-            driveAnim.triggerErrorSadMac(statusComponent, "0F0002");
+            trayAnim.triggerErrorSadMac(statusComponent, "0F0002");
         }
     }
 
@@ -224,7 +227,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
 
     private void rejectUnsupportedItem(ItemStack attempted) {
         Component msg = Component.translatable("gui.hexie.mac.unsupported_media");
-        driveAnim.triggerUnsupportedReject(attempted, msg, "0F0003");
+        trayAnim.triggerUnsupportedReject(msg, "0F0003");
         statusOk = false;
         statusComponent = msg;
         statusExpiresAtMs = System.currentTimeMillis() + 5000L;
@@ -236,24 +239,24 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
         BuilderNetworkHandlers.clearClientSink(sink);
     }
 
-    @Override
-    protected void containerTick() {
-        super.containerTick();
-        driveAnim.observe(menu.mediaStack());
-        refreshActionButtons();
+    private boolean isOverOpticalTrayOrSled(double relX, double relY) {
+        if (IMacG3AquaUi.isInTrayBay(relX, relY)) return true;
+        if (trayAnim.isOpenOrOpening()) {
+            return relX >= IMacG3AquaUi.TRAY_BAY_X + 12 && relX < IMacG3AquaUi.TRAY_BAY_X + 148
+                    && relY >= IMacG3AquaUi.TRAY_BAY_Y + 2 && relY < IMacG3AquaUi.TRAY_BAY_Y + 46;
+        }
+        return false;
     }
 
     private void refreshActionButtons() {
-        ItemStack stack = menu.mediaStack();
-        boolean hasMedia = stack.getItem() instanceof HarmonyMediaItem;
-        boolean loaded = hasMedia && ((HarmonyMediaItem) stack.getItem()).isLoadedOrPrefab(stack);
+        boolean loaded = mediaSummary != null && (mediaSummary.isLoaded() || prefabTitle != null);
         if (exportBtn != null) exportBtn.active = loaded;
         if (importBtn != null) {
             List<BlueprintEntry> list = activeEntries();
             boolean selValid = selectedIndex >= 0 && selectedIndex < list.size();
             boolean compatible = false;
-            if (hasMedia && selValid) {
-                StorageMediaRef.MediaKind mk = ((HarmonyMediaItem) stack.getItem()).mediaKind();
+            if (mediaSummary != null && selValid) {
+                StorageMediaRef.MediaKind mk = mediaSummary.mediaKind();
                 CrhArchive.Kind ak = list.get(selectedIndex).kind();
                 compatible = mk == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC || ak == CrhArchive.Kind.CARRIAGE;
             }
@@ -295,17 +298,19 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
             }
         }
 
-        // Manual eject pinhole on the lower drive bay
-        if (button == 0 && MacClassicUi.isInEjectPinhole(relX, relY)) {
+        // Eject to inventory only when the move succeeds. Empty trays open manually.
+        if (button == 0 && IMacG3AquaUi.isInTrayOpenButton(relX, relY)) {
             if (!menu.mediaStack().isEmpty() && !menu.slots.isEmpty()) {
                 slotClicked(menu.slots.get(0), 0, 0, ClickType.QUICK_MOVE);
-                return true;
+            } else {
+                trayAnim.toggleManualTray(false);
             }
+            return true;
         }
 
-        // Unsupported item detection on Slot 0 or anywhere on the 3.5" drive bay
+        // Unsupported item detection on Slot 0 or anywhere on the tray
         boolean overDriveSlot = hoveredSlot != null && hoveredSlot.index == 0;
-        boolean overDriveBay = MacClassicUi.isInDriveBay(relX, relY);
+        boolean overDriveBay = isOverOpticalTrayOrSled(relX, relY);
         if ((overDriveSlot || overDriveBay) && (button == 0 || button == 1)) {
             ItemStack carried = menu.getCarried();
             if (!carried.isEmpty() && !isSupportedMedia(carried)) {
@@ -360,7 +365,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
 
     @Override
     protected void renderSlot(GuiGraphics gui, Slot slot) {
-        if (slot.index == 0 && driveAnim.isInserting() && driveAnim.progress() < 0.78f) {
+        if (slot.index == 0 && trayAnim.isMoving()) {
             return;
         }
         super.renderSlot(gui, slot);
@@ -371,33 +376,32 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
         int x = leftPos;
         int y = topPos;
         ItemStack stack = menu.mediaStack();
-        driveAnim.observe(stack);
 
         boolean hasMedia = !stack.isEmpty();
-        boolean sadActive = driveAnim.isSadActive();
+        boolean sadActive = trayAnim.isSadActive();
         double relX = mouseX - x;
         double relY = mouseY - y;
-        boolean driveHovered = MacClassicUi.isInDriveBay(relX, relY);
-        boolean ejectHovered = MacClassicUi.isInEjectPinhole(relX, relY);
+        boolean driveHovered = isOverOpticalTrayOrSled(relX, relY);
+        boolean ejectHovered = IMacG3AquaUi.isInTrayOpenButton(relX, relY);
 
-        String menuRight = sadActive ? ("ERR " + driveAnim.sadHexCode())
-                : (driveAnim.isInserting() ? "LOADING..."
-                : (driveAnim.isEjecting() ? "EJECTING..."
+        String menuRight = sadActive ? ("ERR " + trayAnim.sadHexCode())
+                : (trayAnim.isClosing() ? "LOADING..."
+                : (trayAnim.isOpening() ? "EJECTING..."
                 : (hasMedia ? "DISK READY" : "NO DISK")));
 
-        MacClassicUi.renderChassisAndDesktop(
+        IMacG3AquaUi.renderChassisAndDesktop(
                 gui, font, x, y,
                 title, menuRight,
                 Component.translatable("gui.hexie.blueprint_table.window_title"),
                 playerInventoryTitle,
-                sadActive, driveAnim, hasMedia, driveHovered, ejectHovered);
+                sadActive, trayAnim, hasMedia, driveHovered, ejectHovered);
 
-        // Classic System 7.6 File List box inside upper CRT window
+        // Aqua File List box inside upper CRT window
         int lx = x + LIST_X;
         int ly = y + LIST_Y;
         int contentW = LIST_W - SCROLLBAR_W;
         gui.fill(lx, ly, lx + LIST_W, ly + LIST_H, 0xFFFFFFFF);
-        gui.renderOutline(lx, ly, LIST_W, LIST_H, MacClassicUi.COL_INK);
+        gui.renderOutline(lx, ly, LIST_W, LIST_H, IMacG3AquaUi.COL_AQUA_INK);
 
         List<BlueprintEntry> list = activeEntries();
         int maxRows = visibleRows();
@@ -407,7 +411,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
             int ry = ly + 1 + i * ROW_H;
             boolean sel = idx == selectedIndex;
             boolean hover = mouseX >= lx + 1 && mouseX < lx + contentW && mouseY >= ry && mouseY < ry + ROW_H;
-            int bg = sel ? MacClassicUi.COL_INK : (hover ? 0xFFE6E6E2 : 0xFFFFFFFF);
+            int bg = sel ? 0xFF126CAE : (hover ? 0xFFD1EDFF : 0xFFFFFFFF);
             gui.fill(lx + 1, ry, lx + contentW, ry + ROW_H, bg);
 
             boolean isConsist = e.kind() == CrhArchive.Kind.CONSIST;
@@ -416,7 +420,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                     : "gui.hexie.blueprint_table.badge_carriage").getString();
             int badgeW = Math.min(30, Math.max(20, font.width(badge) + 4));
             int badgeBg = sel ? 0xFFFFFFFF : (isConsist ? 0xFF2E5E3E : 0xFF2C4D7A);
-            int badgeFg = sel ? MacClassicUi.COL_INK : 0xFFFFFFFF;
+            int badgeFg = sel ? IMacG3AquaUi.COL_AQUA_INK : 0xFFFFFFFF;
             gui.fill(lx + 3, ry + 1, lx + 3 + badgeW, ry + ROW_H - 1, badgeBg);
             gui.drawString(font, badge, lx + 5, ry + 3, badgeFg, false);
 
@@ -424,8 +428,8 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
             int sizeW = font.width(sizeKb);
             String label = e.title().isBlank() ? e.fileName() : e.title();
             String trimmed = font.plainSubstrByWidth(label, contentW - badgeW - sizeW - 12);
-            gui.drawString(font, trimmed, lx + 6 + badgeW, ry + 3, sel ? 0xFFFFFFFF : MacClassicUi.COL_INK, false);
-            gui.drawString(font, sizeKb, lx + contentW - sizeW - 3, ry + 3, sel ? 0xFFD8D8D4 : MacClassicUi.COL_MUTED_INK, false);
+            gui.drawString(font, trimmed, lx + 6 + badgeW, ry + 3, sel ? 0xFFFFFFFF : IMacG3AquaUi.COL_AQUA_INK, false);
+            gui.drawString(font, sizeKb, lx + contentW - sizeW - 3, ry + 3, sel ? 0xFFDEF6FF : IMacG3AquaUi.COL_AQUA_MUTED, false);
         }
 
         if (list.isEmpty()) {
@@ -434,40 +438,40 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                     : "gui.hexie.blueprint_table.empty_server");
             String emptyStr = font.plainSubstrByWidth(emptyComp.getString(), contentW - 8);
             gui.drawString(font, emptyStr, lx + (contentW - font.width(emptyStr)) / 2,
-                    ly + LIST_H / 2 - 4, MacClassicUi.COL_MUTED_INK, false);
+                    ly + LIST_H / 2 - 4, IMacG3AquaUi.COL_AQUA_MUTED, false);
         }
 
-        // Textured System 7.6 vertical scrollbar on right of file list
-        MacClassicUi.renderScrollbar(gui, lx + contentW, ly, LIST_H, SCROLLBAR_W,
+        // Aqua vertical scrollbar on right of file list
+        IMacG3AquaUi.renderScrollbar(gui, lx + contentW, ly, LIST_H, SCROLLBAR_W,
                 list.size(), maxRows, scrollOffset);
 
         // Left CRT companion: Happy / Idle / Sad Mac pixel face
-        MacClassicUi.FaceMood mood = sadActive ? MacClassicUi.FaceMood.SAD
-                : (hasMedia ? MacClassicUi.FaceMood.HAPPY : MacClassicUi.FaceMood.IDLE);
+        IMacG3AquaUi.FaceMood mood = sadActive ? IMacG3AquaUi.FaceMood.SAD
+                : (hasMedia ? IMacG3AquaUi.FaceMood.HAPPY : IMacG3AquaUi.FaceMood.IDLE);
         String faceCaption = sadActive
                 ? Component.translatable("gui.hexie.mac.sad_label").getString()
-                : (driveAnim.isInserting() ? Component.translatable("gui.hexie.mac.inserting").getString()
-                : (driveAnim.isEjecting() ? Component.translatable("gui.hexie.mac.ejecting").getString()
+                : (trayAnim.isClosing() ? Component.translatable("gui.hexie.imac.tray_closing").getString()
+                : (trayAnim.isOpening() ? Component.translatable("gui.hexie.imac.tray_opening").getString()
                 : (hasMedia ? Component.translatable("gui.hexie.mac.disk_ready").getString()
                 : Component.translatable("gui.hexie.mac.insert_disk").getString())));
-        MacClassicUi.renderMacStatusFace(gui, font, x, y, mood, faceCaption,
-                driveAnim.sadHexCode(), driveAnim.sadStartMs());
+        IMacG3AquaUi.renderIMacStatusFace(gui, font, x, y, mood, faceCaption,
+                trayAnim.sadHexCode(), trayAnim.sadStartMs());
     }
 
     @Override
     protected void renderLabels(GuiGraphics gui, int mouseX, int mouseY) {
         // Left pane inside upper CRT window
         gui.drawString(font, Component.translatable("gui.hexie.blueprint_table.file_name"),
-                25, 45, MacClassicUi.COL_INK, false);
+                25, 45, IMacG3AquaUi.COL_AQUA_INK, false);
 
         String stStr = statusComponent.getString();
         if (!stStr.isEmpty() && System.currentTimeMillis() < statusExpiresAtMs) {
-            int col = statusOk ? MacClassicUi.COL_OK_GREEN : MacClassicUi.COL_ALERT_RED;
+            int col = statusOk ? IMacG3AquaUi.COL_AQUA_OK : IMacG3AquaUi.COL_AQUA_ALERT;
             gui.drawString(font, font.plainSubstrByWidth(stStr, 108), 25, 98, col, false);
         } else {
             gui.drawString(font, font.plainSubstrByWidth(
                             Component.translatable("gui.hexie.blueprint_table.media_select_hint").getString(), 108),
-                    25, 98, MacClassicUi.COL_MUTED_INK, false);
+                    25, 98, IMacG3AquaUi.COL_AQUA_MUTED, false);
         }
 
         // Right pane header inside upper CRT window
@@ -475,67 +479,80 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                 ? "gui.hexie.blueprint_table.header_local"
                 : "gui.hexie.blueprint_table.header_server", activeEntries().size());
         gui.drawString(font, font.plainSubstrByWidth(listHeader.getString(), 120),
-                LIST_X + 1, 46, MacClassicUi.COL_INK, false);
+                LIST_X + 1, 46, IMacG3AquaUi.COL_AQUA_INK, false);
 
         // Right CRT companion box: loaded media details
-        int infoX = MacClassicUi.INFO_BOX_X + 4;
-        int infoW = MacClassicUi.INFO_BOX_W - 8;
-        ItemStack stack = menu.mediaStack();
-        if (stack.getItem() instanceof HarmonyMediaItem media) {
-            StorageMediaRef ref = media.readRef(stack);
-            boolean isMoDisc = media.mediaKind() == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
+        int infoX = IMacG3AquaUi.INFO_BOX_X + 4;
+        int infoW = IMacG3AquaUi.INFO_BOX_W - 8;
+        if (mediaSummary != null) {
+            StorageMediaRef ref = mediaSummary;
+            boolean isMoDisc = ref.mediaKind() == StorageMediaRef.MediaKind.MAGNETO_OPTICAL_DISC;
             Component kindComp = Component.translatable(isMoDisc
                     ? "item.hexie.harmony_magneto_optical_disc"
                     : "item.hexie.harmony_floppy");
             gui.drawString(font, font.plainSubstrByWidth(kindComp.getString(), infoW),
-                    infoX, MacClassicUi.INFO_BOX_Y + 6, MacClassicUi.COL_INK, false);
-            gui.fill(infoX, MacClassicUi.INFO_BOX_Y + 17, infoX + infoW, MacClassicUi.INFO_BOX_Y + 18, 0xFFC0C0BC);
+                    infoX, IMacG3AquaUi.INFO_BOX_Y + 6, IMacG3AquaUi.COL_AQUA_INK, false);
+            gui.fill(infoX, IMacG3AquaUi.INFO_BOX_Y + 17, infoX + infoW, IMacG3AquaUi.INFO_BOX_Y + 18, 0xFFC0C0BC);
+            if (!ref.author().isBlank()) {
+                gui.drawString(font, font.plainSubstrByWidth(ref.author(), infoW),
+                        infoX, IMacG3AquaUi.INFO_BOX_Y + 47, IMacG3AquaUi.COL_AQUA_INK, false);
+            }
             if (ref.isLoaded()) {
                 String lbl = ref.title().isBlank() ? ref.archiveHash().hex().substring(0, 8) : ref.title();
                 gui.drawString(font, font.plainSubstrByWidth(lbl, infoW),
-                        infoX, MacClassicUi.INFO_BOX_Y + 23, MacClassicUi.COL_INK, false);
+                        infoX, IMacG3AquaUi.INFO_BOX_Y + 23, IMacG3AquaUi.COL_AQUA_INK, false);
                 gui.drawString(font, font.plainSubstrByWidth(
                                 Component.translatable("gui.hexie.blueprint_table.media_summary",
                                         ref.carriageCount(), ref.blockCount()).getString(), infoW),
-                        infoX, MacClassicUi.INFO_BOX_Y + 37, MacClassicUi.COL_OK_GREEN, false);
-            } else if (HarmonyMediaItem.hasPrefabSchematic(stack)) {
-                String prefabTitle = HarmonyMediaItem.readPrefabTitle(stack);
+                        infoX, IMacG3AquaUi.INFO_BOX_Y + 37, IMacG3AquaUi.COL_AQUA_OK, false);
+            } else if (prefabTitle != null) {
                 String lbl = prefabTitle.isBlank()
                         ? Component.translatable("tooltip.hexie.media.prefab_carriage").getString()
                         : prefabTitle;
                 gui.drawString(font, font.plainSubstrByWidth(lbl, infoW),
-                        infoX, MacClassicUi.INFO_BOX_Y + 23, MacClassicUi.COL_INK, false);
+                        infoX, IMacG3AquaUi.INFO_BOX_Y + 23, IMacG3AquaUi.COL_AQUA_INK, false);
                 gui.drawString(font, font.plainSubstrByWidth(
                                 Component.translatable("tooltip.hexie.media.prefab_carriage").getString(), infoW),
-                        infoX, MacClassicUi.INFO_BOX_Y + 37, MacClassicUi.COL_OK_GREEN, false);
+                        infoX, IMacG3AquaUi.INFO_BOX_Y + 37, IMacG3AquaUi.COL_AQUA_OK, false);
             } else {
                 gui.drawString(font, font.plainSubstrByWidth(
                                 Component.translatable("gui.hexie.blueprint_table.media_empty").getString(), infoW),
-                        infoX, MacClassicUi.INFO_BOX_Y + 25, MacClassicUi.COL_MUTED_INK, false);
+                        infoX, IMacG3AquaUi.INFO_BOX_Y + 25, IMacG3AquaUi.COL_AQUA_MUTED, false);
             }
             String capTag = isMoDisc ? "MO 640MB" : "3.5\" 1.44M";
-            gui.drawString(font, capTag, infoX, MacClassicUi.INFO_BOX_Y + 56, MacClassicUi.COL_MUTED_INK, false);
+            gui.drawString(font, capTag, infoX, IMacG3AquaUi.INFO_BOX_Y + 56, IMacG3AquaUi.COL_AQUA_MUTED, false);
         } else {
             gui.drawString(font, font.plainSubstrByWidth(
                             Component.translatable("gui.hexie.blueprint_table.slot_prompt").getString(), infoW),
-                    infoX, MacClassicUi.INFO_BOX_Y + 12, MacClassicUi.COL_INK, false);
+                    infoX, IMacG3AquaUi.INFO_BOX_Y + 12, IMacG3AquaUi.COL_AQUA_INK, false);
             gui.drawString(font, font.plainSubstrByWidth(
                             Component.translatable("gui.hexie.blueprint_table.slot_kinds").getString(), infoW),
-                    infoX, MacClassicUi.INFO_BOX_Y + 26, MacClassicUi.COL_MUTED_INK, false);
-            gui.drawString(font, "↓ 3.5\" Bay", infoX, MacClassicUi.INFO_BOX_Y + 52, MacClassicUi.COL_MUTED_INK, false);
+                    infoX, IMacG3AquaUi.INFO_BOX_Y + 26, IMacG3AquaUi.COL_AQUA_MUTED, false);
+            gui.drawString(font, "↓ Tray", infoX, IMacG3AquaUi.INFO_BOX_Y + 52, IMacG3AquaUi.COL_AQUA_MUTED, false);
         }
     }
 
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
         super.render(gui, mouseX, mouseY, partialTick);
-        // Scissor-clipped floppy suction/ejection animation at the lower 3.5" drive slit
-        MacClassicUi.renderFloppyAnimation(gui, leftPos, topPos, driveAnim);
-        // Classic System 7.6 Sad Mac alert banner when unsupported item is rejected
-        if (driveAnim.isSadActive() && !driveAnim.sadMessage().getString().isEmpty()) {
-            MacClassicUi.renderSadMacBanner(gui, font, leftPos, topPos,
-                    driveAnim.sadMessage(), driveAnim.sadHexCode());
+        IMacG3AquaUi.renderOpticalTrayOverlay(gui, leftPos, topPos, trayAnim, !menu.mediaStack().isEmpty());
+        // Aqua Sad Mac alert banner when unsupported item is rejected
+        if (trayAnim.isSadActive() && !trayAnim.sadMessage().getString().isEmpty()) {
+            IMacG3AquaUi.renderSadMacBanner(gui, font, leftPos, topPos,
+                    trayAnim.sadMessage(), trayAnim.sadHexCode());
         }
-        renderTooltip(gui, mouseX, mouseY);
+        int row = mouseY - topPos - LIST_Y - 1;
+        int index = scrollOffset + row / ROW_H;
+        if (row >= 0 && row < ROW_H * visibleRows() && mouseX >= leftPos + LIST_X
+                && mouseX < leftPos + LIST_X + LIST_W - SCROLLBAR_W && index < activeEntries().size()) {
+            BlueprintEntry entry = activeEntries().get(index);
+            gui.renderComponentTooltip(font, List.of(Component.literal(entry.fileName()),
+                    Component.translatable("tooltip.hexie.media.title", entry.title().isBlank()
+                            ? Component.translatable("gui.hexie.media.untitled") : entry.title()),
+                    Component.translatable("tooltip.hexie.media.author", entry.author().isBlank()
+                            ? Component.translatable("gui.hexie.media.unknown") : entry.author())), mouseX, mouseY);
+        } else {
+            renderTooltip(gui, mouseX, mouseY);
+        }
     }
 }

@@ -17,6 +17,8 @@ import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.BlockModelRotation;
 import net.minecraft.client.resources.model.Material;
 import net.minecraft.client.resources.model.ModelResourceLocation;
+import net.minecraft.client.resources.model.ModelBakery;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.entity.LivingEntity;
@@ -31,6 +33,8 @@ import net.neoforged.neoforge.client.model.IModelBuilder;
 import net.neoforged.neoforge.client.model.geometry.UnbakedGeometryHelper;
 import org.jetbrains.annotations.Nullable;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.builder.carrier.MediaAppearanceResolver;
+import willow.train.hexie.mc.neoforge1211.builder.NeoForgeMediaItemCodec;
 
 /**
  * Registers the {@code hexie:carriage_icons} atlas {@link SpriteSourceType} and overrides
@@ -47,6 +51,7 @@ public final class CarriageFlowSchematicIcons {
 
     public static void register(IEventBus modBus) {
         modBus.addListener(CarriageFlowSchematicIcons::spriteSources);
+        modBus.addListener(CarriageFlowSchematicIcons::additionalModels);
         modBus.addListener(CarriageFlowSchematicIcons::models);
     }
 
@@ -54,12 +59,32 @@ public final class CarriageFlowSchematicIcons {
         event.register(ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "carriage_icons"), Source.TYPE);
     }
 
+    private static ModelResourceLocation modelId(int index) {
+        if (index == 0 || index == 129) {
+            return ModelResourceLocation.inventory(ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID,
+                    index == 0 ? "harmony_floppy" : "harmony_magneto_optical_disc"));
+        }
+        return ModelResourceLocation.standalone(ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "item/media/" + index));
+    }
+
+    private static void additionalModels(ModelEvent.RegisterAdditional event) {
+        for (int i = 1; i < MediaAppearanceResolver.VARIANTS; ++i) {
+            if (i != 129) event.register(modelId(i));
+        }
+    }
+
     private static void models(ModelEvent.ModifyBakingResult event) {
-        var id = ModelResourceLocation.inventory(
-                ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "harmony_floppy"));
-        BakedModel original = event.getModels().get(id);
-        if (original != null) {
-            event.getModels().put(id, new IconModel(original, event.getTextureGetter()));
+        // A fresh array belongs to this bake only. Neither hashes nor ItemStacks are cached.
+        BakedModel[] variants = new BakedModel[MediaAppearanceResolver.VARIANTS];
+        BakedModel missing = event.getModels().get(ModelBakery.MISSING_MODEL_VARIANT);
+        for (int i = 0; i < variants.length; ++i) {
+            BakedModel model = event.getModels().get(modelId(i));
+            if (model != missing) variants[i] = model;
+        }
+        for (int i : new int[] {0, 129}) {
+            if (variants[i] != null) {
+                event.getModels().put(modelId(i), new IconModel(variants[i], variants, event.getTextureGetter()));
+            }
         }
     }
 
@@ -88,14 +113,15 @@ public final class CarriageFlowSchematicIcons {
         private final Map<ResourceLocation, BakedModel> icons = new HashMap<>();
         private final ItemOverrides overrides;
 
-        private IconModel(BakedModel original, Function<Material, TextureAtlasSprite> textures) {
+        private IconModel(BakedModel original, BakedModel[] variants, Function<Material, TextureAtlasSprite> textures) {
             super(original);
             overrides = new ItemOverrides() {
                 @SuppressWarnings("deprecation")
                 @Override
                 public @Nullable BakedModel resolve(BakedModel model, ItemStack stack, @Nullable ClientLevel level,
                                                     @Nullable LivingEntity entity, int seed) {
-                    ResourceLocation id = iconFor(stack);
+                    var data = stack.get(DataComponents.CUSTOM_DATA);
+                    ResourceLocation id = data != null && data.contains(TAG_ICON) ? iconFor(stack) : null;
                     if (id != null) {
                         BakedModel icon = icons.computeIfAbsent(id, key -> {
                             TextureAtlasSprite sprite = textures.apply(new Material(InventoryMenu.BLOCK_ATLAS, key));
@@ -104,6 +130,8 @@ public final class CarriageFlowSchematicIcons {
                         });
                         if (icon != originalModel) return icon;
                     }
+                    int index = NeoForgeMediaItemCodec.variant(stack);
+                    if (index >= 0 && variants[index] != null && variants[index] != originalModel) return variants[index];
                     return originalModel.getOverrides().resolve(originalModel, stack, level, entity, seed);
                 }
             };

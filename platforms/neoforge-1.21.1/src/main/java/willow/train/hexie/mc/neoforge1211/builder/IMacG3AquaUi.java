@@ -15,7 +15,7 @@ import net.minecraft.world.item.ItemStack;
  * Texture-backed pixel-art iMac G3 (Rev. A/B Bondi Blue — frosted ribbed snow-white front mask,
  * translucent turquoise-cyan rear shell shoulders, dual round turquoise speakers, dual headphone
  * jacks, centered cyan pill tray-loading optical drive, frosted white power button, cyan tilt bar)
- * &amp; Mac OS X 10.1 Puma (Aqua) UI toolkit for {@link AssemblyBenchScreen}:
+ * &amp; Mac OS X 10.1 Puma (Aqua) UI toolkit for {@link BlueprintTableScreen}:
  * <ul>
  *   <li>{@code textures/gui/builder/imac_g3_chassis.png} (348×264): complete iMac G3 front chassis,
  *       Aqua Blue wave desktop, Aqua windows with traffic lights, frosted Dock shelf, and optical cavity;</li>
@@ -27,6 +27,8 @@ import net.minecraft.world.item.ItemStack;
 final class IMacG3AquaUi {
     static final ResourceLocation CHASSIS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/imac_g3_chassis.png");
+    private static final ResourceLocation MEDIA_TEX =
+            ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/media_tray.png");
     static final ResourceLocation WIDGETS_TEX =
             ResourceLocation.fromNamespaceAndPath("hexie", "textures/gui/builder/imac_g3_widgets.png");
     private static final int CHASSIS_TEX_W = 348;
@@ -205,6 +207,22 @@ final class IMacG3AquaUi {
     }
 
     /** 9-slice textured Aqua numeric value readout box (24x14 at 0,66). */
+    static void renderScrollbar(GuiGraphics gui, int x, int y, int h, int w,
+                                int count, int visible, int offset) {
+        gui.fill(x, y, x + w, y + h, 0xFFD8EAF7);
+        gui.renderOutline(x, y, w, h, 0xFF7998B9);
+        int track = h - 22;
+        int thumb = Math.max(6, track * visible / Math.max(visible, count));
+        int top = y + 11 + (track - thumb) * offset / Math.max(1, count - visible);
+        gui.fill(x + 1, top, x + w - 1, top + thumb, 0xFF2589D0);
+        gui.fill(x + 2, top + 1, x + 4, top + thumb - 1, 0xFF87E4FF);
+        for (int i = 0; i < 3; ++i) {
+            int mid = x + w / 2;
+            gui.fill(mid - i, y + 3 + i, mid + i + 1, y + 4 + i, COL_AQUA_INK);
+            gui.fill(mid - i, y + h - 4 - i, mid + i + 1, y + h - 3 - i, COL_AQUA_INK);
+        }
+    }
+
     static void drawAquaValueBox(GuiGraphics gui, int x, int y, int w, int h) {
         MacClassicUi.blitNineSlice(gui, WIDGETS_TEX,
                 x, y, w, h,
@@ -306,27 +324,15 @@ final class IMacG3AquaUi {
             // Sliding optical tray sled sprite (136x28 at 0, 136)
             gui.blit(WIDGETS_TEX, drawX, drawY, 0, 136, sledW, sledH, WIDGETS_TEX_W, WIDGETS_TEX_H);
 
-            // Animated iridescent optical disc sprite (50x18) centered exactly over the sled spindle hub
             if (anim.showDiscOnTray(hasMedia)) {
-                int discU;
-                int discV;
                 if (anim.isRejecting()) {
-                    discU = 194;
-                    discV = 156;
+                    gui.blit(WIDGETS_TEX, drawX + 43, drawY, 194, 156, 50, 18, WIDGETS_TEX_W, WIDGETS_TEX_H);
                 } else {
-                    int frame = (int) ((System.currentTimeMillis() / 160L) % 3L);
-                    if (frame == 0) {
-                        discU = 140;
-                        discV = 134;
-                    } else if (frame == 1) {
-                        discU = 194;
-                        discV = 134;
-                    } else {
-                        discU = 140;
-                        discV = 156;
-                    }
+                    int tile = anim.isMoving() ? anim.animationTile : anim.lastTile;
+                    if (tile >= 128) tile = 128 + (tile - 128) * 3 + (int) ((System.currentTimeMillis() / 160L) % 3);
+                    gui.blit(MEDIA_TEX, drawX + 43, drawY, tile % 16 * 52 + 1, tile / 16 * 20 + 1,
+                            50, 18, 832, 200);
                 }
-                gui.blit(WIDGETS_TEX, drawX + 43, drawY, discU, discV, 50, 18, WIDGETS_TEX_W, WIDGETS_TEX_H);
             }
         } finally {
             gui.disableScissor();
@@ -364,6 +370,7 @@ final class IMacG3AquaUi {
 
         private boolean initialized;
         private boolean hadMedia;
+        private int lastTile, animationTile;
         private State state = State.CLOSED;
         private long animStartMs;
         private long animDurationMs;
@@ -376,6 +383,7 @@ final class IMacG3AquaUi {
 
         void observe(ItemStack currentMedia) {
             boolean hasNow = currentMedia != null && !currentMedia.isEmpty();
+            if (hasNow) lastTile = NeoForgeMediaItemCodec.variant(currentMedia);
             if (!initialized) {
                 initialized = true;
                 hadMedia = hasNow;
@@ -410,6 +418,7 @@ final class IMacG3AquaUi {
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = OPEN_MS;
             this.discPresentDuringAnim = showDisc;
+            this.animationTile = lastTile;
             if (withSound) playTrayOpenSound();
         }
 
@@ -418,6 +427,7 @@ final class IMacG3AquaUi {
             this.animStartMs = System.currentTimeMillis();
             this.animDurationMs = CLOSE_MS;
             this.discPresentDuringAnim = showDisc;
+            this.animationTile = lastTile;
             playTrayCloseSound();
         }
 

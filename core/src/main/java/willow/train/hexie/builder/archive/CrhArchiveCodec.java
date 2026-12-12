@@ -9,6 +9,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -84,8 +85,8 @@ public final class CrhArchiveCodec {
     public static final int MAX_ARCHIVE_BYTES = AssetKind.CRH_ARCHIVE.maxBytes();
     private static final int STREAM_BUFFER_BYTES = 64 * 1024;
 
-    private static final int MAX_TITLE_BYTES = 256;
-    private static final int MAX_AUTHOR_BYTES = 128;
+    public static final int MAX_TITLE_BYTES = 256;
+    public static final int MAX_AUTHOR_BYTES = 128;
     private static final int MAX_MOD_VERSION_BYTES = 64;
     private static final int MAX_BLOCK_ID_BYTES = 256;
     private static final int MAX_PROP_KEY_BYTES = 128;
@@ -104,7 +105,7 @@ public final class CrhArchiveCodec {
     private static final int INITIAL_SMALL_CAP = 16;
 
     /** Lightweight header metadata extracted without decompressing the full archive body. */
-    public record HeaderSummary(CrhArchive.Kind kind, String title, int carriageCount, int floorHeight) {}
+    public record HeaderSummary(CrhArchive.Kind kind, String title, String author, int carriageCount, int floorHeight) {}
 
     private CrhArchiveCodec() {}
 
@@ -184,7 +185,7 @@ public final class CrhArchiveCodec {
     }
 
     /**
-     * Quickly reads only the archive header metadata ({@code kind}, {@code title}, {@code carriageCount})
+     * Quickly reads only the archive header metadata ({@code kind}, {@code title}, {@code author}, {@code carriageCount})
      * from a {@code .crh} file on disk without decompressing blocks or embedded assets.
      */
     public static HeaderSummary readHeader(Path file) throws IOException {
@@ -223,7 +224,7 @@ public final class CrhArchiveCodec {
             try (DataInputStream in = new DataInputStream(new BufferedInputStream(bodyStream, 8192))) {
                 CrhArchive.Kind kind = CrhArchive.Kind.fromWireId(in.readUnsignedByte());
                 String title = readUtf(in, MAX_TITLE_BYTES);
-                readUtf(in, MAX_AUTHOR_BYTES);
+                String author = readUtf(in, MAX_AUTHOR_BYTES);
                 in.readLong();
                 readUtf(in, MAX_MOD_VERSION_BYTES);
                 int headerFloorHeight = in.readInt();
@@ -234,7 +235,7 @@ public final class CrhArchiveCodec {
                 if (carriageCount < 1) {
                     throw new IOException("Invalid carriage count in .crh archive: " + carriageCount);
                 }
-                return new HeaderSummary(kind, title, carriageCount, CrhArchive.clampFloorHeight(headerFloorHeight));
+                return new HeaderSummary(kind, title, author, carriageCount, CrhArchive.clampFloorHeight(headerFloorHeight));
             }
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid .crh archive header: " + e.getMessage(), e);
@@ -273,9 +274,9 @@ public final class CrhArchiveCodec {
         return decodeInternal(raw, capabilities);
     }
 
-    private static CrhArchive decodeFileInternal(
-            Path file,
-            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+    private record FileFrame(int flags, int payloadLen) {}
+
+    private static FileFrame verifyFrame(Path file) throws IOException {
         Objects.requireNonNull(file, "file");
         long fileSize = Files.size(file);
         if (fileSize < 14L) {
@@ -331,16 +332,62 @@ public final class CrhArchiveCodec {
                 }
             }
         }
-        boolean hasGzip = (flags & FLAG_GZIP) != 0;
-        boolean isTypedV31 = (flags & FLAG_TYPED_V31) != 0;
-        try (InputStream rawIn = new BufferedInputStream(Files.newInputStream(file), STREAM_BUFFER_BYTES)) {
-            skipFully(rawIn, 10L);
-            InputStream limited = new BoundedInputStream(rawIn, payloadLen);
-            InputStream bodyStream = hasGzip ? new GZIPInputStream(limited, STREAM_BUFFER_BYTES) : limited;
-            try (DataInputStream in = new DataInputStream(new BufferedInputStream(bodyStream, STREAM_BUFFER_BYTES))) {
-                return readArchiveBody(in, isTypedV31, migrationCapabilities);
+        return new FileFrame(flags, payloadLen);
+    }
+
+    private static DataInputStream openBody(InputStream raw, FileFrame frame) throws IOException {
+        skipFully(raw, 10L);
+        InputStream limited = new BoundedInputStream(raw, frame.payloadLen());
+        InputStream body = (frame.flags() & FLAG_GZIP) != 0
+                ? new GZIPInputStream(limited, STREAM_BUFFER_BYTES) : limited;
+        return new DataInputStream(new BufferedInputStream(body, STREAM_BUFFER_BYTES));
+    }
+
+    private static CrhArchive decodeFileInternal(
+            Path file,
+            MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+        FileFrame frame = verifyFrame(file);
+        try (InputStream raw = new BufferedInputStream(Files.newInputStream(file), STREAM_BUFFER_BYTES);
+             DataInputStream in = openBody(raw, frame)) {
+            return readArchiveBody(in, (frame.flags() & FLAG_TYPED_V31) != 0, migrationCapabilities);
+        }
+    }
+
+    /**
+     * Replace only the two credit strings in a separate temporary file. All remaining body bytes
+     * (including the original V3.0/V3.1 layout and embedded assets) pass through unchanged.
+     * The caller publishes the result only after the normal full decoder accepts it.
+     */
+    public static CrhArchive copyWithCredits(Path source, Path temporary, String title, String author) throws IOException {
+        if (Files.isSameFile(source, temporary)) throw new IOException("Cannot overwrite a source archive");
+        FileFrame frame = verifyFrame(source);
+        try (InputStream raw = new BufferedInputStream(Files.newInputStream(source), STREAM_BUFFER_BYTES);
+             DataInputStream in = openBody(raw, frame);
+             DataOutputStream header = new DataOutputStream(Files.newOutputStream(temporary))) {
+            header.write(MAGIC);
+            header.writeByte(FORMAT_VERSION);
+            header.writeByte(frame.flags() | FLAG_GZIP | FLAG_CRC32);
+            header.writeInt(0); // Backfill the compressed length once the gzip footer is complete.
+            try (DataOutputStream body = new DataOutputStream(new GZIPOutputStream(header, STREAM_BUFFER_BYTES))) {
+                body.writeByte(in.readUnsignedByte());
+                readUtf(in, MAX_TITLE_BYTES);
+                readUtf(in, MAX_AUTHOR_BYTES);
+                writeUtf(body, title, MAX_TITLE_BYTES);
+                writeUtf(body, author, MAX_AUTHOR_BYTES);
+                in.transferTo(body);
             }
         }
+        try (RandomAccessFile output = new RandomAccessFile(temporary.toFile(), "rw")) {
+            if (output.length() > MAX_ARCHIVE_BYTES - 4L) throw new IOException("Archive is too large");
+            output.seek(6L);
+            output.writeInt((int) (output.length() - 10L));
+            output.seek(0L);
+            CRC32 crc = new CRC32();
+            byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+            for (int n; (n = output.read(buffer)) != -1;) crc.update(buffer, 0, n);
+            output.writeInt((int) crc.getValue());
+        }
+        return decode(temporary);
     }
 
     private static CrhArchive decodeInternal(

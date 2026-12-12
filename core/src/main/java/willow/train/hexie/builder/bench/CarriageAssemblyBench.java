@@ -246,6 +246,7 @@ public final class CarriageAssemblyBench {
         if (slotState == SlotState.LOADED_EDITING) {
             return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
         }
+        if (!floppy.title().isBlank()) setCarriageTitle(floppy.title());
         this.insertedFloppy = floppy;
         this.slotState = SlotState.LOADED_EDITING;
         this.lastConflicts = List.of();
@@ -522,7 +523,7 @@ public final class CarriageAssemblyBench {
         this.carriageTitle = archive.title();
         this.configuredBogeys = scannedCarBogeys.isEmpty() ? car.bogeys() : List.of();
         this.configuredCouplers = scannedCarCouplers.isEmpty() ? car.couplers() : List.of();
-        this.insertedFloppy = floppy;
+        this.insertedFloppy = StorageMediaRef.fromArchive(floppy.mediaKind(), floppy.archiveHash(), archive);
         this.slotState = SlotState.LOADED_EDITING;
         this.lastConflicts = List.of();
         return new ExpandResult(true, List.of(), "Expanded carriage '" + archive.title() + "' into bench");
@@ -729,7 +730,8 @@ public final class CarriageAssemblyBench {
                     widthX, heightY, lengthZ, halfLen, halfLen, false,
                     effectiveFloorHeight, canonicalBlocks, finalBogeys, finalCouplers, sections);
             CrhArchive archive = new CrhArchive(
-                    CrhArchive.Kind.CARRIAGE, carriageTitle, author, nowMs, modVersion,
+                    CrhArchive.Kind.CARRIAGE, carriageTitle,
+                    insertedFloppy.author().isBlank() ? author : insertedFloppy.author(), nowMs, modVersion,
                     effectiveFloorHeight, List.of(carEntry), List.of(), embedded);
 
             byte[] encoded = CrhArchiveCodec.encode(archive);

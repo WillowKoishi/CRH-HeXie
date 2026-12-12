@@ -19,6 +19,12 @@
       "item": "hexie:harmony_magneto_optical_disc",
       "order": 103,
       "category": "hexie:utility"
+    },
+    {
+      "item": "hexie:floppy_customizer",
+      "order": 104,
+      "category": "hexie:utility",
+      "when_mod_loaded": "neoforge"
     }
   ]
 }
