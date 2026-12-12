@@ -17,6 +17,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
 import willow.train.hexie.render.PartTriangleSource;
+import willow.train.hexie.mc.neoforge1211.audio.HexieWillowAudioManager;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
 import willow.train.hexie.mc.neoforge1211.builder.AssemblyBenchScreen;
 import willow.train.hexie.mc.neoforge1211.builder.MediaCustomizerScreen;
@@ -97,6 +98,10 @@ public final class HexieNeoForgeClientInit {
         willow.train.hexie.mc.neoforge1211.running.HarmonyWrenchClientHooks.install();
         willow.train.hexie.mc.neoforge1211.flow.CarriageFlowClient.register(modBus);
         willow.train.hexie.mc.neoforge1211.itrains.client.ITrainsScreen.installClientBridge();
+        HexieWillowAudioManager.install();
+        modBus.addListener(
+                net.neoforged.neoforge.client.event.sound.SoundEngineLoadEvent.class,
+                event -> HexieWillowAudioManager.instance().stopAll());
         modBus.addListener(HexieNeoForgeClientInit::registerEntityRenderers);
         modBus.addListener(HexieNeoForgeClientInit::registerScreens);
         modBus.addListener(HexieNeoForgeClientInit::registerAdditionalModels);
@@ -124,6 +129,7 @@ public final class HexieNeoForgeClientInit {
     }
 
     private static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        HexieWillowAudioManager.instance().onLoggingOut();
         willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore.clearClientCache();
         PassengerPanelGlassOverlay.clear();
         HexieV3NeoForgeRenderConsumer rc = consumer;
@@ -225,6 +231,7 @@ public final class HexieNeoForgeClientInit {
 
     private static void registerReloadListeners(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener((ResourceManagerReloadListener) manager -> {
+            HexieWillowAudioManager.instance().onResourceReload();
             if (consumer != null) {
                 consumer.onResourceReload();
             }

@@ -9,6 +9,13 @@ def createCompatJarName = "Hexie-Create-${mc_1_21_1_version}-${artifactLoaderNam
 def createMigrateJarName = "Hexie-Create-Migrate-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 def aeronauticsCompatJarName = "Hexie-Aeronautics-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
 def mtrCompatJarName = "Hexie-MTR-${mc_1_21_1_version}-${artifactLoaderName}-${artifactArchiveVersion}.jar"
+def willowTrackerVersion = '0.1.0-SNAPSHOT'
+def willowTrackerJarName = "willowtracker-runtime-${willowTrackerVersion}.jar"
+def willowTrackerSourceJars = [
+        layout.projectDirectory.file("libs/willowtracker-model-${willowTrackerVersion}.jar").asFile,
+        layout.projectDirectory.file("libs/willowtracker-core-${willowTrackerVersion}.jar").asFile,
+        layout.projectDirectory.file("libs/willowtracker-codec-${willowTrackerVersion}.jar").asFile
+]
 
 base {
     archivesName = "Hexie-${mc_1_21_1_version}-${artifactLoaderName}"
@@ -180,12 +187,52 @@ tasks.named('test') {
     useJUnitPlatform()
 }
 
+def willowTrackerRuntimeJar = tasks.register('willowTrackerRuntimeJar', Jar) {
+    group = 'build'
+    description = 'Packages the verified minimal WillowTracker modules (model + core + codec) into a single JPMS-safe Jar-in-Jar library.'
+    archiveFileName = willowTrackerJarName
+    destinationDirectory = layout.buildDirectory.dir('jarjar')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    willowTrackerSourceJars.each { jarFile ->
+        inputs.file(jarFile)
+        from(zipTree(jarFile)) {
+            exclude 'META-INF/MANIFEST.MF', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+        }
+    }
+    manifest {
+        attributes(
+                'Automatic-Module-Name': 'willow.music.tracker.runtime',
+                'FMLModType': 'GAMELIBRARY',
+                'Implementation-Title': 'WillowTracker Runtime (model + core + codec)',
+                'Implementation-Version': willowTrackerVersion,
+                'Implementation-Vendor': 'WillowKoishi (https://github.com/WillowKoishi/WillowTracker)'
+        )
+    }
+    doLast {
+        def outFile = archiveFile.get().asFile
+        def zf = new java.util.zip.ZipFile(outFile)
+        try {
+            zf.entries().each { entry ->
+                def lower = entry.name.toLowerCase(Locale.ROOT)
+                if (lower.contains('editor') || lower.contains('javasound') || lower.contains('veridis')
+                        || lower.endsWith('.dylib') || lower.endsWith('.dll') || lower.endsWith('.so')) {
+                    throw new GradleException("Forbidden entry in WillowTracker runtime JAR: ${entry.name}")
+                }
+            }
+        } finally {
+            zf.close()
+        }
+    }
+}
+
 dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.3'
 
     // Core & main mod (strictly NO Create on compileClasspath)
     implementation project(':core')
+    implementation files(willowTrackerRuntimeJar.flatMap { it.archiveFile })
+    additionalRuntimeClasspath files(willowTrackerRuntimeJar.flatMap { it.archiveFile })
 
     // Straight-track compat sourceSet
     straightTrackCompatImplementation project(':core')
@@ -339,8 +386,10 @@ tasks.named('processMtrCompatResources', ProcessResources).configure {
 }
 
 tasks.withType(Jar).configureEach {
-    archiveVersion = artifactArchiveVersion
-    if (name != 'fontsJar') {
+    if (name != 'willowTrackerRuntimeJar') {
+        archiveVersion = artifactArchiveVersion
+    }
+    if (name != 'fontsJar' && name != 'willowTrackerRuntimeJar') {
         if (rootProject.file('LICENSE.txt').isFile()) {
             from(rootProject.file('LICENSE.txt')) { into 'META-INF' }
         }
@@ -405,6 +454,8 @@ def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
     inputs.property('createMigrateJarName', createMigrateJarName)
     inputs.property('aeronauticsCompatJarName', aeronauticsCompatJarName)
     inputs.property('mtrCompatJarName', mtrCompatJarName)
+    inputs.property('willowTrackerVersion', willowTrackerVersion)
+    inputs.property('willowTrackerJarName', willowTrackerJarName)
     outputs.file(jarJarMetadataFile)
     doLast {
         def out = jarJarMetadataFile.get().asFile
@@ -433,6 +484,12 @@ def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
                                 identifier  : [group: mod_group_id, artifact: 'hexie-mtr'],
                                 version     : [range: "[${mod_version},)".toString(), artifactVersion: mod_version.toString()],
                                 path        : "META-INF/jarjar/${mtrCompatJarName}".toString(),
+                                isObfuscated: false
+                        ],
+                        [
+                                identifier  : [group: 'willow.music.tracker', artifact: 'willowtracker-runtime'],
+                                version     : [range: "[${willowTrackerVersion},)".toString(), artifactVersion: willowTrackerVersion.toString()],
+                                path        : "META-INF/jarjar/${willowTrackerJarName}".toString(),
                                 isObfuscated: false
                         ]
                 ]
@@ -505,12 +562,13 @@ tasks.named('sourcesJar', Jar).configure {
 }
 
 tasks.named('jar', Jar).configure {
-    dependsOn(':core:classes', fontsJar, createCompatJar, createMigrateJar, aeronauticsCompatJar, mtrCompatJar, generateJarJarMetadata)
+    dependsOn(':core:classes', fontsJar, createCompatJar, createMigrateJar, aeronauticsCompatJar, mtrCompatJar, willowTrackerRuntimeJar, generateJarJarMetadata)
     from(project(':core').sourceSets.main.output)
     from(createCompatJar) { into 'META-INF/jarjar' }
     from(createMigrateJar) { into 'META-INF/jarjar' }
     from(aeronauticsCompatJar) { into 'META-INF/jarjar' }
     from(mtrCompatJar) { into 'META-INF/jarjar' }
+    from(willowTrackerRuntimeJar) { into 'META-INF/jarjar' }
     from(jarJarMetadataFile) { into 'META-INF/jarjar' }
     exclude rootProject.ext.hexieFontResourcePatterns
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE

@@ -30,6 +30,11 @@ public final class Df11gPackRegistries {
     public static final DeferredBlock<FacingAndHingeBlocks.StaticFrontBlock> DF11G_FRONT2 =
             regStaticFront("df11g_front2", FacingAndHingeBlocks.StaticFrontBlock::new);
 
+    public static final DeferredBlock<FacingAndHingeBlocks.DisplayFacingHingeBlock> DF11G_COWCATCHER =
+            regPart("df11g_cowcatcher",
+                    () -> new FacingAndHingeBlocks.DisplayFacingHingeBlock(
+                            metalProps(), s -> PackCollisionShapes.DF11G_COWCATCHER, null, false));
+
     static {
         Function<BlockState, VoxelShape> roof =
                 s -> PackCollisionShapes.jsonShape("df11g_roof", s.getValue(PackBlockProperties.FACING));
@@ -45,15 +50,12 @@ public final class Df11gPackRegistries {
                 s -> PackCollisionShapes.jsonShape("edge_panel_1", s.getValue(PackBlockProperties.FACING));
         Function<BlockState, VoxelShape> panel2px =
                 s -> PackCollisionShapes.get(PackCollisionShapes.PANEL_2PX, s.getValue(PackBlockProperties.FACING));
-        Function<BlockState, VoxelShape> cowcatcher = s -> PackCollisionShapes.DF11G_COWCATCHER;
         Function<BlockState, VoxelShape> endFaceOutline =
                 s -> PackCollisionShapes.get(PackCollisionShapes.DF11G_ENDFACE_OUTLINE, s.getValue(PackBlockProperties.FACING));
         Function<BlockState, VoxelShape> endFaceCollision =
                 s -> PackCollisionShapes.get(PackCollisionShapes.DF11G_ENDFACE_COLLISION, s.getValue(PackBlockProperties.FACING));
 
-        // Cowcatcher & end face extend OrdinaryTrainPanelBlock with supportsPassengerDisplay() == false.
-        regPart("df11g_cowcatcher",
-                () -> new FacingAndHingeBlocks.DisplayFacingHingeBlock(metalProps(), cowcatcher, null, false));
+        // End face extends OrdinaryTrainPanelBlock with supportsPassengerDisplay() == false.
         regPart("df11g_end_face",
                 () -> new FacingAndHingeBlocks.DisplayFacingHingeBlock(
                         metalProps(), endFaceOutline, endFaceCollision, false));

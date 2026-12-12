@@ -75,3 +75,13 @@ Copyright (c) 2026 TheLMiffy1111
 The upstream MIT copyright and permission notice is preserved in
 META-INF/licenses/simurail/MIT.txt (under src/main/resources/ in the repository).
 HeXie's own license does not replace the original notice for these portions.
+
+
+WillowTracker (pure-Java tracker synth runtime: model, core, codec)
+Upstream: https://github.com/WillowKoishi/WillowTracker
+License: MIT License
+
+Copyright (c) 2026 WillowKoishi (https://github.com/WillowKoishi/)
+The NeoForge 1.21.1 distribution bundles the minimal pure-Java WillowTracker runtime
+modules (willowtracker-model, willowtracker-core, willowtracker-codec) via Jar-in-Jar
+under META-INF/jarjar/willowtracker-runtime-0.1.0-SNAPSHOT.jar.
