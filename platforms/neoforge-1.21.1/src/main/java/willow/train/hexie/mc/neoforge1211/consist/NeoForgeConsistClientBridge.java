@@ -945,8 +945,7 @@ public final class NeoForgeConsistClientBridge {
             List<PreparedTickCarriage> prepared = new ArrayList<>(CURR_POSES.size());
             Map<UUID, ClientHuntingController.CarriageInput> huntingInputs = new LinkedHashMap<>(CURR_POSES.size() * 2);
 
-            Vec camForHunting = cameraVec();
-            double huntingMaxDistSq = 112.0 * 112.0;
+            Vec tickCamera = cameraVec();
             for (ClientCarriagePose curr : CURR_POSES.values()) {
                 UUID carId = curr.carriageId();
                 ClientCarriagePose prev = PREV_POSES.get(carId);
@@ -978,26 +977,22 @@ public final class NeoForgeConsistClientBridge {
 
                 prepared.add(new PreparedTickCarriage(curr, prev, snap, currPos, currRot, prevPos, prevRot, velBpt));
 
-                double hdx = currPos.x() - camForHunting.x();
-                double hdy = currPos.y() - camForHunting.y();
-                double hdz = currPos.z() - camForHunting.z();
-                if (hdx * hdx + hdy * hdy + hdz * hdz <= huntingMaxDistSq) {
-                    List<ClientHuntingController.BogeyInput> huntingBogeys = new ArrayList<>(curr.bogeys().size());
-                    for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
-                        huntingBogeys.add(new ClientHuntingController.BogeyInput(
-                                b.bogeyId(), b.modelId(), b.position(), b.tangent(), b.bodyMount(), b.reversed()));
-                    }
-                    VehicleConstraintSolver.BodyPose bp = curr.bodyPose();
-                    huntingInputs.put(carId, new ClientHuntingController.CarriageInput(
-                            curr.trainId(),
-                            carId,
-                            isCarriageReversed(curr.trainId(), carId),
-                            curr.derailStatus() == DerailState.Status.DERAILED,
-                            snap,
-                            curr.speedMps(),
-                            new VehicleHuntingMotion.BodyPose(bp.position(), bp.yaw(), bp.pitch(), bp.roll()),
-                            huntingBogeys));
+                // Every live member contributes to the same coupled suspension simulation.
+                List<ClientHuntingController.BogeyInput> huntingBogeys = new ArrayList<>(curr.bogeys().size());
+                for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
+                    huntingBogeys.add(new ClientHuntingController.BogeyInput(
+                            b.bogeyId(), b.modelId(), b.position(), b.tangent(), b.bodyMount(), b.reversed(), b.routeDistanceM()));
                 }
+                VehicleConstraintSolver.BodyPose bp = curr.bodyPose();
+                huntingInputs.put(carId, new ClientHuntingController.CarriageInput(
+                        curr.trainId(),
+                        carId,
+                        isCarriageReversed(curr.trainId(), carId),
+                        curr.derailStatus() == DerailState.Status.DERAILED,
+                        snap,
+                        curr.speedMps(),
+                        new VehicleHuntingMotion.BodyPose(bp.position(), bp.yaw(), bp.pitch(), bp.roll()),
+                        huntingBogeys, orch.huntingCouplers(carId, HexieCore.couplers())));
             }
 
             boolean huntingEnabled = !VehicleConfig.SPEC.isLoaded() || VehicleConfig.HUNTING_ENABLED.get();
@@ -1132,7 +1127,7 @@ public final class NeoForgeConsistClientBridge {
             long worldGameTime = (mcClock != null && mcClock.level != null)
                     ? mcClock.level.getGameTime()
                     : poseTickCounter;
-            orch.tick(poseTickCounter, worldGameTime, camForHunting);
+            orch.tick(poseTickCounter, worldGameTime, tickCamera);
             if (orch.hasDirtyTrains()) {
                 markConsistSnapshotDirty();
             }
@@ -1715,7 +1710,7 @@ public final class NeoForgeConsistClientBridge {
             lastEmittedCamChunk = curCamChunk;
         }
 
-        // Fast-wheel sub-tick override ONLY for trains whose wheels spin > ~45 deg/tick (ZERO work when parked!)
+        // Sample running gear and continuous hunting waves at the same partial tick as the body.
         if (orch.hasFastSpinBogeys()) {
             synchronized (ORCHESTRATOR_LOCK) {
                 if (!needTrainEmit) frameCounter++;

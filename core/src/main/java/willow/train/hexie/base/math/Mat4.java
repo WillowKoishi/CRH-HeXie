@@ -6,7 +6,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 
 /** Immutable column-major 4x4 transformation matrix, independent of JOML/LWJGL. */
 public final class Mat4 {
-    public static final Mat4 IDENTITY = new Mat4(new double[]{
+    public static final Mat4 IDENTITY = owned(new double[]{
             1, 0, 0, 0,
             0, 1, 0, 0,
             0, 0, 1, 0,
@@ -16,13 +16,22 @@ public final class Mat4 {
     private final double[] m;
 
     public Mat4(double[] columnMajor16) {
+        this(columnMajor16, true);
+    }
+
+    // Only private factories that just allocated an array may transfer its ownership.
+    private static Mat4 owned(double[] values) {
+        return new Mat4(values, false);
+    }
+
+    private Mat4(double[] columnMajor16, boolean copy) {
         if (columnMajor16 == null || columnMajor16.length != 16) {
             throw new IllegalArgumentException("Expected 16 matrix elements");
         }
         for (double v : columnMajor16) {
             if (!Double.isFinite(v)) throw new IllegalArgumentException("Non-finite matrix element");
         }
-        this.m = columnMajor16.clone();
+        this.m = copy ? columnMajor16.clone() : columnMajor16;
     }
 
     public double[] toColumnMajor() { return m.clone(); }
@@ -32,7 +41,7 @@ public final class Mat4 {
     }
 
     public static Mat4 translation(double tx, double ty, double tz) {
-        return new Mat4(new double[]{
+        return owned(new double[]{
                 1, 0, 0, 0,
                 0, 1, 0, 0,
                 0, 0, 1, 0,
@@ -46,7 +55,7 @@ public final class Mat4 {
     }
 
     public static Mat4 scale(double sx, double sy, double sz) {
-        return new Mat4(new double[]{
+        return owned(new double[]{
                 sx, 0, 0, 0,
                 0, sy, 0, 0,
                 0, 0, sz, 0,
@@ -56,7 +65,7 @@ public final class Mat4 {
 
     public static Mat4 rotationX(double radians) {
         double c = Math.cos(radians), s = Math.sin(radians);
-        return new Mat4(new double[]{
+        return owned(new double[]{
                 1, 0, 0, 0,
                 0, c, s, 0,
                 0, -s, c, 0,
@@ -66,7 +75,7 @@ public final class Mat4 {
 
     public static Mat4 rotationY(double radians) {
         double c = Math.cos(radians), s = Math.sin(radians);
-        return new Mat4(new double[]{
+        return owned(new double[]{
                 c, 0, -s, 0,
                 0, 1, 0, 0,
                 s, 0, c, 0,
@@ -76,7 +85,7 @@ public final class Mat4 {
 
     public static Mat4 rotationZ(double radians) {
         double c = Math.cos(radians), s = Math.sin(radians);
-        return new Mat4(new double[]{
+        return owned(new double[]{
                 c, s, 0, 0,
                 -s, c, 0, 0,
                 0, 0, 1, 0,
@@ -89,27 +98,22 @@ public final class Mat4 {
     }
 
     public static Mat4 fromQuat(Quat q) {
+        return fromRigid(Vec.ZERO, q);
+    }
+
+    public static Mat4 fromRigid(Vec translation, Quat q) {
         Objects.requireNonNull(q, "q");
         Quat n = q.normalize();
         double x = n.x(), y = n.y(), z = n.z(), w = n.w();
         double xx = x * x, yy = y * y, zz = z * z;
         double xy = x * y, xz = x * z, yz = y * z;
         double wx = w * x, wy = w * y, wz = w * z;
-        return new Mat4(new double[]{
+        return owned(new double[]{
                 1 - 2 * (yy + zz), 2 * (xy + wz),     2 * (xz - wy),     0,
                 2 * (xy - wz),     1 - 2 * (xx + zz), 2 * (yz + wx),     0,
                 2 * (xz + wy),     2 * (yz - wx),     1 - 2 * (xx + yy), 0,
-                0,                 0,                 0,                 1
+                translation.x(), translation.y(), translation.z(), 1
         });
-    }
-
-    public static Mat4 fromRigid(Vec translation, Quat rotation) {
-        Mat4 r = fromQuat(rotation);
-        double[] d = r.m.clone();
-        d[12] = translation.x();
-        d[13] = translation.y();
-        d[14] = translation.z();
-        return new Mat4(d);
     }
 
     public static Mat4 fromTRS(Vec translation, Quat rotation, Vec scale) {
@@ -121,7 +125,7 @@ public final class Mat4 {
         d[12] = translation.x();
         d[13] = translation.y();
         d[14] = translation.z();
-        return new Mat4(d);
+        return owned(d);
     }
 
     /** Constructs an affine matrix from row-major 3x3 entries and a translation vector. */
@@ -129,7 +133,7 @@ public final class Mat4 {
             double m00, double m01, double m02, double tx,
             double m10, double m11, double m12, double ty,
             double m20, double m21, double m22, double tz) {
-        return new Mat4(new double[]{
+        return owned(new double[]{
                 m00, m10, m20, 0,
                 m01, m11, m21, 0,
                 m02, m12, m22, 0,
@@ -149,7 +153,7 @@ public final class Mat4 {
                                 + a[3 * 4 + row] * b[col * 4 + 3];
             }
         }
-        return new Mat4(out);
+        return owned(out);
     }
 
     public Vec transformPosition(Vec p) {

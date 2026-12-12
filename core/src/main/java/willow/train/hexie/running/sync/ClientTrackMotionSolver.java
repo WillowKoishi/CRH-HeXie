@@ -610,7 +610,7 @@ public final class ClientTrackMotionSolver {
                 double wheelRpm = (currentSpeedMps * tanSign) * 60.0 / (2.0 * Math.PI * bm.wheelRadiusM());
                 Point3 bodyMount = new Point3(bm.mountX(), bm.mountY(), bm.mountZ());
                 bogeyMap.put(bm.bogeyId(), new ClientCarriagePose.BogeySample(
-                        bm.bogeyId(), bm.modelId(), pos, tan, up, wheelRpm, bm.reversed(), bodyMount));
+                        bm.bogeyId(), bm.modelId(), pos, tan, up, wheelRpm, bm.reversed(), bodyMount, s));
             }
 
             BodyPose bodyPose = solveBodyPose(car, samples);

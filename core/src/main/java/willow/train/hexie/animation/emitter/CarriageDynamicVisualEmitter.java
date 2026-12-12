@@ -26,7 +26,11 @@ import willow.train.hexie.animation.part.LinearChaser;
 import willow.train.hexie.animation.part.WiperAndPartKinematics;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
+import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.math.Quat;
+import willow.train.hexie.consist.model.CouplingEndpoint;
+import willow.train.hexie.consist.model.CouplingFacing;
+import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
@@ -703,14 +707,9 @@ public final class CarriageDynamicVisualEmitter {
                 : new CarriageRigidMerge(rigid.rigidParts, rigid.rigidSig);
     }
 
-    private static final class CachedPartnerEntry {
-        TrainComposition compositionRef;
-        UUID partnerCarId;
-        Map<Cell, BlockStateData> partnerCellsRef;
-        double relTx, relTy, relTz;
-        double relQx, relQy, relQz, relQw;
-        CoupledPartner result;
-    }
+    private record CachedPartnerEntry(TrainComposition composition, String path, Face facing,
+                                      RenderPose ownPose, RenderPose partnerPose,
+                                      Map<Cell, BlockStateData> partnerCells, CoupledPartner result) {}
 
     private final Map<Long, CachedStaticAttachment> staticAttachmentCache = new HashMap<>();
     private final Map<UUID, CachedCarriageAttachments> attachmentsCacheByCarriage = new HashMap<>();
@@ -1295,6 +1294,24 @@ public final class CarriageDynamicVisualEmitter {
                 hasLiveDisplayCandidate);
         cellIndexByCarriage.put(carId, built);
         return built;
+    }
+
+    /** Read the existing dynamic cell index once per body revision, in canonical carriage coordinates. */
+    List<CouplingEndpoint> huntingCouplers(UUID car, Map<Cell, BlockStateData> cells, CouplerRegistry registry) {
+        DynamicCellIndex index = indexForCarriage(car, cells);
+        if (index.couplerAndEndFaceCells().isEmpty()) return List.of();
+        var endpoints = new ArrayList<CouplingEndpoint>(2);
+        for (var entry : index.couplerAndEndFaceCells()) {
+            var type = registry.findType(entry.state().blockId()).orElse(null);
+            if (type == null || (entry.facing() != Face.NORTH && entry.facing() != Face.SOUTH)) continue;
+            var cell = entry.cell();
+            var center = new Point3(cell.x() + .5, cell.y() + .5 - index.cellsFloorOffset(), cell.z() + .5);
+            var id = new UUID(car.getMostSignificantBits(), ActionGroupId.forCoupler(car, entry.cellKey()));
+            var facing = entry.facing() == Face.NORTH ? CouplingFacing.NORTH : CouplingFacing.SOUTH;
+            endpoints.add(new CouplingEndpoint(id, center, facing, type.axis(), type.start(), type.complete(),
+                    type.kind(), type.maxExtension(), type.model()));
+        }
+        return List.copyOf(endpoints);
     }
 
     private void emitCachedSurface(
@@ -1966,12 +1983,10 @@ public final class CarriageDynamicVisualEmitter {
 
             // 3b. Gangway End-Faces: Textured Deformed Corridor Bellows, 25G Swinging Door, Cables, Arm & Markings
             if (EndFaceDeformEmitter.isSupportedEndFace(path)) {
-                // Use base rail poses (excluding out-of-phase hunting sway) so straight-track cruising
-                // produces ZERO spurious bellows/cable structure rebuilds.
-                RenderPose myBasePose = ctx.baseAllPoses().getOrDefault(carId, bodyPose);
-                long efPartnerKey = ActionGroupId.forCoupler(carId, "ef_base:" + cKey);
+                // Both mounts must follow the same presented bodies as the visible end faces.
+                long armGid = ActionGroupId.forCoupler(carId, "ef_arm:" + cKey);
                 CoupledPartner cp = bodyGid == ActionGroupFrame.ROOT_PARENT ? null : resolveCoupledPartnerCached(
-                        efPartnerKey, carId, myBasePose, cell, path, facing, ctx.composition(), ctx.baseAllPoses(), ctx.partnerCellsLookup());
+                        armGid, carId, bodyPose, cell, path, facing, ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
                 BellowsDeformation.PartnerMount partnerInBlockFrame = cp != null ? cp.partnerBlockLocalMount() : null;
                 boolean doorOpen = "true".equalsIgnoreCase(props.get("open"));
                 long doorChaserId = EndFaceDeformEmitter.endFaceGroupId(carId, "ef_door:" + cKey);
@@ -1998,7 +2013,6 @@ public final class CarriageDynamicVisualEmitter {
 
                 Optional<CouplerCellData> couplerData = b.payloadAs(CouplerCellData.class);
                 if (bodyGid != ActionGroupFrame.ROOT_PARENT) {
-                    long armGid = ActionGroupId.forCoupler(carId, "ef_arm:" + cKey);
                     liveChildren.add(armGid);
                     CouplerCellData.AdapterRecord adapter = couplerData.flatMap(CouplerCellData::adapter).orElse(null);
                     float adapterKnuckle = cp != null
@@ -3527,54 +3541,25 @@ public final class CarriageDynamicVisualEmitter {
                 || composition.orderedCarriages().size() < 2) {
             return null;
         }
+        RenderPose ownPose = interpolatedAllPoses.get(carId);
         CachedPartnerEntry cached = partnerCache.get(cacheKey);
-        if (cached != null && cached.compositionRef == composition) {
-            if (cached.partnerCarId == null) {
-                return null;
-            }
-            RenderPose ownPose = interpolatedAllPoses.get(carId);
-            RenderPose pCarPose = interpolatedAllPoses.get(cached.partnerCarId);
-            if (ownPose != null && pCarPose != null) {
-                Map<Cell, BlockStateData> partnerCells = partnerCellsLookup.apply(cached.partnerCarId);
-                if (partnerCells == cached.partnerCellsRef) {
-                    Quat invOwn = ownPose.rotation().normalize().conjugate();
-                    Vec relT = invOwn.rotate(pCarPose.translation().subtract(ownPose.translation()));
-                    Quat relQ = invOwn.mul(pCarPose.rotation().normalize());
-                    double qDot = Math.abs(relQ.x() * cached.relQx + relQ.y() * cached.relQy
-                            + relQ.z() * cached.relQz + relQ.w() * cached.relQw);
-                    if (Math.abs(relT.x() - cached.relTx) <= 1e-4
-                            && Math.abs(relT.y() - cached.relTy) <= 1e-4
-                            && Math.abs(relT.z() - cached.relTz) <= 1e-4
-                            && qDot >= 0.9999995) {
-                        return cached.result;
-                    }
-                }
+        if (cached != null && cached.composition() == composition && cached.facing() == facing
+                && cached.path().equals(myPath) && cached.ownPose().equals(ownPose)) {
+            UUID partner = cached.result().partnerCarId();
+            if (cached.partnerPose().equals(interpolatedAllPoses.get(partner))
+                    && cached.partnerCells() == partnerCellsLookup.apply(partner)) {
+                return cached.result();
             }
         }
         CoupledPartner resolved = resolveCoupledPartner(
                 carId, myPose, cell, myPath, facing, composition, interpolatedAllPoses, partnerCellsLookup);
-        if (cached == null) {
-            cached = new CachedPartnerEntry();
-            partnerCache.put(cacheKey, cached);
-        }
-        cached.compositionRef = composition;
-        if (resolved != null) {
-            RenderPose ownPose = interpolatedAllPoses.get(carId);
-            RenderPose pCarPose = interpolatedAllPoses.get(resolved.partnerCarId());
-            if (ownPose != null && pCarPose != null) {
-                Quat invOwn = ownPose.rotation().normalize().conjugate();
-                Vec relT = invOwn.rotate(pCarPose.translation().subtract(ownPose.translation()));
-                Quat relQ = invOwn.mul(pCarPose.rotation().normalize());
-                cached.partnerCarId = resolved.partnerCarId();
-                cached.partnerCellsRef = partnerCellsLookup.apply(resolved.partnerCarId());
-                cached.relTx = relT.x(); cached.relTy = relT.y(); cached.relTz = relT.z();
-                cached.relQx = relQ.x(); cached.relQy = relQ.y(); cached.relQz = relQ.z(); cached.relQw = relQ.w();
-                cached.result = resolved;
-            }
+        if (resolved == null) {
+            // A pose or a body may arrive later without changing the composition.
+            partnerCache.remove(cacheKey);
         } else {
-            cached.partnerCarId = null;
-            cached.partnerCellsRef = null;
-            cached.result = null;
+            UUID partner = resolved.partnerCarId();
+            partnerCache.put(cacheKey, new CachedPartnerEntry(composition, myPath, facing, ownPose,
+                    interpolatedAllPoses.get(partner), partnerCellsLookup.apply(partner), resolved));
         }
         return resolved;
     }

@@ -31,6 +31,8 @@ import willow.train.hexie.running.bogey.BogeyTuning;
 public final class BogeyRenderEmitter {
     /** Exact rail height increase from original {@code TrackMaterialInit.RAIL_HEIGHT_INCREASE} via {@link BogeyTuning}. */
     public static final double RAIL_HEIGHT_INCREASE = BogeyTuning.RAIL_HEIGHT_INCREASE;
+    private static final Mat4 LIFT = Mat4.translation(0.0, RAIL_HEIGHT_INCREASE, 0.0);
+    private static final Mat4 REVERSED_LIFT = Mat4.scale(1.0, 1.0, -1.0).mul(LIFT);
     /** Exact base Y offset of bogey model origin relative to bogey block center ({@code -1.5 - 1/128}). */
     public static final double WORLD_BOGEY_MODEL_Y = -1.5 - 1.0 / 128.0;
 
@@ -428,8 +430,8 @@ public final class BogeyRenderEmitter {
     /**
      * Returns the number of trailing spinning wheelset parts emitted by {@link #emitParts} for the given bogey,
      * or {@code 0} for bogeys whose parts are all animated / custom-emitted (e.g. QJ steam running gear or
-     * registered custom animators). All leading {@code parts.size() - trailingWheelPartCount} parts are
-     * bogey-frame &amp; suspension parts that can be merged into a single rigid {@code bogey:frame} group.
+     * registered custom animators). The leading parts include articulated suspension links
+     * and must retain their own poses even during fast wheel rotation.
      */
     public static int trailingWheelPartCount(String bogeyIdOrPath) {
         String key = normalizeKey(bogeyIdOrPath);
@@ -561,8 +563,7 @@ public final class BogeyRenderEmitter {
      * winding flip and cofactor normals match {@code SimpleBogeyRenderer} + {@code BogeyMirror} identically.
      */
     private static void addPart(List<ModelPartRef> out, String geometryId, Mat4 localTransform, boolean reversed) {
-        Mat4 raised = Mat4.translation(0.0, RAIL_HEIGHT_INCREASE, 0.0).mul(localTransform);
-        Mat4 effective = reversed ? Mat4.scale(1.0, 1.0, -1.0).mul(raised) : raised;
+        Mat4 effective = (reversed ? REVERSED_LIFT : LIFT).mul(localTransform);
         out.add(new ModelPartRef(geometryId, "cutout", RenderPose.ofAffine(effective), InstanceParams.DEFAULT));
     }
 

@@ -1,7 +1,10 @@
 package willow.train.hexie.animation.coupler;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -306,11 +309,11 @@ public final class EndFaceDeformEmitter {
                 BellowsDeformation def = BellowsDeformation.of(
                         pivot, spec.baseZ(), spec.frontZ(), spec.maxThickness(), bParams, 0.5)
                         .withContactSpan(span);
-                // Canonical content-addressed signature (2cm delta / 0.025 slope buckets) so identical
-                // straight or circular-curve couplings share a single immutable CompiledMesh in GPU memory.
-                long deformSig = Double.doubleToLongBits(Math.rint(def.deltaAtOrigin() * 50.0)) * 31L
-                        ^ Double.doubleToLongBits(Math.rint(def.slopeX() * 40.0)) * 17L
-                        ^ Double.doubleToLongBits(Math.rint(def.slopeY() * 40.0));
+                // Millimetre-scale movement matters here. Ignore only floating point noise
+                // from converting world coordinates into the local mounting plane.
+                long deformSig = mixPose(17L, def.deltaAtOrigin());
+                deformSig = mixPose(deformSig, def.slopeX());
+                deformSig = mixPose(deformSig, def.slopeY());
                 long deformRev = canonicalDeformRev(deformSig);
                 if (emitDeformedBellowsPart(builder, source, gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT,
                         cellFacingPose, spec.modelId(), () -> def, deformRev) && liveChildren != null) {
@@ -449,11 +452,19 @@ public final class EndFaceDeformEmitter {
 
     private record SharedDeformGeometry(List<Vec> vertices, List<Vec> normals) {}
     private record SharedDeformKey(String modelId, long deformRev) {}
+    private record CachedDeform(String modelId, DeformedMeshSubmission mesh) {}
 
-    private static final java.util.concurrent.ConcurrentHashMap<Long, DeformedMeshSubmission> DEFORM_SUBMISSION_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.ConcurrentHashMap<SharedDeformKey, SharedDeformGeometry> SHARED_GEOMETRY_CACHE =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<Long, CachedDeform> DEFORM_SUBMISSION_CACHE = boundedCache(4096);
+    private static final Map<SharedDeformKey, SharedDeformGeometry> SHARED_GEOMETRY_CACHE = boundedCache(512);
+
+    // Continuously changing poses must not evict every stationary train at once.
+    private static <K, V> Map<K, V> boundedCache(int limit) {
+        return Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                return size() > limit;
+            }
+        });
+    }
 
     public static void clearDeformCache() {
         DEFORM_SUBMISSION_CACHE.clear();
@@ -477,11 +488,12 @@ public final class EndFaceDeformEmitter {
         List<PartTriangleSource.TriangleVertex> verts = source.trianglesFor(modelId, "cutout");
         if (verts == null || verts.isEmpty() || verts.size() % 3 != 0) return false;
         builder.addGroup(new ActionGroupFrame(
-                gid, parentGid, kind, 1L, groupPose, Optional.empty(),
+                gid, parentGid, kind, Integer.toUnsignedLong(modelId.hashCode()), groupPose, Optional.empty(),
                 List.of(ModelPartRef.of(modelId, "cutout")), InstanceParams.DEFAULT));
 
         int n = verts.size();
-        DeformedMeshSubmission cached = DEFORM_SUBMISSION_CACHE.get(gid);
+        CachedDeform entry = DEFORM_SUBMISSION_CACHE.get(gid);
+        DeformedMeshSubmission cached = entry != null && modelId.equals(entry.modelId()) ? entry.mesh() : null;
         if (cached != null && cached.poseRevision() == deformRev && cached.vertices().size() == n) {
             builder.addDeformedMesh(cached);
             return true;
@@ -499,16 +511,10 @@ public final class EndFaceDeformEmitter {
                 outNormals.add(def.deformNormal(p, tv.normal()));
             }
             geom = new SharedDeformGeometry(List.copyOf(outVerts), List.copyOf(outNormals));
-            if (SHARED_GEOMETRY_CACHE.size() > 512) {
-                SHARED_GEOMETRY_CACHE.clear();
-            }
             SHARED_GEOMETRY_CACHE.put(sharedKey, geom);
         }
         DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, geom.vertices(), geom.normals());
-        if (DEFORM_SUBMISSION_CACHE.size() > 4096) {
-            DEFORM_SUBMISSION_CACHE.clear();
-        }
-        DEFORM_SUBMISSION_CACHE.put(gid, built);
+        DEFORM_SUBMISSION_CACHE.put(gid, new CachedDeform(modelId, built));
         builder.addDeformedMesh(built);
         return true;
     }
@@ -521,11 +527,12 @@ public final class EndFaceDeformEmitter {
         List<PartTriangleSource.TriangleVertex> verts = source.trianglesFor(modelId, "cutout");
         if (verts == null || verts.isEmpty() || verts.size() % 3 != 0) return false;
         builder.addGroup(new ActionGroupFrame(
-                gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT, 1L, groupPose, Optional.empty(),
+                gid, bodyGid, ActionGroupFrame.GroupKind.ATTACHMENT, Integer.toUnsignedLong(modelId.hashCode()), groupPose, Optional.empty(),
                 List.of(ModelPartRef.of(modelId, "cutout")), InstanceParams.DEFAULT));
 
         int n = verts.size();
-        DeformedMeshSubmission cached = DEFORM_SUBMISSION_CACHE.get(gid);
+        CachedDeform entry = DEFORM_SUBMISSION_CACHE.get(gid);
+        DeformedMeshSubmission cached = entry != null && modelId.equals(entry.modelId()) ? entry.mesh() : null;
         if (cached != null && cached.poseRevision() == deformRev && cached.vertices().size() == n) {
             builder.addDeformedMesh(cached);
             return true;
@@ -543,16 +550,10 @@ public final class EndFaceDeformEmitter {
                 outNormals.add(def.normal(p, tv.normal()));
             }
             geom = new SharedDeformGeometry(List.copyOf(outVerts), List.copyOf(outNormals));
-            if (SHARED_GEOMETRY_CACHE.size() > 512) {
-                SHARED_GEOMETRY_CACHE.clear();
-            }
             SHARED_GEOMETRY_CACHE.put(sharedKey, geom);
         }
         DeformedMeshSubmission built = new DeformedMeshSubmission(gid, gid, deformRev, geom.vertices(), geom.normals());
-        if (DEFORM_SUBMISSION_CACHE.size() > 4096) {
-            DEFORM_SUBMISSION_CACHE.clear();
-        }
-        DEFORM_SUBMISSION_CACHE.put(gid, built);
+        DEFORM_SUBMISSION_CACHE.put(gid, new CachedDeform(modelId, built));
         builder.addDeformedMesh(built);
         return true;
     }
@@ -586,18 +587,24 @@ public final class EndFaceDeformEmitter {
         return new Vec(-v.x(), v.y(), -v.z());
     }
 
+    private static long mixPose(long hash, double value) {
+        return (hash ^ Math.round(value * 1_000_000.0)) * 0x100000001b3L;
+    }
+
     public static long cablePoseSignature(BellowsDeformation.PartnerMount p) {
         Quat q = p.rotation().normalize();
-        // Canonicalize quaternion double-cover sign (q == -q) to prevent spurious bucket flips.
-        double sign = q.w() < 0.0 ? -1.0 : 1.0;
-        long h = Math.round(p.position().x() * 40.0);
-        h = h * 31L + Math.round(p.position().y() * 40.0);
-        h = h * 31L + Math.round(p.position().z() * 40.0);
-        h = h * 31L + Math.round(q.x() * sign * 40.0);
-        h = h * 31L + Math.round(q.y() * sign * 40.0);
-        h = h * 31L + Math.round(q.z() * sign * 40.0);
-        h = h * 31L + Math.round(q.w() * sign * 40.0);
-        return h;
+        // Opposing mounts are near a half-turn. Choose the dominant component for sign stability.
+        double dominant = Math.abs(q.y()) > Math.abs(q.w()) ? q.y() : q.w();
+        if (Math.abs(q.x()) > Math.abs(dominant)) dominant = q.x();
+        if (Math.abs(q.z()) > Math.abs(dominant)) dominant = q.z();
+        double sign = dominant < 0.0 ? -1.0 : 1.0;
+        long h = mixPose(17L, p.position().x());
+        h = mixPose(h, p.position().y());
+        h = mixPose(h, p.position().z());
+        h = mixPose(h, q.x() * sign);
+        h = mixPose(h, q.y() * sign);
+        h = mixPose(h, q.z() * sign);
+        return mixPose(h, q.w() * sign);
     }
 
     /** Deterministic FNV-1a group ID for carriage end-face bellows, door, and cable child groups. */
