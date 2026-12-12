@@ -720,8 +720,8 @@ public final class TrainSimulationWorld {
     private static final double INITIAL_ROUTE_LOOKAHEAD_M = 256.0;
     private static final double ROUTE_EXTEND_MARGIN_M = 64.0;
     private static final double ROUTE_EXTEND_CHUNK_M = 192.0;
-    private static final double ROUTE_TRIM_THRESHOLD_M = 512.0;
-    private static final double ROUTE_KEEP_MARGIN_M = 256.0;
+    private static final double ROUTE_TRIM_THRESHOLD_M = 320.0;
+    private static final double ROUTE_KEEP_MARGIN_M = 128.0;
     private static final double AUTO_CONTACT_SEPARATION_MARGIN_M = VehicleContactPreparation.NEARBY_MARGIN + 1.0;
     private static final double AUTO_CONTACT_RETREATING_MARGIN_M = VehicleContactPreparation.NEARBY_MARGIN + 0.25;
     private static final double AUTO_CONTACT_OVERSHOOT_MARGIN_M = 0.5;
@@ -2090,12 +2090,17 @@ public final class TrainSimulationWorld {
         }
         if (!Double.isFinite(minBogey) || !Double.isFinite(maxBogey)) return;
 
+        double speedPad = Math.abs(state.lastSpeedMps) * 1.25;
+        double extendMargin = Math.max(ROUTE_EXTEND_MARGIN_M, speedPad);
+        double keepMargin = Math.max(ROUTE_KEEP_MARGIN_M, extendMargin + 32.0);
+        double trimThreshold = Math.max(ROUTE_TRIM_THRESHOLD_M, keepMargin + ROUTE_EXTEND_CHUNK_M);
+
         double frontSlack = minBogey - route.minimumDistance();
         double backSlack = route.maximumDistance() - maxBogey;
-        boolean needPrepend = frontSlack < ROUTE_EXTEND_MARGIN_M;
-        boolean needAppend = backSlack < ROUTE_EXTEND_MARGIN_M;
-        boolean needTrimFront = frontSlack > ROUTE_TRIM_THRESHOLD_M;
-        boolean needTrimBack = backSlack > ROUTE_TRIM_THRESHOLD_M;
+        boolean needPrepend = frontSlack < extendMargin;
+        boolean needAppend = backSlack < extendMargin;
+        boolean needTrimFront = frontSlack > trimThreshold;
+        boolean needTrimBack = backSlack > trimThreshold;
         if (!needPrepend && !needAppend && !needTrimFront && !needTrimBack) return;
 
         List<DirectedEdge> workingEdges = binding.edges();
@@ -2104,14 +2109,14 @@ public final class TrainSimulationWorld {
         double prependedLen = 0.0;
 
         // 1. Trim passed edges FIRST (also when approaching the opposite end on closed loops shorter
-        //    than ROUTE_TRIM_THRESHOLD_M so passed loop edges are released from usedIds before extending!).
-        boolean trimFrontNow = (needTrimFront || (needAppend && frontSlack > ROUTE_KEEP_MARGIN_M)) && workingEdges.size() > 1;
-        boolean trimBackNow = (needTrimBack || (needPrepend && backSlack > ROUTE_KEEP_MARGIN_M)) && workingEdges.size() > 1;
+        //    than trimThreshold so passed loop edges are released from usedIds before extending!).
+        boolean trimFrontNow = (needTrimFront || (needAppend && frontSlack > keepMargin)) && workingEdges.size() > 1;
+        boolean trimBackNow = (needTrimBack || (needPrepend && backSlack > keepMargin)) && workingEdges.size() > 1;
         if (trimFrontNow || trimBackNow) {
             int firstKeep = 0;
             int endKeep = workingEdges.size();
             if (trimFrontNow) {
-                double trimFrontCutoff = minBogey - ROUTE_KEEP_MARGIN_M;
+                double trimFrontCutoff = minBogey - keepMargin;
                 while (firstKeep + 1 < endKeep) {
                     double segEnd = workingRoute.segmentStart(firstKeep) + workingRoute.segmentLength(firstKeep);
                     if (segEnd <= trimFrontCutoff) {
@@ -2125,7 +2130,7 @@ public final class TrainSimulationWorld {
                 }
             }
             if (trimBackNow) {
-                double trimBackCutoff = maxBogey + ROUTE_KEEP_MARGIN_M;
+                double trimBackCutoff = maxBogey + keepMargin;
                 while (endKeep - 1 > firstKeep) {
                     double segStart = workingRoute.segmentStart(endKeep - 1);
                     if (segStart >= trimBackCutoff) {

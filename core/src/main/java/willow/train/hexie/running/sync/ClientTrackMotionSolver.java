@@ -47,19 +47,19 @@ import willow.train.hexie.track.graph.TrackRoute;
  */
 public final class ClientTrackMotionSolver {
     public static final int DEFAULT_ARC_CACHE_CAPACITY = 4_096;
-    private static final double SNAP_DISCREPANCY_MIN_M = 4.0;
-    private static final double SNAP_DISCREPANCY_TIME_S = 0.5;
-    private static final double MOVING_CONVERGENCE_ALPHA = 0.08;
+    private static final double SNAP_DISCREPANCY_MIN_M = 6.0;
+    private static final double SNAP_DISCREPANCY_TIME_S = 0.75;
+    private static final double MOVING_CONVERGENCE_ALPHA = 0.06;
     private static final double STOPPED_CONVERGENCE_ALPHA = 0.20;
-    private static final double MAX_STEP_CORRECTION_RATIO = 0.25;
+    private static final double MAX_STEP_CORRECTION_RATIO = 0.15;
     private static final double CLOCK_RESYNC_TICKS = 40.0;
-    private static final double CLOCK_DEADBAND_TICKS = 2.5;
-    private static final double CLOCK_TRIM_GAIN = 0.15;
+    private static final double CLOCK_AHEAD_DEADBAND_TICKS = 1.5;
+    private static final double CLOCK_AHEAD_TRIM_GAIN = 0.10;
     private static final double CLOCK_DRIFT_GAIN = 0.01;
     private static final double BOGEY_OFFSET_SMOOTH_ALPHA = 0.35;
     private static final double BOGEY_OFFSET_SNAP_M = 0.5;
     private static final double MAX_ACCEL_EXTRAPOLATION_S = 0.25;
-    private static final double MIN_SAMPLE_AGE_S = -0.15;
+    private static final double MIN_SAMPLE_AGE_S = -0.025;
     private static final double MAX_SAMPLE_AGE_S = 1.0;
 
     private static final class ActiveTrainMotion {
@@ -197,8 +197,12 @@ public final class ClientTrackMotionSolver {
             double clockErr = batchTick - estimatedServerTick;
             if (Math.abs(clockErr) > CLOCK_RESYNC_TICKS) {
                 estimatedServerTick = batchTick;
-            } else if (Math.abs(clockErr) > CLOCK_DEADBAND_TICKS) {
-                estimatedServerTick += clockErr * CLOCK_TRIM_GAIN;
+            } else if (clockErr > 0.5) {
+                // Causality: the server has provably reached at least batchTick; never lag >0.5 ticks
+                // behind batchTick (which previously produced negative sample ages and high-speed pull-backs).
+                estimatedServerTick = batchTick;
+            } else if (clockErr < -CLOCK_AHEAD_DEADBAND_TICKS) {
+                estimatedServerTick += clockErr * CLOCK_AHEAD_TRIM_GAIN;
             } else {
                 estimatedServerTick += clockErr * CLOCK_DRIFT_GAIN;
             }
@@ -213,6 +217,10 @@ public final class ClientTrackMotionSolver {
 
             // Preserve old local anchor as edge-relative coordinate if route edges are changing
             boolean hadRouteBefore = m.hasLocalAnchor && m.cachedRoute != null && !m.routeEdges.isEmpty();
+            double prevLocalDeltaFromServer = m.hasLocalAnchor
+                    ? (m.localAnchorRouteDistM - m.serverAnchorRouteDistM)
+                    : 0.0;
+            double prevLocalRouteDist = m.localAnchorRouteDistM;
             long prevLocalEdgeId = 0L;
             boolean prevLocalForward = true;
             double prevLocalEdgeDist = 0.0;
@@ -274,7 +282,9 @@ public final class ClientTrackMotionSolver {
             TrackRoute route = ensureRoute(m);
             if (route != null) {
                 Double serverS = locateAnchorOnRoute(route, m.routeEdges,
-                        m.anchorEdgeId, m.anchorForward, m.anchorEdgeDistM);
+                        m.anchorEdgeId, m.anchorForward, m.anchorEdgeDistM,
+                        m.bogeyOffsetsFromAnchorM,
+                        (!routeEdgesReplaced && m.hasLocalAnchor) ? prevLocalRouteDist : Double.NaN);
                 if (serverS != null) {
                     m.serverAnchorRouteDistM = serverS;
                     double extrapArrival = m.stopped
@@ -287,8 +297,15 @@ public final class ClientTrackMotionSolver {
                         double localS = m.localAnchorRouteDistM;
                         if (routeEdgesReplaced && hadRouteBefore) {
                             Double remapped = locateAnchorOnRoute(route, m.routeEdges,
-                                    prevLocalEdgeId, prevLocalForward, prevLocalEdgeDist);
-                            localS = remapped != null ? remapped : extrapArrival;
+                                    prevLocalEdgeId, prevLocalForward, prevLocalEdgeDist,
+                                    List.of(), serverS);
+                            if (remapped != null) {
+                                localS = remapped;
+                            } else {
+                                // Edge was just trimmed behind the consist: preserve continuous offset relative to serverS
+                                double shifted = serverS + prevLocalDeltaFromServer;
+                                localS = (shifted >= 0.0 && shifted <= route.length()) ? shifted : extrapArrival;
+                            }
                         }
                         double snapThreshold = snapDiscrepancyThreshold(m.speedMps);
                         if (metaRevisionChanged || Math.abs(extrapArrival - localS) >= snapThreshold) {
@@ -340,7 +357,9 @@ public final class ClientTrackMotionSolver {
                     TrackRoute route = ensureRoute(m);
                     if (route != null) {
                         Double serverS = locateAnchorOnRoute(route, m.routeEdges,
-                                m.anchorEdgeId, m.anchorForward, m.anchorEdgeDistM);
+                                m.anchorEdgeId, m.anchorForward, m.anchorEdgeDistM,
+                                m.bogeyOffsetsFromAnchorM,
+                                m.hasLocalAnchor ? m.localAnchorRouteDistM : Double.NaN);
                         if (serverS != null) {
                             m.serverAnchorRouteDistM = serverS;
                             if (!m.hasLocalAnchor) {
@@ -722,29 +741,56 @@ public final class ClientTrackMotionSolver {
             List<RouteEdgeRef> edges,
             long anchorEdgeId,
             boolean anchorForward,
-            double anchorEdgeDistM) {
-        int segIdx = -1;
-        for (int i = 0; i < edges.size(); i++) {
+            double anchorEdgeDistM,
+            List<Float> bogeyOffsets,
+            double preferredDistM) {
+        double minOff = 0.0;
+        double maxOff = 0.0;
+        if (bogeyOffsets != null && !bogeyOffsets.isEmpty()) {
+            for (int i = 0, n = bogeyOffsets.size(); i < n; i++) {
+                double o = bogeyOffsets.get(i);
+                if (o < minOff) minOff = o;
+                if (o > maxOff) maxOff = o;
+            }
+        }
+        double routeLen = route.length();
+        double targetRef = Double.isFinite(preferredDistM) ? preferredDistM : (routeLen * 0.5);
+        int bestIdx = -1;
+        double bestDist = 0.0;
+        boolean bestExactDir = false;
+        boolean bestFitsBogeys = false;
+        double bestScore = Double.POSITIVE_INFINITY;
+
+        int segCount = Math.min(edges.size(), route.segmentCount());
+        for (int i = 0; i < segCount; i++) {
             RouteEdgeRef ref = edges.get(i);
-            if (ref.edgeId() == anchorEdgeId && ref.forward() == anchorForward) {
-                segIdx = i;
-                break;
+            if (ref.edgeId() != anchorEdgeId) continue;
+            boolean exactDir = (ref.forward() == anchorForward);
+            double segLen = route.segmentLength(i);
+            double clampedLocal = MathClamp.clamp(anchorEdgeDistM, 0.0, segLen);
+            double candDist = MathClamp.clamp(route.segmentStart(i) + clampedLocal, 0.0, routeLen);
+            boolean fitsBogeys = (candDist + minOff >= -0.25) && (candDist + maxOff <= routeLen + 0.25);
+            double score = Math.abs(candDist - targetRef);
+
+            boolean better = false;
+            if (bestIdx < 0) {
+                better = true;
+            } else if (exactDir != bestExactDir) {
+                better = exactDir;
+            } else if (fitsBogeys != bestFitsBogeys) {
+                better = fitsBogeys;
+            } else if (score < bestScore) {
+                better = true;
+            }
+            if (better) {
+                bestIdx = i;
+                bestDist = candDist;
+                bestExactDir = exactDir;
+                bestFitsBogeys = fitsBogeys;
+                bestScore = score;
             }
         }
-        if (segIdx < 0) {
-            for (int i = 0; i < edges.size(); i++) {
-                if (edges.get(i).edgeId() == anchorEdgeId) {
-                    segIdx = i;
-                    break;
-                }
-            }
-        }
-        if (segIdx < 0 || segIdx >= route.segmentCount()) {
-            return null;
-        }
-        double segLen = route.segmentLength(segIdx);
-        double clampedLocal = MathClamp.clamp(anchorEdgeDistM, 0.0, segLen);
-        return MathClamp.clamp(route.segmentStart(segIdx) + clampedLocal, 0.0, route.length());
+        return bestIdx >= 0 ? bestDist : null;
     }
 
     private void replaceRegionEdges(RegionKey key, Map<Long, EdgeGeometry> nextEdges) {
