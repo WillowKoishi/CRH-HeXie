@@ -105,6 +105,7 @@ import willow.train.hexie.mc.neoforge1211.custom.client.FreePlaceClientControlle
 import willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchScreen;
 import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
+import willow.train.hexie.mc.neoforge1211.flow.DiscHandMotion;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeBlockLightInspector;
@@ -525,6 +526,7 @@ public final class NeoForgeWorldRenderBridge {
         event.setCanceled(true);
         event.setSwingHand(true);
         boolean reversed = HarmonyMediaItem.toggleDeployReversed(held);
+        DiscHandMotion.start(mc.player, held, useOffhand, reversed);
         mc.player.displayClientMessage(
                 net.minecraft.network.chat.Component.translatable(reversed
                         ? "gui.hexie.media.deploy_direction.reversed"

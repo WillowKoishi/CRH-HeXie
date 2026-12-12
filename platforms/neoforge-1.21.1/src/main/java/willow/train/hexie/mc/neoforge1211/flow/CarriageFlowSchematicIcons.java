@@ -81,9 +81,10 @@ public final class CarriageFlowSchematicIcons {
             BakedModel model = event.getModels().get(modelId(i));
             if (model != missing) variants[i] = model;
         }
+        var motion = DiscHandMotion.bake(variants, event.getTextureGetter());
         for (int i : new int[] {0, 129}) {
             if (variants[i] != null) {
-                event.getModels().put(modelId(i), new IconModel(variants[i], variants, event.getTextureGetter()));
+                event.getModels().put(modelId(i), new IconModel(variants[i], variants, motion, event.getTextureGetter()));
             }
         }
     }
@@ -113,7 +114,8 @@ public final class CarriageFlowSchematicIcons {
         private final Map<ResourceLocation, BakedModel> icons = new HashMap<>();
         private final ItemOverrides overrides;
 
-        private IconModel(BakedModel original, BakedModel[] variants, Function<Material, TextureAtlasSprite> textures) {
+        private IconModel(BakedModel original, BakedModel[] variants, BakedModel[] motion,
+                          Function<Material, TextureAtlasSprite> textures) {
             super(original);
             overrides = new ItemOverrides() {
                 @SuppressWarnings("deprecation")
@@ -131,6 +133,8 @@ public final class CarriageFlowSchematicIcons {
                         if (icon != originalModel) return icon;
                     }
                     int index = NeoForgeMediaItemCodec.variant(stack);
+                    BakedModel moving = DiscHandMotion.resolve(motion, entity, stack, index);
+                    if (moving != null) return moving;
                     if (index >= 0 && variants[index] != null && variants[index] != originalModel) return variants[index];
                     return originalModel.getOverrides().resolve(originalModel, stack, level, entity, seed);
                 }

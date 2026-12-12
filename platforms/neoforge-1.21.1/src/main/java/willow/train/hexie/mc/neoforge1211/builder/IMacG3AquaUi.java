@@ -1,6 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -10,6 +11,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.ItemStack;
+import willow.train.hexie.builder.carrier.MediaMotion;
 
 /**
  * Texture-backed pixel-art iMac G3 (Rev. A/B Bondi Blue — frosted ribbed snow-white front mask,
@@ -231,7 +233,7 @@ final class IMacG3AquaUi {
 
     /** Renders the pixel-art mini iMac G3 status face sprite (36x36 at x=104/142/180, y=0). */
     static void renderIMacStatusFace(GuiGraphics gui, Font font, int x, int y,
-                                     FaceMood mood, String caption, String sadHexCode, long sadStartedMs) {
+                                     FaceMood mood, String caption, String sadHexCode, long sadStartedMs, OpticalTrayAnimator drive) {
         int boxX = x + STATUS_BOX_X;
         int boxY = y + STATUS_BOX_Y;
         int centerX = boxX + STATUS_BOX_W / 2;
@@ -255,8 +257,12 @@ final class IMacG3AquaUi {
 
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-        gui.blit(WIDGETS_TEX, centerX - 18 + shakeX, boxY + 5,
-                spriteU, 0, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
+        if (mood != FaceMood.SAD && drive.hasPreview()) {
+            drive.drawMedium(gui, centerX - 24, boxY + 1, 48, 48);
+        } else {
+            gui.blit(WIDGETS_TEX, centerX - 18 + shakeX, boxY + 5,
+                    spriteU, 0, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
+        }
 
         if (mood == FaceMood.SAD) {
             String code = (sadHexCode == null || sadHexCode.isBlank()) ? "0F0003" : sadHexCode;
@@ -328,10 +334,7 @@ final class IMacG3AquaUi {
                 if (anim.isRejecting()) {
                     gui.blit(WIDGETS_TEX, drawX + 43, drawY, 194, 156, 50, 18, WIDGETS_TEX_W, WIDGETS_TEX_H);
                 } else {
-                    int tile = anim.isMoving() ? anim.animationTile : anim.lastTile;
-                    if (tile >= 128) tile = 128 + (tile - 128) * 3 + (int) ((System.currentTimeMillis() / 160L) % 3);
-                    gui.blit(MEDIA_TEX, drawX + 43, drawY, tile % 16 * 52 + 1, tile / 16 * 20 + 1,
-                            50, 18, 832, 640);
+                    anim.drawMedium(gui, drawX + 60, drawY + 2, 16, 16);
                 }
             }
         } finally {
@@ -371,6 +374,41 @@ final class IMacG3AquaUi {
         private boolean initialized;
         private boolean hadMedia;
         private int lastTile, animationTile;
+        private long insertedAt, ejectedAt;
+        private float travel, travelAtEject;
+        private int frame;
+
+        // Sample once for the status panel, slot and moving tray. No per-tick work or item mutation.
+        void sample() {
+            updateState();
+            if (!hasPreview()) return;
+            long now = Util.getMillis();
+            frame = MediaMotion.tableFrame(now - insertedAt);
+            travel = hadMedia ? MediaMotion.slide(now - insertedAt)
+                    : travelAtEject * (1 - MediaMotion.slide(now - ejectedAt));
+        }
+
+        boolean hasPreview() {
+            return hadMedia || (state == State.OPENING && discPresentDuringAnim);
+        }
+
+        void drawMedium(GuiGraphics gui, int x, int y, int width, int height) {
+            int variant = isMoving() ? animationTile : lastTile;
+            if (variant < 0) return;
+            boolean disc = variant >= 128;
+            int accent = (variant >> 5) & 3;
+            RenderSystem.enableBlend();
+            RenderSystem.defaultBlendFunc();
+            layer(gui, x, y, width, height, (disc ? 32 : 0) + (variant & 31));
+            layer(gui, x, y, width, height, (disc ? 74 + accent * MediaMotion.FRAMES : 64) + frame);
+            int step = Math.round(2 * travel);
+            layer(gui, x, y, width, height, 114 + step * 12 + (disc ? 4 + (variant & 7) : accent));
+        }
+
+        private static void layer(GuiGraphics gui, int x, int y, int w, int h, int tile) {
+            gui.blit(MEDIA_TEX, x, y, w, h, tile % 16 * 16f, tile / 16 * 16f,
+                    16, 16, 256, 160);
+        }
         private State state = State.CLOSED;
         private long animStartMs;
         private long animDurationMs;
@@ -383,7 +421,15 @@ final class IMacG3AquaUi {
 
         void observe(ItemStack currentMedia) {
             boolean hasNow = currentMedia != null && !currentMedia.isEmpty();
-            if (hasNow) lastTile = NeoForgeMediaItemCodec.variant(currentMedia);
+            if (hasNow) {
+                int tile = NeoForgeMediaItemCodec.variant(currentMedia);
+                if (!hadMedia || (tile >= 128) != (lastTile >= 128)) insertedAt = Util.getMillis();
+                lastTile = tile;
+                if (state == State.CLOSING) animationTile = tile;
+            } else if (hadMedia) {
+                ejectedAt = Util.getMillis();
+                travelAtEject = MediaMotion.slide(ejectedAt - insertedAt);
+            }
             if (!initialized) {
                 initialized = true;
                 hadMedia = hasNow;

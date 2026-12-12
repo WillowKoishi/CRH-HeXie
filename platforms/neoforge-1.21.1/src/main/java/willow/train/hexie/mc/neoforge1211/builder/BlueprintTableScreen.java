@@ -365,8 +365,12 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
 
     @Override
     protected void renderSlot(GuiGraphics gui, Slot slot) {
-        if (slot.index == 0 && trayAnim.isMoving()) {
-            return;
+        if (slot.index == 0) {
+            if (trayAnim.isMoving()) return;
+            if (slot.hasItem() && prefabTitle == null && trayAnim.hasPreview()) {
+                trayAnim.drawMedium(gui, slot.x, slot.y, 16, 16);
+                return;
+            }
         }
         super.renderSlot(gui, slot);
     }
@@ -455,7 +459,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
                 : (hasMedia ? Component.translatable("gui.hexie.mac.disk_ready").getString()
                 : Component.translatable("gui.hexie.mac.insert_disk").getString())));
         IMacG3AquaUi.renderIMacStatusFace(gui, font, x, y, mood, faceCaption,
-                trayAnim.sadHexCode(), trayAnim.sadStartMs());
+                trayAnim.sadHexCode(), trayAnim.sadStartMs(), trayAnim);
     }
 
     @Override
@@ -534,6 +538,7 @@ public final class BlueprintTableScreen extends TextInputScreen<BlueprintTableMe
 
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
+        trayAnim.sample();
         super.render(gui, mouseX, mouseY, partialTick);
         IMacG3AquaUi.renderOpticalTrayOverlay(gui, leftPos, topPos, trayAnim, !menu.mediaStack().isEmpty());
         // Aqua Sad Mac alert banner when unsupported item is rejected

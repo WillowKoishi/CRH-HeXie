@@ -69,9 +69,7 @@ class GenerateMedia {
             }
         }
         // Keep the spindle, mechanism and diagonal outer case outside the disc mask.
-        int dx = 2*x - 14, dy = 2*y - 14;
-        int radius2 = dx*dx + dy*dy;
-        if (face != null && radius2 >= 16 && radius2 <= 104) {
+        if (face != null && onDisc(x,y)) {
             switch (source) {
                 case 0x284a88, 0x7996bb -> { return face[0]; }
                 case 0x33a6c2, 0x3f7bba -> { return face[1]; }
@@ -99,47 +97,182 @@ class GenerateMedia {
         }
     }
 
-    // Hand-aligned foreshortened floppy. Each row is a slice of the front label, plate or rim.
-    static void trayFloppy(BufferedImage tray, int index, int ox, int oy) {
-        int[] s = SHELL[index & 7], p = PAPER[(index >> 3) & 3], m = METAL[index >> 5];
-        for (int y=0; y<18; y++) {
-            int left=5-y/4, right=43+y/4;
-            for (int x=left; x<=right; x++) {
-                int rgb=s[2];
-                if (x==left+1 || y==1) rgb=s[3];
-                if (y<=6 && x>=14 && x<=34) rgb=(x>=26 && x<=29) ? s[1] : m[y==1?2:y==6?0:1];
-                if (y>=8 && y<=14 && x>=9 && x<=39) {
-                    rgb = y==8 ? s[1] : y==14 ? p[0] : ((y==10 || y==12) && x>11 && x<37) ? p[3] : p[1];
-                }
-                if (y==16) rgb=s[1];
-                if (x==left || x==right || y==0 || y==17 || (y==13 && (x==5 || x==43))) rgb=s[0];
-                tray.setRGB(ox+x,oy+y,0xff000000|rgb);
-            }
-        }
+    // Optical highlights are the only moving pixels on a held disc. The drive also
+    // exposes the medium under each shutter. All masks are authored in item space.
+    static boolean spectral(int rgb) {
+        return switch (rgb) {
+            case 0xa047e8, 0xf67c6d, 0xf66de7, 0x6df68e, 0xf6ed6d, 0xf9f9e6 -> true;
+            default -> false;
+        };
     }
 
-    static void trayDisc(BufferedImage widgets, BufferedImage out, int style, int frame, int ox, int oy) {
-        int u=frame==1 ? 194 : 140, v=frame==2 ? 156 : 134;
-        int[] s=SHELL[style & 7], face=FACE[(style >> 3) & 3], glint=GLINT[(style >> 5) & 3];
-        for (int y=0; y<18; y++) for (int x=0; x<50; x++) {
-            int pixel=widgets.getRGB(u+x,v+y);
-            if ((pixel>>>24)==0) continue;
-            boolean rim = x==0 || x==49 || y==0 || y==17 ||
-                    ((widgets.getRGB(u+x-1,v+y)&widgets.getRGB(u+x+1,v+y)
-                    &widgets.getRGB(u+x,v+y-1)&widgets.getRGB(u+x,v+y+1))>>>24)==0;
-            if (rim) pixel=0xff000000 | s[y<6?3:1];
-            else if ((pixel&0xffffff)==0xe2ebf2) {
-                int color = face == null ? s[y>11?2:4] : face[y>11?1:y<5?3:2];
-                pixel=0xff000000 | color;
-            } else if (glint != null) {
-                pixel = switch (pixel & 0xffffff) {
-                    case 0x7be8ff -> 0xff000000 | glint[0];
-                    case 0xf3a6ff -> 0xff000000 | glint[1];
-                    case 0xfff2a6 -> 0xff000000 | glint[2];
-                    default -> pixel;
-                };
+    static boolean shutter(boolean mo, int rgb, int x, int y) {
+        // Include the dark lip adjoining the metal. It slides away with the cover.
+        if (mo && x+y == 19 && x>=8 && x<=11) return true;
+        return mo ? rgb == 0x959fba || rgb == 0x595d78 || rgb == 0x343955
+                  : rgb == 0x96a8bf || rgb == 0xcbd9dc || rgb == 0xf9fff1;
+    }
+
+    // Same circular boundary for the exposed ring and the part hidden by metal.
+    static boolean onDisc(int x, int y) {
+        int dx = x-7, dy = y-7;
+        int r2 = dx*dx + dy*dy;
+        return r2 >= 4 && r2 <= 26;
+    }
+
+    static int underCover(int variant, int x, int y) {
+        if (variant < 128) return TRACK[0];
+        int[] shell = SHELL[variant & 7];
+        if (!onDisc(x,y)) {
+            // Continue the curved well, then the bevel of the case up to its outline.
+            return shell[switch (x+y) { case 21 -> 0; case 22 -> 3; default -> 2; }];
+        }
+        int rgb = switch (x+y) { case 21 -> 0x284a88; case 20 -> 0x42e8e2; default -> 0x33a6c2; };
+        return disc(rgb, shell, x, y, variant);
+    }
+
+    static BufferedImage plate(BufferedImage source, int variant, boolean open) {
+        boolean mo = variant >= 128;
+        BufferedImage result = image(16,16);
+        stamp(source, result, 0, 0, variant);
+        for (int y=0; y<16; y++) for (int x=0; x<16; x++) {
+            int rgb = source.getRGB(x,y) & 0xffffff;
+            if (mo && spectral(rgb)) {
+                int tone = (x+y)%2 == 0 ? 0x33a6c2 : 0x42e8e2;
+                result.setRGB(x,y,0xff000000 | disc(tone, SHELL[variant & 7], x, y, variant));
             }
-            out.setRGB(ox+x,oy+y,pixel);
+            if (open && shutter(mo,rgb,x,y)) result.setRGB(x,y,0xff000000 | underCover(variant,x,y));
+        }
+        return result;
+    }
+
+    static boolean rim(BufferedImage source, int x, int y) {
+        if (x<=0 || y<=0 || x>=15 || y>=15) return true;
+        return (source.getRGB(x,y) & source.getRGB(x-1,y) & source.getRGB(x+1,y)
+                & source.getRGB(x,y-1) & source.getRGB(x,y+1)) >>> 24 == 0;
+    }
+
+    static BufferedImage cover(BufferedImage source, int variant, int step) {
+        BufferedImage closed = image(16,16), result = image(16,16);
+        stamp(source, closed, 0, 0, variant);
+        boolean mo = variant >= 128;
+        for (int y=0; y<16; y++) for (int x=0; x<16; x++) {
+            if (!shutter(mo,source.getRGB(x,y)&0xffffff,x,y)) continue;
+            int tx=x+(mo ? -step : step), ty=y+step;
+            if (!rim(source,tx,ty)) result.setRGB(tx,ty,closed.getRGB(x,y));
+        }
+        return result;
+    }
+
+    // Native 16x16 coordinates, packed as 0xXY. Each row is a 36-degree step.
+    // Keep two unequal fans and a fixed spindle, including at diagonal angles.
+    static final int[][] FANS = {
+        {0x73,0x83,0x74,0x84,0x94, 0x7a,0x6b,0x7b},
+        {0x94,0xa4,0x95,0xa5,0xa6, 0x59,0x4a,0x49},
+        {0xb6,0xb7,0xa6,0xa7,0xa8, 0x48,0x37,0x38},
+        {0xb8,0xb9,0xa8,0xa9,0x9a, 0x46,0x35,0x36},
+        {0x9a,0x9b,0x99,0x8a,0x7b, 0x55,0x53,0x54},
+        {0x7b,0x6b,0x7a,0x6a,0x5a, 0x74,0x83,0x73},
+        {0x5a,0x4a,0x59,0x49,0x48, 0x95,0xa4,0x94},
+        {0x38,0x37,0x48,0x47,0x46, 0xa6,0xb7,0xb6},
+        {0x36,0x35,0x46,0x45,0x54, 0xa8,0xb9,0xb8},
+        {0x54,0x53,0x55,0x64,0x73, 0x99,0x9b,0x9a}
+    };
+    static final int[] TRACK = {0x20263a,0x323c54,0x52647a,0x96acc0,0x43516a,
+            0x2b344b,0x20263a,0x3c4b63,0x667b95,0x353e56};
+
+    static BufferedImage movingPixels(BufferedImage source, int glint, int frame, boolean inHand) {
+        BufferedImage result = image(16,16);
+        boolean mo = glint >= 0;
+        if (mo) {
+            for (int i=0; i<FANS[frame].length; i++) {
+                int pos=FANS[frame][i], origin=FANS[0][i];
+                int rgb=source.getRGB(origin>>4,origin&15)&0xffffff;
+                if (!spectral(rgb)) throw new IllegalStateException("Optical highlight mask changed");
+                if (inHand && shutter(true,source.getRGB(pos>>4,pos&15)&0xffffff,pos>>4,pos&15)) continue;
+                result.setRGB(pos>>4,pos&15,0xff000000 | disc(rgb,SHELL[0],0,0,128+glint*32));
+            }
+            // Only extend the passing fan into the window. Leave all other pixels
+            // transparent so every frame retains the selected disc colour underneath.
+            if (!inHand) {
+                switch (frame) {
+                    case 3, 8 -> result.setRGB(11,10,result.getRGB(11,9));
+                    case 4, 9 -> result.setRGB(10,10,result.getRGB(9,10));
+                }
+            }
+            return result;
+        }
+        for (int y=0; y<16; y++) for (int x=0; x<16; x++) {
+            if (!shutter(false,source.getRGB(x,y)&0xffffff,x,y)) continue;
+            int phase = Math.floorMod(x+y-11-frame,10);
+            result.setRGB(x,y,0xff000000 | TRACK[phase]);
+        }
+        return result;
+    }
+
+    static void tile(BufferedImage atlas, int index, BufferedImage src) {
+        if (src.getWidth()!=16 || src.getHeight()!=16) throw new IllegalArgumentException("Expected 16x16");
+        atlas.setRGB((index%16)*16,(index/16)*16,16,16,src.getRGB(0,0,16,16,null,0,16),0,16);
+    }
+
+    static void motion(Path output, BufferedImage floppy, BufferedImage mo) throws IOException {
+        BufferedImage atlas=image(256,160);
+        Path held=output.resolve("textures/item/disc_motion");
+        for(int i=0;i<32;i++) {
+            tile(atlas, i, plate(floppy,i,true));
+            tile(atlas, 32+i, plate(mo,128+i,true));
+            png(held.resolve("base_"+i+".png"),plate(mo,128+i,false));
+        }
+        Set<IntBuffer> frames=new HashSet<>();
+        for(int f=0;f<10;f++) {
+            BufferedImage disk=movingPixels(floppy,-1,f,false);
+            tile(atlas,64+f,disk);
+            checkDistinct(frames,disk,"floppy motion",f);
+            for(int g=0;g<4;g++) {
+                int id=g*10+f;
+                BufferedImage rainbow=movingPixels(mo,g,f,false);
+                tile(atlas,74+id,rainbow);
+                checkDistinct(frames,rainbow,"optical motion",id);
+                png(held.resolve("glint_"+id+".png"),movingPixels(mo,g,f,true));
+            }
+        }
+        for(int step=0;step<3;step++) {
+            for(int m=0;m<4;m++) tile(atlas,114+step*12+m,cover(floppy,m*32,step));
+            for(int s=0;s<8;s++) tile(atlas,118+step*12+s,cover(mo,128+s,step));
+        }
+        for(int i=0;i<256;i++) verifyMotion(atlas,i<128?floppy:mo,i);
+        png(output.resolve("textures/gui/builder/media_tray.png"),atlas);
+    }
+
+    static int pixel(BufferedImage atlas, int tile, int x, int y) {
+        return atlas.getRGB((tile%16)*16+x,(tile/16)*16+y);
+    }
+
+    // Check final layered pixels, not just the separate masks. The resting frame must
+    // equal the item icon, and the silhouette must stay fixed throughout the stroke.
+    static void verifyMotion(BufferedImage atlas, BufferedImage source, int variant) {
+        boolean mo = variant>=128;
+        int accent=(variant>>5)&3;
+        int base=(mo?32:0)+(variant&31);
+        int rotor=mo?74+accent*10:64;
+        int slider=114+(mo?4+(variant&7):accent);
+        BufferedImage idle=image(16,16);
+        stamp(source,idle,0,0,variant);
+        Set<IntBuffer> visible=new HashSet<>();
+        for (int step=0;step<3;step++) for (int f=0;f<10;f++) {
+            BufferedImage composite=image(16,16);
+            for (int y=0;y<16;y++) for (int x=0;x<16;x++) {
+                int original=idle.getRGB(x,y);
+                int moving=pixel(atlas,rotor+f,x,y);
+                int cover=pixel(atlas,slider+12*step,x,y);
+                int rgb=cover!=0 ? cover : moving!=0 ? moving : pixel(atlas,base,x,y);
+                if (mo && moving!=0 && !onDisc(x,y))
+                    throw new IllegalStateException("Reflection outside disc: "+x+","+y);
+                if (((step==0 && f==0) || rim(source,x,y)) && rgb!=original)
+                    throw new IllegalStateException("Icon mismatch: "+variant+" at "+x+","+y+" step "+step+" frame "+f);
+                composite.setRGB(x,y,rgb);
+            }
+            if (step==2) checkDistinct(visible,composite,"open "+variant,f);
         }
     }
 
@@ -162,10 +295,10 @@ class GenerateMedia {
         BufferedImage disk=ImageIO.read(textures.resolve("item/harmony_floppy.png").toFile());
         BufferedImage mo=ImageIO.read(textures.resolve("item/harmony_magneto_optical_disc.png").toFile());
         BufferedImage mac=ImageIO.read(textures.resolve("gui/builder/mac128k_widgets.png").toFile()).getSubimage(0,76,46,40);
-        BufferedImage aqua=ImageIO.read(textures.resolve("gui/builder/imac_g3_widgets.png").toFile());
-        BufferedImage drive=image(16*48,8*42), tray=image(16*52,32*20);
+        motion(output,disk,mo);
+        BufferedImage drive=image(16*48,8*42);
         Files.createDirectories(output.resolve("models/item/media"));
-        Set<IntBuffer> discs = new HashSet<>(), frames = new HashSet<>();
+        Set<IntBuffer> discs = new HashSet<>();
         for (int i=0; i<256; i++) {
             String path = i==0 ? "harmony_floppy" : i==129 ? "harmony_magneto_optical_disc" : "media/"+i;
             BufferedImage icon=image(16,16);
@@ -177,18 +310,10 @@ class GenerateMedia {
             }
             if (i<128) {
                 stamp(mac,drive,(i%16)*48+1,(i/16)*42+1,i);
-                trayFloppy(tray,i,(i%16)*52+1,(i/16)*20+1);
             } else {
                 checkDistinct(discs, icon, "disc", i);
-                for (int frame=0; frame<3; frame++) {
-                    int tile=128+(i-128)*3+frame;
-                    int x = (tile % 16) * 52 + 1, y = (tile / 16) * 20 + 1;
-                    trayDisc(aqua,tray,i-128,frame,x,y);
-                    checkDistinct(frames, tray.getSubimage(x, y, 50, 18), "tray frame", tile);
-                }
             }
         }
         png(output.resolve("textures/gui/builder/media_drive.png"),drive);
-        png(output.resolve("textures/gui/builder/media_tray.png"),tray);
     }
 }
