@@ -502,6 +502,10 @@ public final class NeoForgeConsistRuntimeBridge {
                 new Point3(sp.getX(), sp.getY(), sp.getZ()),
                 sim,
                 forceVisible);
+        for (ConsistSyncProtocol.RegionMsg rmsg : out.regionMessages()) {
+            HexieCore.network().sendToPlayer(sp.getUUID(), ConsistSyncProtocol.REGION,
+                    ConsistSyncProtocol.REGION_CODEC.encode(rmsg));
+        }
         for (TrainMotionProtocol.TrainMetaMsg meta : out.metaMessages()) {
             HexieCore.network().sendToPlayer(sp.getUUID(), TrainMotionProtocol.TRAIN_META_S2C,
                     TrainMotionProtocol.TRAIN_META_CODEC.encode(meta));
