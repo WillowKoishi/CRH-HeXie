@@ -57,6 +57,7 @@ public final class HexieForgeClientInit {
         Ctcs2DmiScreen.installClientHandler();
 
         PassengerPanelModels.register(modBus);
+        modBus.addListener(net.minecraftforge.eventbus.api.EventPriority.LOWEST, InventoryBlockModels::register);
         CustomClientInit.install(modBus);
         modBus.addListener(HexieForgeClientInit::registerEntityRenderers);
         modBus.addListener(HexieForgeClientInit::onClientSetup);

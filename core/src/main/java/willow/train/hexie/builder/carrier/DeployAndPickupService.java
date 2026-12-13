@@ -25,6 +25,7 @@ import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.builder.archive.CrhArchive;
@@ -620,8 +621,15 @@ public final class DeployAndPickupService {
         var captured = new java.util.HashSet<Cell>();
         for (CrhArchive.CouplerSnapshot c : car.couplers()) {
             Cell pivotCell = cellForPoint(c.pivotLocal());
-            captured.add(pivotCell);
+            boolean firstForCell = captured.add(pivotCell);
             BlockStateData pivotState = space.getBlock(pivotCell);
+            Optional<ModelWorkbenchCellData> wbOpt = pivotState.payloadAs(ModelWorkbenchCellData.class);
+            if (wbOpt.isPresent() && wbOpt.get().hasCouplerRoots()) {
+                if (firstForCell) {
+                    appendWorkbenchCouplerEndpoints(endpoints, wbOpt.get(), c.pivotLocal(), pivotState, couplerRegistry);
+                }
+                continue;
+            }
             var custom = catalog.resolveExternal(pivotState).orElse(null);
             if (custom != null) {
                 endpoints.add(catalogEndpoint(custom, c.pivotLocal(), pivotState, couplerRegistry));
@@ -671,16 +679,68 @@ public final class DeployAndPickupService {
                     adapter
             ));
         }
-        if (!catalog.isEmpty()) {
-            for (var entry : space.cells().entrySet()) {
-                Cell cell = entry.getKey();
-                var custom = catalog.resolveExternal(entry.getValue()).orElse(null);
-                if (custom == null || captured.contains(cell)) continue;
-                endpoints.add(catalogEndpoint(custom, new Point3(cell.x() + .5, cell.y() + .5, cell.z() + .5),
-                        entry.getValue(), couplerRegistry));
+        for (var entry : space.cells().entrySet()) {
+            Cell cell = entry.getKey();
+            if (captured.contains(cell)) continue;
+            BlockStateData st = entry.getValue();
+            Optional<ModelWorkbenchCellData> wbOpt = st.payloadAs(ModelWorkbenchCellData.class);
+            if (wbOpt.isPresent() && wbOpt.get().hasCouplerRoots()) {
+                captured.add(cell);
+                appendWorkbenchCouplerEndpoints(endpoints, wbOpt.get(),
+                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5), st, couplerRegistry);
+                continue;
+            }
+            if (!catalog.isEmpty()) {
+                var custom = catalog.resolveExternal(st).orElse(null);
+                if (custom != null) {
+                    endpoints.add(catalogEndpoint(custom, new Point3(cell.x() + .5, cell.y() + .5, cell.z() + .5),
+                            st, couplerRegistry));
+                }
             }
         }
         return endpoints;
+    }
+
+    private static void appendWorkbenchCouplerEndpoints(
+            List<CouplingEndpoint> out,
+            ModelWorkbenchCellData wb,
+            Point3 blockCenter,
+            BlockStateData state,
+            CouplerRegistry registry) {
+        for (ModelWorkbenchCellData.WorkbenchNode root : wb.couplerRoots()) {
+            if (!root.visible()) continue;
+            ModelWorkbenchCellData.CouplerSpec cs = root.couplerSpec() != null
+                    ? root.couplerSpec() : ModelWorkbenchCellData.CouplerSpec.DEFAULT;
+            CouplingFacing facing = BlockStateRotator.toCouplingFacing(cs.effectiveFacing());
+            Point3 unrotPivot = unrotateEndpointPoint(facing, cs.pivotX(), cs.pivotY() - 0.5, cs.pivotZ());
+            Point3 unrotContact = unrotateEndpointPoint(facing, cs.contactX(), cs.contactY() - 0.5, cs.contactZ());
+            String modelName = CouplerAdapter.canonicalizeModel(cs.couplerModelId());
+            if (modelName == null || modelName.isBlank()) {
+                modelName = ModelWorkbenchCellData.CouplerSpec.DEFAULT_MODEL_ID;
+            }
+            CouplerAdapter adapter = resolveMountedAdapter(state, modelName, registry);
+            out.add(new CouplingEndpoint(
+                    UUID.randomUUID(),
+                    blockCenter,
+                    facing,
+                    new CouplingEndpoint.Axis(unrotPivot.x(), unrotPivot.z()),
+                    unrotContact,
+                    unrotContact,
+                    CouplingKind.RIGID,
+                    cs.maxExtension(),
+                    modelName,
+                    adapter
+            ));
+        }
+    }
+
+    private static Point3 unrotateEndpointPoint(CouplingFacing facing, double x, double y, double z) {
+        return switch (facing) {
+            case NORTH -> new Point3(x, y, z);
+            case EAST -> new Point3(z, y, -x);
+            case SOUTH -> new Point3(-x, y, -z);
+            case WEST -> new Point3(-z, y, x);
+        };
     }
 
     private static CouplingEndpoint catalogEndpoint(CouplerCatalog.ResolvedDefinition def, Point3 center,
@@ -1044,13 +1104,7 @@ public final class DeployAndPickupService {
 
     private static Map<AssetHash, CrhArchive.EmbeddedAsset> gatherEmbeddedAssets(
             Set<AssetHash> refs, ContentAssetStore assetStore) throws IOException {
-        Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = new LinkedHashMap<>();
-        for (AssetHash h : refs) {
-            var meta = assetStore.meta(h).orElseThrow(() -> new IOException("Missing asset metadata: " + h));
-            byte[] bytes = assetStore.get(h).orElseThrow(() -> new IOException("Missing asset bytes: " + h));
-            embedded.put(h, new CrhArchive.EmbeddedAsset(meta.kind(), bytes));
-        }
-        return embedded;
+        return CrhArchiveCodec.collectEmbeddedAssets(refs, assetStore);
     }
 
     private record ClosestRaySeg(double rayT, double segU, double distance) {}

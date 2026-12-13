@@ -163,7 +163,7 @@ public final class HarmonyMediaItem extends Item {
     private static boolean isTrackBlock(BlockState state) {
         if (state == null || state.isAir()) return false;
         Block block = state.getBlock();
-        if (block instanceof BlueprintTableBlock || block instanceof CarriageAssemblyBenchBlock || block instanceof MediaCustomizerBlock) {
+        if (block instanceof McIntosh128KBlock || block instanceof CarriageAssemblyBenchBlock) {
             return false;
         }
         if (state.is(CREATE_TRACKS_TAG)) {
@@ -209,6 +209,10 @@ public final class HarmonyMediaItem extends Item {
         Player player = context.getPlayer();
         Level level = context.getLevel();
         if (player == null || level == null) return InteractionResult.PASS;
+        Block clickedBlock = level.getBlockState(context.getClickedPos()).getBlock();
+        if (clickedBlock instanceof CarriageAssemblyBenchBlock || clickedBlock instanceof McIntosh128KBlock) {
+            return InteractionResult.PASS;
+        }
         ItemStack stack = context.getItemInHand();
         if (!isLoadedOrPrefab(stack)) {
             return InteractionResult.PASS;

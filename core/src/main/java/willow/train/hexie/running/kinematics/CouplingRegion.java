@@ -12,7 +12,10 @@ public record CouplingRegion(Vector centre, Vector right, Vector up, Vector dept
                 : hook.effectiveComplete().z();
         double back = hook.axis().z();
         var offset = hook.adapter() == null ? new Point3(0, 0, 0) : hook.adapter().offsetFrom(hook.model());
-        Point3 middle = hook.blockCenter().plus(hook.rotated(new Point3(offset.x(), -floorOffset + offset.y(), (front + back) * .5)));
+        Point3 effComplete = hook.effectiveComplete();
+        double defaultMidY = -floorOffset + offset.y();
+        double midY = Math.abs(effComplete.y() - defaultMidY) > 0.5 ? effComplete.y() : defaultMidY;
+        Point3 middle = hook.blockCenter().plus(hook.rotated(new Point3(effComplete.x(), midY, (front + back) * .5)));
         return new CouplingRegion(body.transform(middle), body.rotate(hook.rotated(new Point3(1, 0, 0))),
                 body.rotate(hook.rotated(new Point3(0, 1, 0))), body.rotate(hook.rotated(new Point3(0, 0, 1))),
                 Math.abs(back - front) * .5);

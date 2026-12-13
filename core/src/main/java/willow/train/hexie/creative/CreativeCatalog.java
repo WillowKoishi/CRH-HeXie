@@ -5,6 +5,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -92,11 +93,11 @@ public final class CreativeCatalog {
 
     private static final Map<BlockId, List<BlockId>> V3_SECTION_EXTRAS = Map.of(
             CATEGORY_UTILITY, List.of(
-                    BlockId.hexie("bogey_tool"),
                     BlockId.hexie("carriage_assembly_bench"),
-                    BlockId.hexie("blueprint_table"),
+                    BlockId.hexie("mcintosh128k"),
                     BlockId.hexie("harmony_floppy"),
-                    BlockId.hexie("harmony_magneto_optical_disc")
+                    BlockId.hexie("harmony_magneto_optical_disc"),
+                    BlockId.hexie("bogey_tool")
             ),
             CATEGORY_LOCOS_SHARED, List.of(
                     BlockId.hexie("qj_pot_carcass")
@@ -403,6 +404,28 @@ public final class CreativeCatalog {
         return id == null ? null : this.tabs.get(id);
     }
 
+    /**
+     * Slot background rarity rank for sorting creative utility items from highest to lowest rarity:
+     * {@code 0 = gold (elite_new)}, {@code 1 = purple (purple_new)}, {@code 2 = blue (blue_new)},
+     * {@code 3 = default gray (none)}.
+     */
+    public static int backgroundRarityRank(ItemBackgroundSpec background) {
+        if (background == null || background.texture() == null) {
+            return 3;
+        }
+        String path = background.texture().path().toLowerCase(Locale.ROOT);
+        if (path.contains("elite")) {
+            return 0;
+        }
+        if (path.contains("purple")) {
+            return 1;
+        }
+        if (path.contains("blue")) {
+            return 2;
+        }
+        return 3;
+    }
+
     /** Item identity, rather than category or stack components, controls GUI decoration everywhere. */
     public ItemBackgroundSpec itemBackground(BlockId itemId) {
         if (itemId == null || isBanned(itemId)) {
@@ -680,8 +703,26 @@ public final class CreativeCatalog {
                     List<ItemEntry> secList = new ArrayList<>();
                     List<BlockId> extras = includeV3Extras ? v3SectionExtras(catId) : List.of();
                     if (CATEGORY_UTILITY.equals(catId)) {
-                        appendExtraEntries(extras, claimedAcrossTabs, secList, tabList);
-                        appendCategoryEntries(catId, claimedAcrossTabs, secList, tabList);
+                        // Utility section preserves items explicitly declared in hexie:utility (such as
+                        // KLD29/KLD40 AC stickers also listed in carriage_25g_scale), deduplicates within
+                        // the section, and stably sorts by slot background rarity: Gold -> Purple -> Blue -> Gray.
+                        Set<BlockId> claimedInUtility = new LinkedHashSet<>();
+                        for (ItemEntry entry : resolveCategoryItems(catId)) {
+                            if (!isBanned(entry.itemId()) && claimedInUtility.add(entry.itemId())) {
+                                claimedAcrossTabs.add(entry.itemId());
+                                secList.add(entry);
+                            }
+                        }
+                        for (BlockId id : extras) {
+                            if (!isBanned(id) && claimedInUtility.add(id)) {
+                                claimedAcrossTabs.add(id);
+                                secList.add(new ItemEntry(id, Integer.MAX_VALUE, null,
+                                        TabVisibility.PARENT_AND_SEARCH, itemBackground(id)));
+                            }
+                        }
+                        secList.sort(Comparator.comparingInt(e -> backgroundRarityRank(
+                                e.guiBackground() != null ? e.guiBackground() : itemBackground(e.itemId()))));
+                        tabList.addAll(secList);
                     } else {
                         appendCategoryEntries(catId, claimedAcrossTabs, secList, tabList);
                         appendExtraEntries(extras, claimedAcrossTabs, secList, tabList);

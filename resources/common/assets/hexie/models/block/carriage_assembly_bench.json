@@ -1,6 +1,15 @@
 {
-  "parent": "minecraft:block/cube_all",
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:obj",
+  "ambientocclusion": false,
+  "automatic_culling": false,
+  "flip_v": true,
+  "render_type": "minecraft:cutout",
+  "model": "hexie:models/block/carriage_assembly_bench.obj",
   "textures": {
-    "all": "minecraft:block/smithing_table_top"
+    "particle": "hexie:block/carriage_assembly_bench",
+    "t0": "hexie:block/carriage_assembly_bench",
+    "t1": "hexie:block/carriage_assembly_bench_hose",
+    "t2": "hexie:block/carriage_assembly_bench_airbrush"
   }
 }

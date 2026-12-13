@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "hexie:block/mcintosh128k" },
+    "facing=east":  { "model": "hexie:block/mcintosh128k", "y": 90 },
+    "facing=south": { "model": "hexie:block/mcintosh128k", "y": 180 },
+    "facing=west":  { "model": "hexie:block/mcintosh128k", "y": 270 }
+  }
+}

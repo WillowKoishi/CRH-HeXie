@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.UnaryOperator;
 import willow.train.hexie.base.math.BlockRotation;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
@@ -242,6 +243,15 @@ public final class WorkbenchTransform {
         List<Keyframe> nextKfs = rotateKeyframes(root.doorKeyframes(), s);
         List<CollisionBox> nextBoxes = rotateCollisionBoxes(root.collisionBoxes(), s);
         List<CollisionBox> nextInteractBoxes = rotateCollisionBoxes(root.doorInteractBoxes(), s);
+        WorkbenchModels.DoorPreset nextPreset =
+                root.nodeType() == WorkbenchModels.NodeType.DOOR && root.doorPreset() != null
+                        ? root.doorPreset().rotateCW(s)
+                        : root.doorPreset();
+        WorkbenchModels.CouplerSpec nextCoupler =
+                root.nodeType() == WorkbenchModels.NodeType.COUPLER && root.couplerSpec() != null
+                        ? root.couplerSpec().rotateCW(s)
+                        : root.couplerSpec();
+        List<Node> nextChildren = transformNodeSubtreeBoxes(root.children(), boxes -> rotateCollisionBoxes(boxes, s), 1);
 
         return new Node(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -250,8 +260,9 @@ public final class WorkbenchTransform {
                 root.scaleX(), root.scaleY(), root.scaleZ(),
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
-                root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes, nextInteractBoxes, root.anchorTag());
+                nextChildren, root.nodeType(), root.doorDurationTicks(),
+                nextKfs, nextBoxes, nextInteractBoxes, root.anchorTag(), nextPreset, root.renderLayer(),
+                nextCoupler, root.lampSpec(), root.glassOpacity());
     }
 
     /**
@@ -263,6 +274,12 @@ public final class WorkbenchTransform {
         Objects.requireNonNull(root, "root");
         List<CollisionBox> nextBoxes = translateCollisionBoxes(root.collisionBoxes(), dx, dy, dz);
         List<CollisionBox> nextInteract = translateCollisionBoxes(root.doorInteractBoxes(), dx, dy, dz);
+        WorkbenchModels.CouplerSpec nextCoupler =
+                root.nodeType() == WorkbenchModels.NodeType.COUPLER && root.couplerSpec() != null
+                        ? root.couplerSpec().translated(dx, dy, dz)
+                        : root.couplerSpec();
+        List<Node> nextChildren = transformNodeSubtreeBoxes(
+                root.children(), boxes -> translateCollisionBoxes(boxes, dx, dy, dz), 1);
         return new Node(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
                 cleanZero(root.posX() + dx), cleanZero(root.posY() + dy), cleanZero(root.posZ() + dz),
@@ -270,8 +287,9 @@ public final class WorkbenchTransform {
                 root.scaleX(), root.scaleY(), root.scaleZ(),
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
-                root.children(), root.nodeType(), root.doorDurationTicks(),
-                root.doorKeyframes(), nextBoxes, nextInteract, WorkbenchModels.AnchorTag.NONE);
+                nextChildren, root.nodeType(), root.doorDurationTicks(),
+                root.doorKeyframes(), nextBoxes, nextInteract, WorkbenchModels.AnchorTag.NONE, root.doorPreset(),
+                root.renderLayer(), nextCoupler, root.lampSpec(), root.glassOpacity());
     }
 
     private static List<CollisionBox> translateCollisionBoxes(List<CollisionBox> boxes, float dx, float dy, float dz) {
@@ -311,6 +329,15 @@ public final class WorkbenchTransform {
         }
         List<CollisionBox> nextBoxes = flipVerticalCollisionBoxes(root.collisionBoxes());
         List<CollisionBox> nextInteract = flipVerticalCollisionBoxes(root.doorInteractBoxes());
+        WorkbenchModels.DoorPreset nextPreset =
+                root.nodeType() == WorkbenchModels.NodeType.DOOR && root.doorPreset() != null
+                        ? root.doorPreset().flipVertical()
+                        : root.doorPreset();
+        WorkbenchModels.CouplerSpec nextCoupler =
+                root.nodeType() == WorkbenchModels.NodeType.COUPLER && root.couplerSpec() != null
+                        ? root.couplerSpec().flipVertical()
+                        : root.couplerSpec();
+        List<Node> nextChildren = transformNodeSubtreeBoxes(root.children(), WorkbenchTransform::flipVerticalCollisionBoxes, 1);
 
         return new Node(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -319,8 +346,9 @@ public final class WorkbenchTransform {
                 root.scaleX(), nextSy, root.scaleZ(),
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
-                root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes, nextInteract, WorkbenchModels.AnchorTag.NONE);
+                nextChildren, root.nodeType(), root.doorDurationTicks(),
+                nextKfs, nextBoxes, nextInteract, WorkbenchModels.AnchorTag.NONE, nextPreset, root.renderLayer(),
+                nextCoupler, root.lampSpec(), root.glassOpacity());
     }
 
     private static List<CollisionBox> flipVerticalCollisionBoxes(List<CollisionBox> boxes) {
@@ -374,6 +402,15 @@ public final class WorkbenchTransform {
         List<Keyframe> nextKfs = mirrorKeyframes(root.doorKeyframes(), mirror);
         List<CollisionBox> nextBoxes = mirrorCollisionBoxes(root.collisionBoxes(), mirror);
         List<CollisionBox> nextInteractBoxes = mirrorCollisionBoxes(root.doorInteractBoxes(), mirror);
+        WorkbenchModels.DoorPreset nextPreset =
+                root.nodeType() == WorkbenchModels.NodeType.DOOR && root.doorPreset() != null
+                        ? (mirror == MirrorAxis.FRONT_BACK ? root.doorPreset().mirrorX() : root.doorPreset().mirrorZ())
+                        : root.doorPreset();
+        WorkbenchModels.CouplerSpec nextCoupler =
+                root.nodeType() == WorkbenchModels.NodeType.COUPLER && root.couplerSpec() != null
+                        ? (mirror == MirrorAxis.FRONT_BACK ? root.couplerSpec().mirrorX() : root.couplerSpec().mirrorZ())
+                        : root.couplerSpec();
+        List<Node> nextChildren = transformNodeSubtreeBoxes(root.children(), boxes -> mirrorCollisionBoxes(boxes, mirror), 1);
 
         return new Node(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -382,8 +419,9 @@ public final class WorkbenchTransform {
                 nextSx, nextSy, nextSz,
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
-                root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes, nextInteractBoxes, root.anchorTag());
+                nextChildren, root.nodeType(), root.doorDurationTicks(),
+                nextKfs, nextBoxes, nextInteractBoxes, root.anchorTag(), nextPreset, root.renderLayer(),
+                nextCoupler, root.lampSpec(), root.glassOpacity());
     }
 
     public static Keyframe rotateKeyframe(Keyframe kf, int cwQuarterTurns) {
@@ -585,6 +623,15 @@ public final class WorkbenchTransform {
             }
         }
 
+        ModelWorkbenchCellData.DoorPreset nextPreset = root.doorPreset() != null
+                ? root.doorPreset().rotateCW(s)
+                : null;
+        ModelWorkbenchCellData.CouplerSpec nextCoupler = root.couplerSpec() != null
+                ? root.couplerSpec().rotateCW(s)
+                : null;
+        List<ModelWorkbenchCellData.WorkbenchNode> nextChildren =
+                transformCellSubtreeBoxes(root.children(), boxes -> rotateCellCollisionBoxes(boxes, s), 1);
+
         return new ModelWorkbenchCellData.WorkbenchNode(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
                 nextPosX, nextPosY, nextPosZ,
@@ -592,8 +639,9 @@ public final class WorkbenchTransform {
                 root.scaleX(), root.scaleY(), root.scaleZ(),
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
-                root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes, nextInteract);
+                nextChildren, root.nodeType(), root.doorDurationTicks(),
+                nextKfs, nextBoxes, nextInteract, nextPreset, root.renderLayer(),
+                nextCoupler, root.lampSpec(), root.glassOpacity());
     }
 
     private static ModelWorkbenchCellData.WorkbenchNode mirrorCellNodeRoot(
@@ -640,6 +688,14 @@ public final class WorkbenchTransform {
 
         List<ModelWorkbenchCellData.CollisionBox> nextBoxes = mirrorCellCollisionBoxes(root.collisionBoxes(), mirror);
         List<ModelWorkbenchCellData.CollisionBox> nextInteract = mirrorCellCollisionBoxes(root.doorInteractBoxes(), mirror);
+        ModelWorkbenchCellData.DoorPreset nextPreset = root.doorPreset() != null
+                ? (mirror == MirrorAxis.FRONT_BACK ? root.doorPreset().mirrorX() : root.doorPreset().mirrorZ())
+                : null;
+        ModelWorkbenchCellData.CouplerSpec nextCoupler = root.couplerSpec() != null
+                ? (mirror == MirrorAxis.FRONT_BACK ? root.couplerSpec().mirrorX() : root.couplerSpec().mirrorZ())
+                : null;
+        List<ModelWorkbenchCellData.WorkbenchNode> nextChildren =
+                transformCellSubtreeBoxes(root.children(), boxes -> mirrorCellCollisionBoxes(boxes, mirror), 1);
 
         return new ModelWorkbenchCellData.WorkbenchNode(
                 root.id(), root.name(), root.group(), root.visible(), root.locked(),
@@ -648,8 +704,84 @@ public final class WorkbenchTransform {
                 nextSx, nextSy, nextSz,
                 root.pivotX(), root.pivotY(), root.pivotZ(),
                 root.meshHash(), root.textureHash(), root.sourceFormat(),
-                root.children(), root.nodeType(), root.doorDurationTicks(),
-                nextKfs, nextBoxes, nextInteract);
+                nextChildren, root.nodeType(), root.doorDurationTicks(),
+                nextKfs, nextBoxes, nextInteract, nextPreset, root.renderLayer(),
+                nextCoupler, root.lampSpec(), root.glassOpacity());
+    }
+
+    private static List<Node> transformNodeSubtreeBoxes(
+            List<Node> nodes, UnaryOperator<List<CollisionBox>> boxTransform, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > Node.MAX_DEPTH) return nodes;
+        boolean anyChanged = false;
+        List<Node> out = new ArrayList<>(nodes.size());
+        for (Node n : nodes) {
+            List<CollisionBox> nextBoxes = n.collisionBoxes().isEmpty()
+                    ? n.collisionBoxes()
+                    : boxTransform.apply(n.collisionBoxes());
+            List<CollisionBox> nextInteract = n.doorInteractBoxes().isEmpty()
+                    ? n.doorInteractBoxes()
+                    : boxTransform.apply(n.doorInteractBoxes());
+            List<Node> nextChildren = transformNodeSubtreeBoxes(n.children(), boxTransform, depth + 1);
+            if (nextBoxes != n.collisionBoxes() || nextInteract != n.doorInteractBoxes() || nextChildren != n.children()) {
+                anyChanged = true;
+                out.add(new Node(
+                        n.id(), n.name(), n.group(), n.visible(), n.locked(),
+                        n.posX(), n.posY(), n.posZ(),
+                        n.rotX(), n.rotY(), n.rotZ(),
+                        n.scaleX(), n.scaleY(), n.scaleZ(),
+                        n.pivotX(), n.pivotY(), n.pivotZ(),
+                        n.meshHash(), n.textureHash(), n.sourceFormat(),
+                        nextChildren, n.nodeType(), n.doorDurationTicks(),
+                        n.doorKeyframes(), nextBoxes, nextInteract, n.anchorTag(), n.doorPreset(),
+                        n.renderLayer(), n.couplerSpec(), n.lampSpec(), n.glassOpacity()));
+            } else {
+                out.add(n);
+            }
+        }
+        return anyChanged ? out : nodes;
+    }
+
+    private static List<ModelWorkbenchCellData.WorkbenchNode> transformCellSubtreeBoxes(
+            List<ModelWorkbenchCellData.WorkbenchNode> nodes,
+            UnaryOperator<List<ModelWorkbenchCellData.CollisionBox>> boxTransform,
+            int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH) return nodes;
+        boolean anyChanged = false;
+        List<ModelWorkbenchCellData.WorkbenchNode> out = new ArrayList<>(nodes.size());
+        for (ModelWorkbenchCellData.WorkbenchNode n : nodes) {
+            List<ModelWorkbenchCellData.CollisionBox> nextBoxes = n.collisionBoxes().isEmpty()
+                    ? n.collisionBoxes()
+                    : boxTransform.apply(n.collisionBoxes());
+            List<ModelWorkbenchCellData.CollisionBox> nextInteract = n.doorInteractBoxes().isEmpty()
+                    ? n.doorInteractBoxes()
+                    : boxTransform.apply(n.doorInteractBoxes());
+            List<ModelWorkbenchCellData.WorkbenchNode> nextChildren =
+                    transformCellSubtreeBoxes(n.children(), boxTransform, depth + 1);
+            if (nextBoxes != n.collisionBoxes() || nextInteract != n.doorInteractBoxes() || nextChildren != n.children()) {
+                anyChanged = true;
+                out.add(new ModelWorkbenchCellData.WorkbenchNode(
+                        n.id(), n.name(), n.group(), n.visible(), n.locked(),
+                        n.posX(), n.posY(), n.posZ(),
+                        n.rotX(), n.rotY(), n.rotZ(),
+                        n.scaleX(), n.scaleY(), n.scaleZ(),
+                        n.pivotX(), n.pivotY(), n.pivotZ(),
+                        n.meshHash(), n.textureHash(), n.sourceFormat(),
+                        nextChildren, n.nodeType(), n.doorDurationTicks(),
+                        n.doorKeyframes(), nextBoxes, nextInteract, n.doorPreset(),
+                        n.renderLayer(), n.couplerSpec(), n.lampSpec(), n.glassOpacity()));
+            } else {
+                out.add(n);
+            }
+        }
+        return anyChanged ? out : nodes;
+    }
+
+    private static List<ModelWorkbenchCellData.CollisionBox> rotateCellCollisionBoxes(
+            List<ModelWorkbenchCellData.CollisionBox> boxes, int s) {
+        if (boxes.isEmpty()) return List.of();
+        List<ModelWorkbenchCellData.CollisionBox> out = new ArrayList<>(boxes.size());
+        for (ModelWorkbenchCellData.CollisionBox cb : boxes) out.add(cb.rotateCW(s));
+        return out;
     }
 
     private static List<ModelWorkbenchCellData.CollisionBox> mirrorCellCollisionBoxes(

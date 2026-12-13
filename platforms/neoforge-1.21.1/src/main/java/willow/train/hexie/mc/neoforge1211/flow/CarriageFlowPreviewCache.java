@@ -53,6 +53,7 @@ final class CarriageFlowPreviewCache {
         PREVIEWS.clear();
         FAILED.clear();
         previewLevel = null;
+        CrhBlueprintFlowAdapter.clearCache();
         CarriageFlowRenderLayer.releaseTarget();
     }
 
@@ -86,6 +87,8 @@ final class CarriageFlowPreviewCache {
         for (var id : page.carriages()) if (PREVIEWS.containsKey(id)) models.add(byId.get(id));
         return new CarriageFlowAssets.Catalog(java.util.List.copyOf(models), assets.errors());
     }
+
+    static CarriageFlowAssets.Catalog loadedAssets() { return assets; }
 
     static CarriageFlowPreview preview(net.minecraft.resources.ResourceLocation id) { return PREVIEWS.get(id); }
 }

@@ -80,6 +80,7 @@ import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad;
+import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
 import willow.train.hexie.mc.neoforge1211.builder.BuilderNetworkHandlers;
@@ -338,6 +339,7 @@ public final class NeoForgeWorldRenderBridge {
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet trackedBePositions =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private final Set<BlockPos> trackedWorkbenchPositions = new LinkedHashSet<>();
+    private final Set<BlockPos> suppressedWorkbenchPositions = new LinkedHashSet<>();
     private final Set<BlockPos> lastWindowAffectedPositions = new HashSet<>();
     private final Set<String> staleBenchGizmoChannels = new HashSet<>();
     private boolean displayGlassDirty = false;
@@ -423,6 +425,19 @@ public final class NeoForgeWorldRenderBridge {
         if (inst.trackedBePositions.contains(pos.asLong()) || isHeXieBlock(newState) || isHeXieBlock(oldState)) {
             inst.pendingDirtyBlockPos.add(pos.immutable());
         }
+    }
+
+    /**
+     * Notifies the world render bridge that {@link ModelWorkbenchScreen} is closing or has closed for
+     * {@code pos}, immediately restoring the saved {@link ModelWorkbenchBlockEntity} world visual
+     * (or queuing restoration if called just before {@code Screen#removed()} clears the session).
+     */
+    public static void onWorkbenchEditorClosed(BlockPos pos) {
+        NeoForgeWorldRenderBridge inst = activeInstance;
+        if (inst == null || pos == null) return;
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc != null ? mc.level : null;
+        inst.restoreWorkbenchAfterEditorClose(level, pos);
     }
 
     /** Direct {@code ClientPacketListener#handleBlockEntityData} hook from {@code MixinClientPacketListenerBeSync}. */
@@ -583,6 +598,7 @@ public final class NeoForgeWorldRenderBridge {
         urgentDirtyCellsChunks.clear();
         trackedBePositions.clear();
         trackedWorkbenchPositions.clear();
+        suppressedWorkbenchPositions.clear();
         lastWindowAffectedPositions.clear();
         staleBenchGizmoChannels.clear();
         displayGlassDirty = false;
@@ -853,9 +869,17 @@ public final class NeoForgeWorldRenderBridge {
             PassengerPanelGlassOverlay.updateStaticEntries(allGlass);
         }
 
-        // 7. Check active workbench live-editor draft ONLY against tracked workbench blocks (O(1), 0-2 blocks)
+        // 7. Check active workbench live-editor draft (O(1) session target lookup + tracked fallback)
         BlockPos foundDraft = null;
-        if (!trackedWorkbenchPositions.isEmpty()) {
+        ModelWorkbenchSessionManager.WorkbenchTarget activeTarget = ModelWorkbenchScreen.sessionManager().activeTarget();
+        if (activeTarget instanceof ModelWorkbenchSessionManager.WorkbenchTarget.WorldCell wc
+                && wc.dimensionId().equals(level.dimension().location().toString())) {
+            BlockPos candidate = NeoForgeLevelBlockSpace.toBlockPos(wc.pos());
+            if (ModelWorkbenchScreen.activeEditorDraft(candidate) != null) {
+                foundDraft = candidate;
+            }
+        }
+        if (foundDraft == null && !trackedWorkbenchPositions.isEmpty()) {
             for (BlockPos wbPos : trackedWorkbenchPositions) {
                 if (ModelWorkbenchScreen.activeEditorDraft(wbPos) != null) {
                     foundDraft = wbPos;
@@ -868,10 +892,27 @@ public final class NeoForgeWorldRenderBridge {
             activeWorkbenchDraftPos = foundDraft;
             lastDraftMeshRev = Long.MIN_VALUE;
             if (prevDraft != null) {
+                suppressedWorkbenchPositions.remove(prevDraft);
                 applySingleBlockUpdate(level, prevDraft, ChunkPos.asLong(prevDraft.getX() >> 4, prevDraft.getZ() >> 4));
             }
             if (foundDraft != null) {
                 applySingleBlockUpdate(level, foundDraft, ChunkPos.asLong(foundDraft.getX() >> 4, foundDraft.getZ() >> 4));
+            }
+        }
+        // Self-healing invariant: any workbench suppressed while editing whose draft is now inactive MUST be restored
+        if (!suppressedWorkbenchPositions.isEmpty()) {
+            List<BlockPos> toRestore = null;
+            for (BlockPos suppressedPos : suppressedWorkbenchPositions) {
+                if (!suppressedPos.equals(foundDraft) && ModelWorkbenchScreen.activeEditorDraft(suppressedPos) == null) {
+                    if (toRestore == null) toRestore = new ArrayList<>(2);
+                    toRestore.add(suppressedPos);
+                }
+            }
+            if (toRestore != null) {
+                for (BlockPos restorePos : toRestore) {
+                    suppressedWorkbenchPositions.remove(restorePos);
+                    applySingleBlockUpdate(level, restorePos, ChunkPos.asLong(restorePos.getX() >> 4, restorePos.getZ() >> 4));
+                }
             }
         }
 
@@ -904,25 +945,7 @@ public final class NeoForgeWorldRenderBridge {
                 }
                 cit.remove();
                 if (!urgent) bulkEmitted++;
-                ChunkBucket b = chunkBuckets.get(key);
-                if (b == null || b.isCellsAndGizmosEmpty()) {
-                    if (b != null && b.staticSubmitted) {
-                        b.staticSubmitted = false;
-                        HexieCore.renderer().submit(worldEmitter.removeStaticChunk(key, worldGameTime));
-                        anyStaticChunkEmitted = true;
-                    }
-                    if (b != null && b.isCompletelyEmpty()) {
-                        chunkBuckets.remove(key);
-                    }
-                } else {
-                    List<StickerEntry> chunkStickers = b.stickersByPos.isEmpty() ? List.of() : collectBucketStickers(b);
-                    long missesBefore = missingAssetLookups;
-                    HexieCore.renderer().submit(worldEmitter.emitStaticChunk(
-                            key, worldGameTime, b.cells.values(), chunkStickers, b.benchGizmos.values(), camera));
-                    b.waitingForAssets = missesBefore != missingAssetLookups
-                            || (b.waitingForAssets && b.lastAssetCheck == curAssetGen);
-                    b.lastAssetCheck = curAssetGen;
-                    b.staticSubmitted = true;
+                if (emitSingleStaticChunk(key, worldGameTime, curAssetGen, camera)) {
                     anyStaticChunkEmitted = true;
                 }
             }
@@ -978,6 +1001,31 @@ public final class NeoForgeWorldRenderBridge {
         emitWorldPlacementPreview(mc, level);
     }
 
+    private boolean emitSingleStaticChunk(long key, long worldGameTime, long curAssetGen, Vec camera) {
+        ChunkBucket b = chunkBuckets.get(key);
+        if (b == null || b.isCellsAndGizmosEmpty()) {
+            boolean emitted = false;
+            if (b != null && b.staticSubmitted) {
+                b.staticSubmitted = false;
+                HexieCore.renderer().submit(worldEmitter.removeStaticChunk(key, worldGameTime));
+                emitted = true;
+            }
+            if (b != null && b.isCompletelyEmpty()) {
+                chunkBuckets.remove(key);
+            }
+            return emitted;
+        }
+        List<StickerEntry> chunkStickers = b.stickersByPos.isEmpty() ? List.of() : collectBucketStickers(b);
+        long missesBefore = missingAssetLookups;
+        HexieCore.renderer().submit(worldEmitter.emitStaticChunk(
+                key, worldGameTime, b.cells.values(), chunkStickers, b.benchGizmos.values(), camera));
+        b.waitingForAssets = missesBefore != missingAssetLookups
+                || (b.waitingForAssets && b.lastAssetCheck == curAssetGen);
+        b.lastAssetCheck = curAssetGen;
+        b.staticSubmitted = true;
+        return true;
+    }
+
     private static List<StickerEntry> collectBucketStickers(ChunkBucket b) {
         Map<UUID, StickerEntry> uniq = new LinkedHashMap<>();
         for (List<StickerEntry> list : b.stickersByPos.values()) {
@@ -1002,7 +1050,10 @@ public final class NeoForgeWorldRenderBridge {
             for (BlockPos bp : b.fpCells.keySet()) trackedBePositions.remove(bp.asLong());
             for (BlockPos bp : b.benchChannels.keySet()) trackedBePositions.remove(bp.asLong());
             for (String ch : b.benchChannels.values()) staleBenchGizmoChannels.add(ch);
-            for (BlockPos wb : b.workbenchPositions) trackedWorkbenchPositions.remove(wb);
+            for (BlockPos wb : b.workbenchPositions) {
+                trackedWorkbenchPositions.remove(wb);
+                suppressedWorkbenchPositions.remove(wb);
+            }
             if (!b.displayGlass.isEmpty()) displayGlassDirty = true;
             if (b.staticSubmitted && worldEmitter != null) {
                 HexieCore.renderer().submit(worldEmitter.removeStaticChunk(chunkKey, tick));
@@ -1109,24 +1160,25 @@ public final class NeoForgeWorldRenderBridge {
     }
 
     private void applySingleBlockUpdate(ClientLevel level, BlockPos pos, long chunkKey) {
+        BlockPos immPos = pos.immutable();
         int cx = ChunkPos.getX(chunkKey);
         int cz = ChunkPos.getZ(chunkKey);
         LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
         if (chunk == null) return;
-        BlockState state = chunk.getBlockState(pos);
-        BlockEntity be = chunk.getBlockEntity(pos);
+        BlockState state = chunk.getBlockState(immPos);
+        BlockEntity be = chunk.getBlockEntity(immPos);
         ChunkBucket bucket = chunkBuckets.get(chunkKey);
         if (be == null || be.isRemoved() || !isHeXieBlock(state)) {
-            trackedBePositions.remove(pos.asLong());
+            trackedBePositions.remove(immPos.asLong());
             if (bucket != null) {
-                removeBlockPosFromBucket(chunkKey, bucket, pos);
+                removeBlockPosFromBucket(chunkKey, bucket, immPos);
             }
             return;
         }
         if (bucket == null) {
             bucket = chunkBuckets.computeIfAbsent(chunkKey, k -> new ChunkBucket());
         }
-        updateBlockPosInBucket(level, chunkKey, bucket, pos, state, be);
+        updateBlockPosInBucket(level, chunkKey, bucket, immPos, state, be);
         if (dirtyCellsChunks.contains(chunkKey)) urgentDirtyCellsChunks.add(chunkKey);
         if (dirtyFpChunks.contains(chunkKey)) urgentDirtyFpChunks.add(chunkKey);
     }
@@ -1142,6 +1194,7 @@ public final class NeoForgeWorldRenderBridge {
         if (bucket.workbenchPositions.remove(pos)) {
             trackedWorkbenchPositions.remove(pos);
         }
+        suppressedWorkbenchPositions.remove(pos);
         if (bucket.displayGlass.remove(pos) != null) {
             displayGlassDirty = true;
         }
@@ -1162,7 +1215,8 @@ public final class NeoForgeWorldRenderBridge {
 
         if (be instanceof CarriageAssemblyBenchBlockEntity benchBe) {
             String ch = "bench_" + pos.asLong();
-            GizmoOverlaySubmission nextGizmo = benchBe.bench().buildOverlay(ch);
+            GizmoOverlaySubmission nextGizmo = AssemblyBenchOverlayDecorator.withBenchLocatorLines(
+                    benchBe.bench().buildOverlay(ch), pos);
             boolean changed = !Objects.equals(bucket.benchGizmos.put(pos, nextGizmo), nextGizmo);
             bucket.benchChannels.put(pos, ch);
             staleBenchGizmoChannels.remove(ch);
@@ -1176,12 +1230,15 @@ public final class NeoForgeWorldRenderBridge {
             bucket.workbenchPositions.add(pos);
             trackedWorkbenchPositions.add(pos);
             if (ModelWorkbenchScreen.activeEditorDraft(pos) != null) {
+                suppressedWorkbenchPositions.add(pos);
                 boolean changed = bucket.cells.remove(pos) != null;
                 if (changed) dirtyCellsChunks.add(chunkKey);
                 return;
             }
+            suppressedWorkbenchPositions.remove(pos);
         } else if (bucket.workbenchPositions.remove(pos)) {
             trackedWorkbenchPositions.remove(pos);
+            suppressedWorkbenchPositions.remove(pos);
         }
 
         // Unstickered FreePaint blocks -> per-chunk merged WorldFpCell (independent of world:<chunk>)
@@ -1629,7 +1686,8 @@ public final class NeoForgeWorldRenderBridge {
                 if (benchChannels == null) benchChannels = new ArrayList<>(2);
                 if (benchGizmos == null) benchGizmos = new ArrayList<>(2);
                 benchChannels.add(ch);
-                benchGizmos.add(benchBe.bench().buildOverlay(ch));
+                benchGizmos.add(AssemblyBenchOverlayDecorator.withBenchLocatorLines(
+                        benchBe.bench().buildOverlay(ch), pos));
                 continue;
             }
 
@@ -1812,11 +1870,51 @@ public final class NeoForgeWorldRenderBridge {
                 face == Face.SOUTH || face == Face.EAST, worldPose));
     }
 
+    private void restoreWorkbenchAfterEditorClose(ClientLevel level, BlockPos pos) {
+        if (pos == null) return;
+        BlockPos immPos = pos.immutable();
+        if (ModelWorkbenchScreen.activeEditorDraft(immPos) != null) {
+            // Editor session has not been cleared yet (e.g. hook called just before Screen#removed()).
+            // Mark for guaranteed restoration as soon as activeEditorDraft(immPos) returns null.
+            suppressedWorkbenchPositions.add(immPos);
+            pendingDirtyBlockPos.add(immPos);
+            return;
+        }
+        boolean wasActiveDraft = Objects.equals(activeWorkbenchDraftPos, immPos);
+        if (wasActiveDraft) {
+            activeWorkbenchDraftPos = null;
+            lastDraftMeshRev = Long.MIN_VALUE;
+        }
+        boolean wasSuppressed = suppressedWorkbenchPositions.remove(immPos);
+        if (level != null && worldEmitter != null) {
+            long chunkKey = ChunkPos.asLong(immPos.getX() >> 4, immPos.getZ() >> 4);
+            applySingleBlockUpdate(level, immPos, chunkKey);
+            if (dirtyCellsChunks.remove(chunkKey)) {
+                urgentDirtyCellsChunks.remove(chunkKey);
+                long worldGameTime = level.getGameTime();
+                Vec camera = cameraVec(Minecraft.getInstance());
+                boolean emitted = emitSingleStaticChunk(chunkKey, worldGameTime, CustomClientAssetCache.generation(), camera);
+                worldEmitter.tickAnimatedWorldBlocks(worldGameTime);
+                worldEmitter.emitAnimatedWorldTick(++animFrameCounter, camera)
+                        .ifPresent(HexieCore.renderer()::submit);
+                if (emitted && StickerClientController.hasAnyWorldWindows()) {
+                    StickerClientController.syncFreePaintExternalOwnership();
+                }
+            }
+            pendingDirtyBlockPos.remove(immPos);
+        } else {
+            pendingDirtyBlockPos.add(immPos);
+        }
+        if (wasActiveDraft || (wasSuppressed && activeWorkbenchDraftPos == null)) {
+            clearPreviewIfNeeded();
+        }
+    }
+
     private void emitLiveWorkbenchDraftPreview(BlockPos pos) {
         WorkbenchModels.SceneConfig liveDraft = ModelWorkbenchScreen.activeEditorDraft(pos);
         if (liveDraft == null) {
-            activeWorkbenchDraftPos = null;
-            clearPreviewIfNeeded();
+            Minecraft mc = Minecraft.getInstance();
+            restoreWorkbenchAfterEditorClose(mc != null ? mc.level : null, pos);
             return;
         }
         float previewDoor = ModelWorkbenchScreen.activeEditorDoorPreview(pos);
@@ -1836,15 +1934,29 @@ public final class NeoForgeWorldRenderBridge {
         var resolved = new CarriageDynamicVisualEmitter.WorkbenchAssets(liveDraft, worldAssets, false);
         for (String h : resolved.textureHashes()) queueWorkbenchSmoothPair(pb, h);
         String geomId = "hexie:ghost_wb_draft";
-        pb.addProceduralMesh(CustomSceneEmitter.buildWorkbenchMesh(
+        CustomSceneEmitter.WorkbenchSplitMeshes split = CustomSceneEmitter.buildWorkbenchSplitMeshes(
                 geomId, rev, liveDraft, doorProg, resolved::meshForHash,
                 resolved::hasTexture,
-                selectedIds, unselectedOpacity));
+                selectedIds, unselectedOpacity);
+        List<ModelPartRef> parts = new ArrayList<>(1 + split.lampBuckets().size());
+        if (split.normalMesh() != null && !split.normalMesh().isEmpty()) {
+            pb.addProceduralMesh(split.normalMesh());
+            parts.add(ModelPartRef.of(geomId, "solid"));
+        }
+        for (CustomSceneEmitter.WorkbenchLampBucket lb : split.lampBuckets()) {
+            if (lb.mesh().isEmpty()) continue;
+            pb.addProceduralMesh(lb.mesh());
+            parts.add(new ModelPartRef(lb.mesh().geometryId(), "solid", RenderPose.IDENTITY, lb.litParams()));
+        }
         lastDraftMeshRev = rev;
-        pb.addGroup(new ActionGroupFrame(
-                GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                rev, RenderPose.translated(pos.getX(), pos.getY(), pos.getZ()), Optional.empty(),
-                List.of(ModelPartRef.of(geomId, "solid")), InstanceParams.DEFAULT));
+        if (!parts.isEmpty()) {
+            pb.addGroup(new ActionGroupFrame(
+                    GROUP_GHOST_PREVIEW, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
+                    rev, RenderPose.translated(pos.getX(), pos.getY(), pos.getZ()), Optional.empty(),
+                    parts, InstanceParams.DEFAULT));
+        } else {
+            pb.removeGroup(GROUP_GHOST_PREVIEW);
+        }
         HexieCore.renderer().submit(pb.build());
         previewActive = true;
     }

@@ -388,10 +388,11 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         boolean skip = false;
         if (key != null && willow.train.hexie.HexieCore.MOD_ID.equals(key.getNamespace())) {
             String path = key.getPath();
-            // Keep the 3 compat BlockEntities that genuinely register BlockEntityRenderers!
+            // Keep BlockEntities that genuinely register BlockEntityRenderers!
             skip = !"create_hx_semaphore".equals(path)
                     && !"create_adjustable_semaphore".equals(path)
-                    && !"crh2a_physical_head_bogey".equals(path);
+                    && !"crh2a_physical_head_bogey".equals(path)
+                    && !"mcintosh128k".equals(path);
         }
         SKIP_WORLD_BE_CACHE.put(be.getType(), skip);
         return skip;

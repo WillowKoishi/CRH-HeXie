@@ -1,3 +1,15 @@
 {
-  "parent": "hexie:block/train_panel_sign"
+  "loader": "neoforge:separate_transforms",
+  "base": { "parent": "hexie:block/train_panel_sign" },
+  "textures": { "particle": "hexie:block/panel_slab_25t" },
+  "perspectives": {
+    "gui": {
+      "parent": "hexie:block/hexie_panel",
+      "textures": {
+        "0": "hexie:block/panel_slab_25t",
+        "particle": "hexie:block/panel_slab_25t"
+      },
+      "display": { "gui": { "rotation": [20, 210, 0] } }
+    }
+  }
 }

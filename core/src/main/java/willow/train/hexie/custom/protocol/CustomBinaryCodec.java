@@ -408,7 +408,7 @@ public final class CustomBinaryCodec {
         for (int i = 0; i < limit; i++) {
             roots.add(fromWorkbenchNode(c.roots().get(i), 0));
         }
-        return new SceneConfig(roots, c.version());
+        return new SceneConfig(roots, c.version() <= 5 ? SceneConfig.CURRENT_VERSION : c.version());
     }
 
     public static ModelWorkbenchCellData.WorkbenchNode toWorkbenchNode(Node node) {
@@ -458,6 +458,15 @@ public final class CustomBinaryCodec {
         } else {
             children = List.of();
         }
+        ModelWorkbenchCellData.NodeType cellNodeType = toZ0NodeType(n.nodeType());
+        ModelWorkbenchCellData.DoorPreset cellPreset =
+                (cellNodeType == ModelWorkbenchCellData.NodeType.DOOR && n.doorPreset() != null)
+                        ? toZ0DoorPreset(n.doorPreset())
+                        : null;
+        ModelWorkbenchCellData.CouplerSpec cellCoupler =
+                (cellNodeType == ModelWorkbenchCellData.NodeType.COUPLER && n.couplerSpec() != null)
+                        ? toZ0CouplerSpec(n.couplerSpec())
+                        : null;
         return new ModelWorkbenchCellData.WorkbenchNode(
                 n.id(), n.name(), n.group(), n.visible(), n.locked(),
                 n.posX(), n.posY(), n.posZ(),
@@ -466,10 +475,9 @@ public final class CustomBinaryCodec {
                 n.pivotX(), n.pivotY(), n.pivotZ(),
                 n.meshHash(), n.textureHash(), n.sourceFormat(),
                 children,
-                n.nodeType() == NodeType.DOOR
-                        ? ModelWorkbenchCellData.NodeType.DOOR
-                        : ModelWorkbenchCellData.NodeType.STATIC,
-                n.doorDurationTicks(), kfs, cbs, dibs);
+                cellNodeType,
+                n.doorDurationTicks(), kfs, cbs, dibs, cellPreset, toZ0RenderLayer(n.renderLayer()),
+                cellCoupler, toZ0LampSpec(n.lampSpec()), n.glassOpacity());
     }
 
     private static Node fromWorkbenchNode(ModelWorkbenchCellData.WorkbenchNode n, int depth) {
@@ -513,6 +521,15 @@ public final class CustomBinaryCodec {
         } else {
             children = List.of();
         }
+        NodeType nodeType = fromZ0NodeType(n.nodeType());
+        WorkbenchModels.DoorPreset doorPreset =
+                (nodeType == NodeType.DOOR && n.doorPreset() != null)
+                        ? fromZ0DoorPreset(n.doorPreset())
+                        : null;
+        WorkbenchModels.CouplerSpec couplerSpec =
+                (nodeType == NodeType.COUPLER && n.couplerSpec() != null)
+                        ? fromZ0CouplerSpec(n.couplerSpec())
+                        : null;
         return new Node(
                 n.id(), n.name(), n.group(), n.visible(), n.locked(),
                 n.posX(), n.posY(), n.posZ(),
@@ -521,8 +538,9 @@ public final class CustomBinaryCodec {
                 n.pivotX(), n.pivotY(), n.pivotZ(),
                 n.meshHash(), n.textureHash(), n.sourceFormat(),
                 children,
-                n.nodeType() == ModelWorkbenchCellData.NodeType.DOOR ? NodeType.DOOR : NodeType.STATIC,
-                n.doorDurationTicks(), kfs, cbs, dibs, WorkbenchModels.AnchorTag.NONE);
+                nodeType,
+                n.doorDurationTicks(), kfs, cbs, dibs, WorkbenchModels.AnchorTag.NONE, doorPreset,
+                fromZ0RenderLayer(n.renderLayer()), couplerSpec, fromZ0LampSpec(n.lampSpec()), n.glassOpacity());
     }
 
     // -------------------------------------------------------------------------
@@ -1786,7 +1804,7 @@ public final class CustomBinaryCodec {
 
     private static void writeWorkbenchNodeBody(
             DataOutput out, ModelWorkbenchCellData.WorkbenchNode n, int depth) throws IOException {
-        writeWorkbenchNodeBody(out, n, depth, 1);
+        writeWorkbenchNodeBody(out, n, depth, 5);
     }
 
     private static void writeWorkbenchNodeBody(
@@ -1843,6 +1861,41 @@ public final class CustomBinaryCodec {
             }
         }
 
+        if (wireVersion >= 3) {
+            ModelWorkbenchCellData.DoorPreset dp = n.doorPreset();
+            if (dp != null) {
+                out.writeBoolean(true);
+                out.writeByte(dp.motionType().ordinal());
+                out.writeByte(dp.moveDirection().ordinal());
+                out.writeByte(dp.outwardDirection().ordinal());
+            } else {
+                out.writeBoolean(false);
+            }
+        }
+
+        if (wireVersion >= 4) {
+            out.writeByte(n.renderLayer().ordinal());
+        }
+
+        if (wireVersion >= 5) {
+            out.writeFloat(n.glassOpacity());
+            ModelWorkbenchCellData.LampSpec ls = n.lampSpec() != null ? n.lampSpec() : ModelWorkbenchCellData.LampSpec.NONE;
+            out.writeByte(ls.mode().ordinal());
+            out.writeFloat(ls.intensity());
+            ModelWorkbenchCellData.CouplerSpec cs =
+                    n.nodeType() == ModelWorkbenchCellData.NodeType.COUPLER ? n.couplerSpec() : null;
+            if (cs != null) {
+                out.writeBoolean(true);
+                writeUtf(out, cs.couplerModelId(), UTF_NODE_ID_BYTES);
+                out.writeByte(cs.facing().ordinal());
+                out.writeFloat(cs.pivotX()); out.writeFloat(cs.pivotY()); out.writeFloat(cs.pivotZ());
+                out.writeFloat(cs.contactX()); out.writeFloat(cs.contactY()); out.writeFloat(cs.contactZ());
+                out.writeFloat(cs.maxExtension());
+            } else {
+                out.writeBoolean(false);
+            }
+        }
+
         int chCount = depth < ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH
                 ? Math.min(n.children().size(), ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN)
                 : 0;
@@ -1854,7 +1907,7 @@ public final class CustomBinaryCodec {
 
     private static ModelWorkbenchCellData.WorkbenchNode readWorkbenchNodeBody(DataInput in, int depth)
             throws IOException {
-        return readWorkbenchNodeBody(in, depth, 1);
+        return readWorkbenchNodeBody(in, depth, 5);
     }
 
     private static ModelWorkbenchCellData.WorkbenchNode readWorkbenchNodeBody(DataInput in, int depth, int wireVersion)
@@ -1915,6 +1968,44 @@ public final class CustomBinaryCodec {
             }
         }
 
+        ModelWorkbenchCellData.DoorPreset doorPreset = null;
+        if (wireVersion >= 3 && in.readBoolean()) {
+            ModelWorkbenchCellData.DoorMotionType mt = readEnum(
+                    in, ModelWorkbenchCellData.DoorMotionType.values(), "DoorMotionType");
+            ModelWorkbenchCellData.DoorDirection mv = readEnum(
+                    in, ModelWorkbenchCellData.DoorDirection.values(), "DoorDirection");
+            ModelWorkbenchCellData.DoorDirection outDir = readEnum(
+                    in, ModelWorkbenchCellData.DoorDirection.values(), "DoorDirection");
+            doorPreset = new ModelWorkbenchCellData.DoorPreset(mt, mv, outDir);
+        }
+
+        ModelWorkbenchCellData.RenderLayer renderLayer = ModelWorkbenchCellData.RenderLayer.AUTO;
+        if (wireVersion >= 4) {
+            renderLayer = readEnum(in, ModelWorkbenchCellData.RenderLayer.values(), "RenderLayer");
+        }
+
+        float glassOpacity = ModelWorkbenchCellData.WorkbenchNode.DEFAULT_GLASS_OPACITY;
+        ModelWorkbenchCellData.LampSpec lampSpec = ModelWorkbenchCellData.LampSpec.NONE;
+        ModelWorkbenchCellData.CouplerSpec couplerSpec = null;
+        if (wireVersion >= 5) {
+            glassOpacity = in.readFloat();
+            ModelWorkbenchCellData.LampMode lm = readEnum(
+                    in, ModelWorkbenchCellData.LampMode.values(), "LampMode");
+            float lampIntensity = in.readFloat();
+            lampSpec = new ModelWorkbenchCellData.LampSpec(lm, lampIntensity);
+            if (in.readBoolean()) {
+                String modelId = readUtf(in, UTF_NODE_ID_BYTES);
+                Face facing = readEnum(in, Face.values(), "Face");
+                float cpx = in.readFloat(), cpy = in.readFloat(), cpz = in.readFloat();
+                float ccx = in.readFloat(), ccy = in.readFloat(), ccz = in.readFloat();
+                float maxExt = in.readFloat();
+                if (nodeType == ModelWorkbenchCellData.NodeType.COUPLER) {
+                    couplerSpec = new ModelWorkbenchCellData.CouplerSpec(
+                            modelId, facing, cpx, cpy, cpz, ccx, ccy, ccz, maxExt);
+                }
+            }
+        }
+
         int chCount = readCount(in, ModelWorkbenchCellData.WorkbenchNode.MAX_CHILDREN, "WorkbenchNode children");
         // CRITICAL [P1-33]: reject immediately if depth >= MAX_DEPTH && chCount > 0 (never recurse past MAX_DEPTH)
         if (depth >= ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH && chCount > 0) {
@@ -1931,7 +2022,8 @@ public final class CustomBinaryCodec {
                 id, name, group, visible, locked,
                 px, py, pz, rx, ry, rz, sx, sy, sz, vx, vy, vz,
                 meshHash, textureHash, sourceFormat,
-                children, nodeType, doorDuration, kfs, cbs, dibs);
+                children, nodeType, doorDuration, kfs, cbs, dibs, doorPreset, renderLayer,
+                couplerSpec, lampSpec, glassOpacity);
     }
 
     private static WorkbenchColliderCellData readWorkbenchColliderBody(DataInput in) throws IOException {
@@ -2241,6 +2333,150 @@ public final class CustomBinaryCodec {
             case CROWN_SIDE -> RoofPaintSlot.CROWN_SIDE;
             case CROWN_MID -> RoofPaintSlot.CROWN_MID;
         };
+    }
+
+    private static ModelWorkbenchCellData.DoorPreset toZ0DoorPreset(WorkbenchModels.DoorPreset p) {
+        if (p == null) return null;
+        return new ModelWorkbenchCellData.DoorPreset(
+                toZ0DoorMotionType(p.motionType()),
+                toZ0DoorDirection(p.moveDirection()),
+                toZ0DoorDirection(p.outwardDirection()));
+    }
+
+    private static WorkbenchModels.DoorPreset fromZ0DoorPreset(ModelWorkbenchCellData.DoorPreset p) {
+        if (p == null) return null;
+        return new WorkbenchModels.DoorPreset(
+                fromZ0DoorMotionType(p.motionType()),
+                fromZ0DoorDirection(p.moveDirection()),
+                fromZ0DoorDirection(p.outwardDirection()));
+    }
+
+    private static ModelWorkbenchCellData.DoorMotionType toZ0DoorMotionType(WorkbenchModels.DoorMotionType t) {
+        if (t == null) return ModelWorkbenchCellData.DoorMotionType.SLIDING;
+        return switch (t) {
+            case PLUG -> ModelWorkbenchCellData.DoorMotionType.PLUG;
+            case SLIDING -> ModelWorkbenchCellData.DoorMotionType.SLIDING;
+            case FOLDING -> ModelWorkbenchCellData.DoorMotionType.FOLDING;
+        };
+    }
+
+    private static WorkbenchModels.DoorMotionType fromZ0DoorMotionType(ModelWorkbenchCellData.DoorMotionType t) {
+        if (t == null) return WorkbenchModels.DoorMotionType.SLIDING;
+        return switch (t) {
+            case PLUG -> WorkbenchModels.DoorMotionType.PLUG;
+            case SLIDING -> WorkbenchModels.DoorMotionType.SLIDING;
+            case FOLDING -> WorkbenchModels.DoorMotionType.FOLDING;
+        };
+    }
+
+    private static ModelWorkbenchCellData.DoorDirection toZ0DoorDirection(WorkbenchModels.DoorDirection d) {
+        if (d == null) return ModelWorkbenchCellData.DoorDirection.POS_X;
+        return switch (d) {
+            case POS_X -> ModelWorkbenchCellData.DoorDirection.POS_X;
+            case NEG_X -> ModelWorkbenchCellData.DoorDirection.NEG_X;
+            case POS_Y -> ModelWorkbenchCellData.DoorDirection.POS_Y;
+            case NEG_Y -> ModelWorkbenchCellData.DoorDirection.NEG_Y;
+            case POS_Z -> ModelWorkbenchCellData.DoorDirection.POS_Z;
+            case NEG_Z -> ModelWorkbenchCellData.DoorDirection.NEG_Z;
+        };
+    }
+
+    private static WorkbenchModels.DoorDirection fromZ0DoorDirection(ModelWorkbenchCellData.DoorDirection d) {
+        if (d == null) return WorkbenchModels.DoorDirection.POS_X;
+        return switch (d) {
+            case POS_X -> WorkbenchModels.DoorDirection.POS_X;
+            case NEG_X -> WorkbenchModels.DoorDirection.NEG_X;
+            case POS_Y -> WorkbenchModels.DoorDirection.POS_Y;
+            case NEG_Y -> WorkbenchModels.DoorDirection.NEG_Y;
+            case POS_Z -> WorkbenchModels.DoorDirection.POS_Z;
+            case NEG_Z -> WorkbenchModels.DoorDirection.NEG_Z;
+        };
+    }
+
+    private static ModelWorkbenchCellData.RenderLayer toZ0RenderLayer(WorkbenchModels.RenderLayer layer) {
+        if (layer == null) return ModelWorkbenchCellData.RenderLayer.AUTO;
+        return switch (layer) {
+            case AUTO -> ModelWorkbenchCellData.RenderLayer.AUTO;
+            case OPAQUE -> ModelWorkbenchCellData.RenderLayer.OPAQUE;
+            case CUTOUT -> ModelWorkbenchCellData.RenderLayer.CUTOUT;
+            case GLASS -> ModelWorkbenchCellData.RenderLayer.GLASS;
+        };
+    }
+
+    private static WorkbenchModels.RenderLayer fromZ0RenderLayer(ModelWorkbenchCellData.RenderLayer layer) {
+        if (layer == null) return WorkbenchModels.RenderLayer.AUTO;
+        return switch (layer) {
+            case AUTO -> WorkbenchModels.RenderLayer.AUTO;
+            case OPAQUE -> WorkbenchModels.RenderLayer.OPAQUE;
+            case CUTOUT -> WorkbenchModels.RenderLayer.CUTOUT;
+            case GLASS -> WorkbenchModels.RenderLayer.GLASS;
+        };
+    }
+
+    private static ModelWorkbenchCellData.NodeType toZ0NodeType(NodeType t) {
+        if (t == null) return ModelWorkbenchCellData.NodeType.STATIC;
+        return switch (t) {
+            case STATIC -> ModelWorkbenchCellData.NodeType.STATIC;
+            case DOOR -> ModelWorkbenchCellData.NodeType.DOOR;
+            case COUPLER -> ModelWorkbenchCellData.NodeType.COUPLER;
+        };
+    }
+
+    private static NodeType fromZ0NodeType(ModelWorkbenchCellData.NodeType t) {
+        if (t == null) return NodeType.STATIC;
+        return switch (t) {
+            case STATIC -> NodeType.STATIC;
+            case DOOR -> NodeType.DOOR;
+            case COUPLER -> NodeType.COUPLER;
+        };
+    }
+
+    private static ModelWorkbenchCellData.LampSpec toZ0LampSpec(WorkbenchModels.LampSpec s) {
+        if (s == null) return ModelWorkbenchCellData.LampSpec.NONE;
+        return new ModelWorkbenchCellData.LampSpec(toZ0LampMode(s.mode()), s.intensity());
+    }
+
+    private static WorkbenchModels.LampSpec fromZ0LampSpec(ModelWorkbenchCellData.LampSpec s) {
+        if (s == null) return WorkbenchModels.LampSpec.NONE;
+        return new WorkbenchModels.LampSpec(fromZ0LampMode(s.mode()), s.intensity());
+    }
+
+    private static ModelWorkbenchCellData.LampMode toZ0LampMode(WorkbenchModels.LampMode m) {
+        if (m == null) return ModelWorkbenchCellData.LampMode.OFF;
+        return switch (m) {
+            case OFF -> ModelWorkbenchCellData.LampMode.OFF;
+            case ALWAYS -> ModelWorkbenchCellData.LampMode.ALWAYS;
+            case HEADLIGHT -> ModelWorkbenchCellData.LampMode.HEADLIGHT;
+            case TAILLIGHT -> ModelWorkbenchCellData.LampMode.TAILLIGHT;
+        };
+    }
+
+    private static WorkbenchModels.LampMode fromZ0LampMode(ModelWorkbenchCellData.LampMode m) {
+        if (m == null) return WorkbenchModels.LampMode.OFF;
+        return switch (m) {
+            case OFF -> WorkbenchModels.LampMode.OFF;
+            case ALWAYS -> WorkbenchModels.LampMode.ALWAYS;
+            case HEADLIGHT -> WorkbenchModels.LampMode.HEADLIGHT;
+            case TAILLIGHT -> WorkbenchModels.LampMode.TAILLIGHT;
+        };
+    }
+
+    private static ModelWorkbenchCellData.CouplerSpec toZ0CouplerSpec(WorkbenchModels.CouplerSpec c) {
+        if (c == null) return null;
+        return new ModelWorkbenchCellData.CouplerSpec(
+                c.couplerModelId(), c.facing(),
+                c.pivotX(), c.pivotY(), c.pivotZ(),
+                c.contactX(), c.contactY(), c.contactZ(),
+                c.maxExtension());
+    }
+
+    private static WorkbenchModels.CouplerSpec fromZ0CouplerSpec(ModelWorkbenchCellData.CouplerSpec c) {
+        if (c == null) return null;
+        return new WorkbenchModels.CouplerSpec(
+                c.couplerModelId(), c.facing(),
+                c.pivotX(), c.pivotY(), c.pivotZ(),
+                c.contactX(), c.contactY(), c.contactZ(),
+                c.maxExtension());
     }
 
     // -------------------------------------------------------------------------

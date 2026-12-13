@@ -1,0 +1,13 @@
+{
+  "parent": "minecraft:block/block",
+  "loader": "neoforge:obj",
+  "ambientocclusion": false,
+  "automatic_culling": false,
+  "flip_v": true,
+  "render_type": "minecraft:cutout",
+  "model": "hexie:models/block/mcintosh128k.obj",
+  "textures": {
+    "particle": "hexie:block/mcintosh128k",
+    "t0": "hexie:block/mcintosh128k"
+  }
+}

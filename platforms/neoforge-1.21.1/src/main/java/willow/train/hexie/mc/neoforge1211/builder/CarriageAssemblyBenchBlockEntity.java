@@ -206,10 +206,27 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
 
     public CarriageAssemblyBench bench() { return bench; }
 
-    public record FloppyOpResult(boolean success, String message, ItemStack floppy) {}
+    public record FloppyOpResult(boolean success, String message, ItemStack floppy, int conflictCount) {
+        public FloppyOpResult(boolean success, String message, ItemStack floppy) {
+            this(success, message, floppy, 0);
+        }
+    }
 
     public ItemStack mirrorFloppyStack() {
         return insertedStack.copy();
+    }
+
+    /** Non-allocating read-only view of the inserted floppy for client tabletop rendering, or {@link ItemStack#EMPTY}. */
+    public ItemStack insertedFloppyForRender() {
+        return insertedStack;
+    }
+
+    /** Horizontal facing of this Assembly Bench block. */
+    public Direction facing() {
+        BlockState state = getBlockState();
+        return state.hasProperty(CarriageAssemblyBenchBlock.FACING)
+                ? state.getValue(CarriageAssemblyBenchBlock.FACING)
+                : Direction.NORTH;
     }
 
     boolean matchesFloppy(ItemStack current) {
@@ -261,7 +278,11 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                 NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
             }
             syncToClients();
-            return new FloppyOpResult(res.success(), res.message(), res.success() ? mirrorFloppyStack() : ItemStack.EMPTY);
+            return new FloppyOpResult(
+                    res.success(),
+                    res.message(),
+                    res.success() ? mirrorFloppyStack() : ItemStack.EMPTY,
+                    res.conflictingWorldCells().size());
         } catch (IOException e) {
             return new FloppyOpResult(false, "Bench error: " + e.getMessage(), ItemStack.EMPTY);
         }

@@ -223,7 +223,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                     }
                     syncFloppySlotFromBench();
                     BuilderNetworkHandlers.sendBenchState(sp, be.bench());
-                    BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                    sendInsertStatus(sp, res);
                     broadcastFullState();
                     return;
                 }
@@ -258,7 +258,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                         }
                         syncFloppySlotFromBench();
                         BuilderNetworkHandlers.sendBenchState(sp, bench);
-                        BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                        sendInsertStatus(sp, res);
                     } else if (!carried.isEmpty() && carried.getItem() instanceof HarmonyMediaItem) {
                         BuilderNetworkHandlers.sendStatus(sp, false,
                                 "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)");
@@ -319,7 +319,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                         }
                         syncFloppySlotFromBench();
                         BuilderNetworkHandlers.sendBenchState(sp, bench);
-                        BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
+                        sendInsertStatus(sp, res);
                     } else if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING && invStack.isEmpty()) {
                         var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());
                         if (res.success() && !res.floppy().isEmpty()) {
@@ -341,6 +341,15 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
             }
             default -> broadcastFullState();
         }
+    }
+
+    private static void sendInsertStatus(ServerPlayer sp, CarriageAssemblyBenchBlockEntity.FloppyOpResult res) {
+        if (!res.success() && res.conflictCount() > 0) {
+            BuilderNetworkHandlers.sendStatusKey(
+                    sp, false, "message.hexie.builder.bench_area_occupied", Integer.toString(res.conflictCount()));
+            return;
+        }
+        BuilderNetworkHandlers.sendStatus(sp, res.success(), res.message());
     }
 
     /** Initialize once and follow slot updates, including menu sync and quick moves. */

@@ -28,6 +28,7 @@ import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -237,6 +238,29 @@ public final class CarriageAssemblyBench {
         }
     }
 
+    /**
+     * Non-destructively scans the entire current elevated capture box ({@link #boxMin()}..{@link #boxMax()})
+     * via {@link BlockSpaceOps#isTargetVacant(BlockSpace, Cell, BlockStateData)} and returns all occupied
+     * world cells.
+     */
+    public List<Cell> findOccupiedCaptureBoxCells(BlockSpace worldSpace) {
+        Objects.requireNonNull(worldSpace, "worldSpace");
+        Cell min = boxMin();
+        Cell max = boxMax();
+        List<Cell> occupied = new ArrayList<>();
+        for (int x = min.x(); x <= max.x(); x++) {
+            for (int y = min.y(); y <= max.y(); y++) {
+                for (int z = min.z(); z <= max.z(); z++) {
+                    Cell cell = new Cell(x, y, z);
+                    if (!BlockSpaceOps.isTargetVacant(worldSpace, cell, null)) {
+                        occupied.add(cell);
+                    }
+                }
+            }
+        }
+        return List.copyOf(occupied);
+    }
+
     /** Inserts an empty Harmony Floppy to start building a fresh carriage in the elevated capture box. */
     public ExpandResult insertEmptyFloppy(StorageMediaRef floppy) {
         Objects.requireNonNull(floppy, "floppy");
@@ -253,6 +277,30 @@ public final class CarriageAssemblyBench {
         this.configuredBogeys = List.of();
         this.configuredCouplers = List.of();
         return new ExpandResult(true, List.of(), "Empty floppy inserted; build inside capture frame");
+    }
+
+    /**
+     * Inserts an empty Harmony Floppy only when the entire elevated capture box ({@link #boxMin()}..
+     * {@link #boxMax()}) is vacant in {@code worldSpace}; if any block occupies the capture area,
+     * records all blocking cells, transitions to {@link SlotState#CONFLICT_BLOCKED}, and rejects insertion.
+     */
+    public ExpandResult insertEmptyFloppy(StorageMediaRef floppy, BlockSpace worldSpace) {
+        Objects.requireNonNull(floppy, "floppy");
+        Objects.requireNonNull(worldSpace, "worldSpace");
+        if (floppy.mediaKind() != StorageMediaRef.MediaKind.FLOPPY || !floppy.isEmpty()) {
+            return new ExpandResult(false, List.of(), "Requires an empty Harmony Floppy");
+        }
+        if (slotState == SlotState.LOADED_EDITING) {
+            return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
+        }
+        List<Cell> occupied = findOccupiedCaptureBoxCells(worldSpace);
+        if (!occupied.isEmpty()) {
+            this.lastConflicts = occupied;
+            this.slotState = SlotState.CONFLICT_BLOCKED;
+            return new ExpandResult(false, this.lastConflicts,
+                    "Build area is not empty: " + occupied.size() + " occupied cell(s) in capture area");
+        }
+        return insertEmptyFloppy(floppy);
     }
 
     /**
@@ -292,7 +340,7 @@ public final class CarriageAssemblyBench {
                     "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)");
         }
         if (floppy.isEmpty()) {
-            return insertEmptyFloppy(floppy);
+            return insertEmptyFloppy(floppy, worldSpace);
         }
         if (slotState == SlotState.LOADED_EDITING) {
             return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
@@ -380,28 +428,37 @@ public final class CarriageAssemblyBench {
             }
         }
 
-        // Non-destructive conflict scan using BlockSpaceOps.isTargetVacant (respects waterlogged + water source level=0)
-        // and verifies every participant attachment target cell is in bounds before touching the world.
-        List<Cell> conflicts = new ArrayList<>(BlockSpaceOps.findConflicts(worldSpace, targetWorldBlocks));
+        // Non-destructive conflict scan: reject if ANY non-vacant block exists anywhere in the capture box
+        // (boxMin..boxMax) OR at any target archive / participant cell before touching the world.
+        Set<Cell> conflictSet = new LinkedHashSet<>();
+        Cell bMin = boxMin();
+        Cell bMax = boxMax();
+        for (int x = bMin.x(); x <= bMax.x(); x++) {
+            for (int y = bMin.y(); y <= bMax.y(); y++) {
+                for (int z = bMin.z(); z <= bMax.z(); z++) {
+                    Cell cell = new Cell(x, y, z);
+                    if (!BlockSpaceOps.isTargetVacant(worldSpace, cell, targetWorldBlocks.get(cell))) {
+                        conflictSet.add(cell);
+                    }
+                }
+            }
+        }
+        conflictSet.addAll(BlockSpaceOps.findConflicts(worldSpace, targetWorldBlocks));
         if (!extraParticipantTargetBlocks.isEmpty()) {
-            conflicts.addAll(BlockSpaceOps.findConflicts(worldSpace, extraParticipantTargetBlocks));
+            conflictSet.addAll(BlockSpaceOps.findConflicts(worldSpace, extraParticipantTargetBlocks));
         }
         if (!sectionAttachmentWorldCells.isEmpty()) {
-            Set<Cell> conflictSet = new LinkedHashSet<>(conflicts);
             for (Cell wc : sectionAttachmentWorldCells) {
                 if (!worldSpace.inBounds(wc)) {
                     conflictSet.add(wc);
                 }
             }
-            if (conflictSet.size() != conflicts.size()) {
-                conflicts = new ArrayList<>(conflictSet);
-            }
         }
-        if (!conflicts.isEmpty()) {
-            this.lastConflicts = List.copyOf(conflicts);
+        if (!conflictSet.isEmpty()) {
+            this.lastConflicts = List.copyOf(conflictSet);
             this.slotState = SlotState.CONFLICT_BLOCKED;
             return new ExpandResult(false, this.lastConflicts,
-                    "Expansion blocked: " + conflicts.size() + " occupied cell(s) in capture area");
+                    "Expansion blocked: " + this.lastConflicts.size() + " occupied cell(s) in capture area");
         }
 
         // Snapshot pre-existing attachment IDs inside the capture volume (including air cells) and prior states
@@ -677,14 +734,8 @@ public final class CarriageAssemblyBench {
             referencedHashes.addAll(participants.collectAllAssets(
                     new ArchiveParticipant.AssetContext(canonicalBlocks, canonicalCapturedAttachments)));
 
-            Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = new LinkedHashMap<>();
-            for (AssetHash hash : referencedHashes) {
-                var meta = assetStore.meta(hash)
-                        .orElseThrow(() -> new IOException("Referenced asset metadata missing: " + hash));
-                byte[] bytes = assetStore.get(hash)
-                        .orElseThrow(() -> new IOException("Referenced asset bytes missing: " + hash));
-                embedded.put(hash, new CrhArchive.EmbeddedAsset(meta.kind(), bytes));
-            }
+            Map<AssetHash, CrhArchive.EmbeddedAsset> embedded =
+                    CrhArchiveCodec.collectEmbeddedAssets(referencedHashes, assetStore);
 
             // 3. Scan actual bogey & coupler blocks + arbitrary-block BogeyAttachmentPayloads via strong-typed payloads
             Map<Cell, List<BogeyAttachmentPayload>> canonicalAttachedBogeys = new LinkedHashMap<>();
@@ -1064,7 +1115,31 @@ public final class CarriageAssemblyBench {
                 }
             }
 
-            // Coupler scan: CouplerRegistry -> hot-reloadable CouplerCatalog -> canonical built-in defaults -> fallback
+            // Coupler scan: ModelWorkbench coupler roots -> CouplerRegistry -> CouplerCatalog -> canonical defaults -> fallback
+            if (isHexie && "model_workbench".equals(path)) {
+                Optional<ModelWorkbenchCellData> wbOpt = state.payloadAs(ModelWorkbenchCellData.class);
+                if (wbOpt.isPresent() && wbOpt.get().hasCouplerRoots()) {
+                    Point3 center = new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5);
+                    for (ModelWorkbenchCellData.WorkbenchNode root : wbOpt.get().couplerRoots()) {
+                        if (!root.visible()) continue;
+                        ModelWorkbenchCellData.CouplerSpec cs = root.couplerSpec() != null
+                                ? root.couplerSpec() : ModelWorkbenchCellData.CouplerSpec.DEFAULT;
+                        CouplingFacing facing = BlockStateRotator.toCouplingFacing(cs.effectiveFacing());
+                        Point3 unrotPivot = unrotateByFacing(facing, cs.pivotX(), cs.pivotY() - 0.5, cs.pivotZ());
+                        outCouplers.add(new CrhArchive.CouplerSnapshot(
+                                facing,
+                                center,
+                                unrotPivot.x(),
+                                unrotPivot.z(),
+                                CouplingKind.RIGID,
+                                cs.maxExtension(),
+                                CouplerCellData.canonicalizeCouplerModel(cs.couplerModelId())
+                        ));
+                    }
+                    continue;
+                }
+            }
+
             if (couplerRegistry != null) {
                 Optional<CouplerType> regCoupler = couplerRegistry.findType(state.blockId());
                 if (regCoupler.isPresent()) {
@@ -1135,6 +1210,15 @@ public final class CarriageAssemblyBench {
                 ? scannedTunedFloorHeight
                 : benchFloorHeight;
         return new RunningGearScanResult(effectiveFloorHeight, tunedHeightsConsistent);
+    }
+
+    private static Point3 unrotateByFacing(CouplingFacing facing, double x, double y, double z) {
+        return switch (facing) {
+            case NORTH -> new Point3(x, y, z);
+            case EAST -> new Point3(z, y, -x);
+            case SOUTH -> new Point3(-x, y, -z);
+            case WEST -> new Point3(-z, y, x);
+        };
     }
 
     private static boolean isValidCrh2aHeadBogeyFloor(

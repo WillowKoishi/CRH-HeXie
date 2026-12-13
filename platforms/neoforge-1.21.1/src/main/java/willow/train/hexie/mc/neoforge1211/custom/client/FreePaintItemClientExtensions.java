@@ -23,6 +23,7 @@ import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 import willow.train.hexie.mc.neoforge1211.base.ItemData;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
+import willow.train.hexie.mc.neoforge1211.render.InventoryBlockModels;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.InstanceParams;
 import willow.train.hexie.render.ModelPartRef;
@@ -43,7 +44,7 @@ public final class FreePaintItemClientExtensions {
     private static volatile long lastUploadedGen = -1L;
 
     private record ItemCacheKey(int kind, net.minecraft.nbt.CompoundTag tag, boolean guiSlot, long assetGen) {}
-    private record CachedItemRender(Viewport3DRequest request, RenderPose itemPose) {}
+    private record CachedItemRender(Viewport3DRequest request, Matrix4f localTransform) {}
     private static final java.util.Map<ItemCacheKey, CachedItemRender> ITEM_RENDER_CACHE =
             new java.util.LinkedHashMap<>(64, 0.75f, true) {
                 @Override
@@ -159,12 +160,27 @@ public final class FreePaintItemClientExtensions {
                 light, List.of(frame), List.of(), List.of(mesh), List.of());
     }
 
-    private static void dispatchRequest(Viewport3DRequest req, PoseStack poseStack, MultiBufferSource buffers) {
+    @SuppressWarnings("deprecation")
+    private static Matrix4f guiCorrection(ItemStack stack, ProceduralMeshSpec mesh) {
+        var model = Minecraft.getInstance().getItemRenderer().getItemModelShaper().getItemModel(stack);
+        return InventoryBlockModels.meshCorrection(model.getTransforms().gui, mesh);
+    }
+
+    private static Matrix4f itemMatrix(RenderPose pose) {
+        Vec t = pose.translation();
+        Vec s = pose.scale();
+        return new Matrix4f().translation((float) t.x(), (float) t.y(), (float) t.z())
+                .scale((float) s.x(), (float) s.y(), (float) s.z());
+    }
+
+    private static void dispatchRequest(CachedItemRender cached, PoseStack poseStack, MultiBufferSource buffers) {
+        Viewport3DRequest req = cached.request();
         if (req == null) return;
         if (buffers instanceof MultiBufferSource.BufferSource bs) {
             bs.endBatch();
         }
         SCRATCH_MV.set(RenderSystem.getModelViewMatrix()).mul(poseStack.last().pose());
+        if (cached.localTransform() != null) SCRATCH_MV.mul(cached.localTransform());
         SCRATCH_MV.get(SCRATCH_MV16);
         RenderSystem.getProjectionMatrix().get(SCRATCH_PROJ16);
         HexieCore.renderer().renderViewportWithMatrices(req, SCRATCH_MV16, SCRATCH_PROJ16);
@@ -190,10 +206,11 @@ public final class FreePaintItemClientExtensions {
                 String geomId = "hexie:item_fp_panel:" + Long.toUnsignedString(rev, 16);
                 ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintPanelItemMesh(
                         geomId, rev, cfg, guiSlot, h -> CustomClientAssetCache.rgbaForHash(h) != null);
-                cached = new CachedItemRender(buildRequest("item_panel", mesh, guiSlot), null);
+                cached = new CachedItemRender(buildRequest("item_panel", mesh, guiSlot),
+                        guiSlot ? guiCorrection(stack, mesh) : null);
                 ITEM_RENDER_CACHE.put(new ItemCacheKey(0, tag != null ? tag.copy() : null, guiSlot, gen), cached);
             }
-            dispatchRequest(cached.request(), pose, buffers);
+            dispatchRequest(cached, pose, buffers);
         }
     }
 
@@ -217,18 +234,11 @@ public final class FreePaintItemClientExtensions {
                 String geomId = "hexie:item_fp_roof:" + Long.toUnsignedString(rev, 16);
                 ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintRoofItemMesh(
                         geomId, rev, cfg, h -> CustomClientAssetCache.rgbaForHash(h) != null);
-                RenderPose itemPose = CustomSceneEmitter.buildFreePaintRoofItemPose(cfg, guiSlot);
-                cached = new CachedItemRender(buildRequest("item_roof", mesh, guiSlot), itemPose);
+                cached = new CachedItemRender(buildRequest("item_roof", mesh, guiSlot),
+                        guiSlot ? guiCorrection(stack, mesh) : itemMatrix(CustomSceneEmitter.buildFreePaintRoofItemPose(cfg, false)));
                 ITEM_RENDER_CACHE.put(new ItemCacheKey(1, tag != null ? tag.copy() : null, guiSlot, gen), cached);
             }
-            RenderPose itemPose = cached.itemPose();
-            Vec t = itemPose.translation();
-            Vec s = itemPose.scale();
-            pose.pushPose();
-            pose.translate((float) t.x(), (float) t.y(), (float) t.z());
-            pose.scale((float) s.x(), (float) s.y(), (float) s.z());
-            dispatchRequest(cached.request(), pose, buffers);
-            pose.popPose();
+            dispatchRequest(cached, pose, buffers);
         }
     }
 
@@ -252,18 +262,11 @@ public final class FreePaintItemClientExtensions {
                 String geomId = "hexie:item_fp_omni:" + Long.toUnsignedString(rev, 16);
                 ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintOmniItemMesh(
                         geomId, rev, cfg, guiSlot, h -> CustomClientAssetCache.rgbaForHash(h) != null);
-                RenderPose itemPose = CustomSceneEmitter.buildFreePaintOmniItemPose(cfg, guiSlot);
-                cached = new CachedItemRender(buildRequest("item_omni", mesh, guiSlot), itemPose);
+                cached = new CachedItemRender(buildRequest("item_omni", mesh, guiSlot),
+                        guiSlot ? guiCorrection(stack, mesh) : itemMatrix(CustomSceneEmitter.buildFreePaintOmniItemPose(cfg, false)));
                 ITEM_RENDER_CACHE.put(new ItemCacheKey(2, tag != null ? tag.copy() : null, guiSlot, gen), cached);
             }
-            RenderPose itemPose = cached.itemPose();
-            Vec t = itemPose.translation();
-            Vec s = itemPose.scale();
-            pose.pushPose();
-            pose.translate((float) t.x(), (float) t.y(), (float) t.z());
-            pose.scale((float) s.x(), (float) s.y(), (float) s.z());
-            dispatchRequest(cached.request(), pose, buffers);
-            pose.popPose();
+            dispatchRequest(cached, pose, buffers);
         }
     }
 }

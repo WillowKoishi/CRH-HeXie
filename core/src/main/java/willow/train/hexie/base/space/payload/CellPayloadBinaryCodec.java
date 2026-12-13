@@ -30,8 +30,15 @@ import willow.train.hexie.base.space.payload.HeadCellData.Crh1Head;
 import willow.train.hexie.base.space.payload.HeadCellData.Crh2Head;
 import willow.train.hexie.base.space.payload.HeadCellData.Ss7dHead;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CouplerSpec;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.DoorDirection;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.DoorKeyframe;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.DoorMotionType;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.DoorPreset;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.LampMode;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.LampSpec;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.NodeType;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.RenderLayer;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData.WorkbenchNode;
 import willow.train.hexie.base.space.payload.SignageCellData.CarriageNoSign;
 import willow.train.hexie.base.space.payload.SignageCellData.CarriageTypeSign;
@@ -792,7 +799,14 @@ public final class CellPayloadBinaryCodec {
 
     private static void writeModelWorkbench(DataOutput out, ModelWorkbenchCellData w) throws IOException {
         boolean hasDibs = hasAnyDoorInteractBoxes(w.roots(), 0);
-        int wireVersion = hasDibs ? Math.max(2, w.version()) : w.version();
+        boolean hasPresets = hasAnyDoorPresets(w.roots(), 0);
+        boolean hasLayers = hasAnyRenderLayers(w.roots(), 0);
+        boolean hasV5 = hasAnyV5Features(w.roots(), 0);
+        int wireVersion = w.version();
+        if (hasDibs) wireVersion = Math.max(2, wireVersion);
+        if (hasPresets) wireVersion = Math.max(3, wireVersion);
+        if (hasLayers) wireVersion = Math.max(4, wireVersion);
+        if (hasV5) wireVersion = Math.max(5, wireVersion);
         out.writeInt(wireVersion);
         out.writeBoolean(w.doorOpen());
         int rootCount = Math.min(w.roots().size(), ModelWorkbenchCellData.MAX_ROOTS);
@@ -815,6 +829,35 @@ public final class CellPayloadBinaryCodec {
         for (WorkbenchNode n : nodes) {
             if (!n.doorInteractBoxes().isEmpty()) return true;
             if (hasAnyDoorInteractBoxes(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyDoorPresets(List<WorkbenchNode> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
+        for (WorkbenchNode n : nodes) {
+            if (n.doorPreset() != null) return true;
+            if (hasAnyDoorPresets(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyRenderLayers(List<WorkbenchNode> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
+        for (WorkbenchNode n : nodes) {
+            if (n.renderLayer() != RenderLayer.AUTO) return true;
+            if (hasAnyRenderLayers(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyV5Features(List<WorkbenchNode> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > WorkbenchNode.MAX_DEPTH) return false;
+        for (WorkbenchNode n : nodes) {
+            if (n.nodeType() == NodeType.COUPLER) return true;
+            if (n.lampSpec() != null && n.lampSpec().isEnabled()) return true;
+            if (Math.abs(n.glassOpacity() - WorkbenchNode.DEFAULT_GLASS_OPACITY) > 1e-4f) return true;
+            if (hasAnyV5Features(n.children(), depth + 1)) return true;
         }
         return false;
     }
@@ -893,6 +936,40 @@ public final class CellPayloadBinaryCodec {
             }
         }
 
+        if (wireVersion >= 3) {
+            DoorPreset dp = n.doorPreset();
+            if (dp != null) {
+                out.writeBoolean(true);
+                out.writeByte(dp.motionType().ordinal());
+                out.writeByte(dp.moveDirection().ordinal());
+                out.writeByte(dp.outwardDirection().ordinal());
+            } else {
+                out.writeBoolean(false);
+            }
+        }
+
+        if (wireVersion >= 4) {
+            out.writeByte(n.renderLayer().ordinal());
+        }
+
+        if (wireVersion >= 5) {
+            out.writeFloat(n.glassOpacity());
+            LampSpec ls = n.lampSpec() != null ? n.lampSpec() : LampSpec.NONE;
+            out.writeByte(ls.mode().ordinal());
+            out.writeFloat(ls.intensity());
+            CouplerSpec cs = n.nodeType() == NodeType.COUPLER ? n.couplerSpec() : null;
+            if (cs != null) {
+                out.writeBoolean(true);
+                writeUtf(out, cs.couplerModelId(), 192);
+                out.writeByte(cs.facing().ordinal());
+                out.writeFloat(cs.pivotX()); out.writeFloat(cs.pivotY()); out.writeFloat(cs.pivotZ());
+                out.writeFloat(cs.contactX()); out.writeFloat(cs.contactY()); out.writeFloat(cs.contactZ());
+                out.writeFloat(cs.maxExtension());
+            } else {
+                out.writeBoolean(false);
+            }
+        }
+
         List<WorkbenchNode> children = n.children();
         if (children.size() > WorkbenchNode.MAX_CHILDREN) {
             throw new IOException("WorkbenchNode children count exceeded: " + children.size());
@@ -957,6 +1034,39 @@ public final class CellPayloadBinaryCodec {
             }
         }
 
+        DoorPreset doorPreset = null;
+        if (wireVersion >= 3 && in.readBoolean()) {
+            DoorMotionType mt = readEnum(in, DoorMotionType.values(), "DoorMotionType");
+            DoorDirection mv = readEnum(in, DoorDirection.values(), "DoorDirection");
+            DoorDirection outDir = readEnum(in, DoorDirection.values(), "DoorDirection");
+            doorPreset = new DoorPreset(mt, mv, outDir);
+        }
+
+        RenderLayer renderLayer = RenderLayer.AUTO;
+        if (wireVersion >= 4) {
+            renderLayer = readEnum(in, RenderLayer.values(), "RenderLayer");
+        }
+
+        float glassOpacity = WorkbenchNode.DEFAULT_GLASS_OPACITY;
+        LampSpec lampSpec = LampSpec.NONE;
+        CouplerSpec couplerSpec = null;
+        if (wireVersion >= 5) {
+            glassOpacity = in.readFloat();
+            LampMode lm = readEnum(in, LampMode.values(), "LampMode");
+            float lampIntensity = in.readFloat();
+            lampSpec = new LampSpec(lm, lampIntensity);
+            if (in.readBoolean()) {
+                String modelId = readUtf(in, 192);
+                Face facing = readEnum(in, Face.values(), "Face");
+                float cpx = in.readFloat(), cpy = in.readFloat(), cpz = in.readFloat();
+                float ccx = in.readFloat(), ccy = in.readFloat(), ccz = in.readFloat();
+                float maxExt = in.readFloat();
+                if (nodeType == NodeType.COUPLER) {
+                    couplerSpec = new CouplerSpec(modelId, facing, cpx, cpy, cpz, ccx, ccy, ccz, maxExt);
+                }
+            }
+        }
+
         int chCount = readCount(in, WorkbenchNode.MAX_CHILDREN, "WorkbenchNode children");
         if (depth >= WorkbenchNode.MAX_DEPTH && chCount > 0) {
             throw new IOException("WorkbenchNode children exceed max depth " + WorkbenchNode.MAX_DEPTH);
@@ -970,7 +1080,8 @@ public final class CellPayloadBinaryCodec {
                 id, name, group, visible, locked,
                 px, py, pz, rx, ry, rz, sx, sy, sz, vx, vy, vz,
                 meshHash, textureHash, sourceFormat,
-                children, nodeType, doorDuration, kfs, cbs, dibs);
+                children, nodeType, doorDuration, kfs, cbs, dibs, doorPreset, renderLayer,
+                couplerSpec, lampSpec, glassOpacity);
     }
 
     // -------------------------------------------------------------------------

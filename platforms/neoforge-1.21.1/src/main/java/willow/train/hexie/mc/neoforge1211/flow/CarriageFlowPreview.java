@@ -1,23 +1,69 @@
 package willow.train.hexie.mc.neoforge1211.flow;
 
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
+import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
+import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.custom.CustomSceneEmitter;
+import willow.train.hexie.custom.asset.CustomClientAssetManager;
+import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlock;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlock;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlockEntity;
+import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.render.DynamicTextureSpec;
+import willow.train.hexie.render.ProceduralMeshSpec;
 
 /** Cached native material batches and initial-frame block entities in an isolated preview world. */
 public final class CarriageFlowPreview implements AutoCloseable {
     public static ShaderInstance shader;
+
+    private static final ResourceLocation WHITE_TEX_ID =
+            ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "dynamic/flow_solid_white");
+    private static final Map<String, ResourceLocation> DYNAMIC_TEXTURES = new HashMap<>();
+    private static boolean whiteTextureRegistered;
+
+    private record MeshPickTarget(
+            CarriageFlowAssets.Cell cell,
+            BlockPos origin,
+            AABB worldBounds,
+            VoxelShape outline,
+            List<ProceduralMeshSpec.Tri> triangles
+    ) {}
+
     private final CarriageFlowAssets.Model model;
     private final CarriagePreviewWorld world;
+    private final Map<BlockPos, CarriageFlowAssets.Cell> cellByPos = new HashMap<>();
+    private final List<MeshPickTarget> meshPickTargets = new ArrayList<>();
     private final CarriageFlowRenderLayer shell;
     private final CarriageFlowRenderLayer interior;
     private final CarriageFlowRenderLayer rails;
@@ -26,7 +72,10 @@ public final class CarriageFlowPreview implements AutoCloseable {
         this.model = model;
         Minecraft mc = Minecraft.getInstance();
         world = new CarriagePreviewWorld(mc.level, model.height());
-        for (var cell : model.cells()) world.setBlock(cell.pos(), cell.state(), 0);
+        for (var cell : model.cells()) {
+            world.setBlock(cell.pos(), cell.state(), 0);
+            cellByPos.put(cell.pos().immutable(), cell);
+        }
         for (var cell : model.cells()) if (cell.state().getBlock() instanceof EntityBlock factory) {
             BlockEntity entity = factory.newBlockEntity(cell.pos(), cell.state());
             if (entity != null) {
@@ -102,13 +151,319 @@ public final class CarriageFlowPreview implements AutoCloseable {
                             new FluidOffset(fluid, cell.pos()), cell.state(), cell.state().getFluidState());
                 }
                 if (realBogey) CarriageFlowModels.renderRealBogey(cell, entity, pose, buffers);
-                else if (entity != null) renderEntity(entity, pose, buffers);
+                else if (entity != null && renderCustomProceduralBlockEntity(cell, entity, pose, buffers)) {
+                    // Rendered via HeXie procedural mesh pipeline (ModelWorkbench / FreePaint)
+                } else if (entity != null) renderEntity(entity, pose, buffers);
                 else if (cell.state().getRenderShape() == net.minecraft.world.level.block.RenderShape.ENTITYBLOCK_ANIMATED)
                     mc.getBlockRenderer().renderSingleBlock(cell.state(), pose, buffers,
                             LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
                 pose.popPose();
             }
+            if (!exterior) {
+                for (BogeyAttachmentPayload bp : CrhBlueprintFlowAdapter.attachedBogeysFor(model.id())) {
+                    BlockPos anchorPos = new BlockPos(bp.anchorCell().x(), bp.anchorCell().y(), bp.anchorCell().z());
+                    CarriageFlowAssets.Cell anchorCell = cellByPos.get(anchorPos);
+                    if (anchorCell != null && CarriageFlowModels.isRealBogey(anchorCell.state(), world.getBlockEntity(anchorPos))) {
+                        continue;
+                    }
+                    pose.pushPose();
+                    pose.translate(anchorPos.getX(), anchorPos.getY(), anchorPos.getZ());
+                    CarriageFlowModels.renderAttachedBogey(
+                            bp, anchorCell != null ? anchorCell.state() : model.track(), pose, buffers);
+                    pose.popPose();
+                }
+            }
         });
+    }
+
+    private boolean renderCustomProceduralBlockEntity(
+            CarriageFlowAssets.Cell cell, BlockEntity entity, PoseStack pose, MultiBufferSource buffers) {
+        if (entity instanceof ModelWorkbenchBlockEntity wb) {
+            CustomClientAssetManager assets = CustomClientAssetCache.manager();
+            ProceduralMeshSpec mesh = CustomSceneEmitter.buildWorkbenchMesh(
+                    "flow_wb_" + cell.pos().asLong(),
+                    1L,
+                    wb.config(),
+                    wb.isDoorOpen() ? 1.0f : 0.0f,
+                    assets::meshForHash,
+                    h -> assets.rgbaForHash(h) != null);
+            if (!mesh.isEmpty()) {
+                emitProceduralMesh(mesh, pose, buffers);
+                recordMeshPickTarget(cell, mesh);
+            }
+            return true;
+        }
+        if (entity instanceof FreePaintPanelBlockEntity fp) {
+            CustomClientAssetManager assets = CustomClientAssetCache.manager();
+            Face facing = NeoForgeLevelBlockSpace.toFace(cell.state().getValue(FreePaintPanelBlock.FACING));
+            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintPanelMesh(
+                    "flow_fp_" + cell.pos().asLong(),
+                    1L,
+                    0.0, 0.0, 0.0,
+                    facing,
+                    fp.config(),
+                    h -> assets.rgbaForHash(h) != null);
+            if (!mesh.isEmpty()) {
+                emitProceduralMesh(mesh, pose, buffers);
+            }
+            return true;
+        }
+        if (entity instanceof FreePaintRoofBlockEntity fr) {
+            CustomClientAssetManager assets = CustomClientAssetCache.manager();
+            Face facing = NeoForgeLevelBlockSpace.toFace(cell.state().getValue(FreePaintRoofBlock.FACING));
+            boolean open = cell.state().hasProperty(FreePaintRoofBlock.OPEN)
+                    && cell.state().getValue(FreePaintRoofBlock.OPEN);
+            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintRoofMesh(
+                    "flow_fr_" + cell.pos().asLong(),
+                    1L,
+                    0.0, 0.0, 0.0,
+                    facing,
+                    fr.config(),
+                    open,
+                    h -> assets.rgbaForHash(h) != null);
+            if (!mesh.isEmpty()) {
+                emitProceduralMesh(mesh, pose, buffers);
+            }
+            return true;
+        }
+        if (entity instanceof FreePaintOmniBlockEntity fo) {
+            CustomClientAssetManager assets = CustomClientAssetCache.manager();
+            Face facing = NeoForgeLevelBlockSpace.toFace(cell.state().getValue(FreePaintOmniBlock.FACING));
+            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintOmniMesh(
+                    "flow_fo_" + cell.pos().asLong(),
+                    1L,
+                    0.0, 0.0, 0.0,
+                    facing,
+                    fo.config(),
+                    h -> assets.rgbaForHash(h) != null);
+            if (!mesh.isEmpty()) {
+                emitProceduralMesh(mesh, pose, buffers);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private void recordMeshPickTarget(CarriageFlowAssets.Cell cell, ProceduralMeshSpec mesh) {
+        double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+        for (ProceduralMeshSpec.Tri tri : mesh.triangles()) {
+            minX = Math.min(minX, Math.min(tri.ax(), Math.min(tri.bx(), tri.cx())));
+            minY = Math.min(minY, Math.min(tri.ay(), Math.min(tri.by(), tri.cy())));
+            minZ = Math.min(minZ, Math.min(tri.az(), Math.min(tri.bz(), tri.cz())));
+            maxX = Math.max(maxX, Math.max(tri.ax(), Math.max(tri.bx(), tri.cx())));
+            maxY = Math.max(maxY, Math.max(tri.ay(), Math.max(tri.by(), tri.cy())));
+            maxZ = Math.max(maxZ, Math.max(tri.az(), Math.max(tri.bz(), tri.cz())));
+        }
+        if (!Double.isFinite(minX)) {
+            return;
+        }
+        BlockPos origin = cell.pos().immutable();
+        AABB worldBounds = new AABB(
+                origin.getX() + minX, origin.getY() + minY, origin.getZ() + minZ,
+                origin.getX() + Math.max(maxX, minX + 1e-3),
+                origin.getY() + Math.max(maxY, minY + 1e-3),
+                origin.getZ() + Math.max(maxZ, minZ + 1e-3));
+        meshPickTargets.add(new MeshPickTarget(
+                cell, origin, worldBounds, Shapes.create(worldBounds), mesh.triangles()));
+    }
+
+    private static void emitProceduralMesh(ProceduralMeshSpec mesh, PoseStack pose, MultiBufferSource buffers) {
+        PoseStack.Pose poseEntry = pose.last();
+        // Emit opaque/cutout triangles first, translucent second, so glass renders over interior geometry.
+        for (int pass = 0; pass < 2; pass++) {
+            boolean translucentPass = pass == 1;
+            for (ProceduralMeshSpec.Tri tri : mesh.triangles()) {
+                if (tri.translucent() != translucentPass) {
+                    continue;
+                }
+                ResourceLocation texLoc = resolveMaterialTexture(tri.materialId());
+                RenderType rt = translucentPass
+                        ? RenderType.entityTranslucent(texLoc)
+                        : RenderType.entityCutoutNoCull(texLoc);
+                VertexConsumer vc = buffers.getBuffer(rt);
+                int a = (tri.argb() >>> 24) & 0xFF;
+                int r = (tri.argb() >>> 16) & 0xFF;
+                int g = (tri.argb() >>> 8) & 0xFF;
+                int b = tri.argb() & 0xFF;
+                float fnx = (float) tri.anx(), fny = (float) tri.any(), fnz = (float) tri.anz();
+                if (fnx * fnx + fny * fny + fnz * fnz < 1e-8f) {
+                    double ux = tri.bx() - tri.ax(), uy = tri.by() - tri.ay(), uz = tri.bz() - tri.az();
+                    double vx = tri.cx() - tri.ax(), vy = tri.cy() - tri.ay(), vz = tri.cz() - tri.az();
+                    double cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+                    double len = Math.sqrt(cx * cx + cy * cy + cz * cz);
+                    if (len > 1e-8) {
+                        fnx = (float) (cx / len);
+                        fny = (float) (cy / len);
+                        fnz = (float) (cz / len);
+                    } else {
+                        fnx = 0f; fny = 1f; fnz = 0f;
+                    }
+                }
+                emitQuadVertex(vc, poseEntry, tri.ax(), tri.ay(), tri.az(),
+                        safeNormal(tri.anx(), fnx), safeNormal(tri.any(), fny), safeNormal(tri.anz(), fnz),
+                        tri.au(), tri.av(), r, g, b, a);
+                emitQuadVertex(vc, poseEntry, tri.bx(), tri.by(), tri.bz(),
+                        safeNormal(tri.bnx(), fnx), safeNormal(tri.bny(), fny), safeNormal(tri.bnz(), fnz),
+                        tri.bu(), tri.bv(), r, g, b, a);
+                emitQuadVertex(vc, poseEntry, tri.cx(), tri.cy(), tri.cz(),
+                        safeNormal(tri.cnx(), fnx), safeNormal(tri.cny(), fny), safeNormal(tri.cnz(), fnz),
+                        tri.cu(), tri.cv(), r, g, b, a);
+                emitQuadVertex(vc, poseEntry, tri.cx(), tri.cy(), tri.cz(),
+                        safeNormal(tri.cnx(), fnx), safeNormal(tri.cny(), fny), safeNormal(tri.cnz(), fnz),
+                        tri.cu(), tri.cv(), r, g, b, a);
+            }
+        }
+    }
+
+    private static float safeNormal(double n, float fallback) {
+        return Double.isFinite(n) && Math.abs(n) > 1e-6 ? (float) n : fallback;
+    }
+
+    private static void emitQuadVertex(
+            VertexConsumer vc, PoseStack.Pose poseEntry,
+            double x, double y, double z,
+            float nx, float ny, float nz,
+            double u, double v,
+            int r, int g, int b, int a) {
+        vc.addVertex(poseEntry.pose(), (float) x, (float) y, (float) z)
+                .setColor(r, g, b, a)
+                .setUv((float) u, (float) v)
+                .setOverlay(OverlayTexture.NO_OVERLAY)
+                .setLight(LightTexture.FULL_BRIGHT)
+                .setNormal(poseEntry, nx, ny, nz);
+    }
+
+    record MaterialTextureRef(Kind kind, String key, boolean translucent) {
+        enum Kind { SOLID, WORKBENCH_SMOOTH, PAINT_HASH, BUILTIN }
+    }
+
+    static MaterialTextureRef parseMaterialTextureRef(@Nullable String materialId) {
+        if (materialId == null || materialId.isEmpty() || "solid".equals(materialId)) {
+            return new MaterialTextureRef(MaterialTextureRef.Kind.SOLID, "solid", false);
+        }
+        String base = materialId;
+        if (base.endsWith(":translucent")) {
+            base = base.substring(0, base.length() - ":translucent".length());
+        } else if (base.endsWith(":cutout")) {
+            base = base.substring(0, base.length() - ":cutout".length());
+        }
+        if (base.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX)) {
+            String hash = base.substring(CustomSceneEmitter.WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX.length());
+            return new MaterialTextureRef(MaterialTextureRef.Kind.WORKBENCH_SMOOTH, hash, true);
+        }
+        if (base.startsWith(CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX)) {
+            String hash = base.substring(CustomSceneEmitter.WORKBENCH_SMOOTH_OPAQUE_PREFIX.length());
+            return new MaterialTextureRef(MaterialTextureRef.Kind.WORKBENCH_SMOOTH, hash, false);
+        }
+        if (base.startsWith("paint:builtin_")) {
+            return new MaterialTextureRef(MaterialTextureRef.Kind.BUILTIN, base, false);
+        }
+        if (base.startsWith("paint:")) {
+            String hash = base.substring("paint:".length());
+            return new MaterialTextureRef(MaterialTextureRef.Kind.PAINT_HASH, hash, false);
+        }
+        return new MaterialTextureRef(MaterialTextureRef.Kind.SOLID, "solid", false);
+    }
+
+    private static ResourceLocation resolveMaterialTexture(@Nullable String materialId) {
+        MaterialTextureRef ref = parseMaterialTextureRef(materialId);
+        if (ref.kind() == MaterialTextureRef.Kind.SOLID || ref.key().isEmpty()) {
+            return ensureWhiteTexture();
+        }
+        String cacheKey = switch (ref.kind()) {
+            case WORKBENCH_SMOOTH -> (ref.translucent() ? "sm_tr_" : "sm_") + ref.key().toLowerCase(Locale.ROOT);
+            case PAINT_HASH -> "p_" + ref.key().toLowerCase(Locale.ROOT);
+            case BUILTIN -> "bi_" + ref.key().substring("paint:".length()).toLowerCase(Locale.ROOT);
+            default -> "solid";
+        };
+        ResourceLocation existing = DYNAMIC_TEXTURES.get(cacheKey);
+        if (existing != null) {
+            return existing;
+        }
+        try {
+            byte[] rgbaBytes = null;
+            int width = 0;
+            int height = 0;
+            if (ref.kind() == MaterialTextureRef.Kind.WORKBENCH_SMOOTH) {
+                CustomClientAssetManager.RgbaImage img = CustomClientAssetCache.manager().rgbaForHash(ref.key());
+                if (img != null && img.width() > 0 && img.height() > 0) {
+                    width = img.width();
+                    height = img.height();
+                    rgbaBytes = CustomSceneEmitter.normalizeWorkbenchSmoothRgba(
+                            img.rgba(), width, height, ref.translucent());
+                }
+            } else if (ref.kind() == MaterialTextureRef.Kind.PAINT_HASH) {
+                CustomClientAssetManager.RgbaImage img = CustomClientAssetCache.manager().rgbaForHash(ref.key());
+                if (img != null && img.width() > 0 && img.height() > 0) {
+                    width = img.width();
+                    height = img.height();
+                    rgbaBytes = img.rgba();
+                }
+            } else if (ref.kind() == MaterialTextureRef.Kind.BUILTIN) {
+                DynamicTextureSpec spec = CustomClientAssetCache.cachedBuiltinDefaultTextureSpecs().get(ref.key());
+                if (spec != null && spec.width() > 0 && spec.height() > 0) {
+                    width = spec.width();
+                    height = spec.height();
+                    rgbaBytes = spec.rgbaPixelsCopy();
+                }
+            }
+            if (rgbaBytes == null || width <= 0 || height <= 0) {
+                return ensureWhiteTexture();
+            }
+            ResourceLocation loc = registerRgbaTexture(cacheKey, width, height, rgbaBytes);
+            DYNAMIC_TEXTURES.put(cacheKey, loc);
+            return loc;
+        } catch (RuntimeException ex) {
+            HexieNeoForgeMod.LOGGER.debug("Fallback to solid texture for CarriageFlow material {}: {}",
+                    materialId, ex.getMessage());
+            return ensureWhiteTexture();
+        }
+    }
+
+    private static ResourceLocation registerRgbaTexture(String cacheKey, int width, int height, byte[] rgbaTopDown) {
+        NativeImage image = new NativeImage(width, height, false);
+        int idx = 0;
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int r = rgbaTopDown[idx++] & 0xFF;
+                int g = rgbaTopDown[idx++] & 0xFF;
+                int b = rgbaTopDown[idx++] & 0xFF;
+                int a = rgbaTopDown[idx++] & 0xFF;
+                int abgr = (a << 24) | (b << 16) | (g << 8) | r;
+                image.setPixelRGBA(x, y, abgr);
+            }
+        }
+        String sanitized = cacheKey.replaceAll("[^a-z0-9/_.-]", "_");
+        ResourceLocation loc = ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "dynamic/flow_" + sanitized);
+        DynamicTexture tex = new DynamicTexture(image);
+        Minecraft.getInstance().getTextureManager().register(loc, tex);
+        return loc;
+    }
+
+    private static ResourceLocation ensureWhiteTexture() {
+        if (!whiteTextureRegistered) {
+            NativeImage white = new NativeImage(1, 1, false);
+            white.setPixelRGBA(0, 0, 0xFFFFFFFF);
+            Minecraft.getInstance().getTextureManager().register(WHITE_TEX_ID, new DynamicTexture(white));
+            whiteTextureRegistered = true;
+        }
+        return WHITE_TEX_ID;
+    }
+
+    /** Releases all dynamic preview textures registered with Minecraft's TextureManager. */
+    static void clearDynamicTextures() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getTextureManager() != null) {
+            for (ResourceLocation loc : DYNAMIC_TEXTURES.values()) {
+                mc.getTextureManager().release(loc);
+            }
+            if (whiteTextureRegistered) {
+                mc.getTextureManager().release(WHITE_TEX_ID);
+            }
+        }
+        DYNAMIC_TEXTURES.clear();
+        whiteTextureRegistered = false;
     }
 
     // LiquidBlockRenderer emits chunk-local coordinates; the preview can span several chunks.
@@ -148,9 +503,12 @@ public final class CarriageFlowPreview implements AutoCloseable {
         Vector3f a = inverse.transformPosition(new Vector3f((float) mouseX, (float) mouseY, 2000));
         Vector3f b = inverse.transformPosition(new Vector3f((float) mouseX, (float) mouseY, -2000));
         Vec3 start = new Vec3(a.x, a.y, a.z), end = new Vec3(b.x, b.y, b.z);
+        Vec3 rayDir = end.subtract(start);
+        double rayLenSq = rayDir.lengthSqr();
         Hit best = null;
         for (var cell : model.cells()) {
-            if (cell.shell() && !showShell) continue;
+            CarriageFlowAssets.Cell resolvedCell = resolvePickCell(cell);
+            if (resolvedCell.shell() && !showShell) continue;
             var shape = cell.state().getShape(world, cell.pos());
             if (shape.isEmpty()) continue;
             // Pick individual boxes accurately, but highlight the whole block's union outline.
@@ -160,16 +518,92 @@ public final class CarriageFlowPreview implements AutoCloseable {
                 var hit = box.clip(start, end);
                 if (hit.isEmpty()) continue;
                 double distance = hit.get().distanceToSqr(start);
-                if (best == null || distance < best.distance()) best = new Hit(cell, outline, distance);
+                if (best == null || distance < best.distance()) best = new Hit(resolvedCell, outline, distance);
+            }
+        }
+        // Exact ray-triangle picking for imported ModelWorkbench ("忘了") meshes (including overhang beyond anchor cell).
+        for (MeshPickTarget target : meshPickTargets) {
+            if (target.cell().shell() && !showShell) continue;
+            if (target.worldBounds().clip(start, end).isEmpty()) continue;
+            double ox = target.origin().getX();
+            double oy = target.origin().getY();
+            double oz = target.origin().getZ();
+            double bestT = Double.POSITIVE_INFINITY;
+            for (ProceduralMeshSpec.Tri tri : target.triangles()) {
+                double t = intersectRayTriangle(
+                        start, rayDir,
+                        ox + tri.ax(), oy + tri.ay(), oz + tri.az(),
+                        ox + tri.bx(), oy + tri.by(), oz + tri.bz(),
+                        ox + tri.cx(), oy + tri.cy(), oz + tri.cz());
+                if (Double.isFinite(t) && t < bestT) {
+                    bestT = t;
+                }
+            }
+            if (Double.isFinite(bestT)) {
+                double distance = bestT * bestT * rayLenSq;
+                if (best == null || distance < best.distance()) {
+                    best = new Hit(target.cell(), target.outline(), distance);
+                }
             }
         }
         return best;
+    }
+
+    private CarriageFlowAssets.Cell resolvePickCell(CarriageFlowAssets.Cell cell) {
+        if (cell.state().getBlock() instanceof ModelWorkbenchColliderBlock
+                && world.getBlockEntity(cell.pos()) instanceof ModelWorkbenchColliderBlockEntity proxy) {
+            BlockPos anchor = proxy.anchorPos();
+            if (anchor != null) {
+                CarriageFlowAssets.Cell anchorCell = cellByPos.get(anchor);
+                if (anchorCell != null) {
+                    return anchorCell;
+                }
+            }
+        }
+        return cell;
+    }
+
+    /**
+     * Double-sided Möller–Trumbore ray-segment vs triangle intersection returning parameter {@code t in [0, 1]}
+     * along {@code start + t * dir}, or {@link Double#NaN} on miss.
+     */
+    static double intersectRayTriangle(
+            Vec3 start, Vec3 dir,
+            double ax, double ay, double az,
+            double bx, double by, double bz,
+            double cx, double cy, double cz) {
+        double e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+        double e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+        double px = dir.y * e2z - dir.z * e2y;
+        double py = dir.z * e2x - dir.x * e2z;
+        double pz = dir.x * e2y - dir.y * e2x;
+        double det = e1x * px + e1y * py + e1z * pz;
+        if (Math.abs(det) < 1e-10) {
+            return Double.NaN;
+        }
+        double invDet = 1.0 / det;
+        double tx = start.x - ax, ty = start.y - ay, tz = start.z - az;
+        double u = (tx * px + ty * py + tz * pz) * invDet;
+        if (u < -1e-6 || u > 1.0 + 1e-6) {
+            return Double.NaN;
+        }
+        double qx = ty * e1z - tz * e1y;
+        double qy = tz * e1x - tx * e1z;
+        double qz = tx * e1y - ty * e1x;
+        double v = (dir.x * qx + dir.y * qy + dir.z * qz) * invDet;
+        if (v < -1e-6 || u + v > 1.0 + 1e-6) {
+            return Double.NaN;
+        }
+        double t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+        return (t >= 0.0 && t <= 1.0) ? t : Double.NaN;
     }
 
     @Override public void close() {
         if (shell != null) shell.close();
         if (interior != null) interior.close();
         if (rails != null) rails.close();
+        meshPickTargets.clear();
+        cellByPos.clear();
         world.clear();
     }
 }

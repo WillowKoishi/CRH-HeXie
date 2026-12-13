@@ -638,14 +638,27 @@ public final class CarriageInteractionEngine {
         }
 
         Cell localCell = msg.localCell();
-        double cellReach = distanceToCell(space.worldPose(), localCell, req.playerEyeWorld());
-        if (!Double.isFinite(cellReach) || cellReach > maxAllowedReach) {
-            return InteractOutcome.NoOp.rejected("out_of_reach");
-        }
-
         BlockStateData state = space.getBlock(localCell);
         if (state == null || state.isAir()) {
             return InteractOutcome.NoOp.rejected("empty_cell");
+        }
+
+        // Multi-block ModelWorkbench assemblies (doors/couplers) can protrude many cells away from their anchor cell;
+        // enforce eye-to-hitPoint reach above plus bounded anchor-to-hitPoint span instead of single-cell center reach.
+        if (BLOCK_MODEL_WORKBENCH.equals(state.blockId())) {
+            Vec hitPt = msg.localHitPoint();
+            double dx = hitPt.x() - (localCell.x() + 0.5);
+            double dy = hitPt.y() - (localCell.y() + 0.5);
+            double dz = hitPt.z() - (localCell.z() + 0.5);
+            if (!Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)
+                    || (dx * dx + dy * dy + dz * dz) > 24.0 * 24.0) {
+                return InteractOutcome.NoOp.rejected("out_of_reach");
+            }
+        } else {
+            double cellReach = distanceToCell(space.worldPose(), localCell, req.playerEyeWorld());
+            if (!Double.isFinite(cellReach) || cellReach > maxAllowedReach) {
+                return InteractOutcome.NoOp.rejected("out_of_reach");
+            }
         }
 
         BlockId activeItem = activeHandItem(req);
@@ -751,9 +764,9 @@ public final class CarriageInteractionEngine {
             return handleSimpleDoubleDoor(req, space, localCell, state);
         }
 
-        // 8. ModelWorkbench moving doors & colliders (direct anchorOffset lookup)
+        // 8. ModelWorkbench moving couplers, doors & colliders (direct anchorOffset lookup)
         if (BLOCK_MODEL_WORKBENCH.equals(blockId) || BLOCK_MODEL_WORKBENCH_COLLIDER.equals(blockId)) {
-            return handleModelWorkbenchDoor(req, space, localCell, state);
+            return handleModelWorkbenchInteraction(req, topology, space, def, localCell, state);
         }
 
         // 9. FreePaint roof Harmony Wrench AC-cutout crown toggle
@@ -1719,8 +1732,36 @@ public final class CarriageInteractionEngine {
     }
 
     // =========================================================================
-    // ModelWorkbench Moving Door & Collider Handler (Direct anchorOffset)
+    // ModelWorkbench Moving Coupler, Door & Collider Handler (Direct anchorOffset)
     // =========================================================================
+
+    private InteractOutcome handleModelWorkbenchInteraction(
+            InteractRequest req,
+            ConsistTopology topology,
+            CarriageBlockSpace space,
+            CarriageDefinition def,
+            Cell localCell,
+            BlockStateData state) {
+        Cell anchorCell = resolveWorkbenchAnchor(space, localCell, state);
+        if (anchorCell != null) {
+            BlockStateData anchorState = space.getBlock(anchorCell);
+            if (BLOCK_MODEL_WORKBENCH.equals(anchorState.blockId())) {
+                ModelWorkbenchCellData wbData = anchorState.payloadAs(ModelWorkbenchCellData.class).orElse(null);
+                if (wbData != null && wbData.hasCouplerRoots()) {
+                    PickSubPart subPart = req.msg().subPart();
+                    if (subPart == PickSubPart.COUPLER_HEAD
+                            || subPart == PickSubPart.COUPLER_ADAPTER
+                            || (subPart == PickSubPart.DEFAULT
+                                    && !wbData.hasDoorRoots()
+                                    && wbData.pureStaticCollisionBoxes().isEmpty()
+                                    && findBestEndpointAtCell(def, anchorCell, req.msg().localHitPoint()) != null)) {
+                        return handleCouplerInteraction(req, topology, space, def, anchorCell, anchorState);
+                    }
+                }
+            }
+        }
+        return handleModelWorkbenchDoor(req, space, localCell, state);
+    }
 
     private InteractOutcome handleModelWorkbenchDoor(
             InteractRequest req,
@@ -1898,7 +1939,7 @@ public final class CarriageInteractionEngine {
         UUID carriageId = req.msg().carriageId();
         BlockId blockId = state.blockId();
 
-        CouplingEndpoint ep = findEndpointAtCell(def, localCell);
+        CouplingEndpoint ep = findBestEndpointAtCell(def, localCell, req.msg().localHitPoint());
         if (ep == null) {
             return InteractOutcome.NoOp.rejected("missing_coupler_endpoint");
         }
@@ -2521,6 +2562,10 @@ public final class CarriageInteractionEngine {
                 || BLOCK_CRH1A_HEAD.equals(id)) {
             return true;
         }
+        if (BLOCK_MODEL_WORKBENCH.equals(id)
+                && state.payloadAs(ModelWorkbenchCellData.class).map(ModelWorkbenchCellData::hasCouplerRoots).orElse(false)) {
+            return true;
+        }
         if (couplerRegistry != null && couplerRegistry.findType(id).isPresent()) {
             return true;
         }
@@ -2528,7 +2573,8 @@ public final class CarriageInteractionEngine {
     }
 
     private static boolean allowsCouplerAdapters(BlockId id) {
-        if (BLOCK_CRH1A_HEAD.equals(id) || BLOCK_SCHARFENBERG_COUPLER.equals(id) || BLOCK_SS7D_HEAD.equals(id)) {
+        if (BLOCK_CRH1A_HEAD.equals(id) || BLOCK_SCHARFENBERG_COUPLER.equals(id) || BLOCK_SS7D_HEAD.equals(id)
+                || BLOCK_MODEL_WORKBENCH.equals(id) || BLOCK_MODEL_WORKBENCH_COLLIDER.equals(id)) {
             return false;
         }
         if (BLOCK_C25G_ENDFACE.equals(id)) return Carriage25Pack.ENDFACE_ALLOWS_ADAPTERS;
@@ -2668,6 +2714,47 @@ public final class CarriageInteractionEngine {
                 spec.itemId(), spec.firstModel(), spec.secondModel(), spec.thickness(), spec.offset()));
     }
 
+    private static CouplingEndpoint findBestEndpointAtCell(CarriageDefinition def, Cell cell, Vec localHitPoint) {
+        List<CouplingEndpoint> exactMatches = null;
+        for (CouplingEndpoint ep : def.couplings()) {
+            Point3 c = ep.blockCenter();
+            int cx = (int) Math.floor(c.x());
+            int cy = (int) Math.floor(c.y());
+            int cz = (int) Math.floor(c.z());
+            if (cx == cell.x() && cy == cell.y() && cz == cell.z()) {
+                if (exactMatches == null) exactMatches = new ArrayList<>(2);
+                exactMatches.add(ep);
+            }
+        }
+        if (exactMatches != null) {
+            if (exactMatches.size() == 1 || localHitPoint == null) {
+                return exactMatches.get(0);
+            }
+            CouplingEndpoint closest = exactMatches.get(0);
+            double bestDistSq = Double.POSITIVE_INFINITY;
+            for (CouplingEndpoint ep : exactMatches) {
+                double dSq = pointToSegmentDistSq(localHitPoint, ep.localPivot(), ep.localComplete());
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    closest = ep;
+                }
+            }
+            return closest;
+        }
+        return findEndpointAtCell(def, cell);
+    }
+
+    private static double pointToSegmentDistSq(Vec p, Point3 a, Point3 b) {
+        double abx = b.x() - a.x(), aby = b.y() - a.y(), abz = b.z() - a.z();
+        double apx = p.x() - a.x(), apy = p.y() - a.y(), apz = p.z() - a.z();
+        double abLenSq = abx * abx + aby * aby + abz * abz;
+        double t = abLenSq > 1e-9 ? Math.max(0.0, Math.min(1.0, (apx * abx + apy * aby + apz * abz) / abLenSq)) : 0.0;
+        double dx = p.x() - (a.x() + abx * t);
+        double dy = p.y() - (a.y() + aby * t);
+        double dz = p.z() - (a.z() + abz * t);
+        return dx * dx + dy * dy + dz * dz;
+    }
+
     private static CouplingEndpoint findEndpointAtCell(CarriageDefinition def, Cell cell) {
         for (CouplingEndpoint ep : def.couplings()) {
             Point3 c = ep.blockCenter();
@@ -2719,9 +2806,22 @@ public final class CarriageInteractionEngine {
 
         Vec firstDir = worldFacingDir(firstPose, firstEp.facing());
         Vec secondDir = worldFacingDir(secondPose, ep.facing());
-        boolean facingEachOther = distSq <= OVERLAP_DIST_SQ
-                ? (firstDir.dot(secondDir) <= -FACING_DOT_TOLERANCE)
-                : (separation.dot(firstDir) >= -1e-5);
+        boolean facingEachOther;
+        if (distSq <= OVERLAP_DIST_SQ) {
+            facingEachOther = firstDir.dot(secondDir) <= -FACING_DOT_TOLERANCE;
+        } else if (separation.dot(firstDir) >= -1e-5) {
+            facingEachOther = true;
+        } else if (firstDir.dot(secondDir) <= -0.5) {
+            // Opposing couplers pressed nose-to-nose can slightly overlap past their contact planes
+            // while their pivot pins remain properly ordered in front of each other.
+            Vec pivotSep = worldPivotPoint(secondPose, ep).subtract(worldPivotPoint(firstPose, firstEp));
+            double maxOverlap = Math.max(1.5, firstEp.maxExtension() + ep.maxExtension() + 0.5);
+            facingEachOther = distSq <= maxOverlap * maxOverlap
+                    && pivotSep.dot(firstDir) > 1e-4
+                    && pivotSep.dot(secondDir) < -1e-4;
+        } else {
+            facingEachOther = false;
+        }
         if (!facingEachOther) {
             return TextSpec.literal("目标不在车钩前方");
         }
@@ -2737,6 +2837,11 @@ public final class CarriageInteractionEngine {
 
     private static Vec worldCompletePoint(Pose pose, CouplingEndpoint ep) {
         Point3 local = ep.localComplete();
+        return pose.transform(new Vec(local.x(), local.y(), local.z()));
+    }
+
+    private static Vec worldPivotPoint(Pose pose, CouplingEndpoint ep) {
+        Point3 local = ep.localPivot();
         return pose.transform(new Vec(local.x(), local.y(), local.z()));
     }
 

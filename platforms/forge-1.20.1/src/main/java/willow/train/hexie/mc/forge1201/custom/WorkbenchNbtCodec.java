@@ -6,6 +6,8 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
+import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Keyframe;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Node;
@@ -40,6 +42,9 @@ public final class WorkbenchNbtCodec {
     }
 
     public static CompoundTag writeNode(Node n, int depth) {
+        if (depth < 0 || depth > Node.MAX_DEPTH) {
+            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
+        }
         CompoundTag tag = new CompoundTag();
         tag.putString("id", n.id());
         tag.putString("name", n.name());
@@ -53,17 +58,47 @@ public final class WorkbenchNbtCodec {
         if (!n.meshHash().isEmpty()) tag.putString("mh", n.meshHash());
         if (!n.textureHash().isEmpty()) tag.putString("th", n.textureHash());
         if (!n.sourceFormat().isEmpty()) tag.putString("fmt", n.sourceFormat());
-        if (n.nodeType() != NodeType.STATIC) tag.putString("type", n.nodeType().id());
+        if (n.nodeType() != NodeType.STATIC) {
+            tag.putString("type", n.nodeType().id());
+            if (n.nodeType() == NodeType.DOOR) {
+                WorkbenchModels.DoorPreset dp = n.doorPreset();
+                if (dp != null) {
+                    tag.putString("dm", dp.motionType().id());
+                    tag.putString("dd", dp.moveDirection().id());
+                    tag.putString("do", dp.outwardDirection().id());
+                }
+            } else if (n.nodeType() == NodeType.COUPLER && n.couplerSpec() != null) {
+                tag.put("cp", writeCouplerSpec(n.couplerSpec()));
+            }
+        }
+        if (n.renderLayer() != WorkbenchModels.RenderLayer.AUTO) {
+            tag.putString("rl", n.renderLayer().id());
+        }
+        if (Math.abs(n.glassOpacity() - Node.DEFAULT_GLASS_OPACITY) > 1e-4f) {
+            tag.putFloat("ga", n.glassOpacity());
+        }
+        if (n.lampSpec() != null && n.lampSpec().isEnabled()) {
+            tag.putString("lm", n.lampSpec().mode().id());
+            tag.putFloat("li", n.lampSpec().intensity());
+        }
         if (n.doorDurationTicks() != 20) tag.putInt("dur", n.doorDurationTicks());
         if (!n.doorKeyframes().isEmpty()) {
             ListTag kfList = new ListTag();
-            for (Keyframe kf : n.doorKeyframes()) kfList.add(writeKeyframe(kf));
+            int kfLimit = Math.min(n.doorKeyframes().size(), Node.MAX_KEYFRAMES);
+            for (int i = 0; i < kfLimit; i++) kfList.add(writeKeyframe(n.doorKeyframes().get(i)));
             tag.put("kfs", kfList);
         }
         if (!n.collisionBoxes().isEmpty()) {
             ListTag cbList = new ListTag();
-            for (CollisionBox cb : n.collisionBoxes()) cbList.add(writeBox(cb));
+            int cbLimit = Math.min(n.collisionBoxes().size(), Node.MAX_COLLISION_BOXES);
+            for (int i = 0; i < cbLimit; i++) cbList.add(writeBox(n.collisionBoxes().get(i)));
             tag.put("cbs", cbList);
+        }
+        if (!n.doorInteractBoxes().isEmpty()) {
+            ListTag dibList = new ListTag();
+            int dibLimit = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+            for (int i = 0; i < dibLimit; i++) dibList.add(writeBox(n.doorInteractBoxes().get(i)));
+            tag.put("dibs", dibList);
         }
         if (!n.children().isEmpty() && depth < Node.MAX_DEPTH) {
             ListTag chList = new ListTag();
@@ -75,6 +110,9 @@ public final class WorkbenchNbtCodec {
     }
 
     public static Node readNode(CompoundTag tag, int depth) {
+        if (depth < 0 || depth > Node.MAX_DEPTH) {
+            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
+        }
         if (tag == null) return Node.createCube("模型");
         boolean grp = tag.getBoolean("grp");
         boolean vis = !tag.contains("vis") || tag.getBoolean("vis");
@@ -85,17 +123,59 @@ public final class WorkbenchNbtCodec {
         List<Keyframe> kfs = new ArrayList<>();
         if (tag.contains("kfs", Tag.TAG_LIST)) {
             ListTag list = tag.getList("kfs", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size() && i < 64; i++) kfs.add(readKeyframe(list.getCompound(i)));
+            for (int i = 0; i < list.size() && i < Node.MAX_KEYFRAMES; i++) kfs.add(readKeyframe(list.getCompound(i)));
         }
         List<CollisionBox> cbs = new ArrayList<>();
         if (tag.contains("cbs", Tag.TAG_LIST)) {
             ListTag list = tag.getList("cbs", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size() && i < 64; i++) cbs.add(readBox(list.getCompound(i)));
+            for (int i = 0; i < list.size() && i < Node.MAX_COLLISION_BOXES; i++) cbs.add(readBox(list.getCompound(i)));
+        }
+        List<CollisionBox> dibs = new ArrayList<>();
+        if (tag.contains("dibs", Tag.TAG_LIST)) {
+            ListTag list = tag.getList("dibs", Tag.TAG_COMPOUND);
+            for (int i = 0; i < list.size() && i < Node.MAX_COLLISION_BOXES; i++) dibs.add(readBox(list.getCompound(i)));
         }
         List<Node> ch = new ArrayList<>();
-        if (depth < Node.MAX_DEPTH && tag.contains("ch", Tag.TAG_LIST)) {
+        if (tag.contains("ch", Tag.TAG_LIST)) {
             ListTag list = tag.getList("ch", Tag.TAG_COMPOUND);
-            for (int i = 0; i < list.size() && i < Node.MAX_CHILDREN; i++) ch.add(readNode(list.getCompound(i), depth + 1));
+            if (!list.isEmpty()) {
+                if (depth >= Node.MAX_DEPTH) {
+                    throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
+                }
+                for (int i = 0; i < list.size() && i < Node.MAX_CHILDREN; i++) {
+                    ch.add(readNode(list.getCompound(i), depth + 1));
+                }
+            }
+        }
+
+        NodeType nodeType = NodeType.fromId(tag.getString("type"));
+        WorkbenchModels.DoorPreset doorPreset = null;
+        if (nodeType == NodeType.DOOR && tag.contains("dm", Tag.TAG_STRING)) {
+            WorkbenchModels.DoorMotionType mt = WorkbenchModels.DoorMotionType.fromId(tag.getString("dm"));
+            WorkbenchModels.DoorDirection mv = WorkbenchModels.DoorDirection.fromId(
+                    tag.getString("dd"),
+                    mt == WorkbenchModels.DoorMotionType.FOLDING
+                            ? WorkbenchModels.DoorDirection.POS_Y
+                            : WorkbenchModels.DoorDirection.POS_X);
+            WorkbenchModels.DoorDirection out = WorkbenchModels.DoorDirection.fromId(
+                    tag.getString("do"), mv.defaultOutwardForSlide());
+            doorPreset = new WorkbenchModels.DoorPreset(mt, mv, out);
+        }
+
+        WorkbenchModels.RenderLayer renderLayer = tag.contains("rl", Tag.TAG_STRING)
+                ? WorkbenchModels.RenderLayer.fromId(tag.getString("rl"))
+                : WorkbenchModels.RenderLayer.AUTO;
+        float glassOpacity = tag.contains("ga") ? tag.getFloat("ga") : Node.DEFAULT_GLASS_OPACITY;
+        WorkbenchModels.LampSpec lampSpec = tag.contains("lm", Tag.TAG_STRING)
+                ? new WorkbenchModels.LampSpec(
+                        WorkbenchModels.LampMode.fromId(tag.getString("lm")),
+                        tag.contains("li") ? tag.getFloat("li") : WorkbenchModels.LampSpec.DEFAULT_INTENSITY)
+                : WorkbenchModels.LampSpec.NONE;
+        WorkbenchModels.CouplerSpec couplerSpec = null;
+        if (nodeType == NodeType.COUPLER) {
+            couplerSpec = tag.contains("cp", Tag.TAG_COMPOUND)
+                    ? readCouplerSpec(tag.getCompound("cp"))
+                    : WorkbenchModels.CouplerSpec.DEFAULT;
         }
 
         return new Node(
@@ -105,8 +185,9 @@ public final class WorkbenchNbtCodec {
                 sx, sy, sz,
                 tag.getFloat("vx"), tag.getFloat("vy"), tag.getFloat("vz"),
                 tag.getString("mh"), tag.getString("th"), tag.getString("fmt"),
-                ch, NodeType.fromId(tag.getString("type")),
-                tag.contains("dur") ? tag.getInt("dur") : 20, kfs, cbs);
+                ch, nodeType,
+                tag.contains("dur") ? tag.getInt("dur") : 20, kfs, cbs, dibs,
+                WorkbenchModels.AnchorTag.NONE, doorPreset, renderLayer, couplerSpec, lampSpec, glassOpacity);
     }
 
     private static CompoundTag writeKeyframe(Keyframe kf) {
@@ -141,23 +222,111 @@ public final class WorkbenchNbtCodec {
                 !t.contains("en") || t.getBoolean("en"));
     }
 
+    private static CompoundTag writeCouplerSpec(WorkbenchModels.CouplerSpec cs) {
+        CompoundTag t = new CompoundTag();
+        t.putString("id", cs.couplerModelId());
+        t.putString("f", cs.facing().name());
+        t.putFloat("px", cs.pivotX()); t.putFloat("py", cs.pivotY()); t.putFloat("pz", cs.pivotZ());
+        t.putFloat("cx", cs.contactX()); t.putFloat("cy", cs.contactY()); t.putFloat("cz", cs.contactZ());
+        t.putFloat("ext", cs.maxExtension());
+        return t;
+    }
+
+    private static WorkbenchModels.CouplerSpec readCouplerSpec(CompoundTag t) {
+        if (t == null) return WorkbenchModels.CouplerSpec.DEFAULT;
+        Face facing = parseHorizontalFace(t.getString("f"));
+        return new WorkbenchModels.CouplerSpec(
+                t.getString("id"), facing,
+                t.contains("px") ? t.getFloat("px") : 0f,
+                t.contains("py") ? t.getFloat("py") : 0.5f,
+                t.contains("pz") ? t.getFloat("pz") : 0f,
+                t.contains("cx") ? t.getFloat("cx") : 0f,
+                t.contains("cy") ? t.getFloat("cy") : 0.5f,
+                t.contains("cz") ? t.getFloat("cz") : -0.75f,
+                t.contains("ext") ? t.getFloat("ext") : WorkbenchModels.CouplerSpec.DEFAULT_MAX_EXTENSION);
+    }
+
+    private static Face parseHorizontalFace(String raw) {
+        if (raw == null || raw.isEmpty()) return Face.NORTH;
+        for (Face f : Face.values()) {
+            if (f.name().equalsIgnoreCase(raw)) {
+                return WorkbenchModels.AnchorTag.normalizeHorizontal(f);
+            }
+        }
+        return Face.NORTH;
+    }
+
     public static void writeSceneBuf(FriendlyByteBuf buf, SceneConfig cfg) {
         SceneConfig c = cfg != null ? cfg : SceneConfig.EMPTY;
-        buf.writeVarInt(c.version());
+        int wireVer = c.version();
+        if (hasAnyDoorPreset(c.roots(), 0) || hasAnyDoorInteractBoxes(c.roots(), 0)) {
+            wireVer = Math.max(2, wireVer);
+        }
+        if (hasAnyRenderLayer(c.roots(), 0)) {
+            wireVer = Math.max(3, wireVer);
+        }
+        if (hasAnyV5Features(c.roots(), 0)) {
+            wireVer = Math.max(4, wireVer);
+        }
+        buf.writeVarInt(wireVer);
         int limit = Math.min(c.roots().size(), SceneConfig.MAX_ROOTS);
         buf.writeVarInt(limit);
-        for (int i = 0; i < limit; i++) writeNodeBuf(buf, c.roots().get(i), 0);
+        for (int i = 0; i < limit; i++) writeNodeBuf(buf, c.roots().get(i), 0, wireVer);
     }
 
     public static SceneConfig readSceneBuf(FriendlyByteBuf buf) {
-        int ver = buf.readVarInt();
-        int count = Math.min(SceneConfig.MAX_ROOTS, Math.max(0, buf.readVarInt()));
-        List<Node> roots = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) roots.add(readNodeBuf(buf, 0));
-        return new SceneConfig(roots, ver);
+        int wireVer = buf.readVarInt();
+        int count = buf.readVarInt();
+        if (count < 0 || count > SceneConfig.MAX_ROOTS) {
+            throw new IllegalArgumentException("Invalid workbench root count: " + count);
+        }
+        List<Node> roots = count == 0 ? List.of() : new ArrayList<>(count);
+        for (int i = 0; i < count; i++) roots.add(readNodeBuf(buf, 0, wireVer));
+        return new SceneConfig(roots, wireVer <= 4 ? SceneConfig.CURRENT_VERSION : wireVer);
     }
 
-    private static void writeNodeBuf(FriendlyByteBuf buf, Node n, int depth) {
+    private static boolean hasAnyDoorPreset(List<Node> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > Node.MAX_DEPTH) return false;
+        for (Node n : nodes) {
+            if (n.nodeType() == NodeType.DOOR && n.doorPreset() != null) return true;
+            if (hasAnyDoorPreset(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyDoorInteractBoxes(List<Node> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > Node.MAX_DEPTH) return false;
+        for (Node n : nodes) {
+            if (!n.doorInteractBoxes().isEmpty()) return true;
+            if (hasAnyDoorInteractBoxes(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyRenderLayer(List<Node> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > Node.MAX_DEPTH) return false;
+        for (Node n : nodes) {
+            if (n.renderLayer() != WorkbenchModels.RenderLayer.AUTO) return true;
+            if (hasAnyRenderLayer(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyV5Features(List<Node> nodes, int depth) {
+        if (nodes == null || nodes.isEmpty() || depth > Node.MAX_DEPTH) return false;
+        for (Node n : nodes) {
+            if (n.nodeType() == NodeType.COUPLER) return true;
+            if (n.lampSpec() != null && n.lampSpec().isEnabled()) return true;
+            if (Math.abs(n.glassOpacity() - Node.DEFAULT_GLASS_OPACITY) > 1e-4f) return true;
+            if (hasAnyV5Features(n.children(), depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static void writeNodeBuf(FriendlyByteBuf buf, Node n, int depth, int wireVer) {
+        if (depth < 0 || depth > Node.MAX_DEPTH) {
+            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
+        }
         buf.writeUtf(n.id(), 48);
         buf.writeUtf(n.name(), 128);
         buf.writeBoolean(n.group());
@@ -172,26 +341,74 @@ public final class WorkbenchNbtCodec {
         buf.writeUtf(n.sourceFormat(), 24);
         buf.writeUtf(n.nodeType().id(), 24);
         buf.writeVarInt(n.doorDurationTicks());
-        buf.writeVarInt(n.doorKeyframes().size());
-        for (Keyframe kf : n.doorKeyframes()) {
+        int kfLim = Math.min(n.doorKeyframes().size(), Node.MAX_KEYFRAMES);
+        buf.writeVarInt(kfLim);
+        for (int i = 0; i < kfLim; i++) {
+            Keyframe kf = n.doorKeyframes().get(i);
             buf.writeFloat(kf.time());
             buf.writeFloat(kf.posX()); buf.writeFloat(kf.posY()); buf.writeFloat(kf.posZ());
             buf.writeFloat(kf.rotX()); buf.writeFloat(kf.rotY()); buf.writeFloat(kf.rotZ());
         }
-        buf.writeVarInt(n.collisionBoxes().size());
-        for (CollisionBox cb : n.collisionBoxes()) {
+        int cbLim = Math.min(n.collisionBoxes().size(), Node.MAX_COLLISION_BOXES);
+        buf.writeVarInt(cbLim);
+        for (int i = 0; i < cbLim; i++) {
+            CollisionBox cb = n.collisionBoxes().get(i);
             buf.writeUtf(cb.id(), 48);
             buf.writeUtf(cb.name(), 96);
             buf.writeFloat(cb.minX()); buf.writeFloat(cb.minY()); buf.writeFloat(cb.minZ());
             buf.writeFloat(cb.maxX()); buf.writeFloat(cb.maxY()); buf.writeFloat(cb.maxZ());
             buf.writeBoolean(cb.enabled());
         }
+        if (wireVer >= 2) {
+            int dibLim = Math.min(n.doorInteractBoxes().size(), Node.MAX_COLLISION_BOXES);
+            buf.writeVarInt(dibLim);
+            for (int i = 0; i < dibLim; i++) {
+                CollisionBox cb = n.doorInteractBoxes().get(i);
+                buf.writeUtf(cb.id(), 48);
+                buf.writeUtf(cb.name(), 96);
+                buf.writeFloat(cb.minX()); buf.writeFloat(cb.minY()); buf.writeFloat(cb.minZ());
+                buf.writeFloat(cb.maxX()); buf.writeFloat(cb.maxY()); buf.writeFloat(cb.maxZ());
+                buf.writeBoolean(cb.enabled());
+            }
+            WorkbenchModels.DoorPreset dp = n.nodeType() == NodeType.DOOR ? n.doorPreset() : null;
+            if (dp != null) {
+                buf.writeBoolean(true);
+                buf.writeByte(dp.motionType().ordinal());
+                buf.writeByte(dp.moveDirection().ordinal());
+                buf.writeByte(dp.outwardDirection().ordinal());
+            } else {
+                buf.writeBoolean(false);
+            }
+        }
+        if (wireVer >= 3) {
+            buf.writeByte(n.renderLayer().ordinal());
+        }
+        if (wireVer >= 4) {
+            buf.writeFloat(n.glassOpacity());
+            WorkbenchModels.LampSpec ls = n.lampSpec() != null ? n.lampSpec() : WorkbenchModels.LampSpec.NONE;
+            buf.writeByte(ls.mode().ordinal());
+            buf.writeFloat(ls.intensity());
+            WorkbenchModels.CouplerSpec cs = n.nodeType() == NodeType.COUPLER ? n.couplerSpec() : null;
+            if (cs != null) {
+                buf.writeBoolean(true);
+                buf.writeUtf(cs.couplerModelId(), 128);
+                buf.writeByte(cs.facing().ordinal());
+                buf.writeFloat(cs.pivotX()); buf.writeFloat(cs.pivotY()); buf.writeFloat(cs.pivotZ());
+                buf.writeFloat(cs.contactX()); buf.writeFloat(cs.contactY()); buf.writeFloat(cs.contactZ());
+                buf.writeFloat(cs.maxExtension());
+            } else {
+                buf.writeBoolean(false);
+            }
+        }
         int chCount = depth < Node.MAX_DEPTH ? Math.min(n.children().size(), Node.MAX_CHILDREN) : 0;
         buf.writeVarInt(chCount);
-        for (int i = 0; i < chCount; i++) writeNodeBuf(buf, n.children().get(i), depth + 1);
+        for (int i = 0; i < chCount; i++) writeNodeBuf(buf, n.children().get(i), depth + 1, wireVer);
     }
 
-    private static Node readNodeBuf(FriendlyByteBuf buf, int depth) {
+    private static Node readNodeBuf(FriendlyByteBuf buf, int depth, int wireVer) {
+        if (depth < 0 || depth > Node.MAX_DEPTH) {
+            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
+        }
         String id = buf.readUtf(48);
         String name = buf.readUtf(128);
         boolean grp = buf.readBoolean();
@@ -206,28 +423,97 @@ public final class WorkbenchNbtCodec {
         String fmt = buf.readUtf(24);
         NodeType type = NodeType.fromId(buf.readUtf(24));
         int dur = buf.readVarInt();
-        int kfCount = Math.min(64, Math.max(0, buf.readVarInt()));
-        List<Keyframe> kfs = new ArrayList<>(kfCount);
+        int kfCount = buf.readVarInt();
+        if (kfCount < 0 || kfCount > Node.MAX_KEYFRAMES) {
+            throw new IllegalArgumentException("Invalid workbench keyframe count: " + kfCount);
+        }
+        List<Keyframe> kfs = kfCount == 0 ? List.of() : new ArrayList<>(kfCount);
         for (int i = 0; i < kfCount; i++) {
             kfs.add(new Keyframe(buf.readFloat(),
                     buf.readFloat(), buf.readFloat(), buf.readFloat(),
                     buf.readFloat(), buf.readFloat(), buf.readFloat()));
         }
-        int cbCount = Math.min(64, Math.max(0, buf.readVarInt()));
-        List<CollisionBox> cbs = new ArrayList<>(cbCount);
+        int cbCount = buf.readVarInt();
+        if (cbCount < 0 || cbCount > Node.MAX_COLLISION_BOXES) {
+            throw new IllegalArgumentException("Invalid workbench collision box count: " + cbCount);
+        }
+        List<CollisionBox> cbs = cbCount == 0 ? List.of() : new ArrayList<>(cbCount);
         for (int i = 0; i < cbCount; i++) {
             cbs.add(new CollisionBox(buf.readUtf(48), buf.readUtf(96),
                     buf.readFloat(), buf.readFloat(), buf.readFloat(),
                     buf.readFloat(), buf.readFloat(), buf.readFloat(),
                     buf.readBoolean()));
         }
-        int chCount = Math.min(Node.MAX_CHILDREN, Math.max(0, buf.readVarInt()));
-        List<Node> ch = new ArrayList<>(chCount);
+        List<CollisionBox> dibs = List.of();
+        WorkbenchModels.DoorPreset doorPreset = null;
+        if (wireVer >= 2) {
+            int dibCount = buf.readVarInt();
+            if (dibCount < 0 || dibCount > Node.MAX_COLLISION_BOXES) {
+                throw new IllegalArgumentException("Invalid workbench door interact box count: " + dibCount);
+            }
+            dibs = dibCount == 0 ? List.of() : new ArrayList<>(dibCount);
+            for (int i = 0; i < dibCount; i++) {
+                dibs.add(new CollisionBox(buf.readUtf(48), buf.readUtf(96),
+                        buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                        buf.readFloat(), buf.readFloat(), buf.readFloat(),
+                        buf.readBoolean()));
+            }
+            if (buf.readBoolean()) {
+                WorkbenchModels.DoorMotionType mt = readEnumBuf(
+                        buf, WorkbenchModels.DoorMotionType.values(), "DoorMotionType");
+                WorkbenchModels.DoorDirection mv = readEnumBuf(
+                        buf, WorkbenchModels.DoorDirection.values(), "DoorDirection");
+                WorkbenchModels.DoorDirection out = readEnumBuf(
+                        buf, WorkbenchModels.DoorDirection.values(), "DoorDirection");
+                if (type == NodeType.DOOR) {
+                    doorPreset = new WorkbenchModels.DoorPreset(mt, mv, out);
+                }
+            }
+        }
+        WorkbenchModels.RenderLayer renderLayer = WorkbenchModels.RenderLayer.AUTO;
+        if (wireVer >= 3) {
+            renderLayer = readEnumBuf(buf, WorkbenchModels.RenderLayer.values(), "RenderLayer");
+        }
+        float glassOpacity = Node.DEFAULT_GLASS_OPACITY;
+        WorkbenchModels.LampSpec lampSpec = WorkbenchModels.LampSpec.NONE;
+        WorkbenchModels.CouplerSpec couplerSpec = null;
+        if (wireVer >= 4) {
+            glassOpacity = buf.readFloat();
+            WorkbenchModels.LampMode lm = readEnumBuf(buf, WorkbenchModels.LampMode.values(), "LampMode");
+            float lampIntensity = buf.readFloat();
+            lampSpec = new WorkbenchModels.LampSpec(lm, lampIntensity);
+            if (buf.readBoolean()) {
+                String modelId = buf.readUtf(128);
+                Face facing = readEnumBuf(buf, Face.values(), "Face");
+                float cpx = buf.readFloat(), cpy = buf.readFloat(), cpz = buf.readFloat();
+                float ccx = buf.readFloat(), ccy = buf.readFloat(), ccz = buf.readFloat();
+                float maxExt = buf.readFloat();
+                if (type == NodeType.COUPLER) {
+                    couplerSpec = new WorkbenchModels.CouplerSpec(modelId, facing, cpx, cpy, cpz, ccx, ccy, ccz, maxExt);
+                }
+            }
+        }
+        int chCount = buf.readVarInt();
+        if (chCount < 0 || chCount > Node.MAX_CHILDREN) {
+            throw new IllegalArgumentException("Invalid workbench child count: " + chCount);
+        }
+        if (depth >= Node.MAX_DEPTH && chCount > 0) {
+            throw new IllegalArgumentException("Workbench tree exceeds max depth " + Node.MAX_DEPTH);
+        }
+        List<Node> ch = chCount == 0 ? List.of() : new ArrayList<>(chCount);
         for (int i = 0; i < chCount; i++) {
-            if (depth < Node.MAX_DEPTH) ch.add(readNodeBuf(buf, depth + 1));
-            else readNodeBuf(buf, depth + 1);
+            ch.add(readNodeBuf(buf, depth + 1, wireVer));
         }
         return new Node(id, name, grp, vis, lck, px, py, pz, rx, ry, rz, sx, sy, sz, vx, vy, vz,
-                mh, th, fmt, ch, type, dur, kfs, cbs);
+                mh, th, fmt, ch, type, dur, kfs, cbs, dibs, WorkbenchModels.AnchorTag.NONE, doorPreset, renderLayer,
+                couplerSpec, lampSpec, glassOpacity);
+    }
+
+    private static <E extends Enum<E>> E readEnumBuf(FriendlyByteBuf buf, E[] values, String label) {
+        int ord = buf.readUnsignedByte();
+        if (ord < 0 || ord >= values.length) {
+            throw new IllegalArgumentException("Invalid " + label + " ordinal: " + ord);
+        }
+        return values[ord];
     }
 }

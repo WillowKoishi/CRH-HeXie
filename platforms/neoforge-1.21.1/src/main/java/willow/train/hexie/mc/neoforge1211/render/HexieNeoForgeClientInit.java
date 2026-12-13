@@ -20,8 +20,7 @@ import willow.train.hexie.render.PartTriangleSource;
 import willow.train.hexie.mc.neoforge1211.audio.HexieWillowAudioManager;
 import willow.train.hexie.mc.neoforge1211.base.NeoForgeBaseRegistries;
 import willow.train.hexie.mc.neoforge1211.builder.AssemblyBenchScreen;
-import willow.train.hexie.mc.neoforge1211.builder.MediaCustomizerScreen;
-import willow.train.hexie.mc.neoforge1211.builder.BlueprintTableScreen;
+import willow.train.hexie.mc.neoforge1211.builder.McIntosh128KScreen;
 import willow.train.hexie.mc.neoforge1211.builder.NeoForgeBuilderRegistries;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRegistries;
@@ -85,11 +84,15 @@ public final class HexieNeoForgeClientInit {
         willow.train.hexie.mc.neoforge1211.base.client.StartupWarningScreen.register();
 
         PassengerPanelModels.register(modBus);
+        modBus.addListener(net.neoforged.bus.api.EventPriority.LOWEST, InventoryBlockModels::register);
         PassengerPanelGlassOverlay.register();
+        willow.train.hexie.mc.neoforge1211.builder.McIntosh128KClientRenderer.install(modBus);
         modBus.addListener(willow.train.hexie.mc.neoforge1211.running.BogeyTopModel::register);
         modBus.addListener(SmoothShellNormals::register);
         modBus.addListener(net.neoforged.bus.api.EventPriority.LOW, consumer.compiler()::wrapStaticShellModels);
         CustomClientInit.install(modBus);
+        modBus.addListener(willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer::registerClientExtensions);
+        modBus.addListener(willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer::onModifyBakingResult);
         willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.manager().loadPaintIndexAsync();
         willow.train.hexie.mc.neoforge1211.packs.client.PackClientInit.install();
         willow.train.hexie.mc.neoforge1211.packs.client.HXInventoryEvents.install();
@@ -132,6 +135,8 @@ public final class HexieNeoForgeClientInit {
         HexieWillowAudioManager.instance().onLoggingOut();
         willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore.clearClientCache();
         PassengerPanelGlassOverlay.clear();
+        willow.train.hexie.mc.neoforge1211.builder.McIntosh128KClientRenderer.clear();
+        willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer.clearCache();
         HexieV3NeoForgeRenderConsumer rc = consumer;
         if (rc == null) return;
         if (RenderSystem.isOnRenderThread()) {
@@ -153,11 +158,13 @@ public final class HexieNeoForgeClientInit {
         // Invisible entity shells: satisfy MC dispatcher cleanly; all carriage visuals render via API-6.
         event.registerEntityRenderer(NeoForgeBaseRegistries.SEAT_ENTITY.get(), NoopRenderer::new);
         event.registerEntityRenderer(NeoForgeConsistRegistries.CARRIAGE_ENTITY.get(), NoopRenderer::new);
+        event.registerBlockEntityRenderer(
+                NeoForgeBuilderRegistries.CARRIAGE_ASSEMBLY_BENCH_BE.get(),
+                willow.train.hexie.mc.neoforge1211.builder.CarriageAssemblyBenchBlockEntityRenderer::new);
     }
 
     private static void registerScreens(RegisterMenuScreensEvent event) {
-        event.register(NeoForgeBuilderRegistries.CUSTOMIZER_MENU.get(), MediaCustomizerScreen::new);
-        event.register(NeoForgeBuilderRegistries.BLUEPRINT_TABLE_MENU.get(), BlueprintTableScreen::new);
+        event.register(NeoForgeBuilderRegistries.MCINTOSH128K_MENU.get(), McIntosh128KScreen::new);
         event.register(NeoForgeBuilderRegistries.ASSEMBLY_BENCH_MENU.get(), AssemblyBenchScreen::new);
         event.register(NeoForgeRunningRegistries.BOGEY_SELECTION_MENU.get(), BogeySelectionScreen::new);
         event.register(NeoForgeStationRegistries.GROUND_STATION_SIGN_MENU.get(), GroundStationSignScreen::new);
@@ -238,6 +245,8 @@ public final class HexieNeoForgeClientInit {
             if (worldRenderBridge != null) {
                 worldRenderBridge.onResourceReload();
             }
+            willow.train.hexie.mc.neoforge1211.builder.McIntosh128KClientRenderer.onResourceReload();
+            willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer.clearCache();
         });
     }
 }

@@ -6,9 +6,16 @@
       "category": "hexie:utility"
     },
     {
+      "item": "hexie:mcintosh128k",
+      "order": 101,
+      "category": "hexie:utility",
+      "when_mod_loaded": "neoforge"
+    },
+    {
       "item": "hexie:blueprint_table",
       "order": 101,
-      "category": "hexie:utility"
+      "category": "hexie:utility",
+      "when_mod_loaded": "forge"
     },
     {
       "item": "hexie:harmony_floppy",
@@ -21,10 +28,9 @@
       "category": "hexie:utility"
     },
     {
-      "item": "hexie:floppy_customizer",
+      "item": "hexie:bogey_tool",
       "order": 104,
-      "category": "hexie:utility",
-      "when_mod_loaded": "neoforge"
+      "category": "hexie:utility"
     }
   ]
 }

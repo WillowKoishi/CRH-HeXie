@@ -11,11 +11,11 @@
       "entries": [
         {
           "type": "minecraft:item",
-          "name": "hexie:floppy_customizer"
+          "name": "hexie:mcintosh128k"
         }
       ],
       "rolls": 1.0
     }
   ],
-  "random_sequence": "hexie:blocks/floppy_customizer"
+  "random_sequence": "hexie:blocks/mcintosh128k"
 }

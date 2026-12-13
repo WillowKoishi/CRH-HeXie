@@ -95,6 +95,9 @@ public final class CustomSceneEmitter {
     public static final int SPECULAR_MID_ALPHA_MAX = 235;
     public static final String WORKBENCH_SMOOTH_OPAQUE_PREFIX = "paint:sm_";
     public static final String WORKBENCH_SMOOTH_TRANSLUCENT_PREFIX = "paint:sm_tr_";
+    /** Target cube extent inside the normalized {@code [0..1]^3} item slot (leaves clean padding under GUI isometric rotation). */
+    public static final float WORKBENCH_ITEM_TARGET_FIT = 0.86f;
+    private static final double WORKBENCH_ITEM_MIN_SPAN = 1e-4;
 
     // ==================== FreeSticker Constants ====================
 
@@ -133,6 +136,44 @@ public final class CustomSceneEmitter {
             if (step < 1) {
                 throw new IllegalArgumentException("step must be >= 1: " + step);
             }
+        }
+    }
+
+    /**
+     * Pure-Java uniform scale + centering transform fitting a ModelWorkbench scene's combined bounds
+     * strictly inside {@code [0..1]^3} centered at {@code (0.5, 0.5, 0.5)}.
+     */
+    public record WorkbenchItemFitTransform(
+            float scale,
+            float offsetX,
+            float offsetY,
+            float offsetZ,
+            AABB sourceBounds
+    ) {
+        public WorkbenchItemFitTransform {
+            Objects.requireNonNull(sourceBounds, "sourceBounds");
+        }
+
+        /** Converts this fit transform to a {@link RenderPose} representing {@code p' = p * scale + offset}. */
+        public RenderPose toRenderPose() {
+            return RenderPose.scaled(
+                    new Vec(offsetX, offsetY, offsetZ),
+                    Quat.IDENTITY,
+                    new Vec(scale, scale, scale));
+        }
+
+        /** Converts this fit transform to a {@link Mat4} representing {@code T(offset) * S(scale)}. */
+        public Mat4 toMatrix() {
+            return Mat4.translation(offsetX, offsetY, offsetZ).mul(Mat4.scale(scale, scale, scale));
+        }
+
+        /** Transforms a point from workbench local space into auto-fitted {@code [0..1]^3} item-slot space. */
+        public Vec apply(Vec point) {
+            Objects.requireNonNull(point, "point");
+            return new Vec(
+                    point.x() * scale + offsetX,
+                    point.y() * scale + offsetY,
+                    point.z() * scale + offsetZ);
         }
     }
 
@@ -799,6 +840,9 @@ public final class CustomSceneEmitter {
         return out;
     }
 
+    /** Default translucent alpha applied to untextured meshes tagged as {@link WorkbenchModels.RenderLayer#GLASS}. */
+    public static final int DEFAULT_GLASS_ALPHA = 135;
+
     /** Channel B texture ID for a ModelWorkbench smooth texture ({@code "paint:sm_<hash>"} / {@code "paint:sm_tr_<hash>"}). */
     public static String workbenchSmoothTextureId(String texHash, boolean translucent) {
         Objects.requireNonNull(texHash, "texHash");
@@ -810,6 +854,20 @@ public final class CustomSceneEmitter {
         return workbenchSmoothTextureId(texHash, translucent) + (translucent ? ":translucent" : ":cutout");
     }
 
+    /**
+     * Channel C material ID for a ModelWorkbench smooth texture routed explicitly to Hexie Renderer's
+     * opaque ({@code Pass.SOLID}), transparent cutout ({@code Pass.CUTOUT}), or translucent glass ({@code Pass.TRANSLUCENT}) module.
+     */
+    public static String workbenchSmoothMaterialId(String texHash, WorkbenchModels.RenderLayer layer, boolean autoTranslucent) {
+        WorkbenchModels.RenderLayer effective = layer != null ? layer : WorkbenchModels.RenderLayer.AUTO;
+        return switch (effective) {
+            case OPAQUE -> workbenchSmoothTextureId(texHash, false);
+            case CUTOUT -> workbenchSmoothTextureId(texHash, false) + ":cutout";
+            case GLASS -> workbenchSmoothTextureId(texHash, true) + ":translucent";
+            case AUTO -> workbenchSmoothMaterialId(texHash, autoTranslucent);
+        };
+    }
+
     /** Emits an API-6 Channel B {@link DynamicTextureSpec} with specular-alpha &amp; cutout normalization applied. */
     public static DynamicTextureSpec buildWorkbenchSmoothTextureSpec(String texHash, long revision,
                                                                      int width, int height,
@@ -817,6 +875,143 @@ public final class CustomSceneEmitter {
         byte[] normalized = normalizeWorkbenchSmoothRgba(rawRgba, width, height, translucent);
         return DynamicTextureSpec.tightTopDown(
                 workbenchSmoothTextureId(texHash, translucent), revision, width, height, normalized);
+    }
+
+    private record LampBucketKey(WorkbenchModels.LampMode mode, int quantizedIntensity)
+            implements Comparable<LampBucketKey> {
+        @Override
+        public int compareTo(LampBucketKey other) {
+            int c = Integer.compare(this.mode.ordinal(), other.mode.ordinal());
+            return c != 0 ? c : Integer.compare(this.quantizedIntensity, other.quantizedIntensity);
+        }
+    }
+
+    /** Emissive lamp triangle bucket grouped by {@link WorkbenchModels.LampMode} and quantized HDR intensity. */
+    public record WorkbenchLampBucket(
+            WorkbenchModels.LampMode mode,
+            float intensity,
+            ProceduralMeshSpec mesh
+    ) {
+        public WorkbenchLampBucket {
+            Objects.requireNonNull(mode, "mode");
+            Objects.requireNonNull(mesh, "mesh");
+            intensity = Float.isFinite(intensity)
+                    ? Math.max(WorkbenchModels.LampSpec.MIN_INTENSITY,
+                            Math.min(WorkbenchModels.LampSpec.MAX_INTENSITY, intensity))
+                    : WorkbenchModels.LampSpec.DEFAULT_INTENSITY;
+        }
+
+        public int quantizedIntensity() {
+            return quantizeLampIntensity(intensity);
+        }
+
+        /** Builds the Hexie Renderer HDR emissive {@link InstanceParams} for this bucket when lit. */
+        public InstanceParams litParams() {
+            return InstanceParams.DEFAULT
+                    .withEmissive(true)
+                    .withLightOverrides(15, 15)
+                    .withShaderParams(Map.of("emissive", intensity));
+        }
+    }
+
+    /** Split normal + optional HDR emissive lamp meshes for a workbench scene, static subset, or single root. */
+    public record WorkbenchSplitMeshes(
+            ProceduralMeshSpec normalMesh,
+            List<WorkbenchLampBucket> lampBuckets
+    ) {
+        public WorkbenchSplitMeshes {
+            lampBuckets = lampBuckets == null ? List.of() : List.copyOf(lampBuckets);
+        }
+
+        public boolean isEmpty() {
+            if (normalMesh != null && !normalMesh.isEmpty()) return false;
+            for (WorkbenchLampBucket b : lampBuckets) {
+                if (b != null && !b.mesh().isEmpty()) return false;
+            }
+            return true;
+        }
+
+        public boolean hasLamps() {
+            return !lampBuckets.isEmpty();
+        }
+    }
+
+    public static int quantizeLampIntensity(float intensity) {
+        float clamped = Float.isFinite(intensity)
+                ? Math.max(WorkbenchModels.LampSpec.MIN_INTENSITY,
+                        Math.min(WorkbenchModels.LampSpec.MAX_INTENSITY, intensity))
+                : WorkbenchModels.LampSpec.DEFAULT_INTENSITY;
+        return Math.round(clamped * 100.0f);
+    }
+
+    public static String lampBucketGeometryId(String baseGeomId, WorkbenchModels.LampMode mode, int quantizedIntensity) {
+        return baseGeomId + "#lamp_" + mode.id() + "_" + quantizedIntensity;
+    }
+
+    /** Returns {@code true} if any visible node in {@code cfg} has an enabled lamp tag. */
+    public static boolean hasAnyLampNode(WorkbenchModels.SceneConfig cfg) {
+        if (cfg == null || cfg.roots().isEmpty()) return false;
+        for (WorkbenchModels.Node root : cfg.roots()) {
+            if (hasAnyLampNode(root, 0)) return true;
+        }
+        return false;
+    }
+
+    /** Returns {@code true} if {@code root} or any visible descendant has an enabled lamp tag. */
+    public static boolean hasAnyLampNode(WorkbenchModels.Node root) {
+        return hasAnyLampNode(root, 0);
+    }
+
+    private static boolean hasAnyLampNode(WorkbenchModels.Node node, int depth) {
+        if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) return false;
+        if (node.lampSpec() != null && node.lampSpec().isEnabled()) return true;
+        for (WorkbenchModels.Node child : node.children()) {
+            if (hasAnyLampNode(child, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    /** Returns {@code true} if any visible node in {@code cfg} has a directional lamp ({@code HEADLIGHT}/{@code TAILLIGHT}). */
+    public static boolean hasAnyDirectionalLampNode(WorkbenchModels.SceneConfig cfg) {
+        if (cfg == null || cfg.roots().isEmpty()) return false;
+        for (WorkbenchModels.Node root : cfg.roots()) {
+            if (hasAnyDirectionalLampNode(root, 0)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasAnyDirectionalLampNode(WorkbenchModels.Node node, int depth) {
+        if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) return false;
+        WorkbenchModels.LampSpec ls = node.lampSpec();
+        if (ls != null && (ls.mode() == WorkbenchModels.LampMode.HEADLIGHT
+                || ls.mode() == WorkbenchModels.LampMode.TAILLIGHT)) {
+            return true;
+        }
+        for (WorkbenchModels.Node child : node.children()) {
+            if (hasAnyDirectionalLampNode(child, depth + 1)) return true;
+        }
+        return false;
+    }
+
+    private static WorkbenchSplitMeshes assembleSplitMeshes(
+            String baseGeomId, long revision,
+            List<ProceduralMeshSpec.Tri> normalTris,
+            Map<LampBucketKey, List<ProceduralMeshSpec.Tri>> lampSinks) {
+        ProceduralMeshSpec normalMesh = new ProceduralMeshSpec(baseGeomId, revision, normalTris);
+        if (lampSinks == null || lampSinks.isEmpty()) {
+            return new WorkbenchSplitMeshes(normalMesh, List.of());
+        }
+        List<LampBucketKey> sortedKeys = new ArrayList<>(lampSinks.keySet());
+        Collections.sort(sortedKeys);
+        List<WorkbenchLampBucket> buckets = new ArrayList<>(sortedKeys.size());
+        for (LampBucketKey key : sortedKeys) {
+            List<ProceduralMeshSpec.Tri> bTris = lampSinks.get(key);
+            if (bTris == null || bTris.isEmpty()) continue;
+            float intensity = key.quantizedIntensity() / 100.0f;
+            String bucketGeomId = lampBucketGeometryId(baseGeomId, key.mode(), key.quantizedIntensity());
+            buckets.add(new WorkbenchLampBucket(key.mode(), intensity, new ProceduralMeshSpec(bucketGeomId, revision, bTris)));
+        }
+        return new WorkbenchSplitMeshes(normalMesh, buckets);
     }
 
     public static ProceduralMeshSpec buildWorkbenchMesh(String geometryId, long revision,
@@ -851,9 +1046,50 @@ public final class CustomSceneEmitter {
         Mat4 rootOrigin = Mat4.translation(0.5, 0.0, 0.5);
         for (WorkbenchModels.Node root : cfg.roots()) {
             collectWorkbenchNode(root, rootOrigin, doorProgress, true, 0, safeLookup, safeHasTex,
-                    dimUnselected ? selectedNodeIds : null, false, clampedUnselected, tris, faceId);
+                    dimUnselected ? selectedNodeIds : null, false, clampedUnselected,
+                    WorkbenchModels.RenderLayer.AUTO, WorkbenchModels.Node.DEFAULT_GLASS_OPACITY,
+                    WorkbenchModels.LampSpec.NONE, tris, null, faceId);
         }
         return new ProceduralMeshSpec(geometryId, revision, tris);
+    }
+
+    /** Split normal + HDR emissive lamp mesh builder for full workbench scenes (world/carriage/preview). */
+    public static WorkbenchSplitMeshes buildWorkbenchSplitMeshes(
+            String baseGeometryId, long revision,
+            WorkbenchModels.SceneConfig cfg, float doorProgress,
+            Function<String, WorkbenchMeshData> meshLookup,
+            Predicate<String> hasTexture) {
+        return buildWorkbenchSplitMeshes(baseGeometryId, revision, cfg, doorProgress,
+                meshLookup, hasTexture, null, 1.0f);
+    }
+
+    /** Editor-preview split normal + HDR emissive lamp mesh builder with unselected opacity dimming. */
+    public static WorkbenchSplitMeshes buildWorkbenchSplitMeshes(
+            String baseGeometryId, long revision,
+            WorkbenchModels.SceneConfig cfg, float doorProgress,
+            Function<String, WorkbenchMeshData> meshLookup,
+            Predicate<String> hasTexture,
+            Set<String> selectedNodeIds, float unselectedOpacity) {
+        if (cfg == null || cfg.roots().isEmpty()) {
+            return new WorkbenchSplitMeshes(buildEmptyWorkbenchAnchorMesh(baseGeometryId, revision), List.of());
+        }
+        Function<String, WorkbenchMeshData> safeLookup = meshLookup != null ? meshLookup : h -> null;
+        Predicate<String> safeHasTex = hasTexture != null ? hasTexture : h -> false;
+        boolean dimUnselected = selectedNodeIds != null && !selectedNodeIds.isEmpty()
+                && Float.isFinite(unselectedOpacity) && unselectedOpacity < 0.995f;
+        float clampedUnselected = dimUnselected ? Math.max(0.0f, Math.min(1.0f, unselectedOpacity)) : 1.0f;
+
+        List<ProceduralMeshSpec.Tri> normalTris = new ArrayList<>();
+        Map<LampBucketKey, List<ProceduralMeshSpec.Tri>> lampSinks = hasAnyLampNode(cfg) ? new LinkedHashMap<>() : null;
+        int[] faceId = {0};
+        Mat4 rootOrigin = Mat4.translation(0.5, 0.0, 0.5);
+        for (WorkbenchModels.Node root : cfg.roots()) {
+            collectWorkbenchNode(root, rootOrigin, doorProgress, true, 0, safeLookup, safeHasTex,
+                    dimUnselected ? selectedNodeIds : null, false, clampedUnselected,
+                    WorkbenchModels.RenderLayer.AUTO, WorkbenchModels.Node.DEFAULT_GLASS_OPACITY,
+                    WorkbenchModels.LampSpec.NONE, normalTris, lampSinks, faceId);
+        }
+        return assembleSplitMeshes(baseGeometryId, revision, normalTris, lampSinks);
     }
 
     /** Z0 {@link ModelWorkbenchCellData} overload of {@link #buildWorkbenchMesh}. */
@@ -866,12 +1102,141 @@ public final class CustomSceneEmitter {
     }
 
     /**
+     * Computes the exact combined 3D bounds of all visible loaded leaf meshes in {@code cfg}
+     * (in closed-door workbench local space rooted at {@code (0.5, 0, 0.5)}).
+     * Returns {@link Optional#empty()} when no visible loaded geometry is present.
+     */
+    public static Optional<AABB> computeWorkbenchSceneBounds(
+            WorkbenchModels.SceneConfig cfg,
+            Function<String, WorkbenchMeshData> meshLookup) {
+        if (cfg == null || cfg.roots().isEmpty()) {
+            return Optional.empty();
+        }
+        Function<String, WorkbenchMeshData> safeLookup = meshLookup != null ? meshLookup : h -> null;
+        double[] acc = {
+                Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY,
+                Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY
+        };
+        Mat4 rootOrigin = Mat4.translation(0.5, 0.0, 0.5);
+        for (WorkbenchModels.Node root : cfg.roots()) {
+            collectWorkbenchBounds(root, rootOrigin, 0, safeLookup, acc);
+        }
+        if (!(Double.isFinite(acc[0]) && Double.isFinite(acc[1]) && Double.isFinite(acc[2])
+                && Double.isFinite(acc[3]) && Double.isFinite(acc[4]) && Double.isFinite(acc[5]))) {
+            return Optional.empty();
+        }
+        return Optional.of(new AABB(acc[0], acc[1], acc[2], acc[3], acc[4], acc[5]));
+    }
+
+    /**
+     * Computes the exact uniform-scale &amp; centering {@link WorkbenchItemFitTransform} mapping {@code bounds}
+     * into {@code [0.5 - TARGET_FIT/2, 0.5 + TARGET_FIT/2]^3 ⊂ [0..1]^3} centered at {@code (0.5, 0.5, 0.5)}.
+     * Degenerate zero-size bounds ({@code span <= 1e-4}) keep {@code scale = 1.0f} instead of blowing up.
+     */
+    public static WorkbenchItemFitTransform computeWorkbenchItemFitTransform(AABB bounds) {
+        Objects.requireNonNull(bounds, "bounds");
+        double sizeX = bounds.maxX() - bounds.minX();
+        double sizeY = bounds.maxY() - bounds.minY();
+        double sizeZ = bounds.maxZ() - bounds.minZ();
+        double span = Math.max(sizeX, Math.max(sizeY, sizeZ));
+        double scale = (Double.isFinite(span) && span > WORKBENCH_ITEM_MIN_SPAN)
+                ? ((double) WORKBENCH_ITEM_TARGET_FIT / span)
+                : 1.0;
+        double midX = (bounds.minX() + bounds.maxX()) * 0.5;
+        double midY = (bounds.minY() + bounds.maxY()) * 0.5;
+        double midZ = (bounds.minZ() + bounds.maxZ()) * 0.5;
+        double offsetX = 0.5 - midX * scale;
+        double offsetY = 0.5 - midY * scale;
+        double offsetZ = 0.5 - midZ * scale;
+        return new WorkbenchItemFitTransform(
+                (float) scale, (float) offsetX, (float) offsetY, (float) offsetZ, bounds);
+    }
+
+    /** Computes {@link #computeWorkbenchItemFitTransform(AABB)} directly from a {@link WorkbenchModels.SceneConfig}. */
+    public static Optional<WorkbenchItemFitTransform> computeWorkbenchItemFitTransform(
+            WorkbenchModels.SceneConfig cfg,
+            Function<String, WorkbenchMeshData> meshLookup) {
+        return computeWorkbenchSceneBounds(cfg, meshLookup)
+                .map(CustomSceneEmitter::computeWorkbenchItemFitTransform);
+    }
+
+    /**
+     * Pure-Java item mesh for {@code hexie:model_workbench} carrying a loaded {@link WorkbenchModels.SceneConfig}:
+     * uniformly scales and centers all visible loaded geometry to fit cleanly inside {@code [0..1]^3}
+     * ({@value #WORKBENCH_ITEM_TARGET_FIT} max span centered at {@code (0.5, 0.5, 0.5)}) so models of any size
+     * never clip or overflow inventory slots. Returns an empty {@link ProceduralMeshSpec} when no visible
+     * loaded meshes exist so callers can fall back cleanly to the default item model.
+     */
+    public static ProceduralMeshSpec buildWorkbenchItemMesh(
+            String geometryId, long revision,
+            WorkbenchModels.SceneConfig cfg,
+            Function<String, WorkbenchMeshData> meshLookup,
+            Predicate<String> hasTexture) {
+        if (cfg == null || cfg.roots().isEmpty()) {
+            return new ProceduralMeshSpec(geometryId, revision, List.of());
+        }
+        Function<String, WorkbenchMeshData> safeLookup = meshLookup != null ? meshLookup : h -> null;
+        Predicate<String> safeHasTex = hasTexture != null ? hasTexture : h -> false;
+        Optional<WorkbenchItemFitTransform> fitOpt = computeWorkbenchItemFitTransform(cfg, safeLookup);
+        if (fitOpt.isEmpty()) {
+            return new ProceduralMeshSpec(geometryId, revision, List.of());
+        }
+        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>();
+        int[] faceId = {0};
+        Mat4 fittedRoot = fitOpt.get().toMatrix().mul(Mat4.translation(0.5, 0.0, 0.5));
+        for (WorkbenchModels.Node root : cfg.roots()) {
+            collectWorkbenchNode(root, fittedRoot, 0f, true, 0, safeLookup, safeHasTex, tris, faceId);
+        }
+        return new ProceduralMeshSpec(geometryId, revision, tris);
+    }
+
+    /** Split normal + HDR emissive item mesh builder for {@code hexie:model_workbench} held/GUI rendering. */
+    public static WorkbenchSplitMeshes buildWorkbenchItemSplitMeshes(
+            String baseGeometryId, long revision,
+            WorkbenchModels.SceneConfig cfg,
+            Function<String, WorkbenchMeshData> meshLookup,
+            Predicate<String> hasTexture) {
+        if (cfg == null || cfg.roots().isEmpty()) {
+            return new WorkbenchSplitMeshes(new ProceduralMeshSpec(baseGeometryId, revision, List.of()), List.of());
+        }
+        Function<String, WorkbenchMeshData> safeLookup = meshLookup != null ? meshLookup : h -> null;
+        Predicate<String> safeHasTex = hasTexture != null ? hasTexture : h -> false;
+        Optional<WorkbenchItemFitTransform> fitOpt = computeWorkbenchItemFitTransform(cfg, safeLookup);
+        if (fitOpt.isEmpty()) {
+            return new WorkbenchSplitMeshes(new ProceduralMeshSpec(baseGeometryId, revision, List.of()), List.of());
+        }
+        List<ProceduralMeshSpec.Tri> normalTris = new ArrayList<>();
+        Map<LampBucketKey, List<ProceduralMeshSpec.Tri>> lampSinks = hasAnyLampNode(cfg) ? new LinkedHashMap<>() : null;
+        int[] faceId = {0};
+        Mat4 fittedRoot = fitOpt.get().toMatrix().mul(Mat4.translation(0.5, 0.0, 0.5));
+        for (WorkbenchModels.Node root : cfg.roots()) {
+            collectWorkbenchNode(root, fittedRoot, 0f, true, 0, safeLookup, safeHasTex,
+                    null, true, 1.0f,
+                    WorkbenchModels.RenderLayer.AUTO, WorkbenchModels.Node.DEFAULT_GLASS_OPACITY,
+                    WorkbenchModels.LampSpec.NONE, normalTris, lampSinks, faceId);
+        }
+        return assembleSplitMeshes(baseGeometryId, revision, normalTris, lampSinks);
+    }
+
+    /**
      * Compiles selected root categories ({@code STATIC} and/or {@code DOOR}) in bind pose at {@code (offsetX, offsetY, offsetZ)},
      * matching {@code ModelWorkbenchGroups.compileSceneRoots} (L460-479).
      */
     public static ProceduralMeshSpec buildWorkbenchStaticMesh(String geometryId, long revision,
                                                               WorkbenchModels.SceneConfig cfg,
                                                               boolean includeStatic, boolean includeDoors,
+                                                              double offsetX, double offsetY, double offsetZ,
+                                                              Function<String, WorkbenchMeshData> meshLookup,
+                                                              Predicate<String> hasTexture) {
+        return buildWorkbenchStaticMesh(geometryId, revision, cfg, includeStatic, includeDoors, includeStatic,
+                offsetX, offsetY, offsetZ, meshLookup, hasTexture);
+    }
+
+    /** Root-category-filtered static mesh builder supporting separate {@code COUPLER} exclusion. */
+    public static ProceduralMeshSpec buildWorkbenchStaticMesh(String geometryId, long revision,
+                                                              WorkbenchModels.SceneConfig cfg,
+                                                              boolean includeStatic, boolean includeDoors,
+                                                              boolean includeCouplers,
                                                               double offsetX, double offsetY, double offsetZ,
                                                               Function<String, WorkbenchMeshData> meshLookup,
                                                               Predicate<String> hasTexture) {
@@ -885,13 +1250,49 @@ public final class CustomSceneEmitter {
         int[] faceId = {0};
         Mat4 base = Mat4.translation(offsetX, offsetY, offsetZ);
         for (WorkbenchModels.Node root : cfg.roots()) {
-            boolean isDoor = root.nodeType() == WorkbenchModels.NodeType.DOOR;
-            if ((isDoor && !includeDoors) || (!isDoor && !includeStatic)) {
+            if (!matchesRootFilter(root.nodeType(), includeStatic, includeDoors, includeCouplers)) {
                 continue;
             }
             collectWorkbenchNode(root, base, 0f, false, 0, safeLookup, safeHasTex, tris, faceId);
         }
         return new ProceduralMeshSpec(geometryId, revision, tris);
+    }
+
+    /** Split normal + HDR emissive root-category-filtered static mesh builder. */
+    public static WorkbenchSplitMeshes buildWorkbenchStaticSplitMeshes(
+            String baseGeometryId, long revision,
+            WorkbenchModels.SceneConfig cfg,
+            boolean includeStatic, boolean includeDoors, boolean includeCouplers,
+            double offsetX, double offsetY, double offsetZ,
+            Function<String, WorkbenchMeshData> meshLookup,
+            Predicate<String> hasTexture) {
+        if (cfg == null || cfg.roots().isEmpty()) {
+            return new WorkbenchSplitMeshes(new ProceduralMeshSpec(baseGeometryId, revision, List.of()), List.of());
+        }
+        Function<String, WorkbenchMeshData> safeLookup = meshLookup != null ? meshLookup : h -> null;
+        Predicate<String> safeHasTex = hasTexture != null ? hasTexture : h -> false;
+
+        List<ProceduralMeshSpec.Tri> normalTris = new ArrayList<>();
+        Map<LampBucketKey, List<ProceduralMeshSpec.Tri>> lampSinks = hasAnyLampNode(cfg) ? new LinkedHashMap<>() : null;
+        int[] faceId = {0};
+        Mat4 base = Mat4.translation(offsetX, offsetY, offsetZ);
+        for (WorkbenchModels.Node root : cfg.roots()) {
+            if (!matchesRootFilter(root.nodeType(), includeStatic, includeDoors, includeCouplers)) {
+                continue;
+            }
+            collectWorkbenchNode(root, base, 0f, false, 0, safeLookup, safeHasTex,
+                    null, true, 1.0f,
+                    WorkbenchModels.RenderLayer.AUTO, WorkbenchModels.Node.DEFAULT_GLASS_OPACITY,
+                    WorkbenchModels.LampSpec.NONE, normalTris, lampSinks, faceId);
+        }
+        return assembleSplitMeshes(baseGeometryId, revision, normalTris, lampSinks);
+    }
+
+    private static boolean matchesRootFilter(WorkbenchModels.NodeType type,
+                                             boolean includeStatic, boolean includeDoors, boolean includeCouplers) {
+        if (type == WorkbenchModels.NodeType.DOOR) return includeDoors;
+        if (type == WorkbenchModels.NodeType.COUPLER) return includeCouplers;
+        return includeStatic;
     }
 
     /**
@@ -918,12 +1319,64 @@ public final class CustomSceneEmitter {
     }
 
     /**
+     * Split normal + HDR emissive single-root mesh builder for moving {@code DOOR} or {@code COUPLER} roots
+     * (e.g. offset by {@code (-pivotX, -pivotY, -pivotZ)} for coupler swing around the user-defined {@code 车钩轴}).
+     */
+    public static WorkbenchSplitMeshes buildWorkbenchRootSplitMeshes(
+            String baseGeometryId, long revision,
+            WorkbenchModels.Node root,
+            double offsetX, double offsetY, double offsetZ,
+            Function<String, WorkbenchMeshData> meshLookup,
+            Predicate<String> hasTexture) {
+        if (root == null || !root.visible()) {
+            return new WorkbenchSplitMeshes(new ProceduralMeshSpec(baseGeometryId, revision, List.of()), List.of());
+        }
+        Function<String, WorkbenchMeshData> safeLookup = meshLookup != null ? meshLookup : h -> null;
+        Predicate<String> safeHasTex = hasTexture != null ? hasTexture : h -> false;
+
+        List<ProceduralMeshSpec.Tri> normalTris = new ArrayList<>();
+        Map<LampBucketKey, List<ProceduralMeshSpec.Tri>> lampSinks = hasAnyLampNode(root) ? new LinkedHashMap<>() : null;
+        int[] faceId = {0};
+        Mat4 base = Mat4.translation(offsetX, offsetY, offsetZ);
+        collectWorkbenchNode(root, base, 0f, false, 0, safeLookup, safeHasTex,
+                null, true, 1.0f,
+                WorkbenchModels.RenderLayer.AUTO, WorkbenchModels.Node.DEFAULT_GLASS_OPACITY,
+                WorkbenchModels.LampSpec.NONE, normalTris, lampSinks, faceId);
+        return assembleSplitMeshes(baseGeometryId, revision, normalTris, lampSinks);
+    }
+
+    /**
      * Compiles a single leaf mesh scaled by {@code (scaleX, scaleY, scaleZ)} for zero-stutter per-leaf
      * live editor {@link ActionGroupFrame} rendering (verbatim to {@code ModelWorkbenchGroups.ensureCachedLeafMesh} L343-363).
      */
     public static ProceduralMeshSpec buildWorkbenchLeafMesh(String geometryId, long revision,
                                                             String nodeName, String meshHash, String textureOverrideHash,
                                                             double scaleX, double scaleY, double scaleZ,
+                                                            Function<String, WorkbenchMeshData> meshLookup,
+                                                            Predicate<String> hasTexture) {
+        return buildWorkbenchLeafMesh(geometryId, revision, nodeName, meshHash, textureOverrideHash,
+                scaleX, scaleY, scaleZ, WorkbenchModels.RenderLayer.AUTO,
+                WorkbenchModels.Node.DEFAULT_GLASS_OPACITY, meshLookup, hasTexture);
+    }
+
+    /** Leaf mesh overload supporting explicit {@link WorkbenchModels.RenderLayer} override. */
+    public static ProceduralMeshSpec buildWorkbenchLeafMesh(String geometryId, long revision,
+                                                            String nodeName, String meshHash, String textureOverrideHash,
+                                                            double scaleX, double scaleY, double scaleZ,
+                                                            WorkbenchModels.RenderLayer renderLayer,
+                                                            Function<String, WorkbenchMeshData> meshLookup,
+                                                            Predicate<String> hasTexture) {
+        return buildWorkbenchLeafMesh(geometryId, revision, nodeName, meshHash, textureOverrideHash,
+                scaleX, scaleY, scaleZ, renderLayer, WorkbenchModels.Node.DEFAULT_GLASS_OPACITY,
+                meshLookup, hasTexture);
+    }
+
+    /** Leaf mesh overload supporting explicit {@link WorkbenchModels.RenderLayer} and glass opacity override. */
+    public static ProceduralMeshSpec buildWorkbenchLeafMesh(String geometryId, long revision,
+                                                            String nodeName, String meshHash, String textureOverrideHash,
+                                                            double scaleX, double scaleY, double scaleZ,
+                                                            WorkbenchModels.RenderLayer renderLayer,
+                                                            float glassOpacity,
                                                             Function<String, WorkbenchMeshData> meshLookup,
                                                             Predicate<String> hasTexture) {
         if (meshHash == null || meshHash.isEmpty()
@@ -941,7 +1394,7 @@ public final class CustomSceneEmitter {
         List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(mesh.triangles().size());
         int[] faceId = {0};
         appendWorkbenchMeshTriangles(mesh, nodeName, textureOverrideHash,
-                Mat4.scale(scaleX, scaleY, scaleZ), safeHasTex, 1.0f, tris, faceId);
+                Mat4.scale(scaleX, scaleY, scaleZ), safeHasTex, 1.0f, renderLayer, glassOpacity, tris, faceId);
         return new ProceduralMeshSpec(geometryId, revision, tris);
     }
 
@@ -1029,13 +1482,61 @@ public final class CustomSceneEmitter {
         }
     }
 
+    private static void collectWorkbenchBounds(WorkbenchModels.Node node, Mat4 parentMat, int depth,
+                                               Function<String, WorkbenchMeshData> meshLookup,
+                                               double[] acc) {
+        if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) {
+            return;
+        }
+        Mat4 anim = node.nodeType() == WorkbenchModels.NodeType.DOOR
+                ? node.doorAnimationMatrix(0f)
+                : Mat4.IDENTITY;
+        Mat4 world = parentMat.mul(anim).mul(node.localMatrix());
+
+        if (!node.group() && !node.meshHash().isEmpty()) {
+            WorkbenchMeshData mesh = WorkbenchModels.Node.BUILTIN_CUBE_HASH.equals(node.meshHash())
+                    ? WorkbenchMeshData.BUILTIN_CUBE
+                    : meshLookup.apply(node.meshHash());
+            if (mesh != null && !mesh.isEmpty()) {
+                for (WorkbenchMeshData.Tri t : mesh.triangles()) {
+                    expandBounds(world, t.ax(), t.ay(), t.az(), acc);
+                    expandBounds(world, t.bx(), t.by(), t.bz(), acc);
+                    expandBounds(world, t.cx(), t.cy(), t.cz(), acc);
+                }
+            }
+        }
+        if (depth < WorkbenchModels.Node.MAX_DEPTH) {
+            for (WorkbenchModels.Node child : node.children()) {
+                collectWorkbenchBounds(child, world, depth + 1, meshLookup, acc);
+            }
+        }
+    }
+
+    private static void expandBounds(Mat4 world, float x, float y, float z, double[] acc) {
+        if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
+            return;
+        }
+        Vec p = world.transformPosition(new Vec(x, y, z));
+        double px = p.x(), py = p.y(), pz = p.z();
+        if (!Double.isFinite(px) || !Double.isFinite(py) || !Double.isFinite(pz)) {
+            return;
+        }
+        if (px < acc[0]) acc[0] = px;
+        if (py < acc[1]) acc[1] = py;
+        if (pz < acc[2]) acc[2] = pz;
+        if (px > acc[3]) acc[3] = px;
+        if (py > acc[4]) acc[4] = py;
+        if (pz > acc[5]) acc[5] = pz;
+    }
+
     private static void collectWorkbenchNode(WorkbenchModels.Node node, Mat4 parentMat,
                                              float doorProg, boolean applyDoorAnimation, int depth,
                                              Function<String, WorkbenchMeshData> meshLookup,
                                              Predicate<String> hasTexture,
                                              List<ProceduralMeshSpec.Tri> out, int[] faceId) {
         collectWorkbenchNode(node, parentMat, doorProg, applyDoorAnimation, depth, meshLookup, hasTexture,
-                null, true, 1.0f, out, faceId);
+                null, true, 1.0f, WorkbenchModels.RenderLayer.AUTO, WorkbenchModels.Node.DEFAULT_GLASS_OPACITY,
+                WorkbenchModels.LampSpec.NONE, out, null, faceId);
     }
 
     private static void collectWorkbenchNode(WorkbenchModels.Node node, Mat4 parentMat,
@@ -1044,12 +1545,32 @@ public final class CustomSceneEmitter {
                                              Predicate<String> hasTexture,
                                              Set<String> selectedNodeIds, boolean parentSelected,
                                              float unselectedOpacity,
-                                             List<ProceduralMeshSpec.Tri> out, int[] faceId) {
+                                             WorkbenchModels.RenderLayer inheritedLayer,
+                                             float inheritedGlassOpacity,
+                                             WorkbenchModels.LampSpec inheritedLamp,
+                                             List<ProceduralMeshSpec.Tri> out,
+                                             Map<LampBucketKey, List<ProceduralMeshSpec.Tri>> lampSinks,
+                                             int[] faceId) {
         if (node == null || !node.visible() || depth > WorkbenchModels.Node.MAX_DEPTH) {
             return;
         }
         boolean isSelected = selectedNodeIds == null || parentSelected || selectedNodeIds.contains(node.id());
         float opacityMul = isSelected ? 1.0f : unselectedOpacity;
+        WorkbenchModels.RenderLayer effectiveLayer;
+        float effectiveGlassOpacity;
+        if (node.renderLayer() != WorkbenchModels.RenderLayer.AUTO) {
+            effectiveLayer = node.renderLayer();
+            effectiveGlassOpacity = node.renderLayer() == WorkbenchModels.RenderLayer.GLASS
+                    ? node.glassOpacity()
+                    : 1.0f;
+        } else {
+            effectiveLayer = inheritedLayer != null ? inheritedLayer : WorkbenchModels.RenderLayer.AUTO;
+            effectiveGlassOpacity = inheritedGlassOpacity;
+        }
+        WorkbenchModels.LampSpec nodeLamp = node.lampSpec();
+        WorkbenchModels.LampSpec effectiveLamp = (nodeLamp != null && nodeLamp.isEnabled())
+                ? nodeLamp
+                : (inheritedLamp != null ? inheritedLamp : WorkbenchModels.LampSpec.NONE);
         Mat4 anim = (applyDoorAnimation && node.nodeType() == WorkbenchModels.NodeType.DOOR)
                 ? node.doorAnimationMatrix(doorProg)
                 : Mat4.IDENTITY;
@@ -1060,13 +1581,21 @@ public final class CustomSceneEmitter {
                     ? WorkbenchMeshData.BUILTIN_CUBE
                     : meshLookup.apply(node.meshHash());
             if (mesh != null && !mesh.isEmpty()) {
-                appendWorkbenchMeshTriangles(mesh, node.name(), node.textureHash(), world, hasTexture, opacityMul, out, faceId);
+                List<ProceduralMeshSpec.Tri> targetOut = out;
+                if (lampSinks != null && effectiveLamp.isEnabled()) {
+                    LampBucketKey key = new LampBucketKey(
+                            effectiveLamp.mode(), quantizeLampIntensity(effectiveLamp.intensity()));
+                    targetOut = lampSinks.computeIfAbsent(key, k -> new ArrayList<>());
+                }
+                appendWorkbenchMeshTriangles(mesh, node.name(), node.textureHash(), world, hasTexture,
+                        opacityMul, effectiveLayer, effectiveGlassOpacity, targetOut, faceId);
             }
         }
         if (depth < WorkbenchModels.Node.MAX_DEPTH) {
             for (WorkbenchModels.Node child : node.children()) {
                 collectWorkbenchNode(child, world, doorProg, applyDoorAnimation, depth + 1,
-                        meshLookup, hasTexture, selectedNodeIds, isSelected, unselectedOpacity, out, faceId);
+                        meshLookup, hasTexture, selectedNodeIds, isSelected, unselectedOpacity,
+                        effectiveLayer, effectiveGlassOpacity, effectiveLamp, out, lampSinks, faceId);
             }
         }
     }
@@ -1075,10 +1604,17 @@ public final class CustomSceneEmitter {
                                                      String textureOverrideHash, Mat4 world,
                                                      Predicate<String> hasTexture,
                                                      float opacityMul,
+                                                     WorkbenchModels.RenderLayer renderLayer,
+                                                     float glassOpacity,
                                                      List<ProceduralMeshSpec.Tri> out, int[] faceId) {
         boolean hasOverride = textureOverrideHash != null && !textureOverrideHash.isEmpty();
         boolean flips = world.determinant3x3() < 0.0;
         boolean forceFade = opacityMul < 0.995f;
+        WorkbenchModels.RenderLayer layer = renderLayer != null ? renderLayer : WorkbenchModels.RenderLayer.AUTO;
+        float clampedGlass = Float.isFinite(glassOpacity)
+                ? Math.max(WorkbenchModels.Node.MIN_GLASS_OPACITY,
+                        Math.min(WorkbenchModels.Node.MAX_GLASS_OPACITY, glassOpacity))
+                : WorkbenchModels.Node.DEFAULT_GLASS_OPACITY;
         // Verbatim to ModelWorkbenchGroups.java:536: protect legacy v1 non-glass meshes from accidental translucency.
         boolean legacyV1NonGlass = mesh.formatVersion() <= 1 && !ExternalModelImporter.isGlassName(nodeName);
         List<WorkbenchMeshData.MaterialGroup> mats = mesh.materials();
@@ -1091,15 +1627,54 @@ public final class CustomSceneEmitter {
                     : (mg != null && mg.textureHash() != null ? mg.textureHash() : "");
             String effectiveHash = (!chosenHash.isEmpty() && hasTexture.test(chosenHash)) ? chosenHash : "";
             int argb = mg != null ? mg.argb() : 0xFFFFFFFF;
-            boolean trans = (mg != null && mg.translucent() && !legacyV1NonGlass) || forceFade;
+            boolean autoTrans = mg != null && mg.translucent() && !legacyV1NonGlass;
+            boolean trans;
+            String matId;
             if (forceFade) {
+                trans = true;
                 int baseAlpha = (argb >>> 24) & 0xFF;
+                if (layer == WorkbenchModels.RenderLayer.OPAQUE) {
+                    baseAlpha = 255;
+                } else if (layer == WorkbenchModels.RenderLayer.GLASS) {
+                    baseAlpha = Math.max(1, Math.min(255, Math.round(baseAlpha * clampedGlass)));
+                }
                 int fadedAlpha = Math.max(1, Math.min(255, Math.round(baseAlpha * opacityMul)));
                 argb = (fadedAlpha << 24) | (argb & 0x00FFFFFF);
+                matId = !effectiveHash.isEmpty()
+                        ? workbenchSmoothMaterialId(effectiveHash, true)
+                        : "hexie:window_glass";
+            } else {
+                switch (layer) {
+                    case OPAQUE -> {
+                        trans = false;
+                        argb = 0xFF000000 | (argb & 0x00FFFFFF);
+                        matId = !effectiveHash.isEmpty()
+                                ? workbenchSmoothTextureId(effectiveHash, false)
+                                : "solid";
+                    }
+                    case CUTOUT -> {
+                        trans = false;
+                        matId = !effectiveHash.isEmpty()
+                                ? workbenchSmoothMaterialId(effectiveHash, false)
+                                : "cutout";
+                    }
+                    case GLASS -> {
+                        trans = true;
+                        int baseAlpha = (argb >>> 24) & 0xFF;
+                        int modulated = Math.max(1, Math.min(255, Math.round(baseAlpha * clampedGlass)));
+                        argb = (modulated << 24) | (argb & 0x00FFFFFF);
+                        matId = !effectiveHash.isEmpty()
+                                ? workbenchSmoothMaterialId(effectiveHash, true)
+                                : "hexie:window_glass";
+                    }
+                    default -> {
+                        trans = autoTrans;
+                        matId = !effectiveHash.isEmpty()
+                                ? workbenchSmoothMaterialId(effectiveHash, trans)
+                                : (trans ? "hexie:window_glass" : "solid");
+                    }
+                }
             }
-            String matId = !effectiveHash.isEmpty()
-                    ? workbenchSmoothMaterialId(effectiveHash, trans)
-                    : (trans ? "hexie:window_glass" : "solid");
 
             Vec pa = world.transformPosition(new Vec(t.ax(), t.ay(), t.az()));
             Vec na = safeTransformNormal(world, t.anx(), t.any(), t.anz());

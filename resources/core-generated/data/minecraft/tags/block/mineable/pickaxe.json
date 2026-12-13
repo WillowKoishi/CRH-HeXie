@@ -1,6 +1,6 @@
 {
   "values": [
-    { "id": "hexie:floppy_customizer", "required": false },
+    { "id": "hexie:mcintosh128k", "required": false },
     "hexie:ss7d_front_bogey",
     "hexie:hx_standard_bogey",
     "hexie:df11g_bogey",
@@ -32,7 +32,7 @@
     "hexie:waxed_stably_rusted_weathering_steel_block",
     "hexie:waxed_fully_rusted_weathering_steel_block",
     "hexie:carriage_assembly_bench",
-    "hexie:blueprint_table",
+    { "id": "hexie:blueprint_table", "required": false },
     "hexie:free_paint_panel",
     "hexie:free_paint_roof",
     "hexie:model_workbench",

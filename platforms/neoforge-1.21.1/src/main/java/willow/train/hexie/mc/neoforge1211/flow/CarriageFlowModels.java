@@ -26,6 +26,7 @@ import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.bogey.QjRunningGearKinematics;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
@@ -87,6 +88,15 @@ final class CarriageFlowModels {
             renderBogeyParts(bogeyId, bd, xAxis, isSouthOrEast, off.x(), off.y(), off.z(),
                     cell.state(), pose, buffers);
         }
+    }
+
+    static void renderAttachedBogey(BogeyAttachmentPayload bp, BlockState state,
+                                    PoseStack pose, MultiBufferSource buffers) {
+        BogeyCellData bd = bp.bogey();
+        String bogeyId = (bd.bogeyTypeId() == null || bd.bogeyTypeId().isBlank())
+                ? "hexie:cw2"
+                : bd.bogeyTypeId();
+        renderBogeyParts(bogeyId, bd, bp.xAxis(), false, 0, 0, 0, state, pose, buffers);
     }
 
     private static void renderBogeyParts(String bogeyId, BogeyCellData bd, boolean xAxis, boolean isSouthOrEast,

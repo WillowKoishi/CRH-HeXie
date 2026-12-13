@@ -220,6 +220,15 @@ public final class CarriagePickVolumes {
      * Air cells and null entries are ignored cleanly.
      */
     public static List<CarriagePickVolume> build(Map<Cell, BlockStateData> cells) {
+        return build(cells, Map.of());
+    }
+
+    /**
+     * Builds all carriage-local range-based picking volumes with optional per-cell live door animation
+     * progress ({@code 0..1}) for animated {@code model_workbench} doors.
+     */
+    public static List<CarriagePickVolume> build(Map<Cell, BlockStateData> cells,
+                                                 Map<Cell, Float> doorProgressByCell) {
         if (cells == null || cells.isEmpty()) {
             return List.of();
         }
@@ -230,7 +239,7 @@ public final class CarriagePickVolumes {
             if (cell == null || state == null || state.isAir()) {
                 continue;
             }
-            appendCellVolumes(cells, cell, state, out);
+            appendCellVolumes(cells, cell, state, doorProgressByCell, out);
         }
         return List.copyOf(out);
     }
@@ -239,6 +248,7 @@ public final class CarriagePickVolumes {
             Map<Cell, BlockStateData> cells,
             Cell cell,
             BlockStateData state,
+            Map<Cell, Float> doorProgressByCell,
             List<CarriagePickVolume> out) {
         BlockId id = state.blockId();
         boolean hexie = id.isHexie();
@@ -464,34 +474,75 @@ public final class CarriagePickVolumes {
                 return;
             }
 
-            // 8c. Model Workbench ("忘了"): emit manual doorInteractBoxes as DOOR_LEAF (always clickable open or closed)
+            // 8c. Model Workbench ("随心导"): unified door collisionBoxes move WITH the door (DOOR_LEAF),
+            //     unified coupler collision+interact boxes expose COUPLER_HEAD, and sub-group boxes walk recursively.
+            if ("model_workbench_collider".equals(path)) {
+                var colOpt = state.payloadAs(willow.train.hexie.base.space.payload.WorkbenchColliderCellData.class);
+                if (colOpt.isPresent() && colOpt.get().hasAnchor()) {
+                    Cell off = colOpt.get().anchorOffset().get();
+                    Cell anchorCell = new Cell(cell.x() + off.x(), cell.y() + off.y(), cell.z() + off.z());
+                    BlockStateData anchorState = cells.get(anchorCell);
+                    if (anchorState != null && anchorState.blockId().isHexie()
+                            && "model_workbench".equals(anchorState.blockId().path())
+                            && anchorState.payloadAs(willow.train.hexie.base.space.payload.ModelWorkbenchCellData.class).isPresent()) {
+                        // Anchor model_workbench already emits full unclipped COUPLER_HEAD / DOOR_LEAF / DEFAULT volumes;
+                        // skip duplicate proxy DEFAULT boxes so they never shadow coupler/door picking.
+                        return;
+                    }
+                }
+            }
             if ("model_workbench".equals(path)) {
                 var wbOpt = state.payloadAs(willow.train.hexie.base.space.payload.ModelWorkbenchCellData.class);
                 if (wbOpt.isPresent()) {
                     var wb = wbOpt.get();
-                    if (wb.hasDoorRoots()) {
-                        if (wb.hasManualDoorInteractBoxes()) {
-                            for (var cb : wb.doorInteractBoxes()) {
-                                addTranslated(out, cell, PickSubPart.DOOR_LEAF, cb.toAabb(), true);
+                    boolean hasDoors = wb.hasDoorRoots();
+                    boolean hasCouplers = wb.hasCouplerRoots();
+                    if (hasDoors || hasCouplers) {
+                        if (hasDoors) {
+                            Float liveProgress = doorProgressByCell != null ? doorProgressByCell.get(cell) : null;
+                            float doorProgress = liveProgress != null
+                                    ? liveProgress
+                                    : (state.booleanProperty("open", wb.doorOpen()) ? 1.0f : 0.0f);
+                            List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> dbs =
+                                    wb.doorCollisionBoxes(doorProgress);
+                            if (!dbs.isEmpty()) {
+                                for (var cb : dbs) {
+                                    addTranslated(out, cell, PickSubPart.DOOR_LEAF, cb.toAabb(), true);
+                                }
+                            } else {
+                                addTranslated(out, cell, PickSubPart.DOOR_LEAF,
+                                        new AABB(3.0 / 16.0, 3.0 / 16.0, 3.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0), true);
                             }
-                            for (var cb : wb.staticCollisionBoxes()) {
-                                addTranslated(out, cell, PickSubPart.DEFAULT, cb.toAabb(), true);
-                            }
-                            return;
                         }
-                        List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> dbs =
-                                wb.doorCollisionBoxes();
-                        if (!dbs.isEmpty()) {
-                            for (var cb : dbs) {
-                                addTranslated(out, cell, PickSubPart.DOOR_LEAF, cb.toAabb(), true);
+                        for (var r : wb.roots()) {
+                            if (!r.visible()) continue;
+                            if (r.nodeType() == willow.train.hexie.base.space.payload.ModelWorkbenchCellData.NodeType.COUPLER) {
+                                List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> cbs = new ArrayList<>();
+                                r.collectEnabledCollisionBoxes(cbs, 0);
+                                if (!cbs.isEmpty()) {
+                                    for (var cb : cbs) {
+                                        addTranslated(out, cell, PickSubPart.COUPLER_HEAD, cb.toAabb(), true);
+                                    }
+                                } else {
+                                    var cs = r.couplerSpec() != null
+                                            ? r.couplerSpec()
+                                            : willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CouplerSpec.DEFAULT;
+                                    double px = cs.pivotX() + 0.5, py = cs.pivotY(), pz = cs.pivotZ() + 0.5;
+                                    double cx = cs.contactX() + 0.5, cy = cs.contactY(), cz = cs.contactZ() + 0.5;
+                                    double minX = Math.min(px, cx) - 0.25, maxX = Math.max(px, cx) + 0.25;
+                                    double minY = Math.min(py, cy) - 0.25, maxY = Math.max(py, cy) + 0.25;
+                                    double minZ = Math.min(pz, cz) - 0.25, maxZ = Math.max(pz, cz) + 0.25;
+                                    addTranslated(out, cell, PickSubPart.COUPLER_HEAD,
+                                            new AABB(minX, minY, minZ, maxX, maxY, maxZ), true);
+                                }
+                            } else if (r.nodeType() == willow.train.hexie.base.space.payload.ModelWorkbenchCellData.NodeType.STATIC) {
+                                List<willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CollisionBox> sbs = new ArrayList<>();
+                                r.collectEnabledCollisionBoxes(sbs, 0);
+                                for (var cb : sbs) {
+                                    addTranslated(out, cell, PickSubPart.DEFAULT, cb.toAabb(), true);
+                                }
                             }
-                            for (var cb : wb.staticCollisionBoxes()) {
-                                addTranslated(out, cell, PickSubPart.DEFAULT, cb.toAabb(), true);
-                            }
-                            return;
                         }
-                        addTranslated(out, cell, PickSubPart.DOOR_LEAF,
-                                new AABB(3.0 / 16.0, 3.0 / 16.0, 3.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0, 13.0 / 16.0), true);
                         return;
                     }
                 }

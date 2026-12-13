@@ -2,26 +2,29 @@
   "type": "minecraft:crafting_shaped",
   "category": "misc",
   "key": {
-    "P": {
-      "item": "minecraft:paper"
+    "G": {
+      "item": "minecraft:glass_pane"
+    },
+    "I": {
+      "item": "minecraft:iron_ingot"
+    },
+    "R": {
+      "item": "minecraft:redstone"
     },
     "S": {
       "item": "hexie:weathering_resistant_steel_board"
     },
     "T": {
       "item": "minecraft:cartography_table"
-    },
-    "I": {
-      "item": "minecraft:iron_ingot"
     }
   },
   "pattern": [
-    "PPP",
+    "IGI",
     "STS",
-    "I I"
+    "IRI"
   ],
   "result": {
-    "id": "hexie:blueprint_table",
+    "id": "hexie:mcintosh128k",
     "count": 1
   }
 }

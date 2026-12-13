@@ -107,12 +107,56 @@ public final class WorkbenchColliderPlanner {
 
     private record MutableCellBoxes(List<AABB> staticBoxes, List<AABB> doorBoxes) {}
 
-    /** Computes the full anchor + cross-block collider layout for a {@link SceneConfig}. */
+    /**
+     * Computes the full anchor + cross-block collider layout for a {@link SceneConfig}, including all
+     * external proxy cells swept by moving {@code DOOR} boxes across {@link SceneConfig#DOOR_SWEEP_SAMPLES}.
+     */
     public static ColliderLayout plan(SceneConfig scene) {
         if (scene == null || scene.isEmpty()) {
             return ColliderLayout.EMPTY;
         }
-        return planFromBoxes(scene.staticCollisionBoxes(), scene.doorCollisionBoxes());
+        List<CollisionBox> staticBoxes = scene.staticCollisionBoxes();
+        List<CollisionBox> closedDoorBoxes = scene.doorCollisionBoxes(0.0f);
+        List<AABB> anchorStatic = new ArrayList<>();
+        List<AABB> anchorDoor = new ArrayList<>();
+        Map<Cell, MutableCellBoxes> external = new LinkedHashMap<>();
+
+        if (!staticBoxes.isEmpty()) {
+            collectClippedCells(staticBoxes, true, anchorStatic, anchorDoor, external);
+        }
+        if (!closedDoorBoxes.isEmpty()) {
+            collectClippedCells(closedDoorBoxes, false, anchorStatic, anchorDoor, external);
+        }
+        if (scene.hasDoorRoots()) {
+            for (Cell sweepCell : scene.spannedExternalCells()) {
+                external.computeIfAbsent(sweepCell, k -> new MutableCellBoxes(new ArrayList<>(), new ArrayList<>()));
+            }
+        }
+
+        List<AABB> anchorOpen = scene.hasDoorRoots()
+                ? clipToCell(scene.activeCollisionBoxes(1.0f), 0, 0, 0)
+                : anchorStatic;
+
+        if (anchorStatic.isEmpty() && anchorDoor.isEmpty() && anchorOpen.isEmpty() && external.isEmpty()) {
+            return ColliderLayout.EMPTY;
+        }
+
+        List<AABB> anchorClosed = combineBoxes(anchorStatic, anchorDoor);
+        Map<Cell, WorkbenchColliderCellData> proxyCells = new LinkedHashMap<>(external.size());
+        for (Map.Entry<Cell, MutableCellBoxes> e : external.entrySet()) {
+            Cell relCell = e.getKey();
+            MutableCellBoxes b = e.getValue();
+            proxyCells.put(relCell, new WorkbenchColliderCellData(
+                    anchorOffsetForProxy(relCell), b.staticBoxes(), b.doorBoxes()));
+        }
+
+        return new ColliderLayout(
+                anchorStatic,
+                anchorDoor,
+                anchorClosed,
+                anchorOpen,
+                anchorClosed,
+                proxyCells);
     }
 
     /** Computes the full anchor + cross-block collider layout directly from a Z0 {@link ModelWorkbenchCellData}. */

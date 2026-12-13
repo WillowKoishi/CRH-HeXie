@@ -28,13 +28,15 @@ import willow.train.hexie.mc.forge1201.base.HexieBlockEntity;
  * and automatic cross-block {@link ModelWorkbenchColliderBlock} proxy management.
  */
 public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
+    private static final ThreadLocal<Integer> INTERNAL_COLLIDER_MUTATION_DEPTH = ThreadLocal.withInitial(() -> 0);
+
     private SceneConfig config = SceneConfig.EMPTY;
     private final Set<BlockPos> spawnedColliders = new HashSet<>();
 
-    private long cachedShapeSig = Long.MIN_VALUE;
-    private VoxelShape cachedClosedShape = Shapes.empty();
-    private VoxelShape cachedOpenShape = Shapes.empty();
-    private VoxelShape cachedSelectionShape = Shapes.empty();
+    private int configRevision = 0;
+    private int cachedShapeRevision = -1;
+    private float cachedShapeProgress = Float.NaN;
+    private VoxelShape cachedAnchorShape = Shapes.empty();
 
     private boolean open;
     private boolean carriageDriven;
@@ -56,7 +58,9 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
         SceneConfig safe = next == null ? SceneConfig.EMPTY : next;
         SceneConfig prev = this.config;
         this.config = safe;
-        this.cachedShapeSig = Long.MIN_VALUE;
+        this.configRevision++;
+        this.cachedShapeRevision = -1;
+        this.cachedShapeProgress = Float.NaN;
         if (this.level instanceof ServerLevel sl) {
             FreePaintServerStore.onHashesApplied(prev.referencedAssetHashes(), safe.referencedAssetHashes());
             syncCrossBlockColliders(sl);
@@ -145,23 +149,41 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
         }
     }
 
+    public int configRevision() {
+        return configRevision;
+    }
+
+    public float currentDoorProgress() {
+        if (carriageDriven) {
+            return currProgress;
+        }
+        if (level != null) {
+            syncWorldAnimation();
+            return currProgress;
+        }
+        return isDoorOpen() ? 1.0f : 0.0f;
+    }
+
+    public VoxelShape anchorCellCollisionShape() {
+        return anchorCellShape(currentDoorProgress());
+    }
+
     public VoxelShape anchorCellCollisionShape(boolean doorOpen) {
-        ensureShapes();
-        return doorOpen ? cachedOpenShape : cachedClosedShape;
+        return anchorCellShape(doorOpen ? 1.0f : 0.0f);
     }
 
     public VoxelShape anchorCellSelectionShape() {
-        ensureShapes();
-        return cachedSelectionShape;
+        return anchorCellShape(currentDoorProgress());
     }
 
-    private void ensureShapes() {
-        long sig = config.collisionSignature();
-        if (cachedShapeSig == sig) return;
-        cachedShapeSig = sig;
-        cachedClosedShape = buildCellShape(config.activeCollisionBoxes(false), 0, 0, 0);
-        cachedOpenShape = buildCellShape(config.activeCollisionBoxes(true), 0, 0, 0);
-        cachedSelectionShape = buildCellShape(config.allCollisionBoxesIncludingDoors(), 0, 0, 0);
+    private VoxelShape anchorCellShape(float progress) {
+        if (cachedShapeRevision == configRevision && Float.compare(cachedShapeProgress, progress) == 0) {
+            return cachedAnchorShape;
+        }
+        cachedShapeRevision = configRevision;
+        cachedShapeProgress = progress;
+        cachedAnchorShape = buildCellShape(config.activeCollisionBoxes(progress), 0, 0, 0);
+        return cachedAnchorShape;
     }
 
     public static VoxelShape buildCellShape(List<CollisionBox> boxes, int dx, int dy, int dz) {
@@ -174,54 +196,89 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
 
     private record CellData(List<AABB> staticBoxes, List<AABB> doorBoxes) {}
 
+    public static boolean isInternalColliderMutation() {
+        return INTERNAL_COLLIDER_MUTATION_DEPTH.get() > 0;
+    }
+
+    static void runInternalColliderMutation(Runnable action) {
+        int prev = INTERNAL_COLLIDER_MUTATION_DEPTH.get();
+        INTERNAL_COLLIDER_MUTATION_DEPTH.set(prev + 1);
+        try {
+            action.run();
+        } finally {
+            if (prev == 0) {
+                INTERNAL_COLLIDER_MUTATION_DEPTH.remove();
+            } else {
+                INTERNAL_COLLIDER_MUTATION_DEPTH.set(prev);
+            }
+        }
+    }
+
     public void syncCrossBlockColliders(ServerLevel sl) {
         Map<BlockPos, CellData> desired = new HashMap<>();
         for (Cell c : config.spannedExternalCells()) {
             List<AABB> sb = toMcBoxes(SceneConfig.clipBoxesToCell(config.staticCollisionBoxes(), c.x(), c.y(), c.z()));
-            List<AABB> db = toMcBoxes(SceneConfig.clipBoxesToCell(config.doorCollisionBoxes(), c.x(), c.y(), c.z()));
-            if (!sb.isEmpty() || !db.isEmpty()) {
+            List<AABB> db = toMcBoxes(SceneConfig.clipBoxesToCell(config.doorCollisionBoxes(0.0f), c.x(), c.y(), c.z()));
+            if (!sb.isEmpty() || !db.isEmpty() || config.hasDoorRoots()) {
                 desired.put(this.worldPosition.offset(c.x(), c.y(), c.z()), new CellData(sb, db));
             }
         }
 
-        var it = spawnedColliders.iterator();
-        while (it.hasNext()) {
-            BlockPos oldPos = it.next();
-            if (!desired.containsKey(oldPos)) {
-                if (sl.getBlockEntity(oldPos) instanceof ModelWorkbenchColliderBlockEntity proxy
-                        && this.worldPosition.equals(proxy.anchorPos())) {
-                    sl.setBlock(oldPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+        runInternalColliderMutation(() -> {
+            var it = spawnedColliders.iterator();
+            while (it.hasNext()) {
+                BlockPos oldPos = it.next();
+                if (!desired.containsKey(oldPos)) {
+                    if (sl.isLoaded(oldPos)
+                            && sl.getBlockEntity(oldPos) instanceof ModelWorkbenchColliderBlockEntity proxy
+                            && this.worldPosition.equals(proxy.anchorPos())) {
+                        sl.setBlock(oldPos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+                    }
+                    it.remove();
                 }
-                it.remove();
             }
-        }
 
-        boolean isOpen = isDoorOpen();
-        Block colliderBlock = ForgeCustomRegistries.MODEL_WORKBENCH_COLLIDER.get();
-        for (var entry : desired.entrySet()) {
-            BlockPos targetPos = entry.getKey();
-            BlockState existing = sl.getBlockState(targetPos);
-            boolean canOccupy = existing.isAir()
-                    || (existing.is(colliderBlock)
-                    && sl.getBlockEntity(targetPos) instanceof ModelWorkbenchColliderBlockEntity p
-                    && this.worldPosition.equals(p.anchorPos()));
-            if (!canOccupy) continue;
+            boolean isOpen = isDoorOpen();
+            Block colliderBlock = ForgeCustomRegistries.MODEL_WORKBENCH_COLLIDER.get();
+            for (var entry : desired.entrySet()) {
+                BlockPos targetPos = entry.getKey();
+                if (!sl.isLoaded(targetPos)) continue;
+                BlockState existing = sl.getBlockState(targetPos);
+                boolean canOccupy = existing.isAir()
+                        || (existing.is(colliderBlock)
+                        && sl.getBlockEntity(targetPos) instanceof ModelWorkbenchColliderBlockEntity p
+                        && this.worldPosition.equals(p.anchorPos()));
+                if (!canOccupy) continue;
 
-            BlockState desiredState = colliderBlock.defaultBlockState()
-                    .setValue(ModelWorkbenchColliderBlock.OPEN, isOpen);
-            if (!existing.equals(desiredState)) {
-                sl.setBlock(targetPos, desiredState, Block.UPDATE_ALL);
+                BlockState desiredState = colliderBlock.defaultBlockState()
+                        .setValue(ModelWorkbenchColliderBlock.OPEN, isOpen);
+                if (!existing.equals(desiredState)) {
+                    sl.setBlock(targetPos, desiredState, Block.UPDATE_ALL);
+                }
+                if (sl.getBlockEntity(targetPos) instanceof ModelWorkbenchColliderBlockEntity proxy) {
+                    proxy.configure(this.worldPosition, entry.getValue().staticBoxes(), entry.getValue().doorBoxes());
+                }
+                spawnedColliders.add(targetPos.immutable());
             }
-            if (sl.getBlockEntity(targetPos) instanceof ModelWorkbenchColliderBlockEntity proxy) {
-                proxy.configure(this.worldPosition, entry.getValue().staticBoxes(), entry.getValue().doorBoxes());
-            }
-            spawnedColliders.add(targetPos.immutable());
-        }
+        });
     }
 
     public void syncColliderOpenState(ServerLevel sl, boolean nextOpen) {
+        if (config.hasDoorRoots()) {
+            boolean missing = false;
+            for (Cell rel : config.spannedExternalCells()) {
+                if (!spawnedColliders.contains(this.worldPosition.offset(rel.x(), rel.y(), rel.z()))) {
+                    missing = true;
+                    break;
+                }
+            }
+            if (missing) {
+                syncCrossBlockColliders(sl);
+            }
+        }
         Block colliderBlock = ForgeCustomRegistries.MODEL_WORKBENCH_COLLIDER.get();
         for (BlockPos pos : spawnedColliders) {
+            if (!sl.isLoaded(pos)) continue;
             BlockState st = sl.getBlockState(pos);
             if (st.is(colliderBlock) && st.getValue(ModelWorkbenchColliderBlock.OPEN) != nextOpen) {
                 sl.setBlock(pos, st.setValue(ModelWorkbenchColliderBlock.OPEN, nextOpen), Block.UPDATE_ALL);
@@ -230,13 +287,20 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     }
 
     public void removeAllCrossBlockColliders(ServerLevel sl) {
-        for (BlockPos pos : spawnedColliders) {
-            if (sl.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy
-                    && this.worldPosition.equals(proxy.anchorPos())) {
-                sl.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
-            }
+        Set<BlockPos> toRemove = new HashSet<>(spawnedColliders);
+        for (Cell rel : config.spannedExternalCells()) {
+            toRemove.add(this.worldPosition.offset(rel.x(), rel.y(), rel.z()));
         }
         spawnedColliders.clear();
+        runInternalColliderMutation(() -> {
+            for (BlockPos pos : toRemove) {
+                if (sl.isLoaded(pos)
+                        && sl.getBlockEntity(pos) instanceof ModelWorkbenchColliderBlockEntity proxy
+                        && this.worldPosition.equals(proxy.anchorPos())) {
+                    sl.setBlock(pos, Blocks.AIR.defaultBlockState(), Block.UPDATE_ALL);
+                }
+            }
+        });
     }
 
     private static List<AABB> toMcBoxes(List<willow.train.hexie.base.spatial.model.AABB> coreBoxes) {
@@ -260,7 +324,9 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     protected void read(CompoundTag tag, boolean clientPacket) {
         super.read(tag, clientPacket);
         this.config = WorkbenchNbtCodec.readScene(tag);
-        this.cachedShapeSig = Long.MIN_VALUE;
+        this.configRevision++;
+        this.cachedShapeRevision = -1;
+        this.cachedShapeProgress = Float.NaN;
         if (!clientPacket) {
             spawnedColliders.clear();
             if (tag.contains("wb_colliders", Tag.TAG_LIST)) {

@@ -1,5 +1,9 @@
 package willow.train.hexie;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import willow.train.hexie.base.archive.ArchiveParticipant;
@@ -12,12 +16,15 @@ import willow.train.hexie.base.picking.RayPickService;
 import willow.train.hexie.carbody.CarbodyVariantRegistry;
 import willow.train.hexie.carbody.PartCatalog;
 import willow.train.hexie.custom.CustomArchiveParticipant;
+import willow.train.hexie.custom.workbench.CouplerTypeDirectory;
 import willow.train.hexie.packs.BuiltinPacks;
 import willow.train.hexie.packs.RollingStockPack;
 import willow.train.hexie.render.RenderConsumer;
 import willow.train.hexie.running.bogey.BogeyArchiveParticipant;
 import willow.train.hexie.running.bogey.BogeyRegistry;
+import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.running.coupler.CouplerRegistry;
+import willow.train.hexie.running.coupler.CouplerType;
 import willow.train.hexie.running.dynamics.DynamicsSolverRegistry;
 import willow.train.hexie.running.feedback.TrainMotionFeedbackSink;
 import willow.train.hexie.signage.SignageToolService;
@@ -57,6 +64,24 @@ public final class HexieCore {
         ARCHIVES.register(new BogeyArchiveParticipant());
         BuiltinPacks.registerAll(PACKS, new RollingStockPack.RegistrationContext(
                 BOGEYS, COUPLERS, TRAIN_CONTROLS, CARBODY_VARIANTS));
+        CouplerTypeDirectory.registerProvider(() -> {
+            Map<String, CouplerTypeDirectory.Entry> out = new LinkedHashMap<>();
+            for (CouplerType ct : COUPLERS.allTypes()) {
+                if (ct == null || ct.model() == null || ct.model().isBlank()) continue;
+                String id = ct.model();
+                String label = switch (id) {
+                    case "hexie:crh2_semiauto" -> "CRH2A半自动";
+                    case "hexie:crh1a_semipermanent" -> "CRH1A半永久";
+                    default -> id;
+                };
+                out.putIfAbsent(id, new CouplerTypeDirectory.Entry(id, label, false));
+            }
+            for (CouplerCatalog.Definition def : CouplerCatalog.instance().definitions().values()) {
+                if (def == null || def.model() == null || def.model().isBlank()) continue;
+                out.putIfAbsent(def.model(), new CouplerTypeDirectory.Entry(def.model(), def.model(), false));
+            }
+            return List.copyOf(new ArrayList<>(out.values()));
+        });
     }
 
     private HexieCore() {}

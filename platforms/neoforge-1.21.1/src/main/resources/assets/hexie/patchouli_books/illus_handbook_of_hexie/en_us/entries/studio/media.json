@@ -6,7 +6,7 @@
   "pages": [
     {
       "type": "patchouli:crafting",
-      "recipe": "hexie:floppy_customizer",
+      "recipe": "hexie:mcintosh128k",
       "text": "hexie.handbook.entry.studio.media.page_1"
     },
     {

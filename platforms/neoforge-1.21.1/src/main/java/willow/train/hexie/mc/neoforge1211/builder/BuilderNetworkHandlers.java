@@ -18,15 +18,26 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtAccounter;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.properties.Half;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
@@ -49,16 +60,33 @@ import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.custom.freeplace.FreePlaceConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
+import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
+import willow.train.hexie.custom.workbench.WorkbenchMeshData;
+import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
+import willow.train.hexie.mc.neoforge1211.base.ItemData;
+import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintNbtCodec;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintOmniBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintPanelBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintRoofBlockItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceItem;
+import willow.train.hexie.mc.neoforge1211.custom.FreePlaceNbtCodec;
+import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchItem;
+import willow.train.hexie.mc.neoforge1211.custom.WorkbenchNbtCodec;
 import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
- * Pure-V3 API-1 network handlers for Z6 Builder ({@link BlueprintTableMenu} bidirectional chunked
- * {@code .crh} transfer over Z0 {@link AssetChunkTransfer} + {@code ContentAssetStore}, plus
- * {@link AssemblyBenchMenu} capture bounds / floor height / pack &amp; eject controls).
+ * Pure-V3 API-1 network handlers for Z6 Builder ({@link McIntosh128KMenu} bidirectional chunked
+ * {@code .crh} transfer, server blueprint preview fetch, CarriageFlow block picking, media
+ * appearance editing, plus {@link AssemblyBenchMenu} capture bounds / floor height / pack &amp;
+ * eject controls).
  *
- * <p>Pre-authenticates {@code containerMenu instanceof BlueprintTableMenu/AssemblyBenchMenu &&
+ * <p>Pre-authenticates {@code containerMenu instanceof McIntosh128KMenu/AssemblyBenchMenu &&
  * stillValid && !isSpectator} strictly BEFORE upload staging or {@code listBlueprints}, clears
  * transient chunk staging ONLY on {@link PlayerEvent.PlayerLoggedOutEvent},
  * {@link ServerStoppingEvent}, and client {@code LoggingOut} (NEVER {@code ChunkEvent.Unload}),
@@ -77,6 +105,9 @@ public final class BuilderNetworkHandlers {
     public static final PacketId BLUEPRINT_DOWNLOAD_CHUNK_S2C = new PacketId(HexieCore.MOD_ID, "builder/blueprint_download_chunk_s2c");
     public static final PacketId BLUEPRINT_TRANSFER_ACK_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_transfer_ack_c2s");
     public static final PacketId BLUEPRINT_TRANSFER_ACK_S2C = new PacketId(HexieCore.MOD_ID, "builder/blueprint_transfer_ack_s2c");
+    public static final PacketId BLUEPRINT_PICK_BLOCK_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_pick_block_c2s");
+    public static final PacketId BLUEPRINT_DISCARD_CARRIED_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_discard_carried_c2s");
+    public static final PacketId BLUEPRINT_PREVIEW_REQ_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_preview_req_c2s");
     public static final PacketId BUILDER_STATUS_S2C = new PacketId(HexieCore.MOD_ID, "builder/status_s2c");
 
     public static final PacketId BENCH_CONFIG_C2S = new PacketId(HexieCore.MOD_ID, "builder/bench_config_c2s");
@@ -91,18 +122,21 @@ public final class BuilderNetworkHandlers {
     private static final int ACK_INTERVAL = 2;        // ACK every 2 chunks to keep sliding window saturated
     private static final int MAX_CHUNKS_PER_TICK = 4; // <= 1 MiB/tick (~20 MiB/s smooth, no Netty buffer blowup)
     private static final long TRANSFER_IDLE_TIMEOUT_MS = 60_000L;
+    private static final int MAX_PICK_CUSTOM_NBT_BYTES = 262_144;
+    private static final long MAX_PICK_UNCOMPRESSED_NBT_BYTES = 1_048_576L;
 
     public interface ClientSink {
         void onBlueprintList(List<BlueprintEntry> entries);
         void onStatusMessage(boolean success, Component message);
         default void onBlueprintDownloaded(String fileName, byte[] rawCrhBytes) {}
         default void onBlueprintDownloadedFile(String fileName) {}
+        default void onServerBlueprintPreviewReady(String fileName, Path file) {}
         default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
                                   String title, int floorHeight, int widthX, int heightY, int lengthZ,
                                   boolean xAxis) {}
     }
 
-    /** Server-side incoming C2S upload stream (backed by temp file + incremental SHA-256, ~256 KiB RAM). */
+    /** Server-side incoming C2S upload stream or client-side incoming S2C download stream (backed by temp file + incremental SHA-256). */
     private static final class IncomingFileTransfer {
         final long transferId;
         final int containerId;
@@ -112,6 +146,7 @@ public final class BuilderNetworkHandlers {
         final int chunkSize;
         final int totalChunks;
         final Path tempFile;
+        final boolean previewOnly;
         final OutputStream out;
         final MessageDigest sha256;
         int nextExpectedChunk;
@@ -120,6 +155,12 @@ public final class BuilderNetworkHandlers {
 
         IncomingFileTransfer(long transferId, int containerId, String fileName, AssetHash expectedHash,
                              long totalSize, int chunkSize, int totalChunks, Path tempFile) throws IOException {
+            this(transferId, containerId, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile, false);
+        }
+
+        IncomingFileTransfer(long transferId, int containerId, String fileName, AssetHash expectedHash,
+                             long totalSize, int chunkSize, int totalChunks, Path tempFile,
+                             boolean previewOnly) throws IOException {
             this.transferId = transferId;
             this.containerId = containerId;
             this.fileName = fileName;
@@ -128,6 +169,7 @@ public final class BuilderNetworkHandlers {
             this.chunkSize = chunkSize;
             this.totalChunks = totalChunks;
             this.tempFile = tempFile;
+            this.previewOnly = previewOnly;
             this.out = new BufferedOutputStream(Files.newOutputStream(tempFile, StandardOpenOption.WRITE), 64 * 1024);
             this.sha256 = AssetHash.newSha256();
             this.nextExpectedChunk = 0;
@@ -159,6 +201,7 @@ public final class BuilderNetworkHandlers {
         final FileChannel channel;
         final byte[] memoryFallback;
         final boolean deleteSourceOnClose;
+        final boolean previewOnly;
         int nextChunkToSend;
         int ackedNextChunk;
         int windowChunks;
@@ -167,6 +210,12 @@ public final class BuilderNetworkHandlers {
 
         OutgoingFileTransfer(long transferId, String fileName, AssetHash hash, long totalSize,
                              int chunkSize, Path sourceFile, boolean deleteSourceOnClose) throws IOException {
+            this(transferId, fileName, hash, totalSize, chunkSize, sourceFile, deleteSourceOnClose, false);
+        }
+
+        OutgoingFileTransfer(long transferId, String fileName, AssetHash hash, long totalSize,
+                             int chunkSize, Path sourceFile, boolean deleteSourceOnClose,
+                             boolean previewOnly) throws IOException {
             this.transferId = transferId;
             this.fileName = fileName;
             this.hash = hash;
@@ -177,6 +226,7 @@ public final class BuilderNetworkHandlers {
             this.channel = FileChannel.open(sourceFile, StandardOpenOption.READ);
             this.memoryFallback = null;
             this.deleteSourceOnClose = deleteSourceOnClose;
+            this.previewOnly = previewOnly;
             this.nextChunkToSend = 0;
             this.ackedNextChunk = 0;
             this.windowChunks = 0;
@@ -195,6 +245,7 @@ public final class BuilderNetworkHandlers {
             this.channel = null;
             this.memoryFallback = bytes;
             this.deleteSourceOnClose = false;
+            this.previewOnly = false;
             this.nextChunkToSend = 0;
             this.ackedNextChunk = 0;
             this.windowChunks = 0;
@@ -300,6 +351,9 @@ public final class BuilderNetworkHandlers {
                 clientOutgoingUpload = null;
             }
         }
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            ClientSideHooks.clearPreviewCache();
+        }
         clientSink = NOOP_SINK;
     }
 
@@ -313,6 +367,9 @@ public final class BuilderNetworkHandlers {
         registerC2S(BLUEPRINT_UPLOAD_INIT_C2S, BuilderNetworkHandlers::handleBlueprintUploadInit);
         registerC2S(BLUEPRINT_UPLOAD_CHUNK_C2S, BuilderNetworkHandlers::handleBlueprintUploadChunk);
         registerC2S(BLUEPRINT_TRANSFER_ACK_C2S, BuilderNetworkHandlers::handleDownloadAckFromClient);
+        registerC2S(BLUEPRINT_PICK_BLOCK_C2S, BuilderNetworkHandlers::handleBlueprintPickBlock);
+        registerC2S(BLUEPRINT_DISCARD_CARRIED_C2S, BuilderNetworkHandlers::handleBlueprintDiscardCarried);
+        registerC2S(BLUEPRINT_PREVIEW_REQ_C2S, BuilderNetworkHandlers::handleBlueprintPreviewReq);
         registerC2S(BENCH_CONFIG_C2S, BuilderNetworkHandlers::handleBenchConfig);
         registerC2S(BENCH_EJECT_C2S, BuilderNetworkHandlers::handleBenchEject);
         registerC2S(BENCH_CLEAR_CONFLICTS_C2S, BuilderNetworkHandlers::handleBenchClearConflicts);
@@ -422,6 +479,108 @@ public final class BuilderNetworkHandlers {
         });
     }
 
+    /** Requests a server-side {@code .crh} blueprint file to be streamed to a client preview temp file. */
+    public static void requestServerBlueprintPreview(int containerId, String fileName) {
+        sendToServer(BLUEPRINT_PREVIEW_REQ_C2S, out -> {
+            out.writeInt(containerId);
+            out.writeUTF(fileName == null ? "" : fileName.trim());
+        });
+    }
+
+    /** Picks a single block (or full stack when {@code fullStack} is true in creative) from CarriageFlow preview. */
+    public static void sendPickBlueprintBlock(int containerId, String blockId, boolean fullStack) {
+        if (blockId == null || blockId.isBlank()) return;
+        sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
+            out.writeInt(containerId);
+            out.writeUTF(blockId.trim());
+            out.writeBoolean(fullStack);
+            out.writeInt(0);
+        });
+    }
+
+    /**
+     * Picks an {@link ItemStack} from the CarriageFlow variant palette, preserving whitelisted
+     * custom-model / FreePaint / FreePlace NBT ({@code WorkbenchCopy}, {@code FreePaintPanel},
+     * {@code FreePaintRoof}, {@code FreePaintOmni}, {@code FreePlaceCopy}) and uploading any
+     * referenced client-cached assets to the server in Creative mode beforehand.
+     */
+    public static void sendPickBlueprintBlock(int containerId, ItemStack stack, boolean fullStack) {
+        if (stack == null || stack.isEmpty()) return;
+        Item item = stack.getItem();
+        if (item == Items.AIR) return;
+        ResourceLocation id = BuiltInRegistries.ITEM.getKey(item);
+        if (id == null) return;
+
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            ClientSideHooks.ensurePickedItemAssetsUploaded(stack);
+        }
+
+        byte[] compressedNbt = encodeWhitelistedPickCustomData(stack);
+        sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
+            out.writeInt(containerId);
+            out.writeUTF(id.toString());
+            out.writeBoolean(fullStack);
+            if (compressedNbt != null && compressedNbt.length > 0 && compressedNbt.length <= MAX_PICK_CUSTOM_NBT_BYTES) {
+                out.writeInt(compressedNbt.length);
+                out.write(compressedNbt);
+            } else {
+                out.writeInt(0);
+            }
+        });
+    }
+
+    private static byte[] encodeWhitelistedPickCustomData(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) return null;
+        Item item = stack.getItem();
+        CompoundTag filtered = new CompoundTag();
+        if (item instanceof ModelWorkbenchItem) {
+            CompoundTag copy = ItemData.getTagElement(stack, ModelWorkbenchItem.COPIED_SCENE_KEY);
+            if (copy != null && !copy.isEmpty()) {
+                filtered.put(ModelWorkbenchItem.COPIED_SCENE_KEY, copy.copy());
+            }
+        } else if (item instanceof FreePaintPanelBlockItem) {
+            CompoundTag panel = ItemData.getTagElement(stack, FreePaintNbtCodec.PANEL_NBT_KEY);
+            if (panel != null && !panel.isEmpty()) {
+                filtered.put(FreePaintNbtCodec.PANEL_NBT_KEY, panel.copy());
+            }
+        } else if (item instanceof FreePaintRoofBlockItem) {
+            CompoundTag roof = ItemData.getTagElement(stack, FreePaintNbtCodec.ROOF_NBT_KEY);
+            if (roof != null && !roof.isEmpty()) {
+                filtered.put(FreePaintNbtCodec.ROOF_NBT_KEY, roof.copy());
+            }
+        } else if (item instanceof FreePaintOmniBlockItem) {
+            CompoundTag omni = ItemData.getTagElement(stack, FreePaintNbtCodec.OMNI_NBT_KEY);
+            if (omni != null && !omni.isEmpty()) {
+                filtered.put(FreePaintNbtCodec.OMNI_NBT_KEY, omni.copy());
+            }
+        } else if (item instanceof FreePlaceItem) {
+            CompoundTag copy = ItemData.getTagElement(stack, FreePlaceNbtCodec.COPIED_CONFIG_TAG);
+            if (copy != null && !copy.isEmpty()) {
+                filtered.put(FreePlaceNbtCodec.COPIED_CONFIG_TAG, copy.copy());
+            }
+        }
+        if (filtered.isEmpty()) return null;
+        try {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream(512);
+            NbtIo.writeCompressed(filtered, baos);
+            byte[] compressed = baos.toByteArray();
+            if (compressed.length > MAX_PICK_CUSTOM_NBT_BYTES) {
+                LOGGER.warn("Picked custom NBT exceeded {} byte limit ({} bytes); dropping custom data",
+                        MAX_PICK_CUSTOM_NBT_BYTES, compressed.length);
+                return null;
+            }
+            return compressed;
+        } catch (IOException ex) {
+            LOGGER.debug("Failed compressing picked custom NBT", ex);
+            return null;
+        }
+    }
+
+    /** Creative-only: destroys the cursor-carried ItemStack when dropped into the CarriageFlow picker area. */
+    public static void sendDiscardCarried(int containerId) {
+        sendToServer(BLUEPRINT_DISCARD_CARRIED_C2S, out -> out.writeInt(containerId));
+    }
+
     /**
      * Streams a client-local {@code hexie_blueprints/*.crh} file directly from disk to the server
      * using SHA-256 deduplication handshake + ACK-windowed 256 KiB chunked transfer (~256 KiB RAM).
@@ -485,7 +644,7 @@ public final class BuilderNetworkHandlers {
     }
 
     // The active server menu determines the configuration schema. No per-keystroke messages.
-    static void sendMediaEdit(MediaCustomizerMenu menu, MediaCustomizerMenu.Edit edit) {
+    public static void sendMediaEdit(McIntosh128KMenu menu, McIntosh128KMenu.MediaEdit edit) {
         sendToServer(BENCH_CONFIG_C2S, out -> {
             out.writeInt(menu.containerId);
             out.writeLong(menu.tablePos().asLong());
@@ -500,14 +659,15 @@ public final class BuilderNetworkHandlers {
         });
     }
 
-    private static void handleMediaEdit(ServerPlayer player, MediaCustomizerMenu menu, byte[] payload) {
+    private static void handleMediaEdit(ServerPlayer player, McIntosh128KMenu menu, byte[] payload) {
+        if (player == null || player.isSpectator()) return;
         boolean saved = false;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
             if (payload.length > 2048 || !menu.stillValid(player) || in.readInt() != menu.containerId
                     || in.readLong() != menu.tablePos().asLong()) return;
-            var edit = new MediaCustomizerMenu.Edit(in.readUnsignedShort(), in.readUTF(), in.readBoolean(),
+            var edit = new McIntosh128KMenu.MediaEdit(in.readUnsignedShort(), in.readUTF(), in.readBoolean(),
                     in.readUTF(), in.readUTF(), in.readByte(), in.readByte(), in.readByte());
-            saved = in.available() == 0 && menu.apply(player, edit);
+            saved = in.available() == 0 && menu.applyMediaEdit(player, edit);
         } catch (IOException | RuntimeException ex) {
             LOGGER.debug("Could not apply media edit", ex);
         }
@@ -551,14 +711,14 @@ public final class BuilderNetworkHandlers {
 
     // ---- Server-side pre-authentication helpers ----
 
-    private static BlueprintTableMenu requireBlueprintMenu(ServerPlayer player) {
+    private static McIntosh128KMenu requireMcIntoshMenu(ServerPlayer player) {
         if (player == null || player.isSpectator()) return null;
-        if (!(player.containerMenu instanceof BlueprintTableMenu menu)) return null;
+        if (!(player.containerMenu instanceof McIntosh128KMenu menu)) return null;
         return menu.stillValid(player) ? menu : null;
     }
 
-    private static BlueprintTableMenu requireBlueprintMenu(ServerPlayer player, int containerId) {
-        BlueprintTableMenu menu = requireBlueprintMenu(player);
+    private static McIntosh128KMenu requireMcIntoshMenu(ServerPlayer player, int containerId) {
+        McIntosh128KMenu menu = requireMcIntoshMenu(player);
         return (menu != null && menu.containerId == containerId) ? menu : null;
     }
 
@@ -576,7 +736,7 @@ public final class BuilderNetworkHandlers {
     // ---- Server-side handlers ----
 
     public static void sendBlueprintList(ServerPlayer player) {
-        if (requireBlueprintMenu(player) == null) return;
+        if (requireMcIntoshMenu(player) == null) return;
         try {
             List<BlueprintEntry> entries = NeoForgeHexieServerState.blueprintService().listBlueprints();
             byte[] encoded = encodeBlueprintList(entries);
@@ -587,10 +747,10 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void handleBlueprintExport(ServerPlayer player, byte[] payload) {
-        if (requireBlueprintMenu(player) == null) return;
+        if (requireMcIntoshMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
             int containerId = in.readInt();
-            BlueprintTableMenu menu = requireBlueprintMenu(player, containerId);
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, containerId);
             if (menu == null) return;
             String requestedName = in.readUTF();
             ItemStack mediaStack = menu.mediaStack();
@@ -621,9 +781,10 @@ public final class BuilderNetworkHandlers {
                 return;
             }
             String fileName = requestedName.isBlank()
-                    ? BlueprintTableBlock.sanitizeDefaultFileName(ref.title(), ref.archiveHash().hex())
+                    ? McIntosh128KBlock.sanitizeDefaultFileName(ref.title(), ref.archiveHash().hex())
                     : requestedName;
             Path outPath = NeoForgeHexieServerState.blueprintService().exportToFile(ref, fileName, store);
+            McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), mediaItem.mediaKind());
             // Stream verified .crh directly from disk back to client via ACK-windowed 256 KiB transfer
             sendBlueprintDownloadFile(player, outPath.getFileName().toString(), outPath);
             sendStatusKey(player, true, "message.hexie.builder.export_ok", outPath.getFileName().toString());
@@ -633,11 +794,183 @@ public final class BuilderNetworkHandlers {
         }
     }
 
+    private static void handleBlueprintPreviewReq(ServerPlayer player, byte[] payload) {
+        if (requireMcIntoshMenu(player) == null) return;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            int containerId = in.readInt();
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, containerId);
+            if (menu == null) return;
+            String fileName = in.readUTF();
+            if (fileName == null || fileName.isBlank() || fileName.length() > 256) return;
+            Path file = NeoForgeHexieServerState.blueprintService().resolveSafeFile(fileName);
+            if (!Files.isRegularFile(file) || Files.size(file) <= 0L) {
+                sendStatusKey(player, false, "message.hexie.builder.import_failed", "File not found");
+                return;
+            }
+            McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(),
+                    McIntoshDriveSounds.resolveMediaKind(menu.mediaStack()));
+            sendBlueprintDownloadFile(player, file.getFileName().toString(), file, true);
+        } catch (Exception ex) {
+            sendStatusKey(player, false, "message.hexie.builder.import_failed", safeMsg(ex));
+        }
+    }
+
+    private static void handleBlueprintPickBlock(ServerPlayer player, byte[] payload) {
+        if (requireMcIntoshMenu(player) == null) return;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            int containerId = in.readInt();
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, containerId);
+            if (menu == null) return;
+            String blockId = in.readUTF();
+            boolean fullStack = in.readBoolean();
+            if (blockId == null || blockId.isBlank() || blockId.length() > 256) return;
+            ResourceLocation rl = ResourceLocation.tryParse(blockId.trim());
+            if (rl == null) return;
+            Item item = BuiltInRegistries.BLOCK.getOptional(rl)
+                    .map(Block::asItem)
+                    .filter(i -> i != Items.AIR)
+                    .orElseGet(() -> BuiltInRegistries.ITEM.getOptional(rl).orElse(Items.AIR));
+            if (item == Items.AIR) return;
+
+            CompoundTag customTag = null;
+            if (in.available() >= 4) {
+                int nbtLen = in.readInt();
+                if (nbtLen < 0 || nbtLen > MAX_PICK_CUSTOM_NBT_BYTES) return;
+                if (nbtLen > 0) {
+                    byte[] nbtBytes = in.readNBytes(nbtLen);
+                    if (nbtBytes.length != nbtLen) return;
+                    customTag = NbtIo.readCompressed(
+                            new ByteArrayInputStream(nbtBytes),
+                            NbtAccounter.create(MAX_PICK_UNCOMPRESSED_NBT_BYTES));
+                }
+            }
+
+            ItemStack prototype = buildSanitizedPickedPrototype(item, customTag);
+            if (prototype.isEmpty()) return;
+            boolean hasCustomComponents = customTag != null && !customTag.isEmpty() && ItemData.hasTag(prototype);
+
+            if (player.isCreative()) {
+                int count = fullStack ? prototype.getMaxStackSize() : 1;
+                ItemStack give = prototype.copyWithCount(count);
+                ItemStack carried = menu.getCarried();
+                if (carried.isEmpty()) {
+                    menu.setCarried(give);
+                } else if (!fullStack && ItemStack.isSameItemSameComponents(carried, give)
+                        && carried.getCount() < carried.getMaxStackSize()) {
+                    ItemStack updated = carried.copy();
+                    updated.grow(1);
+                    menu.setCarried(updated);
+                } else {
+                    player.getInventory().add(give);
+                    player.getInventory().setChanged();
+                }
+                menu.broadcastChanges();
+                sendStatusKey(player, true, "gui.hexie.mcintosh128k.picked_block", give.getHoverName().getString());
+                return;
+            }
+
+            // Survival / adventure: never conjure free blocks; only pull an existing matching stack from inventory.
+            if (menu.getCarried().isEmpty()) {
+                var inv = player.getInventory();
+                int matchIdx = -1;
+                for (int i = 0; i < inv.items.size(); i++) {
+                    ItemStack invStack = inv.items.get(i);
+                    if (!invStack.isEmpty() && ItemStack.isSameItemSameComponents(invStack, prototype)) {
+                        matchIdx = i;
+                        break;
+                    }
+                }
+                if (matchIdx < 0 && !hasCustomComponents) {
+                    for (int i = 0; i < inv.items.size(); i++) {
+                        ItemStack invStack = inv.items.get(i);
+                        if (!invStack.isEmpty() && ItemStack.isSameItem(invStack, prototype)) {
+                            matchIdx = i;
+                            break;
+                        }
+                    }
+                }
+                if (matchIdx >= 0) {
+                    ItemStack taken = inv.removeItemNoUpdate(matchIdx);
+                    menu.setCarried(taken);
+                    inv.setChanged();
+                    menu.broadcastChanges();
+                    sendStatusKey(player, true, "gui.hexie.mcintosh128k.pick_from_inventory",
+                            taken.getHoverName().getString());
+                    return;
+                }
+            }
+            sendStatusKey(player, false, "gui.hexie.mcintosh128k.pick_creative_only");
+        } catch (Exception ex) {
+            LOGGER.debug("Invalid blueprint pick block packet from {}", player.getGameProfile().getName(), ex);
+        }
+    }
+
+    /**
+     * Strictly parses and re-encodes ONLY whitelisted HeXie custom block item data (ModelWorkbench,
+     * FreePaint Panel/Roof/Omni, FreePlace) so arbitrary client NBT can never be smuggled onto items.
+     */
+    private static ItemStack buildSanitizedPickedPrototype(Item item, CompoundTag customTag) {
+        if (customTag == null || customTag.isEmpty()) {
+            return new ItemStack(item);
+        }
+        try {
+            if (item instanceof ModelWorkbenchItem
+                    && customTag.contains(ModelWorkbenchItem.COPIED_SCENE_KEY, Tag.TAG_COMPOUND)) {
+                CompoundTag copyTag = customTag.getCompound(ModelWorkbenchItem.COPIED_SCENE_KEY);
+                SceneConfig scene = WorkbenchNbtCodec.readScene(copyTag);
+                if (scene != null && !scene.isEmpty()) {
+                    Direction d = Direction.byName(copyTag.getString(ModelWorkbenchItem.SRC_FACING_KEY));
+                    Direction srcFacing = (d != null && d.getAxis().isHorizontal()) ? d : Direction.NORTH;
+                    Half srcHalf = copyTag.getBoolean(ModelWorkbenchItem.SRC_HALF_KEY) ? Half.TOP : Half.BOTTOM;
+                    return ModelWorkbenchItem.withConfig(item, scene, srcFacing, srcHalf);
+                }
+            } else if (item instanceof FreePaintPanelBlockItem
+                    && customTag.contains(FreePaintNbtCodec.PANEL_NBT_KEY, Tag.TAG_COMPOUND)) {
+                PanelConfig cfg = FreePaintNbtCodec.readPanel(customTag.getCompound(FreePaintNbtCodec.PANEL_NBT_KEY));
+                return FreePaintPanelBlockItem.withConfig(item, cfg);
+            } else if (item instanceof FreePaintRoofBlockItem
+                    && customTag.contains(FreePaintNbtCodec.ROOF_NBT_KEY, Tag.TAG_COMPOUND)) {
+                RoofConfig cfg = FreePaintNbtCodec.readRoof(customTag.getCompound(FreePaintNbtCodec.ROOF_NBT_KEY));
+                return FreePaintRoofBlockItem.withConfig(item, cfg);
+            } else if (item instanceof FreePaintOmniBlockItem
+                    && customTag.contains(FreePaintNbtCodec.OMNI_NBT_KEY, Tag.TAG_COMPOUND)) {
+                OmniConfig cfg = FreePaintNbtCodec.readOmni(customTag.getCompound(FreePaintNbtCodec.OMNI_NBT_KEY));
+                return FreePaintOmniBlockItem.withConfig(item, cfg);
+            } else if (item instanceof FreePlaceItem
+                    && customTag.contains(FreePlaceNbtCodec.COPIED_CONFIG_TAG, Tag.TAG_COMPOUND)) {
+                FreePlaceConfig cfg = FreePlaceNbtCodec.readNbt(customTag.getCompound(FreePlaceNbtCodec.COPIED_CONFIG_TAG));
+                ItemStack stack = new ItemStack(item);
+                FreePlaceNbtCodec.writeCopiedConfig(stack, cfg);
+                return stack;
+            }
+        } catch (RuntimeException ex) {
+            LOGGER.debug("Rejected malformed custom NBT on blueprint pick for {}", item, ex);
+        }
+        return new ItemStack(item);
+    }
+
+    private static void handleBlueprintDiscardCarried(ServerPlayer player, byte[] payload) {
+        if (requireMcIntoshMenu(player) == null) return;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            int containerId = in.readInt();
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, containerId);
+            if (menu == null || !player.isCreative()) return;
+            menu.setCarried(ItemStack.EMPTY);
+            menu.broadcastChanges();
+        } catch (Exception ex) {
+            LOGGER.debug("Invalid blueprint discard carried packet from {}", player.getGameProfile().getName(), ex);
+        }
+    }
+
     /**
      * Streams a {@code .crh} file directly from disk to {@code player} using SHA-256 deduplication
      * handshake + ACK-windowed 256 KiB chunks (zero full-file heap allocation, no Netty buffer flood).
      */
     public static void sendBlueprintDownloadFile(ServerPlayer player, String fileName, Path file) {
+        sendBlueprintDownloadFile(player, fileName, file, false);
+    }
+
+    private static void sendBlueprintDownloadFile(ServerPlayer player, String fileName, Path file, boolean previewOnly) {
         if (player == null || fileName == null || fileName.isBlank() || file == null || !Files.isRegularFile(file)) {
             return;
         }
@@ -647,7 +980,7 @@ public final class BuilderNetworkHandlers {
             AssetHash hash = AssetHash.ofFile(file);
             long transferId = NEXT_TRANSFER_ID.getAndIncrement();
             OutgoingFileTransfer transfer = new OutgoingFileTransfer(
-                    transferId, fileName, hash, size, STREAM_CHUNK_BYTES, file, false);
+                    transferId, fileName, hash, size, STREAM_CHUNK_BYTES, file, false, previewOnly);
             OutgoingFileTransfer prev = SERVER_OUTGOING_DOWNLOADS.put(player.getUUID(), transfer);
             if (prev != null) prev.closeQuietly();
             sendDownloadInit(player, transfer);
@@ -680,6 +1013,7 @@ public final class BuilderNetworkHandlers {
             out.writeLong(transfer.totalSize);
             out.writeInt(transfer.chunkSize);
             out.writeInt(transfer.totalChunks);
+            out.writeBoolean(transfer.previewOnly);
             HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_DOWNLOAD_INIT_S2C, baos.toByteArray());
         } catch (IOException ex) {
             LOGGER.warn("Failed sending blueprint download init {}", transfer.fileName, ex);
@@ -707,10 +1041,10 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void handleBlueprintImport(ServerPlayer player, byte[] payload) {
-        if (requireBlueprintMenu(player) == null) return;
+        if (requireMcIntoshMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
             int containerId = in.readInt();
-            BlueprintTableMenu menu = requireBlueprintMenu(player, containerId);
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, containerId);
             if (menu == null) return;
             String fileName = in.readUTF();
             ItemStack mediaStack = menu.mediaStack();
@@ -726,8 +1060,9 @@ public final class BuilderNetworkHandlers {
             StorageMediaRef imported = NeoForgeHexieServerState.blueprintService().importFromFile(
                     fileName, mediaItem.mediaKind(), storeOpt.get());
             mediaItem.writeRef(mediaStack, imported);
-            menu.setMediaStack(mediaStack);
+            menu.updateMediaInPlace(player, mediaStack);
             menu.broadcastChanges();
+            McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), mediaItem.mediaKind());
             sendStatusKey(player, true, "message.hexie.builder.import_ok",
                     imported.mediaKind().name(), imported.title().isBlank() ? fileName : imported.title());
         } catch (Exception ex) {
@@ -736,13 +1071,13 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void handleBlueprintUploadInit(ServerPlayer player, byte[] payload) {
-        // Pre-authenticate containerMenu instanceof BlueprintTableMenu && stillValid && !isSpectator
+        // Pre-authenticate containerMenu instanceof McIntosh128KMenu && stillValid && !isSpectator
         // strictly BEFORE allocating temp staging files!
-        if (requireBlueprintMenu(player) == null) return;
+        if (requireMcIntoshMenu(player) == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
             long transferId = in.readLong();
             int containerId = in.readInt();
-            BlueprintTableMenu menu = requireBlueprintMenu(player, containerId);
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, containerId);
             if (menu == null) {
                 sendAckToPlayer(player, transferId, -1, 0);
                 return;
@@ -806,8 +1141,9 @@ public final class BuilderNetworkHandlers {
                         store.retain(expectedHash);
                         StorageMediaRef ref = StorageMediaRef.fromArchive(mediaItem.mediaKind(), expectedHash, archive);
                         mediaItem.writeRef(mediaStack, ref);
-                        menu.setMediaStack(mediaStack);
+                        menu.updateMediaInPlace(player, mediaStack);
                         menu.broadcastChanges();
+                        McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), mediaItem.mediaKind());
                         sendStatusKey(player, true, "message.hexie.builder.upload_ok",
                                 ref.title().isBlank() ? fileName : ref.title());
                         sendAckToPlayer(player, transferId, -1, 0);
@@ -830,13 +1166,13 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void handleBlueprintUploadChunk(ServerPlayer player, byte[] payload) {
-        if (requireBlueprintMenu(player) == null) return;
+        if (requireMcIntoshMenu(player) == null) return;
         IncomingFileTransfer incoming = SERVER_INCOMING_UPLOADS.get(player.getUUID());
         if (incoming == null) return;
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
             long transferId = in.readLong();
             if (transferId != incoming.transferId) return;
-            BlueprintTableMenu menu = requireBlueprintMenu(player, incoming.containerId);
+            McIntosh128KMenu menu = requireMcIntoshMenu(player, incoming.containerId);
             if (menu == null) {
                 SERVER_INCOMING_UPLOADS.remove(player.getUUID(), incoming);
                 incoming.closeQuietly(true);
@@ -911,8 +1247,9 @@ public final class BuilderNetworkHandlers {
                     retained.add(hash);
                     StorageMediaRef ref = StorageMediaRef.fromArchive(mediaItem.mediaKind(), hash, archive);
                     mediaItem.writeRef(mediaStack, ref);
-                    menu.setMediaStack(mediaStack);
+                    menu.updateMediaInPlace(player, mediaStack);
                     menu.broadcastChanges();
+                    McIntoshDriveSounds.playStepperSeek(player.level(), menu.tablePos(), mediaItem.mediaKind());
                     sendStatusKey(player, true, "message.hexie.builder.upload_ok",
                             ref.title().isBlank() ? incoming.fileName : ref.title());
                 } catch (Exception inner) {
@@ -1100,6 +1437,7 @@ public final class BuilderNetworkHandlers {
             long totalSize = in.readLong();
             int chunkSize = in.readInt();
             int totalChunks = in.readInt();
+            boolean previewOnly = in.available() > 0 && in.readBoolean();
             int maxChunk = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
             if (totalSize <= 0L || chunkSize <= 0 || chunkSize > maxChunk) {
                 sendAckToServer(transferId, -1, 0);
@@ -1108,6 +1446,29 @@ public final class BuilderNetworkHandlers {
             long expectedChunks = (totalSize + (long) chunkSize - 1L) / (long) chunkSize;
             if (expectedChunks <= 0L || expectedChunks > Integer.MAX_VALUE || totalChunks != (int) expectedChunks) {
                 sendAckToServer(transferId, -1, 0);
+                return;
+            }
+
+            if (previewOnly) {
+                if (FMLEnvironment.dist == Dist.CLIENT) {
+                    Path cachedOrLocal = ClientSideHooks.findCachedOrLocalPreview(fileName, totalSize, expectedHash);
+                    if (cachedOrLocal != null) {
+                        sendAckToServer(transferId, -1, 0);
+                        clientSink.onServerBlueprintPreviewReady(fileName, cachedOrLocal);
+                        return;
+                    }
+                }
+                Path tempFile = Files.createTempFile("hexie-bp-preview-", ".crh");
+                tempFile.toFile().deleteOnExit();
+                IncomingFileTransfer incoming = new IncomingFileTransfer(
+                        transferId, -1, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile, true);
+                synchronized (CLIENT_TRANSFER_LOCK) {
+                    if (clientIncomingDownload != null) {
+                        clientIncomingDownload.closeQuietly(true);
+                    }
+                    clientIncomingDownload = incoming;
+                }
+                sendAckToServer(transferId, 0, WINDOW_CHUNKS);
                 return;
             }
 
@@ -1121,7 +1482,7 @@ public final class BuilderNetworkHandlers {
 
             Path tempFile = Files.createTempFile("hexie-bp-dl-", ".part");
             IncomingFileTransfer incoming = new IncomingFileTransfer(
-                    transferId, -1, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile);
+                    transferId, -1, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile, false);
             synchronized (CLIENT_TRANSFER_LOCK) {
                 if (clientIncomingDownload != null) {
                     clientIncomingDownload.closeQuietly(true);
@@ -1177,6 +1538,7 @@ public final class BuilderNetworkHandlers {
                 }
             }
             incoming.out.close();
+            boolean keepPreviewTemp = false;
             try {
                 if (incoming.bytesWritten != incoming.totalSize) {
                     throw new IOException("Download size mismatch: " + incoming.bytesWritten + " != " + incoming.totalSize);
@@ -1186,12 +1548,23 @@ public final class BuilderNetworkHandlers {
                     throw new IOException("Download SHA-256 mismatch: expected " + incoming.expectedHash + ", got " + actual);
                 }
                 CrhArchiveCodec.readHeader(incoming.tempFile);
-                if (FMLEnvironment.dist == Dist.CLIENT) {
-                    ClientSideHooks.moveLocalBlueprint(incoming.fileName, incoming.tempFile);
+                if (incoming.previewOnly) {
+                    Path previewFile = incoming.tempFile;
+                    if (FMLEnvironment.dist == Dist.CLIENT) {
+                        ClientSideHooks.registerPreviewFile(incoming.expectedHash, previewFile);
+                    }
+                    keepPreviewTemp = true;
+                    clientSink.onServerBlueprintPreviewReady(incoming.fileName, previewFile);
+                } else {
+                    if (FMLEnvironment.dist == Dist.CLIENT) {
+                        ClientSideHooks.moveLocalBlueprint(incoming.fileName, incoming.tempFile);
+                    }
+                    clientSink.onBlueprintDownloadedFile(incoming.fileName);
                 }
-                clientSink.onBlueprintDownloadedFile(incoming.fileName);
             } finally {
-                Files.deleteIfExists(incoming.tempFile);
+                if (!keepPreviewTemp) {
+                    Files.deleteIfExists(incoming.tempFile);
+                }
             }
         } catch (Exception ex) {
             synchronized (CLIENT_TRANSFER_LOCK) {
@@ -1208,7 +1581,7 @@ public final class BuilderNetworkHandlers {
     }
 
     private static void handleBenchConfig(ServerPlayer player, byte[] payload) {
-        if (player.containerMenu instanceof MediaCustomizerMenu menu) {
+        if (player.containerMenu instanceof McIntosh128KMenu menu) {
             handleMediaEdit(player, menu, payload);
             return;
         }
@@ -1318,7 +1691,7 @@ public final class BuilderNetworkHandlers {
         return ex == null || ex.getMessage() == null ? "" : ex.getMessage();
     }
 
-    private static void sendStatusKey(ServerPlayer player, boolean success, String key, String... args) {
+    static void sendStatusKey(ServerPlayer player, boolean success, String key, String... args) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeBoolean(success);
@@ -1430,6 +1803,9 @@ public final class BuilderNetworkHandlers {
      * {@code net.minecraft.client.*} or {@code net.neoforged.neoforge.client.event.*}.
      */
     private static final class ClientSideHooks {
+        private static final Map<AssetHash, Path> PREVIEW_CACHE = new ConcurrentHashMap<>();
+        private static final Set<String> UPLOADED_PICK_ASSETS = ConcurrentHashMap.newKeySet();
+
         private ClientSideHooks() {}
 
         static void installClientHooks() {
@@ -1439,10 +1815,143 @@ public final class BuilderNetworkHandlers {
                     tickClientTransfers());
         }
 
+        private static boolean isPngMagic(byte[] bytes) {
+            return bytes != null && bytes.length >= 8
+                    && (bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50
+                    && bytes[2] == 0x4E && bytes[3] == 0x47
+                    && bytes[4] == 0x0D && bytes[5] == 0x0A
+                    && bytes[6] == 0x1A && bytes[7] == 0x0A;
+        }
+
+        private static boolean isGzipMagic(byte[] bytes) {
+            return bytes != null && bytes.length >= 2
+                    && (bytes[0] & 0xFF) == 0x1F && (bytes[1] & 0xFF) == 0x8B;
+        }
+
+        /**
+         * Ensures any client-cached ModelWorkbench (.hxmb + nested .png) or FreePaint (.png) blobs
+         * referenced by a picked CarriageFlow item are uploaded to the server before placement.
+         */
+        static void ensurePickedItemAssetsUploaded(ItemStack stack) {
+            if (stack == null || stack.isEmpty()) return;
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc == null || mc.player == null || !mc.player.isCreative()) return;
+
+            Item item = stack.getItem();
+            if (item instanceof ModelWorkbenchItem && ModelWorkbenchItem.hasCopiedScene(stack)) {
+                SceneConfig cfg = ModelWorkbenchItem.readCopiedScene(stack);
+                if (cfg == null || cfg.isEmpty()) return;
+                for (String hash : cfg.referencedAssetHashes()) {
+                    if (hash == null || hash.isEmpty()) continue;
+                    byte[] bytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
+                    if (bytes == null || bytes.length == 0) continue;
+                    if (isPngMagic(bytes)) {
+                        if (UPLOADED_PICK_ASSETS.add(hash)) {
+                            CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, hash, bytes);
+                        }
+                    } else {
+                        if (UPLOADED_PICK_ASSETS.add(hash)) {
+                            CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_MESH, hash, bytes);
+                        }
+                        if (isGzipMagic(bytes)) {
+                            try {
+                                WorkbenchMeshData mesh = WorkbenchMeshData.decodeGzip(bytes);
+                                for (String texHash : mesh.referencedTextureHashes()) {
+                                    if (texHash == null || texHash.isEmpty()) continue;
+                                    byte[] texBytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache
+                                            .getCachedBlob(texHash);
+                                    if (texBytes != null && texBytes.length > 0 && UPLOADED_PICK_ASSETS.add(texHash)) {
+                                        CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, texHash, texBytes);
+                                    }
+                                }
+                            } catch (Exception ex) {
+                                LOGGER.debug("Could not inspect nested workbench textures for {}", hash, ex);
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+
+            Set<String> paintHashes = null;
+            if (item instanceof FreePaintPanelBlockItem) {
+                CompoundTag tag = ItemData.getTagElement(stack, FreePaintNbtCodec.PANEL_NBT_KEY);
+                if (tag != null && !tag.isEmpty()) {
+                    paintHashes = FreePaintNbtCodec.readPanel(tag).allReferencedHashes();
+                }
+            } else if (item instanceof FreePaintRoofBlockItem) {
+                CompoundTag tag = ItemData.getTagElement(stack, FreePaintNbtCodec.ROOF_NBT_KEY);
+                if (tag != null && !tag.isEmpty()) {
+                    paintHashes = FreePaintNbtCodec.readRoof(tag).allReferencedHashes();
+                }
+            } else if (item instanceof FreePaintOmniBlockItem) {
+                CompoundTag tag = ItemData.getTagElement(stack, FreePaintNbtCodec.OMNI_NBT_KEY);
+                if (tag != null && !tag.isEmpty()) {
+                    paintHashes = FreePaintNbtCodec.readOmni(tag).allReferencedHashes();
+                }
+            }
+            if (paintHashes != null && !paintHashes.isEmpty()) {
+                for (String hash : paintHashes) {
+                    if (hash == null || hash.isEmpty()) continue;
+                    if (willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.serverKnowsHash(hash)) {
+                        continue;
+                    }
+                    byte[] png = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache
+                            .getVerifiedPaintBlob(hash);
+                    if (png == null) {
+                        png = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
+                    }
+                    if (png != null && png.length > 0 && UPLOADED_PICK_ASSETS.add(hash)) {
+                        CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, hash, png);
+                    }
+                }
+            }
+        }
+
         private static BlueprintTableService localService() {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
             Path dir = (mc != null && mc.gameDirectory != null) ? mc.gameDirectory.toPath() : Path.of(".");
             return new BlueprintTableService(dir);
+        }
+
+        static Path findCachedOrLocalPreview(String fileName, long expectedSize, AssetHash expectedHash) {
+            Path cached = PREVIEW_CACHE.get(expectedHash);
+            if (cached != null) {
+                try {
+                    if (Files.isRegularFile(cached) && Files.size(cached) == expectedSize) {
+                        return cached;
+                    }
+                } catch (IOException ignored) {}
+                PREVIEW_CACHE.remove(expectedHash, cached);
+            }
+            try {
+                Path target = localService().resolveSafeFile(fileName);
+                if (Files.isRegularFile(target) && Files.size(target) == expectedSize
+                        && AssetHash.ofFile(target).equals(expectedHash)) {
+                    return target;
+                }
+            } catch (Exception ignored) {}
+            return null;
+        }
+
+        static void registerPreviewFile(AssetHash hash, Path tempFile) {
+            if (hash == null || tempFile == null) return;
+            Path previous = PREVIEW_CACHE.put(hash, tempFile);
+            if (previous != null && !previous.equals(tempFile)) {
+                try {
+                    Files.deleteIfExists(previous);
+                } catch (IOException ignored) {}
+            }
+        }
+
+        static void clearPreviewCache() {
+            for (Path p : PREVIEW_CACHE.values()) {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {}
+            }
+            PREVIEW_CACHE.clear();
+            UPLOADED_PICK_ASSETS.clear();
         }
 
         static boolean hasMatchingLocalBlueprint(String fileName, long expectedSize, AssetHash expectedHash) {

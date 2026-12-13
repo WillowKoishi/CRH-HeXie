@@ -26,6 +26,7 @@ import org.lwjgl.util.tinyfd.TinyFileDialogs;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.custom.workbench.CouplerTypeDirectory;
 import willow.train.hexie.custom.workbench.ExternalModelImporter;
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState;
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.DragKind;
@@ -37,17 +38,26 @@ import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.OutlinerDro
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.OutlinerDropTarget;
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.OutlinerRow;
 import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.ToolMode;
+import willow.train.hexie.custom.workbench.ModelWorkbenchEditorState.TransformSpace;
 import willow.train.hexie.custom.workbench.ModelWorkbenchGizmoEngine;
 import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager;
 import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager.WorkbenchTarget;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
+import willow.train.hexie.custom.workbench.WorkbenchModels.CouplerSpec;
+import willow.train.hexie.custom.workbench.WorkbenchModels.DoorDirection;
+import willow.train.hexie.custom.workbench.WorkbenchModels.DoorMotionType;
+import willow.train.hexie.custom.workbench.WorkbenchModels.DoorPreset;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Keyframe;
+import willow.train.hexie.custom.workbench.WorkbenchModels.LampMode;
+import willow.train.hexie.custom.workbench.WorkbenchModels.LampSpec;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Node;
 import willow.train.hexie.custom.workbench.WorkbenchModels.NodeType;
+import willow.train.hexie.custom.workbench.WorkbenchModels.RenderLayer;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge;
 import willow.train.hexie.render.DynamicTextureSpec;
 
 /**
@@ -67,6 +77,38 @@ public final class ModelWorkbenchScreen extends Screen {
             ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "textures/gui/workbench_icons.png");
     private static final int ICON_TEX_W = 256;
     private static final int ICON_TEX_H = 128;
+
+    private static final ResourceLocation WIDGETS =
+            ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "textures/gui/workbench_widgets.png");
+    private static final int WIDGET_TEX_W = 256;
+    private static final int WIDGET_TEX_H = 128;
+
+    private record WidgetPatch(int u, int v, int w, int h, int border) {}
+
+    // Exact 9-slice widget coordinates in workbench_widgets.png (256x128)
+    private static final WidgetPatch W_BTN_NORMAL          = new WidgetPatch(0, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_HOVER           = new WidgetPatch(28, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_ACTIVE_CYAN     = new WidgetPatch(56, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_ACTIVE_BLUE     = new WidgetPatch(84, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_KEYFRAME_ACTIVE = new WidgetPatch(112, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_OUTLINE_CYAN    = new WidgetPatch(140, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_DIMMED          = new WidgetPatch(168, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_DANGER_HOVER    = new WidgetPatch(196, 0, 24, 16, 3);
+    private static final WidgetPatch W_BTN_AXIS_X          = new WidgetPatch(0, 20, 24, 16, 3);
+    private static final WidgetPatch W_BTN_AXIS_Y          = new WidgetPatch(28, 20, 24, 16, 3);
+    private static final WidgetPatch W_BTN_AXIS_Z          = new WidgetPatch(56, 20, 24, 16, 3);
+    private static final WidgetPatch W_PANEL_HEADER        = new WidgetPatch(84, 20, 24, 16, 3);
+    private static final WidgetPatch W_SLIDER_TRACK        = new WidgetPatch(0, 40, 24, 6, 2);
+    private static final WidgetPatch W_SLIDER_FILL         = new WidgetPatch(28, 40, 24, 6, 2);
+    private static final int SLIDER_KNOB_U = 56, SLIDER_KNOB_V = 40, SLIDER_KNOB_W = 8, SLIDER_KNOB_H = 12;
+
+    // 32x32 anti-aliased icons in workbench_widgets.png (y = 64..95)
+    private static final int ICON_DOOR_PLUG_U     = 0,   ICON_ROW_V = 64;
+    private static final int ICON_DOOR_SLIDING_U  = 32;
+    private static final int ICON_DOOR_FOLDING_U  = 64;
+    private static final int ICON_FRAME_START_U   = 96;
+    private static final int ICON_FRAME_END_U     = 128;
+    private static final int ICON_DOOR_INTERACT_U = 160;
 
     // Exact Blockbench official Light Theme (themes/light.bbtheme) palette
     private static final int BB_UI           = 0xF8FFFFFF; // --color-ui
@@ -94,16 +136,32 @@ public final class ModelWorkbenchScreen extends Screen {
     private static final int FLOAT_GAP = 2;
     private static final int FLOAT_BAR_W = FLOAT_BTN * 6 + FLOAT_GAP * 5 + 14;
     private static final int FLOAT_BAR_H = FLOAT_BTN + 4;
-    private static final int OPACITY_BAR_X = FLOAT_BAR_X + FLOAT_BAR_W + 6;
+    private static final int SPACE_BAR_X = FLOAT_BAR_X + FLOAT_BAR_W + 6;
+    private static final int SPACE_BAR_Y = FLOAT_BAR_Y;
+    private static final int SPACE_BAR_W = 40;
+    private static final int SPACE_BAR_H = FLOAT_BAR_H;
+    private static final int OPACITY_BAR_X = SPACE_BAR_X + SPACE_BAR_W + 6;
     private static final int OPACITY_BAR_Y = FLOAT_BAR_Y;
     private static final int OPACITY_BAR_W = 114;
     private static final int OPACITY_BAR_H = FLOAT_BAR_H;
     private static final int BB_ANCHOR_PURPLE = 0xFF7B42BC;
     private static final int FOOTER_H = 40;
+    private static final int CONFIRM_W = 196;
+    private static final int CONFIRM_H = 78;
+    private static final int CONFIRM_BTN_GAP = 6;
+    private static final int CONFIRM_BTN_H = 16;
+    private static final int CTX_MENU_W = 104;
+    private static final int CTX_MENU_H = 22;
+    private static final int CTX_ITEM_PAD = 3;
     private static final long OUTLINER_AUTO_SCROLL_MS = 140L;
 
     private static final FloatingToolAction[] FLOATING_TOOLS = FloatingToolAction.values();
     private static final OutlinerAction[] OUTLINER_ACTIONS = OutlinerAction.values();
+    private static final DoorMotionType[] DOOR_MOTION_TYPES = DoorMotionType.values();
+    private static final DoorDirection[] DOOR_DIRECTIONS = DoorDirection.values();
+    private static final RenderLayer[] RENDER_LAYERS = RenderLayer.values();
+    private static final LampMode[] LAMP_MODES = LampMode.values();
+    private static final int KF_TIME_W = 34;
     private static final int[][] OUTLINER_ACTION_ICONS = {
             {0, 1}, {2, 1}, {3, 1}, {7, 0}, {4, 2}, {2, 2}, {3, 2}
     };
@@ -123,6 +181,8 @@ public final class ModelWorkbenchScreen extends Screen {
     private long hResizeCursor = 0L;
     private boolean hResizeCursorApplied = false;
     private long lastAutoScrollMs = 0L;
+    private String editingCouplerRootId = null;
+    private String couplerIdText = "";
 
     public ModelWorkbenchScreen(BlockPos anchorPos, SceneConfig initial) {
         super(Component.translatable("gui.hexie.model_workbench.title"));
@@ -293,8 +353,14 @@ public final class ModelWorkbenchScreen extends Screen {
             activeInstance = null;
             SESSION.closeActiveSession();
             ModelWorkbenchOverlay.clearWorldOverlay();
+            NeoForgeWorldRenderBridge.onWorkbenchEditorClosed(this.anchorPos);
         }
         super.removed();
+    }
+
+    @Override
+    public boolean shouldCloseOnEsc() {
+        return false;
     }
 
     @Override
@@ -320,20 +386,26 @@ public final class ModelWorkbenchScreen extends Screen {
         state.updateDoorPreviewFrame();
         LayoutMetrics metrics = state.updateLayoutMetrics(uiW, uiH);
         this.hoverTooltip = null;
+        boolean modalOpen = state.isCloseConfirmOpen();
+        boolean ctxOpen = !modalOpen && state.isOutlinerContextMenuOpen();
 
-        boolean onResizeHandle = state.dragKind() == DragKind.SIDEBAR_RESIZE
-                || (state.dragKind() == DragKind.NONE && state.isOnSidebarResizeHandle(uiMx, uiMy));
+        boolean onResizeHandle = !modalOpen && !ctxOpen && (state.dragKind() == DragKind.SIDEBAR_RESIZE
+                || (state.dragKind() == DragKind.NONE && state.isOnSidebarResizeHandle(uiMx, uiMy)));
         updateResizeCursor(onResizeHandle);
 
         ModelWorkbenchGizmoEngine gizmoEngine = SESSION.gizmoEngine();
-        if (state.dragKind() == DragKind.NONE
+        if (!modalOpen
+                && !ctxOpen
+                && state.dragKind() == DragKind.NONE
                 && !onResizeHandle
                 && uiMx < metrics.sidebarX()
                 && !state.isInOrientationBall(uiMx, uiMy)
                 && !isInFloatingToolBar(uiMx, uiMy)) {
             state.setHoveredGizmoAxis(gizmoEngine.pickGizmoAxis(
                     uiMx, uiMy, uiW, uiH,
-                    state.activeGizmoWorldOrigin(), state.toolMode()));
+                    state.activeGizmoWorldOrigin(CustomClientAssetCache::meshForHash),
+                    state.activeGizmoBasis(),
+                    state.activeGizmoToolMode()));
         } else if (state.dragKind() == DragKind.NONE) {
             state.setHoveredGizmoAxis(ModelWorkbenchGizmoEngine.AXIS_NONE);
         }
@@ -342,7 +414,7 @@ public final class ModelWorkbenchScreen extends Screen {
         ModelWorkbenchOverlay.submitWorldOverlay(state, gizmoEngine);
 
         // Gentle auto-scroll when dragging an outliner item near top/bottom edge of list
-        if (state.isOutlinerDragActive()) {
+        if (!modalOpen && !ctxOpen && state.isOutlinerDragActive()) {
             long now = System.currentTimeMillis();
             if (now - lastAutoScrollMs >= OUTLINER_AUTO_SCROLL_MS) {
                 int topY = metrics.outlinerTopY();
@@ -367,18 +439,22 @@ public final class ModelWorkbenchScreen extends Screen {
             gui.pose().scale(this.uiScale, this.uiScale, 1.0f);
         }
 
-        // 1. Compact floating Blockbench Light toolbar (Move / Rotate / Scale | Undo / Redo | Grid) + Unselected Opacity Slider
-        renderFloatingToolBar(gui, uiMx, uiMy);
-        renderUnselectedOpacityBar(gui, uiMx, uiMy);
+        int bgMx = (modalOpen || ctxOpen) ? -10000 : uiMx;
+        int bgMy = (modalOpen || ctxOpen) ? -10000 : uiMy;
+
+        // 1. Compact floating Blockbench Light toolbar (Move / Rotate / Scale | Undo / Redo | Grid) + Transform Space + Unselected Opacity Slider
+        renderFloatingToolBar(gui, bgMx, bgMy);
+        renderTransformSpaceBar(gui, bgMx, bgMy);
+        renderUnselectedOpacityBar(gui, bgMx, bgMy);
 
         // 2. Blockbench 3D Orientation Ball at bottom-right of viewport
-        renderOrientationBall(gui, uiMx, uiMy);
+        renderOrientationBall(gui, bgMx, bgMy);
 
         // 3. Blockbench Light-Theme Right Sidebar (with live resize handle & outliner DnD)
-        renderRightSidebar(gui, uiMx, uiMy, uiW, uiH, onResizeHandle);
+        renderRightSidebar(gui, bgMx, bgMy, uiW, uiH, onResizeHandle);
 
         // 4. Floating outliner drag ghost card
-        if (state.isOutlinerDragActive()) {
+        if (!modalOpen && !ctxOpen && state.isOutlinerDragActive()) {
             renderOutlinerDragGhost(gui, uiMx, uiMy, uiW, uiH);
         }
 
@@ -395,15 +471,23 @@ public final class ModelWorkbenchScreen extends Screen {
             AquaTheme.drawText(gui, this.font, clipped, tx + 6, ty + 3.5f, BB_TEXT);
         }
 
-        // 6. Crisp floating hover tooltip (suppressed while dragging outliner item)
-        if (!state.isOutlinerDragActive() && hoverTooltip != null && !hoverTooltip.isEmpty()) {
-            int tw = AquaTheme.textWidth(this.font, hoverTooltip) + 10;
-            int tx = Math.max(4, Math.min(uiW - tw - 4, uiMx + 10));
-            int ty = Math.max(4, uiMy - 17);
-            gui.fill(tx + 1, ty + 1, tx + tw + 1, ty + 15, 0x28000000);
-            gui.fill(tx, ty, tx + tw, ty + 14, 0xF8FFFFFF);
-            drawBorder(gui, tx, ty, tw, 14, BB_BORDER);
-            AquaTheme.drawText(gui, this.font, hoverTooltip, tx + 5, ty + 3f, BB_TEXT);
+        // 6. Close-confirmation modal (topmost) or Outliner right-click context menu (textured workbench_widgets.png 9-slice)
+        if (modalOpen) {
+            renderCloseConfirmModal(gui, uiMx, uiMy, uiW, uiH);
+        } else {
+            if (ctxOpen) {
+                renderOutlinerContextMenu(gui, uiMx, uiMy, uiW, uiH);
+            }
+            if (!state.isOutlinerDragActive() && hoverTooltip != null && !hoverTooltip.isEmpty()) {
+                // 7. Crisp floating hover tooltip (suppressed while modal is open or dragging outliner item)
+                int tw = AquaTheme.textWidth(this.font, hoverTooltip) + 10;
+                int tx = Math.max(4, Math.min(uiW - tw - 4, uiMx + 10));
+                int ty = Math.max(4, uiMy - 17);
+                gui.fill(tx + 1, ty + 1, tx + tw + 1, ty + 15, 0x28000000);
+                gui.fill(tx, ty, tx + tw, ty + 14, 0xF8FFFFFF);
+                drawBorder(gui, tx, ty, tw, 14, BB_BORDER);
+                AquaTheme.drawText(gui, this.font, hoverTooltip, tx + 5, ty + 3f, BB_TEXT);
+            }
         }
 
         gui.pose().popPose();
@@ -436,6 +520,26 @@ public final class ModelWorkbenchScreen extends Screen {
             drawIcon(gui, i, 0, cx + 3, y + 5, 12);
             if (hov) hoverTooltip = action.tooltip();
             cx += btn + gap;
+        }
+    }
+
+    private void renderTransformSpaceBar(GuiGraphics gui, int mx, int my) {
+        int x = SPACE_BAR_X, y = SPACE_BAR_Y, w = SPACE_BAR_W, h = SPACE_BAR_H;
+        boolean isLocal = state.transformSpace() == TransformSpace.LOCAL;
+        boolean hov = hit(mx, my, x, y, w, h);
+        gui.fill(x + 1, y + 2, x + w + 1, y + h + 1, 0x24000000);
+        WidgetPatch patch = isLocal
+                ? (hov ? W_BTN_HOVER : W_BTN_KEYFRAME_ACTIVE)
+                : W_BTN_ACTIVE_CYAN;
+        drawWidgetNineSlice(gui, x, y, w, h, patch);
+        String lbl = state.transformSpace().label();
+        if (isLocal) {
+            AquaTheme.drawTextCentered(gui, this.font, lbl, x + w / 2, y + 6.5f, BB_TEXT_STRONG);
+        } else {
+            drawWhiteButtonTextCentered(gui, lbl, x + w / 2, y + 6.5f);
+        }
+        if (hov) {
+            hoverTooltip = "切换旋转轴坐标系：自身轴 / 世界轴 (G)";
         }
     }
 
@@ -504,8 +608,7 @@ public final class ModelWorkbenchScreen extends Screen {
         int y = 0;
 
         // ===== 1. Transform Section (变换) =====
-        gui.fill(x + 1, y, x + w, y + 15, BB_BACK);
-        gui.fill(x + 1, y + 14, x + w, y + 15, BB_BORDER);
+        drawWidgetNineSlice(gui, x + 1, y, w - 1, 15, W_PANEL_HEADER);
         String headerTitle = "变换";
         int headerCol = BB_TEXT_STRONG;
         String selBoxId = state.selectedCollisionBoxId();
@@ -514,24 +617,46 @@ public final class ModelWorkbenchScreen extends Screen {
         int selKfIdx = state.selectedKeyframeIndex();
         if (selBoxId != null) {
             if (state.isSelectedBoxDoorInteract()) {
-                headerTitle = "变换 · 车门交互框";
+                headerTitle = "变换 · 车门碰撞/交互箱";
                 headerCol = BB_DOOR_CYAN;
             } else {
                 headerTitle = "变换 · 碰撞箱";
                 headerCol = BB_COLLIDER_ORG;
             }
+        } else if (state.isEditingDoorHinge()) {
+            headerTitle = "变换 · 折页门轴";
+            headerCol = BB_DOOR_CYAN;
+        } else if (state.isEditingCouplerPivot()) {
+            headerTitle = "变换 · 车钩轴";
+            headerCol = BB_ANCHOR_PURPLE;
+        } else if (state.isEditingCouplerContact()) {
+            headerTitle = "变换 · 车钩接触面";
+            headerCol = BB_DOOR_CYAN;
         } else if (selKfIdx >= 0) {
             Node top = state.findTopRoot(selNodeId);
             if (top != null && selKfIdx < top.doorKeyframes().size()) {
-                int pct = Math.round(top.doorKeyframes().get(selKfIdx).time() * 100f);
-                headerTitle = "车门关键帧 · " + pct + "%";
+                List<Keyframe> kfs = top.doorKeyframes();
+                int pct = Math.round(kfs.get(selKfIdx).time() * 100f);
+                if (selKfIdx == 0) {
+                    headerTitle = "车门起始帧 · " + pct + "%";
+                } else if (selKfIdx == kfs.size() - 1) {
+                    headerTitle = "车门结束帧 · " + pct + "%";
+                } else {
+                    headerTitle = "车门关键帧 · " + pct + "%";
+                }
                 headerCol = BB_DOOR_CYAN;
             }
+        } else if (state.selectedNodeCount() > 1) {
+            headerTitle = "变换 · 多选 (" + state.selectedNodeCount() + ")";
+            headerCol = BB_ACCENT_DARK;
         }
         AquaTheme.drawText(gui, this.font, headerTitle, x + 6, y + 3.5f, headerCol);
         y += 17;
 
-        boolean hasTarget = selBoxId != null || state.findNode(selNodeId) != null;
+        boolean hasTarget = selBoxId != null
+                || state.isEditingDoorHinge()
+                || state.isEditingCouplerHandle()
+                || state.findNode(selNodeId) != null;
         if (hasTarget) {
             if (selBoxId != null) {
                 CollisionBox cb = state.findCollisionBox(selBoxOwner, selBoxId);
@@ -541,21 +666,80 @@ public final class ModelWorkbenchScreen extends Screen {
                     y = renderBlockbenchVec3Section(gui, mx, my, x, y, "尺寸",
                             ModelWorkbenchEditorState.FIELD_SCALE_X, cb.sizeX(), cb.sizeY(), cb.sizeZ());
                 }
+            } else if (state.isEditingDoorHinge()) {
+                Node hingeTop = state.findTopRoot(state.selectedDoorHingeRootId());
+                if (hingeTop != null) {
+                    float[] h = hingeTop.doorHingeLocalPos();
+                    y = renderBlockbenchVec3Section(gui, mx, my, x, y, "位置",
+                            ModelWorkbenchEditorState.FIELD_POS_X, h[0], h[1], h[2]);
+                    int doneX = x + 5, doneW = w - 10;
+                    boolean doneHov = hit(mx, my, doneX, y, doneW, 14);
+                    drawWidgetNineSliceTinted(gui, doneX, y, doneW, 14, W_BTN_ACTIVE_BLUE,
+                            doneHov ? 0.90f : 1f, doneHov ? 0.93f : 1f, 1f, 1f);
+                    drawWhiteButtonTextCentered(gui, "完成门轴编辑", doneX + doneW / 2, y + 3f);
+                    if (doneHov) hoverTooltip = "退出折页门轴编辑";
+                    y += 16;
+                }
+            } else if (state.isEditingCouplerHandle()) {
+                Node couplerTop = state.findTopRoot(state.selectedCouplerHandleRootId());
+                if (couplerTop != null) {
+                    CouplerSpec cspec = state.couplerSpec(couplerTop.id());
+                    boolean isPivot = state.isEditingCouplerPivot();
+                    y = renderBlockbenchVec3Section(gui, mx, my, x, y, "位置",
+                            ModelWorkbenchEditorState.FIELD_POS_X,
+                            isPivot ? cspec.pivotX() : cspec.contactX(),
+                            isPivot ? cspec.pivotY() : cspec.contactY(),
+                            isPivot ? cspec.pivotZ() : cspec.contactZ());
+                    int swX = x + 5;
+                    int swW = (w - 13) / 2;
+                    int doneX = swX + swW + 3;
+                    int doneW = w - 10 - swW - 3;
+                    boolean swHov = hit(mx, my, swX, y, swW, 14);
+                    drawWidgetNineSlice(gui, swX, y, swW, 14, swHov ? W_BTN_HOVER : W_BTN_OUTLINE_CYAN);
+                    AquaTheme.drawTextCentered(gui, this.font, isPivot ? "接触面" : "车钩轴",
+                            swX + swW / 2, y + 3f, BB_DOOR_CYAN);
+                    if (swHov) hoverTooltip = isPivot ? "切换到车钩接触面编辑" : "切换到车钩轴编辑";
+
+                    boolean doneHov = hit(mx, my, doneX, y, doneW, 14);
+                    drawWidgetNineSliceTinted(gui, doneX, y, doneW, 14, W_BTN_ACTIVE_BLUE,
+                            doneHov ? 0.90f : 1f, doneHov ? 0.93f : 1f, 1f, 1f);
+                    drawWhiteButtonTextCentered(gui, "完成", doneX + doneW / 2, y + 3f);
+                    if (doneHov) hoverTooltip = "退出车钩控制点编辑";
+                    y += 16;
+                }
             } else if (selKfIdx >= 0) {
                 Node top = state.findTopRoot(selNodeId);
                 if (top != null && selKfIdx < top.doorKeyframes().size()) {
-                    Keyframe kf = top.doorKeyframes().get(selKfIdx);
-                    y = renderBlockbenchVec3Section(gui, mx, my, x, y, "位移",
+                    List<Keyframe> kfs = top.doorKeyframes();
+                    Keyframe kf = kfs.get(selKfIdx);
+                    y = renderBlockbenchVec3Section(gui, mx, my, x, y, "位置",
                             ModelWorkbenchEditorState.FIELD_POS_X, kf.posX(), kf.posY(), kf.posZ());
                     y = renderBlockbenchVec3Section(gui, mx, my, x, y, "旋转",
                             ModelWorkbenchEditorState.FIELD_ROT_X, kf.rotX(), kf.rotY(), kf.rotZ());
                     AquaTheme.drawText(gui, this.font, "时间", x + 5, y + 3f, BB_TEXT_SUBTLE);
-                    renderNumericBox(gui, mx, my, x + 30, y, 38, 14,
+                    renderNumericBox(gui, mx, my, x + 30, y, KF_TIME_W, 14,
                             ModelWorkbenchEditorState.FIELD_KEYFRAME_TIME, kf.time(), BB_DOOR_CYAN);
-                    int doneX = x + 71, doneW = w - 76;
+
+                    boolean editingStart = (selKfIdx == 0);
+                    String switchLbl = editingStart ? "结束帧" : "起始帧";
+                    int switchX = kfSwitchX(x);
+                    int switchW = kfSwitchW(x, w);
+                    boolean swHov = hit(mx, my, switchX, y, switchW, 14);
+                    drawWidgetNineSlice(gui, switchX, y, switchW, 14, swHov ? W_BTN_HOVER : W_BTN_OUTLINE_CYAN);
+                    drawCenteredIconAndLabel(gui,
+                            editingStart ? ICON_FRAME_END_U : ICON_FRAME_START_U, ICON_ROW_V,
+                            switchLbl, switchX, y, switchW, BB_DOOR_CYAN, false);
+                    if (swHov) {
+                        hoverTooltip = editingStart ? "切换到车门结束帧 (100%)" : "切换到车门起始帧 (0%)";
+                    }
+
+                    int doneX = switchX + switchW + 2;
+                    int doneW = kfDoneW(x, w);
                     boolean exitHov = hit(mx, my, doneX, y, doneW, 14);
-                    gui.fill(doneX, y, doneX + doneW, y + 14, exitHov ? BB_ACCENT_DARK : BB_ACCENT);
-                    drawWhiteButtonTextCentered(gui, "完成帧编辑", doneX + doneW / 2, y + 3f);
+                    drawWidgetNineSliceTinted(gui, doneX, y, doneW, 14, W_BTN_ACTIVE_BLUE,
+                            exitHov ? 0.90f : 1f, exitHov ? 0.93f : 1f, 1f, 1f);
+                    drawWhiteButtonTextCentered(gui, "完成", doneX + doneW / 2, y + 3f);
+                    if (exitHov) hoverTooltip = "退出关键帧编辑";
                     y += 16;
                 }
             } else {
@@ -569,6 +753,14 @@ public final class ModelWorkbenchScreen extends Screen {
                             ModelWorkbenchEditorState.FIELD_PIVOT_X, n.pivotX(), n.pivotY(), n.pivotZ());
                     y = renderBlockbenchVec3Section(gui, mx, my, x, y, "旋转",
                             ModelWorkbenchEditorState.FIELD_ROT_X, n.rotX(), n.rotY(), n.rotZ());
+                    y = renderNodeLayerRow(gui, mx, my, x, y, w, n);
+                    if (n.renderLayer() == RenderLayer.GLASS) {
+                        y = renderGlassOpacityRow(gui, mx, my, x, y, w, n);
+                    }
+                    y = renderNodeLampRow(gui, mx, my, x, y, w, n);
+                    if (n.lampSpec().mode() != LampMode.OFF) {
+                        y = renderLampIntensityRow(gui, mx, my, x, y, w, n);
+                    }
                 }
             }
         } else {
@@ -576,33 +768,107 @@ public final class ModelWorkbenchScreen extends Screen {
             y += 14;
         }
 
-        // ===== 2. Top-Level Role & Moving Door Keyframes =====
-        Node topRoot = state.findTopRoot(selBoxId != null ? selBoxOwner : selNodeId);
+        // ===== 2. Top-Level Role & Moving Door / Coupler Settings =====
+        Node topRoot = state.findTopRoot(selBoxId != null ? selBoxOwner
+                : (state.isEditingDoorHinge() ? state.selectedDoorHingeRootId()
+                : (state.isEditingCouplerHandle() ? state.selectedCouplerHandleRootId() : selNodeId)));
         if (topRoot != null) {
             gui.fill(x + 1, y, x + w, y + 1, BB_BORDER);
             y += 1;
-            gui.fill(x + 1, y, x + w, y + 16, BB_BACK);
-            gui.fill(x + 1, y + 15, x + w, y + 16, BB_BORDER);
+            drawWidgetNineSlice(gui, x + 1, y, w - 1, 16, W_PANEL_HEADER);
             AquaTheme.drawText(gui, this.font, "顶层类型", x + 6, y + 3.5f, BB_TEXT_STRONG);
 
-            int bx = x + w - 87;
-            boolean isStatic = topRoot.nodeType() == NodeType.STATIC;
-            gui.fill(bx, y + 2, bx + 34, y + 14, isStatic ? BB_ACCENT : BB_UI);
-            drawBorder(gui, bx, y + 2, 34, 12, isStatic ? BB_ACCENT_DARK : BB_BORDER);
-            if (isStatic) drawWhiteButtonTextCentered(gui, "固定", bx + 17, y + 3.5f);
-            else AquaTheme.drawTextCentered(gui, this.font, "固定", bx + 17, y + 3.5f, BB_TEXT);
+            int bx = x + w - 95;
+            NodeType rType = topRoot.nodeType();
+            boolean staticHov = hit(mx, my, bx, y + 2, 29, 12);
+            drawWidgetNineSlice(gui, bx, y + 2, 29, 12,
+                    rType == NodeType.STATIC ? W_BTN_ACTIVE_BLUE : (staticHov ? W_BTN_HOVER : W_BTN_NORMAL));
+            if (rType == NodeType.STATIC) drawWhiteButtonTextCentered(gui, "固定", bx + 14, y + 3.5f);
+            else AquaTheme.drawTextCentered(gui, this.font, "固定", bx + 14, y + 3.5f, BB_TEXT);
 
-            gui.fill(bx + 36, y + 2, bx + 82, y + 14, !isStatic ? BB_DOOR_CYAN : BB_UI);
-            drawBorder(gui, bx + 36, y + 2, 46, 12, !isStatic ? 0xFF15859E : BB_BORDER);
-            if (!isStatic) drawWhiteButtonTextCentered(gui, "运动车门", bx + 59, y + 3.5f);
-            else AquaTheme.drawTextCentered(gui, this.font, "运动车门", bx + 59, y + 3.5f, BB_TEXT);
+            boolean doorHov = hit(mx, my, bx + 31, y + 2, 29, 12);
+            drawWidgetNineSlice(gui, bx + 31, y + 2, 29, 12,
+                    rType == NodeType.DOOR ? W_BTN_ACTIVE_CYAN : (doorHov ? W_BTN_HOVER : W_BTN_NORMAL));
+            if (rType == NodeType.DOOR) drawWhiteButtonTextCentered(gui, "车门", bx + 45, y + 3.5f);
+            else AquaTheme.drawTextCentered(gui, this.font, "车门", bx + 45, y + 3.5f, BB_TEXT);
+
+            boolean couplerHov = hit(mx, my, bx + 62, y + 2, 29, 12);
+            drawWidgetNineSlice(gui, bx + 62, y + 2, 29, 12,
+                    rType == NodeType.COUPLER ? W_BTN_ACTIVE_CYAN : (couplerHov ? W_BTN_HOVER : W_BTN_NORMAL));
+            if (rType == NodeType.COUPLER) drawWhiteButtonTextCentered(gui, "车钩", bx + 76, y + 3.5f);
+            else AquaTheme.drawTextCentered(gui, this.font, "车钩", bx + 76, y + 3.5f, BB_TEXT);
             y += 18;
 
             if (topRoot.nodeType() == NodeType.DOOR) {
+                DoorPreset preset = state.doorPreset(topRoot.id());
+                DoorMotionType mode = preset.motionType();
+
+                // Row 1: Door motion mode pills (塞拉门 / 滑动门 / 折页门)
+                for (int i = 0; i < DOOR_MOTION_TYPES.length; i++) {
+                    DoorMotionType mt = DOOR_MOTION_TYPES[i];
+                    int px = doorModePillX(x, w, i);
+                    int pw = doorModePillW(w, i);
+                    boolean active = (mode == mt);
+                    boolean hov = hit(mx, my, px, y, pw, 14);
+                    drawWidgetNineSlice(gui, px, y, pw, 14,
+                            active ? W_BTN_ACTIVE_CYAN : (hov ? W_BTN_HOVER : W_BTN_NORMAL));
+                    int iconU = switch (mt) {
+                        case PLUG -> ICON_DOOR_PLUG_U;
+                        case SLIDING -> ICON_DOOR_SLIDING_U;
+                        case FOLDING -> ICON_DOOR_FOLDING_U;
+                    };
+                    drawCenteredIconAndLabel(gui, iconU, ICON_ROW_V, mt.label(), px, y, pw, BB_TEXT, active);
+                    if (hov) {
+                        hoverTooltip = switch (mt) {
+                            case PLUG -> "塞拉门：先外移 1 像素再沿平移方向滑开";
+                            case SLIDING -> "滑动门：沿指定方向直线平移开关";
+                            case FOLDING -> "折页门：绕枢轴轴向旋转开关";
+                        };
+                    }
+                }
+                y += 16;
+
+                // Row 2 (and Row 3 for PLUG): Door movement direction row(s)
+                if (mode == DoorMotionType.PLUG) {
+                    y = renderDoorDirectionRow(gui, mx, my, x, y, w,
+                            "外移", preset.outwardDirection(), null, mode, true);
+                    y = renderDoorDirectionRow(gui, mx, my, x, y, w,
+                            "平移", preset.moveDirection(), preset.outwardDirection(), mode, false);
+                } else if (mode == DoorMotionType.FOLDING) {
+                    y = renderDoorDirectionRow(gui, mx, my, x, y, w,
+                            "旋转", preset.moveDirection(), null, mode, false);
+                    int hbX = x + 5, hbW = w - 10;
+                    boolean hingeActive = state.isEditingDoorHinge()
+                            && topRoot.id().equals(state.selectedDoorHingeRootId());
+                    boolean hbHov = hit(mx, my, hbX, y, hbW, 14);
+                    drawWidgetNineSlice(gui, hbX, y, hbW, 14,
+                            hingeActive ? W_BTN_KEYFRAME_ACTIVE : (hbHov ? W_BTN_HOVER : W_BTN_OUTLINE_CYAN));
+                    String hbLbl = hingeActive ? "门轴位置 · 编辑中" : "编辑门轴位置";
+                    int hbTextW = AquaTheme.textWidth(this.font, hbLbl);
+                    int hbIconSz = 10;
+                    if (hbIconSz + 2 + hbTextW + 4 <= hbW) {
+                        int sx = hbX + (hbW - (hbIconSz + 2 + hbTextW)) / 2;
+                        drawIconTinted(gui, 6, 0, sx, y + 2, hbIconSz,
+                                hingeActive ? 0.08f : 0.85f,
+                                hingeActive ? 0.58f : 0.55f,
+                                hingeActive ? 0.69f : 0.11f, 1f);
+                        AquaTheme.drawText(gui, this.font, hbLbl, sx + hbIconSz + 2, y + 3f,
+                                hingeActive ? BB_TEXT_STRONG : BB_DOOR_CYAN);
+                    } else {
+                        AquaTheme.drawTextCentered(gui, this.font, hbLbl, hbX + hbW / 2, y + 3f,
+                                hingeActive ? BB_TEXT_STRONG : BB_DOOR_CYAN);
+                    }
+                    if (hbHov) hoverTooltip = "点击选中折页门轴，可在3D视图拖动箭头或输入坐标移动门轴";
+                    y += 16;
+                } else {
+                    y = renderDoorDirectionRow(gui, mx, my, x, y, w,
+                            "方向", preset.moveDirection(), null, mode, false);
+                }
+
+                // Play/Pause + timeline scrub slider + duration ticks
                 int playX = x + 5;
                 boolean playHov = hit(mx, my, playX, y, 15, 14);
-                gui.fill(playX, y, playX + 15, y + 14, playHov ? BB_SELECTED_HOV : BB_BACK);
-                drawBorder(gui, playX, y, 15, 14, BB_BORDER);
+                drawWidgetNineSlice(gui, playX, y, 15, 14, playHov ? W_BTN_HOVER : W_BTN_NORMAL);
                 boolean playing = state.isDoorPreviewPlaying();
                 drawIcon(gui, playing ? 6 : 5, 2, playX + 2, y + 1, 11);
                 if (playHov) hoverTooltip = playing ? "暂停预览" : "播放开关门预览";
@@ -611,54 +877,138 @@ public final class ModelWorkbenchScreen extends Screen {
                 int sliderX = x + 23;
                 int sliderW = Math.max(32, durX - sliderX - 4);
                 state.setDoorSliderBounds(sliderX, y, sliderW);
-                gui.fill(sliderX, y + 5, sliderX + sliderW, y + 9, BB_DARK);
+                drawWidgetNineSlice(gui, sliderX, y + 4, sliderW, 6, W_SLIDER_TRACK);
                 float curProg = state.doorPreviewProgress();
-                int knobX = sliderX + Math.round(curProg * (sliderW - 7));
-                gui.fill(sliderX, y + 5, knobX + 3, y + 9, BB_DOOR_CYAN);
-                gui.fill(knobX, y + 2, knobX + 7, y + 12, BB_UI);
-                drawBorder(gui, knobX, y + 2, 7, 10, BB_DOOR_CYAN);
+                int knobX = sliderX + Math.round(curProg * (sliderW - SLIDER_KNOB_W));
+                int fillW = Math.max(0, Math.min(sliderW, knobX + SLIDER_KNOB_W / 2 - sliderX));
+                if (fillW > 0) {
+                    drawWidgetNineSlice(gui, sliderX, y + 4, fillW, 6, W_SLIDER_FILL);
+                }
+                RenderSystem.enableBlend();
+                RenderSystem.defaultBlendFunc();
+                gui.blit(WIDGETS, knobX, y + 1, SLIDER_KNOB_U, SLIDER_KNOB_V,
+                        SLIDER_KNOB_W, SLIDER_KNOB_H, WIDGET_TEX_W, WIDGET_TEX_H);
+                RenderSystem.disableBlend();
 
                 renderNumericBox(gui, mx, my, durX, y, 30, 14,
                         ModelWorkbenchEditorState.FIELD_DOOR_DURATION, topRoot.doorDurationTicks(), BB_DOOR_CYAN);
                 AquaTheme.drawText(gui, this.font, "t", durX + 32, y + 3f, BB_TEXT_SUBTLE);
                 y += 16;
 
-                int kx = x + 5;
+                // Always-visible [起始帧] / [结束帧] quick-edit buttons + [+帧] + [🗑]
                 List<Keyframe> kfs = topRoot.doorKeyframes();
-                for (int i = 0; i < kfs.size() && kx < x + w - 46; i++) {
-                    String lbl = Math.round(kfs.get(i).time() * 100f) + "%";
-                    int kw = Math.max(26, AquaTheme.textWidth(this.font, lbl) + 14);
-                    boolean kSel = (selKfIdx == i);
-                    boolean kHov = hit(mx, my, kx, y, kw, 14);
-                    gui.fill(kx, y, kx + kw, y + 14, kSel ? BB_ROW_ACTIVE : (kHov ? BB_SELECTED_HOV : BB_BACK));
-                    drawBorder(gui, kx, y, kw, 14, kSel ? BB_DOOR_CYAN : BB_BORDER);
-                    drawIcon(gui, 7, 2, kx + 2, y + 2, 10);
-                    AquaTheme.drawText(gui, this.font, lbl, kx + 12, y + 3f, kSel ? BB_TEXT_STRONG : BB_TEXT);
-                    kx += kw + 2;
-                }
+                int startX = x + 5;
+                int startW = kfStartBtnW(w);
+                int endX = startX + startW + 2;
+                int endW = kfEndBtnW(w);
+                boolean startSel = !kfs.isEmpty() && selKfIdx == 0;
+                boolean endSel = kfs.size() >= 2 && selKfIdx == kfs.size() - 1;
+
+                boolean startHov = hit(mx, my, startX, y, startW, 14);
+                drawWidgetNineSlice(gui, startX, y, startW, 14,
+                        startSel ? W_BTN_KEYFRAME_ACTIVE : (startHov ? W_BTN_HOVER : W_BTN_NORMAL));
+                drawCenteredIconAndLabel(gui, ICON_FRAME_START_U, ICON_ROW_V, "起始帧",
+                        startX, y, startW, startSel ? BB_TEXT_STRONG : BB_TEXT, false);
+                if (startHov) hoverTooltip = "编辑车门起始帧 (0%) 位置与旋转";
+
+                boolean endHov = hit(mx, my, endX, y, endW, 14);
+                drawWidgetNineSlice(gui, endX, y, endW, 14,
+                        endSel ? W_BTN_KEYFRAME_ACTIVE : (endHov ? W_BTN_HOVER : W_BTN_NORMAL));
+                drawCenteredIconAndLabel(gui, ICON_FRAME_END_U, ICON_ROW_V, "结束帧",
+                        endX, y, endW, endSel ? BB_TEXT_STRONG : BB_TEXT, false);
+                if (endHov) hoverTooltip = "编辑车门结束帧 (100%) 位置与旋转";
+
                 int addX = x + w - 44;
                 boolean addHov = hit(mx, my, addX, y, 22, 14);
-                gui.fill(addX, y, addX + 22, y + 14, addHov ? BB_SELECTED_HOV : BB_BACK);
-                drawBorder(gui, addX, y, 22, 14, BB_BORDER);
+                drawWidgetNineSlice(gui, addX, y, 22, 14, addHov ? W_BTN_HOVER : W_BTN_NORMAL);
                 AquaTheme.drawTextCentered(gui, this.font, "+帧", addX + 11, y + 3f, BB_TEXT);
                 if (addHov) hoverTooltip = "在当前进度添加关键帧";
 
                 int delX = x + w - 20;
                 boolean delHov = hit(mx, my, delX, y, 15, 14);
-                gui.fill(delX, y, delX + 15, y + 14, delHov ? 0xFFFCE4E4 : BB_BACK);
-                drawBorder(gui, delX, y, 15, 14, BB_BORDER);
+                drawWidgetNineSlice(gui, delX, y, 15, 14, delHov ? W_BTN_DANGER_HOVER : W_BTN_NORMAL);
                 drawIcon(gui, 3, 2, delX + 2, y + 1, 11);
                 if (delHov) hoverTooltip = "删除选中关键帧";
                 y += 16;
 
-                int ibX = x + 5, ibW = w - 10;
-                boolean ibHov = hit(mx, my, ibX, y, ibW, 14);
-                gui.fill(ibX, y, ibX + ibW, y + 14, ibHov ? BB_SELECTED_HOV : BB_BACK);
-                drawBorder(gui, ibX, y, ibW, 14, BB_DOOR_CYAN);
-                AquaTheme.drawTextCentered(gui, this.font,
-                        "+ 车门交互框 (" + topRoot.doorInteractBoxes().size() + ")",
-                        ibX + ibW / 2, y + 3f, BB_DOOR_CYAN);
-                if (ibHov) hoverTooltip = "为该车门分组添加客户端射线交互方框（可添加多个）";
+                // Conditional intermediate keyframes row (only when kfs.size() > 2)
+                if (kfs.size() > 2) {
+                    AquaTheme.drawText(gui, this.font, "中间帧", x + 5, y + 3f, BB_TEXT_SUBTLE);
+                    int kx = x + 36;
+                    int maxKx = x + w - 5;
+                    for (int i = 1; i < kfs.size() - 1; i++) {
+                        String lbl = Math.round(kfs.get(i).time() * 100f) + "%";
+                        int kw = Math.max(26, AquaTheme.textWidth(this.font, lbl) + 14);
+                        if (kx + kw > maxKx) break;
+                        boolean kSel = (selKfIdx == i);
+                        boolean kHov = hit(mx, my, kx, y, kw, 14);
+                        drawWidgetNineSlice(gui, kx, y, kw, 14,
+                                kSel ? W_BTN_KEYFRAME_ACTIVE : (kHov ? W_BTN_HOVER : W_BTN_NORMAL));
+                        drawIcon(gui, 7, 2, kx + 2, y + 2, 10);
+                        AquaTheme.drawText(gui, this.font, lbl, kx + 12, y + 3f, kSel ? BB_TEXT_STRONG : BB_TEXT);
+                        if (kHov) hoverTooltip = "编辑车门中间关键帧 (" + lbl + ")";
+                        kx += kw + 2;
+                    }
+                    y += 16;
+                }
+            } else if (topRoot.nodeType() == NodeType.COUPLER) {
+                CouplerSpec spec = state.couplerSpec(topRoot.id());
+                boolean editingCustom = topRoot.id().equals(editingCouplerRootId);
+                int customW = 28;
+                int customX = x + w - 5 - customW;
+                int typeX = x + 5;
+                int typeW = Math.max(40, customX - typeX - 2);
+
+                boolean typeHov = hit(mx, my, typeX, y, typeW, 14);
+                if (editingCustom) {
+                    drawWidgetNineSlice(gui, typeX, y, typeW, 14, W_BTN_KEYFRAME_ACTIVE);
+                    AquaTheme.drawText(gui, this.font,
+                            AquaTheme.trimText(this.font, couplerIdText + "|", typeW - 6),
+                            typeX + 3, y + 3f, BB_TEXT_STRONG);
+                } else {
+                    drawWidgetNineSlice(gui, typeX, y, typeW, 14, typeHov ? W_BTN_HOVER : W_BTN_NORMAL);
+                    String modelLbl = "类型:" + CouplerTypeDirectory.displayNameOf(spec.couplerModelId());
+                    AquaTheme.drawTextCentered(gui, this.font,
+                            AquaTheme.trimText(this.font, modelLbl, typeW - 6),
+                            typeX + typeW / 2, y + 3f, BB_TEXT_STRONG);
+                    if (typeHov) hoverTooltip = "点击切换车钩型号 (" + spec.couplerModelId() + ")";
+                }
+
+                boolean customHov = hit(mx, my, customX, y, customW, 14);
+                drawWidgetNineSlice(gui, customX, y, customW, 14,
+                        editingCustom ? W_BTN_ACTIVE_BLUE : (customHov ? W_BTN_HOVER : W_BTN_OUTLINE_CYAN));
+                if (editingCustom) {
+                    drawWhiteButtonTextCentered(gui, "确定", customX + customW / 2, y + 3f);
+                } else {
+                    AquaTheme.drawTextCentered(gui, this.font, "自定", customX + customW / 2, y + 3f, BB_DOOR_CYAN);
+                }
+                if (customHov) hoverTooltip = editingCustom ? "确认自定义车钩型号 ID" : "输入自定义车钩型号 ID (如 custom:my_coupler)";
+                y += 16;
+
+                int p0x = doorModePillX(x, w, 0), p0w = doorModePillW(w, 0);
+                boolean fHov = hit(mx, my, p0x, y, p0w, 14);
+                drawWidgetNineSlice(gui, p0x, y, p0w, 14, fHov ? W_BTN_HOVER : W_BTN_NORMAL);
+                AquaTheme.drawTextCentered(gui, this.font, "朝向:" + facingLabel(spec.facing()),
+                        p0x + p0w / 2, y + 3f, BB_TEXT);
+                if (fHov) hoverTooltip = "点击切换车钩朝向 (北/东/南/西)";
+
+                int p1x = doorModePillX(x, w, 1), p1w = doorModePillW(w, 1);
+                boolean pivAct = state.isEditingCouplerPivot() && topRoot.id().equals(state.selectedCouplerHandleRootId());
+                boolean pivHov = hit(mx, my, p1x, y, p1w, 14);
+                drawWidgetNineSlice(gui, p1x, y, p1w, 14,
+                        pivAct ? W_BTN_KEYFRAME_ACTIVE : (pivHov ? W_BTN_HOVER : W_BTN_OUTLINE_CYAN));
+                AquaTheme.drawTextCentered(gui, this.font, "车钩轴", p1x + p1w / 2, y + 3f,
+                        pivAct ? BB_TEXT_STRONG : BB_DOOR_CYAN);
+                if (pivHov) hoverTooltip = "编辑车钩旋转轴心位置（可在3D视图拖动箭头）";
+
+                int p2x = doorModePillX(x, w, 2), p2w = doorModePillW(w, 2);
+                boolean conAct = state.isEditingCouplerContact() && topRoot.id().equals(state.selectedCouplerHandleRootId());
+                boolean conHov = hit(mx, my, p2x, y, p2w, 14);
+                drawWidgetNineSlice(gui, p2x, y, p2w, 14,
+                        conAct ? W_BTN_KEYFRAME_ACTIVE : (conHov ? W_BTN_HOVER : W_BTN_OUTLINE_CYAN));
+                AquaTheme.drawTextCentered(gui, this.font, "接触面", p2x + p2w / 2, y + 3f,
+                        conAct ? BB_TEXT_STRONG : BB_DOOR_CYAN);
+                if (conHov) hoverTooltip = "编辑车钩连挂接触面位置（可在3D视图拖动箭头）";
                 y += 16;
             }
 
@@ -676,7 +1026,7 @@ public final class ModelWorkbenchScreen extends Screen {
                 drawBorder(gui, tbX, y + 2, tbW, 12, at.enabled() ? 0xFF5D2D96 : BB_BORDER);
                 if (at.enabled()) drawWhiteButtonTextCentered(gui, "已启用", tbX + tbW / 2, y + 3.5f);
                 else AquaTheme.drawTextCentered(gui, this.font, "未启用", tbX + tbW / 2, y + 3.5f, BB_TEXT);
-                if (tbHov) hoverTooltip = "启用后保存时将以此基准块生成新的忘了方块";
+                if (tbHov) hoverTooltip = "启用后保存时将以此基准块生成新的随心导方块";
                 y += 18;
 
                 if (at.enabled()) {
@@ -748,9 +1098,17 @@ public final class ModelWorkbenchScreen extends Screen {
         String renamingId = state.renamingId();
         for (int i = outlinerScroll; i < rows.size() && ry < outlinerBottomY; i++) {
             OutlinerRow row = rows.get(i);
-            boolean sel = row.isCollisionBox()
-                    ? row.id().equals(selBoxId)
-                    : (selBoxId == null && row.id().equals(selNodeId));
+            boolean sel = row.isDoorHinge()
+                    ? (state.isEditingDoorHinge() && row.ownerRootId().equals(state.selectedDoorHingeRootId()))
+                    : (row.isCouplerPivot()
+                            ? (state.isEditingCouplerPivot() && row.ownerRootId().equals(state.selectedCouplerHandleRootId()))
+                            : (row.isCouplerContact()
+                                    ? (state.isEditingCouplerContact() && row.ownerRootId().equals(state.selectedCouplerHandleRootId()))
+                                    : (row.isCollisionBox()
+                                            ? row.id().equals(selBoxId)
+                                            : (selBoxId == null && !state.isEditingDoorHinge()
+                                                    && !state.isEditingCouplerHandle()
+                                                    && state.isNodeSelected(row.id())))));
             boolean isDraggedSource = draggedRow != null && row.id().equals(draggedRow.id())
                     && row.isCollisionBox() == draggedRow.isCollisionBox();
             boolean isDropIntoRow = dropTarget != null
@@ -766,7 +1124,8 @@ public final class ModelWorkbenchScreen extends Screen {
                 gui.fill(x + 1, ry, x + 3, ry + rowH, 0x803E88F5);
             } else if (sel) {
                 gui.fill(x + 1, ry, listRight, ry + rowH, BB_ROW_ACTIVE);
-                gui.fill(x + 1, ry, x + 3, ry + rowH, BB_ACCENT);
+                gui.fill(x + 1, ry, x + 3, ry + rowH,
+                        row.isCouplerPivot() ? BB_ANCHOR_PURPLE : (row.isVirtualHandle() ? BB_DOOR_CYAN : BB_ACCENT));
             } else if (hov) {
                 gui.fill(x + 1, ry, listRight, ry + rowH, BB_SELECTED_HOV);
             }
@@ -779,9 +1138,23 @@ public final class ModelWorkbenchScreen extends Screen {
             indent += 10;
 
             float rowAlpha = isDraggedSource ? 0.45f : 1.0f;
-            if (row.isDoorInteractBox()) {
-                gui.fill(indent + 1, ry + 3, indent + 10, ry + 12, 0x3622D3EE);
-                drawBorder(gui, indent + 1, ry + 3, 9, 9, BB_DOOR_CYAN);
+            if (row.isDoorHinge()) {
+                drawIconTinted(gui, 6, 0, indent, ry + 2, 11,
+                        sel ? 0.08f : 0.85f,
+                        sel ? 0.58f : 0.55f,
+                        sel ? 0.69f : 0.11f, rowAlpha);
+                if (hov) hoverTooltip = "折页门轴（点击后拖动3D移动轴或输入坐标调整门轴位置）";
+            } else if (row.isCouplerPivot()) {
+                drawIconTinted(gui, 6, 0, indent, ry + 2, 11,
+                        sel ? 0.68f : 0.55f, 0.22f, sel ? 0.88f : 0.75f, rowAlpha);
+                if (hov) hoverTooltip = "车钩旋转轴心（拖动3D移动轴或输入坐标）";
+            } else if (row.isCouplerContact()) {
+                drawIconTinted(gui, 7, 0, indent, ry + 2, 11,
+                        0.08f, sel ? 0.72f : 0.58f, sel ? 0.85f : 0.69f, rowAlpha);
+                if (hov) hoverTooltip = "车钩连挂接触面（拖动3D移动轴或输入坐标）";
+            } else if (row.isCollisionBox() && row.topType() == NodeType.DOOR) {
+                drawWidgetIconTinted(gui, ICON_DOOR_INTERACT_U, ICON_ROW_V, indent, ry + 2, 11, 1f, 1f, 1f, rowAlpha);
+                if (hov) hoverTooltip = "车门碰撞与交互箱（关门碰撞 / 开关门均可交互）";
             } else if (row.isCollisionBox()) drawIconTinted(gui, 3, 1, indent, ry + 2, 11, 1f, 1f, 1f, rowAlpha);
             else if (row.isGroup()) drawIconTinted(gui, 0, 1, indent, ry + 2, 11, 1f, 1f, 1f, rowAlpha);
             else if (row.isCube()) drawIconTinted(gui, 2, 1, indent, ry + 2, 11, 1f, 1f, 1f, rowAlpha);
@@ -790,6 +1163,9 @@ public final class ModelWorkbenchScreen extends Screen {
 
             if (row.isTopLevel() && row.topType() == NodeType.DOOR) {
                 drawIconTinted(gui, 7, 1, indent, ry + 2, 11, 1f, 1f, 1f, rowAlpha);
+                indent += 13;
+            } else if (row.isTopLevel() && row.topType() == NodeType.COUPLER) {
+                drawIconTinted(gui, 6, 0, indent, ry + 2, 11, 0.55f, 0.22f, 0.75f, rowAlpha);
                 indent += 13;
             }
             if (row.isTopLevel() && row.isGroup()) {
@@ -803,8 +1179,28 @@ public final class ModelWorkbenchScreen extends Screen {
 
             int eyeX = listRight - 14;
             int lockX = listRight - 27;
-            int rightEdge = row.isCollisionBox() ? eyeX : lockX;
-            int maxLabelW = Math.max(18, rightEdge - indent - 3);
+            int rightEdge = row.isVirtualHandle() ? listRight : (row.isCollisionBox() ? eyeX : lockX);
+            int badgeCursor = rightEdge;
+            LampMode rowLamp = (!row.isCollisionBox() && !row.isVirtualHandle()) ? row.lampMode() : LampMode.OFF;
+            boolean showLampBadge = rowLamp != LampMode.OFF && !row.id().equals(renamingId);
+            int lampBadgeW = showLampBadge ? (AquaTheme.textWidth(this.font, "灯") + 6) : 0;
+            int lampBadgeX = badgeCursor - lampBadgeW - 2;
+            if (showLampBadge && lampBadgeX - indent >= 20) {
+                badgeCursor = lampBadgeX;
+            } else {
+                showLampBadge = false;
+            }
+
+            RenderLayer rowLayer = (!row.isCollisionBox() && !row.isVirtualHandle()) ? row.renderLayer() : RenderLayer.AUTO;
+            boolean showLayerBadge = rowLayer != RenderLayer.AUTO && !row.id().equals(renamingId);
+            int badgeW = showLayerBadge ? (AquaTheme.textWidth(this.font, rowLayer.label()) + 6) : 0;
+            int badgeX = badgeCursor - badgeW - 2;
+            if (showLayerBadge && badgeX - indent >= 20) {
+                badgeCursor = badgeX;
+            } else {
+                showLayerBadge = false;
+            }
+            int maxLabelW = Math.max(18, badgeCursor - indent - 3);
             if (row.id().equals(renamingId)) {
                 gui.fill(indent - 2, ry + 1, rightEdge - 2, ry + rowH - 1, BB_UI);
                 drawBorder(gui, indent - 2, ry + 1, (rightEdge - 2) - (indent - 2), rowH - 2, BB_ACCENT);
@@ -816,9 +1212,25 @@ public final class ModelWorkbenchScreen extends Screen {
                         : (row.visible() ? (sel ? BB_TEXT_STRONG : BB_TEXT) : 0xFFA2A6AE);
                 AquaTheme.drawText(gui, this.font, AquaTheme.trimText(this.font, row.label(), maxLabelW),
                         indent, ry + 3f, col);
+                if (showLayerBadge) {
+                    WidgetPatch badgePatch = (rowLayer == RenderLayer.GLASS) ? W_BTN_KEYFRAME_ACTIVE : W_BTN_HOVER;
+                    int badgeTextCol = switch (rowLayer) {
+                        case GLASS -> BB_DOOR_CYAN;
+                        case CUTOUT -> BB_ACCENT_DARK;
+                        default -> BB_TEXT_SUBTLE;
+                    };
+                    drawWidgetNineSlice(gui, badgeX, ry + 2, badgeW, 11, badgePatch);
+                    AquaTheme.drawTextCentered(gui, this.font, rowLayer.label(),
+                            badgeX + badgeW / 2, ry + 3.5f, badgeTextCol);
+                }
+                if (showLampBadge) {
+                    drawWidgetNineSlice(gui, lampBadgeX, ry + 2, lampBadgeW, 11, W_BTN_HOVER);
+                    AquaTheme.drawTextCentered(gui, this.font, "灯",
+                            lampBadgeX + lampBadgeW / 2, ry + 3.5f, BB_COLLIDER_ORG);
+                }
             }
 
-            if (!row.isCollisionBox()) {
+            if (!row.isCollisionBox() && !row.isVirtualHandle()) {
                 boolean lockHov = !draggingOutliner && hit(mx, my, lockX, ry, 13, rowH);
                 if (row.locked() || hov || lockHov) {
                     float alpha = (row.locked() ? 1.0f : (lockHov ? 0.75f : 0.28f)) * rowAlpha;
@@ -827,9 +1239,11 @@ public final class ModelWorkbenchScreen extends Screen {
                 if (lockHov) hoverTooltip = row.locked() ? "解锁" : "锁定";
             }
 
-            boolean eyeHov = !draggingOutliner && hit(mx, my, eyeX, ry, 14, rowH);
-            drawIconTinted(gui, row.visible() ? 4 : 5, 1, eyeX + 1, ry + 2, 11, 1f, 1f, 1f, rowAlpha);
-            if (eyeHov) hoverTooltip = row.visible() ? "隐藏" : "显示";
+            if (!row.isVirtualHandle()) {
+                boolean eyeHov = !draggingOutliner && hit(mx, my, eyeX, ry, 14, rowH);
+                drawIconTinted(gui, row.visible() ? 4 : 5, 1, eyeX + 1, ry + 2, 11, 1f, 1f, 1f, rowAlpha);
+                if (eyeHov) hoverTooltip = row.visible() ? "隐藏" : "显示";
+            }
             ry += rowH;
         }
 
@@ -857,8 +1271,16 @@ public final class ModelWorkbenchScreen extends Screen {
         gui.disableScissor();
 
         if (maxScroll > 0) {
-            AquaTheme.drawVerticalScrollbar(gui, x + w - 7, outlinerTopY + 1,
-                    outlinerBottomY - outlinerTopY - 2, outlinerScroll, maxScroll, visibleRows, rows.size());
+            int trackTopY = outlinerTopY + 1;
+            int trackH = Math.max(1, outlinerBottomY - outlinerTopY - 2);
+            int[] thumb = state.computeOutlinerScrollbarThumb(trackTopY, trackH);
+            if (thumb != null) {
+                drawWidgetNineSlice(gui, x + w - 7, trackTopY, 5, trackH, W_SLIDER_TRACK);
+                boolean sbDragging = state.dragKind() == DragKind.OUTLINER_SCROLLBAR;
+                boolean sbHov = hit(mx, my, x + w - 9, thumb[0], 9, thumb[1]);
+                drawWidgetNineSlice(gui, x + w - 7, thumb[0], 5, thumb[1],
+                        sbDragging ? W_BTN_ACTIVE_CYAN : (sbHov ? W_BTN_ACTIVE_BLUE : W_BTN_DIMMED));
+            }
         }
 
         if (rows.isEmpty()) {
@@ -962,7 +1384,9 @@ public final class ModelWorkbenchScreen extends Screen {
         gui.fill(gx + 1, gy + 2, gx + cardW + 1, gy + cardH + 2, 0x30000000);
         gui.fill(gx, gy, gx + cardW, gy + cardH, 0xF5FFFFFF);
         drawBorder(gui, gx, gy, cardW, cardH, target != null ? BB_ACCENT : BB_BORDER);
-        if (dragged.isCollisionBox()) drawIcon(gui, 3, 1, gx + 4, gy + 2, 11);
+        if (dragged.isCollisionBox() && dragged.topType() == NodeType.DOOR) {
+            drawWidgetIcon(gui, ICON_DOOR_INTERACT_U, ICON_ROW_V, gx + 4, gy + 2, 11);
+        } else if (dragged.isCollisionBox()) drawIcon(gui, 3, 1, gx + 4, gy + 2, 11);
         else if (dragged.isGroup()) drawIcon(gui, 0, 1, gx + 4, gy + 2, 11);
         else if (dragged.isCube()) drawIcon(gui, 2, 1, gx + 4, gy + 2, 11);
         else drawIcon(gui, 1, 1, gx + 4, gy + 2, 11);
@@ -1009,9 +1433,39 @@ public final class ModelWorkbenchScreen extends Screen {
         double uiMx = toUiX(mouseX);
         double uiMy = toUiY(mouseY);
 
+        if (state.isCloseConfirmOpen()) {
+            if (button == 0) {
+                handleCloseConfirmClick(uiMx, uiMy, uiW, uiH);
+            }
+            return true;
+        }
+        if (state.isOutlinerContextMenuOpen()) {
+            int cmx = contextMenuX(uiW);
+            int cmy = contextMenuY(uiH);
+            int ix = cmx + CTX_ITEM_PAD;
+            int iy = cmy + CTX_ITEM_PAD;
+            int iw = CTX_MENU_W - CTX_ITEM_PAD * 2;
+            int ih = CTX_MENU_H - CTX_ITEM_PAD * 2;
+            if (button == 0 && hit(uiMx, uiMy, ix, iy, iw, ih)) {
+                if (state.canMoveContextTargetToRoot()) {
+                    state.moveContextTargetToRoot();
+                } else {
+                    state.dismissOutlinerContextMenu();
+                }
+                return true;
+            }
+            state.dismissOutlinerContextMenu();
+            if (button == 1 && uiMx >= state.layoutMetrics().sidebarX()) {
+                return handleSidebarClick(uiMx, uiMy, button, uiH, false);
+            }
+            return true;
+        }
+
         state.beginPointerAt(uiMx, uiMy);
         if (state.activeFieldId() != -1) state.commitActiveField();
         if (state.isRenaming()) state.commitRename();
+        boolean wasEditingCoupler = (editingCouplerRootId != null);
+        if (wasEditingCoupler) commitCouplerIdEdit();
 
         if (button == 0 && handleFloatingToolClick(uiMx, uiMy)) return true;
 
@@ -1020,7 +1474,7 @@ public final class ModelWorkbenchScreen extends Screen {
             state.beginSidebarResizeDrag(uiMx, uiMy);
             return true;
         }
-        if (uiMx >= m.sidebarX()) return handleSidebarClick(uiMx, uiMy, button, uiH);
+        if (uiMx >= m.sidebarX()) return handleSidebarClick(uiMx, uiMy, button, uiH, wasEditingCoupler);
 
         int px = m.ballCx() - 18, py = m.ballCy() + m.ballRadius() + 3;
         if (button == 0 && hit(uiMx, uiMy, px, py, 36, 12)) {
@@ -1036,9 +1490,11 @@ public final class ModelWorkbenchScreen extends Screen {
         if (button == 0) {
             int axis = SESSION.gizmoEngine().pickGizmoAxis(
                     uiMx, uiMy, uiW, uiH,
-                    state.activeGizmoWorldOrigin(), state.toolMode());
+                    state.activeGizmoWorldOrigin(CustomClientAssetCache::meshForHash),
+                    state.activeGizmoBasis(),
+                    state.activeGizmoToolMode());
             if (axis != ModelWorkbenchGizmoEngine.AXIS_NONE) {
-                state.beginGizmoDrag(uiMx, uiMy, axis);
+                state.beginGizmoDrag(uiMx, uiMy, axis, CustomClientAssetCache::meshForHash);
                 return true;
             }
             state.beginOrbitDrag(uiMx, uiMy);
@@ -1052,9 +1508,11 @@ public final class ModelWorkbenchScreen extends Screen {
 
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dx, double dy) {
+        if (state.isCloseConfirmOpen()) return true;
         double uiMx = toUiX(mouseX);
         double uiMy = toUiY(mouseY);
-        if (state.handleMouseDragged(uiMx, uiMy, hasShiftDown(), SESSION.gizmoEngine(),
+        if (state.handleMouseDragged(uiMx, uiMy, hasControlDown(), hasShiftDown(),
+                SESSION.gizmoEngine(), CustomClientAssetCache::meshForHash,
                 0, 0, uiWidth(), uiHeight(), true)) {
             if (state.dragKind() == DragKind.SIDEBAR_RESIZE) {
                 rememberedSidebarW = state.customSidebarWidth();
@@ -1066,11 +1524,13 @@ public final class ModelWorkbenchScreen extends Screen {
 
     @Override
     public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (state.isCloseConfirmOpen()) return true;
         boolean wasResize = state.dragKind() == DragKind.SIDEBAR_RESIZE;
         double uiMx = toUiX(mouseX);
         double uiMy = toUiY(mouseY);
-        state.handleMouseReleased(uiMx, uiMy, button, SESSION.gizmoEngine(),
-                CustomClientAssetCache::meshForHash, 0, 0, uiWidth(), uiHeight(), true);
+        state.handleMouseReleased(uiMx, uiMy, button, hasControlDown(), hasShiftDown(),
+                SESSION.gizmoEngine(), CustomClientAssetCache::meshForHash,
+                0, 0, uiWidth(), uiHeight(), true);
         if (wasResize) {
             rememberedSidebarW = state.customSidebarWidth();
         }
@@ -1079,6 +1539,10 @@ public final class ModelWorkbenchScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (state.isCloseConfirmOpen()) return true;
+        if (state.isOutlinerContextMenuOpen()) {
+            state.dismissOutlinerContextMenu();
+        }
         double uiMx = toUiX(mouseX);
         double uiMy = toUiY(mouseY);
         LayoutMetrics m = state.layoutMetrics();
@@ -1095,6 +1559,41 @@ public final class ModelWorkbenchScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (state.isCloseConfirmOpen()) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                state.dismissCloseConfirm();
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+                saveAndClose();
+                return true;
+            }
+            return true;
+        }
+        if (state.isOutlinerContextMenuOpen()) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                state.dismissOutlinerContextMenu();
+                return true;
+            }
+            state.dismissOutlinerContextMenu();
+        }
+        if (editingCouplerRootId != null) {
+            if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+                commitCouplerIdEdit();
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                editingCouplerRootId = null;
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_BACKSPACE) {
+                if (!couplerIdText.isEmpty()) {
+                    couplerIdText = couplerIdText.substring(0, couplerIdText.length() - 1);
+                }
+                return true;
+            }
+            return true;
+        }
         if (state.isRenaming()) {
             if (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER) { state.commitRename(); return true; }
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) { state.cancelRename(); return true; }
@@ -1117,17 +1616,348 @@ public final class ModelWorkbenchScreen extends Screen {
         if (keyCode == GLFW.GLFW_KEY_V) { state.setToolMode(ToolMode.MOVE); return true; }
         if (keyCode == GLFW.GLFW_KEY_R) { state.setToolMode(ToolMode.ROTATE); return true; }
         if (keyCode == GLFW.GLFW_KEY_S) { state.setToolMode(ToolMode.SCALE); return true; }
+        if (keyCode == GLFW.GLFW_KEY_G) { state.toggleTransformSpace(); return true; }
         if (keyCode == GLFW.GLFW_KEY_F) { state.focusOnSelected(CustomClientAssetCache::meshForHash); return true; }
         if (keyCode == GLFW.GLFW_KEY_DELETE || keyCode == GLFW.GLFW_KEY_BACKSPACE) { state.deleteSelected(); return true; }
-        if (keyCode == GLFW.GLFW_KEY_ESCAPE) { onClose(); return true; }
+        if (keyCode == GLFW.GLFW_KEY_ESCAPE) { state.openCloseConfirm(); return true; }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override
     public boolean charTyped(char ch, int modifiers) {
+        if (state.isCloseConfirmOpen()) return true;
+        if (editingCouplerRootId != null) {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')
+                    || ch == '_' || ch == '-' || ch == ':' || ch == '/' || ch == '.') {
+                if (couplerIdText.length() < 48) {
+                    couplerIdText += Character.toLowerCase(ch);
+                }
+            }
+            return true;
+        }
         if (state.appendRenameChar(ch)) return true;
         if (state.appendFieldChar(ch)) return true;
         return super.charTyped(ch, modifiers);
+    }
+
+    // ==================== Door Preset & Keyframe Row Layout Helpers ====================
+
+    private static int kfSwitchX(int x) {
+        return x + 30 + KF_TIME_W + 3;
+    }
+
+    private static int kfDoneW(int x, int w) {
+        int availW = Math.max(40, (x + w - 5) - kfSwitchX(x));
+        return Math.max(26, (availW - 2) * 2 / 5);
+    }
+
+    private static int kfSwitchW(int x, int w) {
+        int availW = Math.max(40, (x + w - 5) - kfSwitchX(x));
+        return Math.max(26, availW - 2 - kfDoneW(x, w));
+    }
+
+    private static int doorModePillX(int x, int w, int index) {
+        int rowX = x + 5;
+        int rowW = w - 10;
+        int baseW = (rowW - 4) / 3;
+        return rowX + index * (baseW + 2);
+    }
+
+    private static int doorModePillW(int w, int index) {
+        int rowW = w - 10;
+        int baseW = (rowW - 4) / 3;
+        return index == 2 ? (rowW - (baseW + 2) * 2) : baseW;
+    }
+
+    private static int doorDirBtnX(int x, int w, int index) {
+        int startX = x + 29;
+        int totalW = Math.max(66, w - 34);
+        return startX + (index * (totalW + 1)) / 6;
+    }
+
+    private static int doorDirBtnW(int x, int w, int index) {
+        return doorDirBtnX(x, w, index + 1) - doorDirBtnX(x, w, index) - 1;
+    }
+
+    private static int renderLayerBtnX(int x, int w, int index) {
+        int startX = x + 29;
+        int totalW = Math.max(84, w - 34);
+        return startX + (index * (totalW + 1)) / 4;
+    }
+
+    private static int renderLayerBtnW(int x, int w, int index) {
+        return renderLayerBtnX(x, w, index + 1) - renderLayerBtnX(x, w, index) - 1;
+    }
+
+    private int renderNodeLayerRow(GuiGraphics gui, int mx, int my, int x, int y, int w, Node node) {
+        AquaTheme.drawText(gui, this.font, "材质", x + 5, y + 3f, BB_TEXT_SUBTLE);
+        RenderLayer activeLayer = node.renderLayer();
+        for (int i = 0; i < RENDER_LAYERS.length; i++) {
+            RenderLayer rl = RENDER_LAYERS[i];
+            int bx = renderLayerBtnX(x, w, i);
+            int bw = renderLayerBtnW(x, w, i);
+            boolean active = (rl == activeLayer);
+            boolean hov = hit(mx, my, bx, y, bw, 14);
+            if (active) {
+                WidgetPatch patch = (rl == RenderLayer.GLASS) ? W_BTN_ACTIVE_CYAN : W_BTN_ACTIVE_BLUE;
+                drawWidgetNineSlice(gui, bx, y, bw, 14, patch);
+                drawWhiteButtonTextCentered(gui, rl.label(), bx + bw / 2, y + 3f);
+            } else {
+                drawWidgetNineSlice(gui, bx, y, bw, 14, hov ? W_BTN_HOVER : W_BTN_NORMAL);
+                AquaTheme.drawTextCentered(gui, this.font, rl.label(), bx + bw / 2, y + 3f, BB_TEXT);
+            }
+            if (hov) {
+                hoverTooltip = switch (rl) {
+                    case AUTO -> "默认材质层：按模型自身材质自动选择渲染通道（组内子部件默认继承）";
+                    case OPAQUE -> "不透明面通道：强制按和谐渲染器不透明面渲染（对组标记将作用于组内所有部件）";
+                    case CUTOUT -> "透明镂空通道：强制按和谐渲染器透明面渲染（对组标记将作用于组内所有部件）";
+                    case GLASS -> "玻璃半透明通道：标记为玻璃，使用和谐渲染器半透明面双面渲染（对组标记将作用于组内所有部件）";
+                };
+            }
+        }
+        return y + 16;
+    }
+
+    private boolean tryHitNodeLayerRow(double mx, double my, int x, int y, int w, String nodeId) {
+        for (int i = 0; i < RENDER_LAYERS.length; i++) {
+            int bx = renderLayerBtnX(x, w, i);
+            int bw = renderLayerBtnW(x, w, i);
+            if (hit(mx, my, bx, y, bw, 14)) {
+                state.setNodeRenderLayer(nodeId, RENDER_LAYERS[i]);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int renderGlassOpacityRow(GuiGraphics gui, int mx, int my, int x, int y, int w, Node node) {
+        AquaTheme.drawText(gui, this.font, "透明", x + 5, y + 3f, BB_TEXT_SUBTLE);
+        int valW = 32;
+        int valX = x + w - 5 - valW;
+        int sliderX = x + 29;
+        int sliderW = Math.max(24, valX - sliderX - 3);
+        state.setGlassOpacitySliderBounds(sliderX, sliderW);
+
+        float op = node.glassOpacity();
+        float frac = Math.max(0f, Math.min(1f,
+                (op - Node.MIN_GLASS_OPACITY) / (Node.MAX_GLASS_OPACITY - Node.MIN_GLASS_OPACITY)));
+        drawWidgetNineSlice(gui, sliderX, y + 4, sliderW, 6, W_SLIDER_TRACK);
+        int knobX = sliderX + Math.round(frac * (sliderW - SLIDER_KNOB_W));
+        int fillW = Math.max(0, Math.min(sliderW, knobX + SLIDER_KNOB_W / 2 - sliderX));
+        if (fillW > 0) {
+            drawWidgetNineSlice(gui, sliderX, y + 4, fillW, 6, W_SLIDER_FILL);
+        }
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        gui.blit(WIDGETS, knobX, y + 1, SLIDER_KNOB_U, SLIDER_KNOB_V,
+                SLIDER_KNOB_W, SLIDER_KNOB_H, WIDGET_TEX_W, WIDGET_TEX_H);
+        RenderSystem.disableBlend();
+
+        renderNumericBox(gui, mx, my, valX, y, valW, 14,
+                ModelWorkbenchEditorState.FIELD_GLASS_OPACITY, op, BB_DOOR_CYAN);
+        if (hit(mx, my, sliderX - 2, y, sliderW + 4, 14) || hit(mx, my, valX, y, valW, 14)) {
+            hoverTooltip = "玻璃不透明度 (" + Math.round(op * 100f) + "%) — 拖动滑块或输入 0.05~1.0";
+        }
+        return y + 16;
+    }
+
+    private boolean tryHitGlassOpacityRow(double mx, double my, int x, int y, int w, Node node) {
+        int valW = 32;
+        int valX = x + w - 5 - valW;
+        int sliderX = x + 29;
+        int sliderW = Math.max(24, valX - sliderX - 3);
+        state.setGlassOpacitySliderBounds(sliderX, sliderW);
+        if (hit(mx, my, sliderX - 2, y, sliderW + 4, 14)) {
+            state.beginGlassOpacitySliderDrag(mx, my);
+            return true;
+        }
+        if (hit(mx, my, valX, y, valW, 14)) {
+            state.beginScrubField(ModelWorkbenchEditorState.FIELD_GLASS_OPACITY, node.glassOpacity());
+            return true;
+        }
+        return false;
+    }
+
+    private static String compactLampLabel(LampMode mode) {
+        return mode == LampMode.HEADLIGHT ? "前灯" : mode.label();
+    }
+
+    private int renderNodeLampRow(GuiGraphics gui, int mx, int my, int x, int y, int w, Node node) {
+        AquaTheme.drawText(gui, this.font, "车灯", x + 5, y + 3f, BB_TEXT_SUBTLE);
+        LampMode activeMode = node.lampSpec().mode();
+        for (int i = 0; i < LAMP_MODES.length; i++) {
+            LampMode lm = LAMP_MODES[i];
+            int bx = renderLayerBtnX(x, w, i);
+            int bw = renderLayerBtnW(x, w, i);
+            boolean active = (lm == activeMode);
+            boolean hov = hit(mx, my, bx, y, bw, 14);
+            String lbl = compactLampLabel(lm);
+            if (active) {
+                WidgetPatch patch = switch (lm) {
+                    case OFF -> W_BTN_ACTIVE_BLUE;
+                    case TAILLIGHT -> W_BTN_AXIS_X;
+                    default -> W_BTN_ACTIVE_CYAN;
+                };
+                drawWidgetNineSlice(gui, bx, y, bw, 14, patch);
+                drawWhiteButtonTextCentered(gui, lbl, bx + bw / 2, y + 3f);
+            } else {
+                drawWidgetNineSlice(gui, bx, y, bw, 14, hov ? W_BTN_HOVER : W_BTN_NORMAL);
+                AquaTheme.drawTextCentered(gui, this.font, lbl, bx + bw / 2, y + 3f, BB_TEXT);
+            }
+            if (hov) {
+                hoverTooltip = switch (lm) {
+                    case OFF -> "关闭车灯自发光";
+                    case ALWAYS -> "常亮车灯：始终按发光通道渲染（对组标记作用于组内所有部件）";
+                    case HEADLIGHT -> "前照灯：列车向前/当前端行驶时亮起";
+                    case TAILLIGHT -> "尾灯：列车尾部/反向端亮起红色提示";
+                };
+            }
+        }
+        return y + 16;
+    }
+
+    private boolean tryHitNodeLampRow(double mx, double my, int x, int y, int w, String nodeId) {
+        for (int i = 0; i < LAMP_MODES.length; i++) {
+            int bx = renderLayerBtnX(x, w, i);
+            int bw = renderLayerBtnW(x, w, i);
+            if (hit(mx, my, bx, y, bw, 14)) {
+                state.setNodeLampMode(nodeId, LAMP_MODES[i]);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private int renderLampIntensityRow(GuiGraphics gui, int mx, int my, int x, int y, int w, Node node) {
+        AquaTheme.drawText(gui, this.font, "亮度", x + 5, y + 3f, BB_TEXT_SUBTLE);
+        int valW = 32;
+        int valX = x + w - 5 - valW;
+        int sliderX = x + 29;
+        int sliderW = Math.max(24, valX - sliderX - 3);
+        state.setLampIntensitySliderBounds(sliderX, sliderW);
+
+        float intensity = node.lampSpec().intensity();
+        float frac = Math.max(0f, Math.min(1f,
+                (intensity - LampSpec.MIN_INTENSITY) / (LampSpec.MAX_INTENSITY - LampSpec.MIN_INTENSITY)));
+        drawWidgetNineSlice(gui, sliderX, y + 4, sliderW, 6, W_SLIDER_TRACK);
+        int knobX = sliderX + Math.round(frac * (sliderW - SLIDER_KNOB_W));
+        int fillW = Math.max(0, Math.min(sliderW, knobX + SLIDER_KNOB_W / 2 - sliderX));
+        if (fillW > 0) {
+            drawWidgetNineSlice(gui, sliderX, y + 4, fillW, 6, W_SLIDER_FILL);
+        }
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        gui.blit(WIDGETS, knobX, y + 1, SLIDER_KNOB_U, SLIDER_KNOB_V,
+                SLIDER_KNOB_W, SLIDER_KNOB_H, WIDGET_TEX_W, WIDGET_TEX_H);
+        RenderSystem.disableBlend();
+
+        renderNumericBox(gui, mx, my, valX, y, valW, 14,
+                ModelWorkbenchEditorState.FIELD_LAMP_INTENSITY, intensity, BB_COLLIDER_ORG);
+        if (hit(mx, my, sliderX - 2, y, sliderW + 4, 14) || hit(mx, my, valX, y, valW, 14)) {
+            hoverTooltip = "车灯发光亮度 (" + ModelWorkbenchEditorState.formatNum(intensity) + ") — 1.0~2.5";
+        }
+        return y + 16;
+    }
+
+    private boolean tryHitLampIntensityRow(double mx, double my, int x, int y, int w, Node node) {
+        int valW = 32;
+        int valX = x + w - 5 - valW;
+        int sliderX = x + 29;
+        int sliderW = Math.max(24, valX - sliderX - 3);
+        state.setLampIntensitySliderBounds(sliderX, sliderW);
+        if (hit(mx, my, sliderX - 2, y, sliderW + 4, 14)) {
+            state.beginLampIntensitySliderDrag(mx, my);
+            return true;
+        }
+        if (hit(mx, my, valX, y, valW, 14)) {
+            state.beginScrubField(ModelWorkbenchEditorState.FIELD_LAMP_INTENSITY, node.lampSpec().intensity());
+            return true;
+        }
+        return false;
+    }
+
+    private void commitCouplerIdEdit() {
+        String rootId = editingCouplerRootId;
+        editingCouplerRootId = null;
+        if (rootId == null) return;
+        String trimmed = couplerIdText == null ? "" : couplerIdText.trim();
+        if (!trimmed.isEmpty()) {
+            state.setCouplerModelId(rootId, trimmed);
+        }
+    }
+
+    private static int kfStartBtnW(int w) {
+        int areaW = Math.max(40, w - 52);
+        return (areaW - 2) / 2;
+    }
+
+    private static int kfEndBtnW(int w) {
+        int areaW = Math.max(40, w - 52);
+        return areaW - 2 - (areaW - 2) / 2;
+    }
+
+    private static WidgetPatch doorAxisWidget(DoorDirection dir) {
+        return switch (dir.axisIndex()) {
+            case 0 -> W_BTN_AXIS_X;
+            case 1 -> W_BTN_AXIS_Y;
+            default -> W_BTN_AXIS_Z;
+        };
+    }
+
+    private int renderDoorDirectionRow(GuiGraphics gui, int mx, int my, int x, int y, int w,
+                                       String label, DoorDirection activeDir, DoorDirection dimParallelTo,
+                                       DoorMotionType mode, boolean isOutward) {
+        AquaTheme.drawText(gui, this.font, label, x + 5, y + 3f, BB_TEXT_SUBTLE);
+        for (int i = 0; i < DOOR_DIRECTIONS.length; i++) {
+            DoorDirection dir = DOOR_DIRECTIONS[i];
+            int bx = doorDirBtnX(x, w, i);
+            int bw = doorDirBtnW(x, w, i);
+            boolean active = (dir == activeDir);
+            boolean parallelDim = !active && dimParallelTo != null && dir.isParallelTo(dimParallelTo);
+            boolean hov = hit(mx, my, bx, y, bw, 14);
+            if (active) {
+                drawWidgetNineSlice(gui, bx, y, bw, 14, doorAxisWidget(dir));
+                drawWhiteButtonTextCentered(gui, dir.label(), bx + bw / 2, y + 3f);
+            } else if (parallelDim) {
+                drawWidgetNineSlice(gui, bx, y, bw, 14, hov ? W_BTN_HOVER : W_BTN_DIMMED);
+                AquaTheme.drawTextCentered(gui, this.font, dir.label(), bx + bw / 2, y + 3f, 0xFFA2A6AE);
+            } else {
+                drawWidgetNineSlice(gui, bx, y, bw, 14, hov ? W_BTN_HOVER : W_BTN_NORMAL);
+                AquaTheme.drawTextCentered(gui, this.font, dir.label(), bx + bw / 2, y + 3f, BB_TEXT);
+            }
+            if (hov) {
+                if (isOutward) {
+                    hoverTooltip = "塞拉门外移 1 像素方向: " + dir.label();
+                } else if (mode == DoorMotionType.PLUG) {
+                    hoverTooltip = parallelDim
+                            ? ("塞拉门平移方向: " + dir.label() + "（与外移同轴，点击将自动调整外移轴）")
+                            : ("塞拉门平移滑开方向: " + dir.label());
+                } else if (mode == DoorMotionType.FOLDING) {
+                    hoverTooltip = "折页门绕 " + dir.label() + " 轴旋转 " + (dir.sign() > 0f ? "+90°" : "-90°");
+                } else {
+                    hoverTooltip = "滑动门平移方向: " + dir.label();
+                }
+            }
+        }
+        return y + 16;
+    }
+
+    private boolean tryHitDoorDirectionRow(double mx, double my, int x, int y, int w,
+                                           String rootId, boolean isOutward) {
+        for (int i = 0; i < DOOR_DIRECTIONS.length; i++) {
+            DoorDirection dir = DOOR_DIRECTIONS[i];
+            int bx = doorDirBtnX(x, w, i);
+            int bw = doorDirBtnW(x, w, i);
+            if (hit(mx, my, bx, y, bw, 14)) {
+                if (isOutward) {
+                    state.setDoorOutwardDirection(rootId, dir);
+                } else {
+                    state.setDoorMoveDirection(rootId, dir);
+                }
+                return true;
+            }
+        }
+        return false;
     }
 
     // ==================== Click Dispatch ====================
@@ -1206,6 +2036,7 @@ public final class ModelWorkbenchScreen extends Screen {
 
     private boolean isInFloatingToolBar(double mx, double my) {
         return hit(mx, my, FLOAT_BAR_X, FLOAT_BAR_Y, FLOAT_BAR_W, FLOAT_BAR_H)
+                || hit(mx, my, SPACE_BAR_X, SPACE_BAR_Y, SPACE_BAR_W, SPACE_BAR_H)
                 || hit(mx, my, OPACITY_BAR_X, OPACITY_BAR_Y, OPACITY_BAR_W, OPACITY_BAR_H);
     }
 
@@ -1219,6 +2050,10 @@ public final class ModelWorkbenchScreen extends Screen {
             }
             cx += FLOAT_BTN + FLOAT_GAP;
         }
+        if (hit(mx, my, SPACE_BAR_X, SPACE_BAR_Y, SPACE_BAR_W, SPACE_BAR_H)) {
+            state.toggleTransformSpace();
+            return true;
+        }
         if (hit(mx, my, OPACITY_BAR_X, OPACITY_BAR_Y, OPACITY_BAR_W, OPACITY_BAR_H)) {
             int sx = OPACITY_BAR_X + 27;
             int sw = 54;
@@ -1231,7 +2066,7 @@ public final class ModelWorkbenchScreen extends Screen {
         return false;
     }
 
-    private boolean handleSidebarClick(double mx, double my, int button, int uiH) {
+    private boolean handleSidebarClick(double mx, double my, int button, int uiH, boolean wasEditingCoupler) {
         LayoutMetrics m = state.layoutMetrics();
         int x = m.sidebarX(), w = m.sidebarW();
 
@@ -1246,7 +2081,11 @@ public final class ModelWorkbenchScreen extends Screen {
         int r2y = fy + 22;
         int halfW = (w - pad * 2 - 4) / 2;
         if (button == 0 && hit(mx, my, x + pad, r2y, halfW, 15)) { saveAndClose(); return true; }
-        if (button == 0 && hit(mx, my, x + pad + halfW + 4, r2y, halfW, 15)) { onClose(); return true; }
+        if (button == 0 && hit(mx, my, x + pad + halfW + 4, r2y, halfW, 15)) {
+            if (state.hasUnsavedChanges()) state.openCloseConfirm();
+            else closeWithoutSaving();
+            return true;
+        }
 
         // 2. Transform fields
         int y = 17;
@@ -1254,7 +2093,10 @@ public final class ModelWorkbenchScreen extends Screen {
         String selBoxOwner = state.selectedCollisionOwnerRootId();
         String selNodeId = state.selectedNodeId();
         int selKfIdx = state.selectedKeyframeIndex();
-        boolean hasTarget = selBoxId != null || state.findNode(selNodeId) != null;
+        boolean hasTarget = selBoxId != null
+                || state.isEditingDoorHinge()
+                || state.isEditingCouplerHandle()
+                || state.findNode(selNodeId) != null;
         if (hasTarget) {
             if (selBoxId != null) {
                 CollisionBox cb = state.findCollisionBox(selBoxOwner, selBoxId);
@@ -1266,21 +2108,69 @@ public final class ModelWorkbenchScreen extends Screen {
                             cb.sizeX(), cb.sizeY(), cb.sizeZ())) return true;
                     y += 16;
                 }
+            } else if (state.isEditingDoorHinge()) {
+                Node hingeTop = state.findTopRoot(state.selectedDoorHingeRootId());
+                if (hingeTop != null) {
+                    float[] h = hingeTop.doorHingeLocalPos();
+                    if (button == 0 && tryHitVec3Row(mx, my, x, y, w, ModelWorkbenchEditorState.FIELD_POS_X,
+                            h[0], h[1], h[2])) return true;
+                    y += 16;
+                    if (button == 0 && hit(mx, my, x + 5, y, w - 10, 14)) {
+                        state.exitDoorHingeEdit();
+                        return true;
+                    }
+                    y += 16;
+                }
+            } else if (state.isEditingCouplerHandle()) {
+                Node couplerTop = state.findTopRoot(state.selectedCouplerHandleRootId());
+                if (couplerTop != null) {
+                    CouplerSpec cspec = state.couplerSpec(couplerTop.id());
+                    boolean isPivot = state.isEditingCouplerPivot();
+                    if (button == 0 && tryHitVec3Row(mx, my, x, y, w, ModelWorkbenchEditorState.FIELD_POS_X,
+                            isPivot ? cspec.pivotX() : cspec.contactX(),
+                            isPivot ? cspec.pivotY() : cspec.contactY(),
+                            isPivot ? cspec.pivotZ() : cspec.contactZ())) return true;
+                    y += 16;
+                    int swX = x + 5;
+                    int swW = (w - 13) / 2;
+                    int doneX = swX + swW + 3;
+                    int doneW = w - 10 - swW - 3;
+                    if (button == 0 && hit(mx, my, swX, y, swW, 14)) {
+                        if (isPivot) state.selectCouplerContact(couplerTop.id());
+                        else state.selectCouplerPivot(couplerTop.id());
+                        return true;
+                    }
+                    if (button == 0 && hit(mx, my, doneX, y, doneW, 14)) {
+                        state.exitCouplerHandleEdit();
+                        return true;
+                    }
+                    y += 16;
+                }
             } else if (selKfIdx >= 0) {
                 Node top = state.findTopRoot(selNodeId);
                 if (top != null && selKfIdx < top.doorKeyframes().size()) {
-                    Keyframe kf = top.doorKeyframes().get(selKfIdx);
+                    List<Keyframe> kfs = top.doorKeyframes();
+                    Keyframe kf = kfs.get(selKfIdx);
                     if (button == 0 && tryHitVec3Row(mx, my, x, y, w, ModelWorkbenchEditorState.FIELD_POS_X,
                             kf.posX(), kf.posY(), kf.posZ())) return true;
                     y += 16;
                     if (button == 0 && tryHitVec3Row(mx, my, x, y, w, ModelWorkbenchEditorState.FIELD_ROT_X,
                             kf.rotX(), kf.rotY(), kf.rotZ())) return true;
                     y += 16;
-                    if (button == 0 && hit(mx, my, x + 30, y, 38, 14)) {
+                    if (button == 0 && hit(mx, my, x + 30, y, KF_TIME_W, 14)) {
                         state.beginScrubField(ModelWorkbenchEditorState.FIELD_KEYFRAME_TIME, kf.time());
                         return true;
                     }
-                    if (button == 0 && hit(mx, my, x + 71, y, w - 76, 14)) {
+                    int switchX = kfSwitchX(x);
+                    int switchW = kfSwitchW(x, w);
+                    if (button == 0 && hit(mx, my, switchX, y, switchW, 14)) {
+                        int targetIdx = (selKfIdx == 0) ? (kfs.size() - 1) : 0;
+                        state.editKeyframe(top.id(), targetIdx);
+                        return true;
+                    }
+                    int doneX = switchX + switchW + 2;
+                    int doneW = kfDoneW(x, w);
+                    if (button == 0 && hit(mx, my, doneX, y, doneW, 14)) {
                         state.exitKeyframeEdit();
                         return true;
                     }
@@ -1301,28 +2191,80 @@ public final class ModelWorkbenchScreen extends Screen {
                     if (button == 0 && tryHitVec3Row(mx, my, x, y, w, ModelWorkbenchEditorState.FIELD_ROT_X,
                             n.rotX(), n.rotY(), n.rotZ())) return true;
                     y += 16;
+                    if (button == 0 && tryHitNodeLayerRow(mx, my, x, y, w, n.id())) return true;
+                    y += 16;
+                    if (n.renderLayer() == RenderLayer.GLASS) {
+                        if (button == 0 && tryHitGlassOpacityRow(mx, my, x, y, w, n)) return true;
+                        y += 16;
+                    }
+                    if (button == 0 && tryHitNodeLampRow(mx, my, x, y, w, n.id())) return true;
+                    y += 16;
+                    if (n.lampSpec().mode() != LampMode.OFF) {
+                        if (button == 0 && tryHitLampIntensityRow(mx, my, x, y, w, n)) return true;
+                        y += 16;
+                    }
                 }
             }
         } else {
             y += 14;
         }
 
-        // 3. Top-level type & Door keyframes
-        Node topRoot = state.findTopRoot(selBoxId != null ? selBoxOwner : selNodeId);
+        // 3. Top-level type & Door / Coupler settings
+        Node topRoot = state.findTopRoot(selBoxId != null ? selBoxOwner
+                : (state.isEditingDoorHinge() ? state.selectedDoorHingeRootId()
+                : (state.isEditingCouplerHandle() ? state.selectedCouplerHandleRootId() : selNodeId)));
         if (topRoot != null) {
             y += 1;
-            int bx = x + w - 87;
-            if (button == 0 && hit(mx, my, bx, y + 2, 34, 12)) {
-                state.setTopRootType(topRoot.id(), NodeType.STATIC);
+            int bx = x + w - 95;
+            if (button == 0 && hit(mx, my, bx, y + 2, 29, 12)) {
+                state.setTopRootType(topRoot.id(), NodeType.STATIC, CustomClientAssetCache::meshForHash);
                 return true;
             }
-            if (button == 0 && hit(mx, my, bx + 36, y + 2, 46, 12)) {
-                state.setTopRootType(topRoot.id(), NodeType.DOOR);
+            if (button == 0 && hit(mx, my, bx + 31, y + 2, 29, 12)) {
+                state.setTopRootType(topRoot.id(), NodeType.DOOR, CustomClientAssetCache::meshForHash);
+                return true;
+            }
+            if (button == 0 && hit(mx, my, bx + 62, y + 2, 29, 12)) {
+                state.setTopRootType(topRoot.id(), NodeType.COUPLER, CustomClientAssetCache::meshForHash);
                 return true;
             }
             y += 18;
 
             if (topRoot.nodeType() == NodeType.DOOR) {
+                DoorPreset preset = state.doorPreset(topRoot.id());
+                DoorMotionType mode = preset.motionType();
+
+                // Row 1: Door motion mode pills (塞拉门 / 滑动门 / 折页门)
+                for (int i = 0; i < DOOR_MOTION_TYPES.length; i++) {
+                    int px = doorModePillX(x, w, i);
+                    int pw = doorModePillW(w, i);
+                    if (button == 0 && hit(mx, my, px, y, pw, 14)) {
+                        state.setDoorMotionType(topRoot.id(), DOOR_MOTION_TYPES[i], CustomClientAssetCache::meshForHash);
+                        return true;
+                    }
+                }
+                y += 16;
+
+                // Row 2 (and Row 3 for PLUG / FOLDING): Door movement direction & hinge row(s)
+                if (mode == DoorMotionType.PLUG) {
+                    if (button == 0 && tryHitDoorDirectionRow(mx, my, x, y, w, topRoot.id(), true)) return true;
+                    y += 16;
+                    if (button == 0 && tryHitDoorDirectionRow(mx, my, x, y, w, topRoot.id(), false)) return true;
+                    y += 16;
+                } else if (mode == DoorMotionType.FOLDING) {
+                    if (button == 0 && tryHitDoorDirectionRow(mx, my, x, y, w, topRoot.id(), false)) return true;
+                    y += 16;
+                    if (button == 0 && hit(mx, my, x + 5, y, w - 10, 14)) {
+                        state.selectDoorHinge(topRoot.id());
+                        return true;
+                    }
+                    y += 16;
+                } else {
+                    if (button == 0 && tryHitDoorDirectionRow(mx, my, x, y, w, topRoot.id(), false)) return true;
+                    y += 16;
+                }
+
+                // Play/Pause + timeline scrub slider + duration ticks
                 int durX = x + w - 42;
                 int sliderX = x + 23;
                 int sliderW = Math.max(32, durX - sliderX - 4);
@@ -1342,16 +2284,19 @@ public final class ModelWorkbenchScreen extends Screen {
                 }
                 y += 16;
 
-                int kx = x + 5;
+                // Always-visible [起始帧] / [结束帧] quick-edit buttons + [+帧] + [🗑]
                 List<Keyframe> kfs = topRoot.doorKeyframes();
-                for (int i = 0; i < kfs.size() && kx < x + w - 46; i++) {
-                    String lbl = Math.round(kfs.get(i).time() * 100f) + "%";
-                    int kw = Math.max(26, AquaTheme.textWidth(this.font, lbl) + 14);
-                    if (button == 0 && hit(mx, my, kx, y, kw, 14)) {
-                        state.selectKeyframe(topRoot.id(), i);
-                        return true;
-                    }
-                    kx += kw + 2;
+                int startX = x + 5;
+                int startW = kfStartBtnW(w);
+                int endX = startX + startW + 2;
+                int endW = kfEndBtnW(w);
+                if (button == 0 && hit(mx, my, startX, y, startW, 14)) {
+                    state.selectStartKeyframe(topRoot.id());
+                    return true;
+                }
+                if (button == 0 && hit(mx, my, endX, y, endW, 14)) {
+                    state.selectEndKeyframe(topRoot.id());
+                    return true;
                 }
                 int addX = x + w - 44;
                 if (button == 0 && hit(mx, my, addX, y, 22, 14)) {
@@ -1365,8 +2310,56 @@ public final class ModelWorkbenchScreen extends Screen {
                 }
                 y += 16;
 
-                if (button == 0 && hit(mx, my, x + 5, y, w - 10, 14)) {
-                    state.addDoorInteractBox(topRoot.id());
+                // Conditional intermediate keyframes row (only when kfs.size() > 2)
+                if (kfs.size() > 2) {
+                    int kx = x + 36;
+                    int maxKx = x + w - 5;
+                    for (int i = 1; i < kfs.size() - 1; i++) {
+                        String lbl = Math.round(kfs.get(i).time() * 100f) + "%";
+                        int kw = Math.max(26, AquaTheme.textWidth(this.font, lbl) + 14);
+                        if (kx + kw > maxKx) break;
+                        if (button == 0 && hit(mx, my, kx, y, kw, 14)) {
+                            state.selectKeyframe(topRoot.id(), i);
+                            return true;
+                        }
+                        kx += kw + 2;
+                    }
+                    y += 16;
+                }
+            } else if (topRoot.nodeType() == NodeType.COUPLER) {
+                CouplerSpec spec = state.couplerSpec(topRoot.id());
+                int customW = 28;
+                int customX = x + w - 5 - customW;
+                int typeX = x + 5;
+                int typeW = Math.max(40, customX - typeX - 2);
+                if (button == 0 && hit(mx, my, typeX, y, typeW, 14)) {
+                    if (!wasEditingCoupler) {
+                        state.cycleCouplerModelId(topRoot.id());
+                    }
+                    return true;
+                }
+                if (button == 0 && hit(mx, my, customX, y, customW, 14)) {
+                    if (!wasEditingCoupler) {
+                        editingCouplerRootId = topRoot.id();
+                        couplerIdText = spec.couplerModelId();
+                    }
+                    return true;
+                }
+                y += 16;
+
+                int p0x = doorModePillX(x, w, 0), p0w = doorModePillW(w, 0);
+                if (button == 0 && hit(mx, my, p0x, y, p0w, 14)) {
+                    state.cycleCouplerFacing(topRoot.id());
+                    return true;
+                }
+                int p1x = doorModePillX(x, w, 1), p1w = doorModePillW(w, 1);
+                if (button == 0 && hit(mx, my, p1x, y, p1w, 14)) {
+                    state.selectCouplerPivot(topRoot.id());
+                    return true;
+                }
+                int p2x = doorModePillX(x, w, 2), p2w = doorModePillW(w, 2);
+                if (button == 0 && hit(mx, my, p2x, y, p2w, 14)) {
+                    state.selectCouplerContact(topRoot.id());
                     return true;
                 }
                 y += 16;
@@ -1421,17 +2414,24 @@ public final class ModelWorkbenchScreen extends Screen {
             List<OutlinerRow> rows = state.outlinerRows();
             int rowH = ModelWorkbenchEditorState.ROW_H;
             int maxScroll = state.clampOutlinerScroll();
+            if (button == 0 && maxScroll > 0 && mx >= x + w - 9 && mx <= x + w) {
+                int trackTopY = outlinerTopY + 1;
+                int trackH = Math.max(1, outlinerBottomY - outlinerTopY - 2);
+                if (state.beginOutlinerScrollbarDrag(my, trackTopY, trackH)) {
+                    return true;
+                }
+            }
             int rowIdx = state.outlinerScroll() + (int) ((my - outlinerTopY) / rowH);
             if (rowIdx >= 0 && rowIdx < rows.size()) {
                 OutlinerRow row = rows.get(rowIdx);
                 int listRight = maxScroll > 0 ? (x + w - 9) : (x + w - 2);
                 int eyeX = listRight - 14;
                 int lockX = listRight - 27;
-                if (button == 0 && mx >= eyeX && mx <= listRight) {
+                if (button == 0 && !row.isVirtualHandle() && mx >= eyeX && mx <= listRight) {
                     state.toggleRowVisibility(row);
                     return true;
                 }
-                if (button == 0 && !row.isCollisionBox() && mx >= lockX && mx < eyeX) {
+                if (button == 0 && !row.isCollisionBox() && !row.isVirtualHandle() && mx >= lockX && mx < eyeX) {
                     state.toggleNodeLocked(row.id());
                     return true;
                 }
@@ -1441,16 +2441,26 @@ public final class ModelWorkbenchScreen extends Screen {
                     return true;
                 }
                 if (button == 0) {
-                    boolean startedRename = state.clickOutlinerRow(row);
-                    if (!startedRename) {
+                    boolean ctrl = hasControlDown();
+                    boolean shift = hasShiftDown();
+                    boolean startedRename = state.clickOutlinerRow(row, ctrl, shift);
+                    if (!startedRename && !ctrl && !shift && !row.isVirtualHandle()) {
                         state.beginOutlinerDrag(row, mx, my);
                     }
+                } else if (row.isDoorHinge()) {
+                    state.dismissOutlinerContextMenu();
+                    state.editDoorHinge(row.ownerRootId());
+                } else if (row.isCouplerPivot()) {
+                    state.dismissOutlinerContextMenu();
+                    state.selectCouplerPivot(row.ownerRootId());
+                } else if (row.isCouplerContact()) {
+                    state.dismissOutlinerContextMenu();
+                    state.selectCouplerContact(row.ownerRootId());
                 } else if (row.isCollisionBox()) {
-                    if (row.isDoorInteractBox()) {
-                        state.selectDoorInteractBox(row.ownerRootId(), row.id());
-                    } else {
-                        state.selectCollisionBox(row.ownerRootId(), row.id());
-                    }
+                    state.dismissOutlinerContextMenu();
+                    state.selectCollisionBox(row.ownerRootId(), row.id());
+                } else if (button == 1) {
+                    state.openOutlinerContextMenu(row.id(), mx, my);
                 } else {
                     state.selectNode(row.id(), row.isTopLevel());
                 }
@@ -1588,10 +2598,133 @@ public final class ModelWorkbenchScreen extends Screen {
     }
 
     private void saveAndClose() {
+        state.dismissCloseConfirm();
+        commitCouplerIdEdit();
         state.commitActiveField();
         state.commitRename();
         CustomNetworkHandlers.sendWorkbenchApply(anchorPos, state.currentDraft());
-        onClose();
+        super.onClose();
+    }
+
+    private void closeWithoutSaving() {
+        state.dismissCloseConfirm();
+        editingCouplerRootId = null;
+        state.cancelActiveField();
+        state.cancelRename();
+        NeoForgeWorldRenderBridge.onWorkbenchEditorClosed(this.anchorPos);
+        super.onClose();
+    }
+
+    // ==================== Close Confirmation Modal (Textured 9-Slice) ====================
+
+    private static int confirmBoxX(int uiW) {
+        return (uiW - CONFIRM_W) / 2;
+    }
+
+    private static int confirmBoxY(int uiH) {
+        return (uiH - CONFIRM_H) / 2;
+    }
+
+    private static int confirmBtnY(int uiH) {
+        return confirmBoxY(uiH) + CONFIRM_H - CONFIRM_BTN_H - 10;
+    }
+
+    private static int confirmBtnW() {
+        return (CONFIRM_W - 20 - CONFIRM_BTN_GAP * 2) / 3;
+    }
+
+    private static int confirmBtnX(int uiW, int index) {
+        int bw = confirmBtnW();
+        int totalW = bw * 3 + CONFIRM_BTN_GAP * 2;
+        return confirmBoxX(uiW) + (CONFIRM_W - totalW) / 2 + index * (bw + CONFIRM_BTN_GAP);
+    }
+
+    private void renderCloseConfirmModal(GuiGraphics gui, int mx, int my, int uiW, int uiH) {
+        gui.fill(0, 0, uiW, uiH, 0x80000000);
+
+        int bx = confirmBoxX(uiW);
+        int by = confirmBoxY(uiH);
+        drawWidgetNineSlice(gui, bx, by, CONFIRM_W, CONFIRM_H, W_BTN_NORMAL);
+        drawWidgetNineSlice(gui, bx + 1, by + 1, CONFIRM_W - 2, 16, W_PANEL_HEADER);
+        AquaTheme.drawTextCentered(gui, this.font, "关闭模型工作台", bx + CONFIRM_W / 2, by + 4.5f, BB_TEXT_STRONG);
+
+        AquaTheme.drawTextCentered(gui, this.font, "是否保存当前修改？", bx + CONFIRM_W / 2, by + 24f, BB_TEXT_STRONG);
+        boolean dirty = state.hasUnsavedChanges();
+        AquaTheme.drawTextCentered(gui, this.font,
+                dirty ? "检测到未保存的更改" : "当前无未保存更改",
+                bx + CONFIRM_W / 2, by + 36.5f,
+                dirty ? BB_DOOR_CYAN : BB_TEXT_SUBTLE);
+
+        int btnY = confirmBtnY(uiH);
+        int bw = confirmBtnW();
+
+        int saveX = confirmBtnX(uiW, 0);
+        boolean saveHov = hit(mx, my, saveX, btnY, bw, CONFIRM_BTN_H);
+        drawWidgetNineSliceTinted(gui, saveX, btnY, bw, CONFIRM_BTN_H, W_BTN_ACTIVE_BLUE,
+                saveHov ? 0.90f : 1f, saveHov ? 0.93f : 1f, 1f, 1f);
+        drawWhiteButtonTextCentered(gui, "保存", saveX + bw / 2, btnY + 4f);
+
+        int discardX = confirmBtnX(uiW, 1);
+        boolean discardHov = hit(mx, my, discardX, btnY, bw, CONFIRM_BTN_H);
+        drawWidgetNineSlice(gui, discardX, btnY, bw, CONFIRM_BTN_H, discardHov ? W_BTN_DANGER_HOVER : W_BTN_NORMAL);
+        AquaTheme.drawTextCentered(gui, this.font, "不保存", discardX + bw / 2, btnY + 4f,
+                discardHov ? 0xFFB82828 : BB_TEXT);
+
+        int cancelX = confirmBtnX(uiW, 2);
+        boolean cancelHov = hit(mx, my, cancelX, btnY, bw, CONFIRM_BTN_H);
+        drawWidgetNineSlice(gui, cancelX, btnY, bw, CONFIRM_BTN_H, cancelHov ? W_BTN_HOVER : W_BTN_NORMAL);
+        AquaTheme.drawTextCentered(gui, this.font, "取消", cancelX + bw / 2, btnY + 4f, BB_TEXT);
+    }
+
+    private void handleCloseConfirmClick(double mx, double my, int uiW, int uiH) {
+        int btnY = confirmBtnY(uiH);
+        int bw = confirmBtnW();
+        if (hit(mx, my, confirmBtnX(uiW, 0), btnY, bw, CONFIRM_BTN_H)) {
+            saveAndClose();
+            return;
+        }
+        if (hit(mx, my, confirmBtnX(uiW, 1), btnY, bw, CONFIRM_BTN_H)) {
+            closeWithoutSaving();
+            return;
+        }
+        if (hit(mx, my, confirmBtnX(uiW, 2), btnY, bw, CONFIRM_BTN_H)) {
+            state.dismissCloseConfirm();
+        }
+    }
+
+    // ==================== Outliner Context Menu (Textured 9-Slice) ====================
+
+    private int contextMenuX(int uiW) {
+        int rawX = (int) Math.round(state.outlinerContextMenuX());
+        return Math.max(4, Math.min(uiW - CTX_MENU_W - 4, rawX));
+    }
+
+    private int contextMenuY(int uiH) {
+        int rawY = (int) Math.round(state.outlinerContextMenuY());
+        return Math.max(4, Math.min(uiH - CTX_MENU_H - 4, rawY));
+    }
+
+    private void renderOutlinerContextMenu(GuiGraphics gui, int mx, int my, int uiW, int uiH) {
+        int x = contextMenuX(uiW);
+        int y = contextMenuY(uiH);
+        gui.fill(x + 2, y + 2, x + CTX_MENU_W + 2, y + CTX_MENU_H + 2, 0x36000000);
+        drawWidgetNineSlice(gui, x, y, CTX_MENU_W, CTX_MENU_H, W_BTN_NORMAL);
+
+        int ix = x + CTX_ITEM_PAD;
+        int iy = y + CTX_ITEM_PAD;
+        int iw = CTX_MENU_W - CTX_ITEM_PAD * 2;
+        int ih = CTX_MENU_H - CTX_ITEM_PAD * 2;
+        boolean enabled = state.canMoveContextTargetToRoot();
+        boolean hov = hit(mx, my, ix, iy, iw, ih);
+        if (enabled && hov) {
+            drawWidgetNineSlice(gui, ix, iy, iw, ih, W_BTN_HOVER);
+        }
+        drawIconTinted(gui, 4, 2, ix + 3, iy + 2, 11, 1f, 1f, 1f, enabled ? 1.0f : 0.42f);
+        AquaTheme.drawText(gui, this.font, "移动到根目录组", ix + 17, iy + 3.5f,
+                enabled ? BB_TEXT_STRONG : BB_TEXT_SUBTLE);
+        if (hov && !enabled) {
+            hoverTooltip = "已在根目录组";
+        }
     }
 
     // ==================== 2D GUI Drawing Primitives ====================
@@ -1602,6 +2735,78 @@ public final class ModelWorkbenchScreen extends Screen {
 
     private void drawWhiteButtonTextCentered(GuiGraphics gui, String text, int cx, float y) {
         AquaTheme.drawTextCentered(gui, this.font, text, cx, y, 0xFFFFFFFF);
+    }
+
+    private void drawCenteredIconAndLabel(GuiGraphics gui, int iconU, int iconV,
+                                          String label, int x, int y, int w, int textCol, boolean whiteText) {
+        int textW = AquaTheme.textWidth(this.font, label);
+        int iconSz = 10;
+        int gap = 2;
+        if (iconSz + gap + textW + 4 <= w) {
+            int startX = x + (w - (iconSz + gap + textW)) / 2;
+            drawWidgetIcon(gui, iconU, iconV, startX, y + 2, iconSz);
+            if (whiteText) {
+                drawWhiteButtonText(gui, label, startX + iconSz + gap, y + 3f);
+            } else {
+                AquaTheme.drawText(gui, this.font, label, startX + iconSz + gap, y + 3f, textCol);
+            }
+        } else if (whiteText) {
+            drawWhiteButtonTextCentered(gui, label, x + w / 2, y + 3f);
+        } else {
+            AquaTheme.drawTextCentered(gui, this.font, label, x + w / 2, y + 3f, textCol);
+        }
+    }
+
+    private static void drawWidgetNineSlice(GuiGraphics gui, int x, int y, int w, int h, WidgetPatch p) {
+        drawWidgetNineSliceTinted(gui, x, y, w, h, p, 1f, 1f, 1f, 1f);
+    }
+
+    private static void drawWidgetNineSliceTinted(GuiGraphics gui, int x, int y, int w, int h,
+                                                  WidgetPatch p, float r, float g, float b, float a) {
+        if (w <= 0 || h <= 0) return;
+        int bx = Math.min(p.border(), Math.min(w / 2, p.w() / 2));
+        int by = Math.min(p.border(), Math.min(h / 2, p.h() / 2));
+        int dstMidW = w - bx * 2;
+        int dstMidH = h - by * 2;
+        int srcMidW = p.w() - bx * 2;
+        int srcMidH = p.h() - by * 2;
+
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(r, g, b, a);
+        if (bx > 0 && by > 0) {
+            gui.blit(WIDGETS, x, y, p.u(), p.v(), bx, by, WIDGET_TEX_W, WIDGET_TEX_H);
+            gui.blit(WIDGETS, x + w - bx, y, p.u() + p.w() - bx, p.v(), bx, by, WIDGET_TEX_W, WIDGET_TEX_H);
+            gui.blit(WIDGETS, x, y + h - by, p.u(), p.v() + p.h() - by, bx, by, WIDGET_TEX_W, WIDGET_TEX_H);
+            gui.blit(WIDGETS, x + w - bx, y + h - by, p.u() + p.w() - bx, p.v() + p.h() - by, bx, by, WIDGET_TEX_W, WIDGET_TEX_H);
+        }
+        if (dstMidW > 0 && by > 0) {
+            gui.blit(WIDGETS, x + bx, y, dstMidW, by, (float) (p.u() + bx), (float) p.v(), srcMidW, by, WIDGET_TEX_W, WIDGET_TEX_H);
+            gui.blit(WIDGETS, x + bx, y + h - by, dstMidW, by, (float) (p.u() + bx), (float) (p.v() + p.h() - by), srcMidW, by, WIDGET_TEX_W, WIDGET_TEX_H);
+        }
+        if (bx > 0 && dstMidH > 0) {
+            gui.blit(WIDGETS, x, y + by, bx, dstMidH, (float) p.u(), (float) (p.v() + by), bx, srcMidH, WIDGET_TEX_W, WIDGET_TEX_H);
+            gui.blit(WIDGETS, x + w - bx, y + by, bx, dstMidH, (float) (p.u() + p.w() - bx), (float) (p.v() + by), bx, srcMidH, WIDGET_TEX_W, WIDGET_TEX_H);
+        }
+        if (dstMidW > 0 && dstMidH > 0) {
+            gui.blit(WIDGETS, x + bx, y + by, dstMidW, dstMidH, (float) (p.u() + bx), (float) (p.v() + by), srcMidW, srcMidH, WIDGET_TEX_W, WIDGET_TEX_H);
+        }
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+        RenderSystem.disableBlend();
+    }
+
+    private static void drawWidgetIcon(GuiGraphics gui, int u, int v, int x, int y, int size) {
+        drawWidgetIconTinted(gui, u, v, x, y, size, 1f, 1f, 1f, 1f);
+    }
+
+    private static void drawWidgetIconTinted(GuiGraphics gui, int u, int v, int x, int y, int size,
+                                             float r, float g, float b, float a) {
+        RenderSystem.enableBlend();
+        RenderSystem.defaultBlendFunc();
+        RenderSystem.setShaderColor(r, g, b, a);
+        gui.blit(WIDGETS, x, y, size, size, (float) u, (float) v, 32, 32, WIDGET_TEX_W, WIDGET_TEX_H);
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+        RenderSystem.disableBlend();
     }
 
     private static void drawIcon(GuiGraphics gui, int col, int row, int x, int y, int size) {

@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.forge1201.custom;
 
+import java.util.List;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -23,6 +24,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 
 /** Model Workbench ("忘了") anchor block supporting redstone/click door toggle &amp; cross-block colliders. */
 public class ModelWorkbenchBlock extends Block implements EntityBlock {
@@ -54,7 +56,7 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
     @Override
     public VoxelShape getCollisionShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
         if (level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be) {
-            return be.anchorCellCollisionShape(state.getValue(OPEN));
+            return be.anchorCellCollisionShape();
         }
         return Shapes.empty();
     }
@@ -64,6 +66,10 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
         if (level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be) {
             VoxelShape s = be.anchorCellSelectionShape();
             if (!s.isEmpty()) return s;
+            if (!be.config().allCollisionBoxesIncludingDoors().isEmpty()
+                    && (context == null || !context.isHoldingItem(ForgeCustomRegistries.MODEL_WORKBENCH_ITEM.get()))) {
+                return Shapes.empty();
+            }
         }
         return DEFAULT_INTERACT_SHAPE;
     }
@@ -77,10 +83,30 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
             return InteractionResult.sidedSuccess(level.isClientSide);
         }
         if (level.getBlockEntity(pos) instanceof ModelWorkbenchBlockEntity be && be.config().hasDoorRoots()) {
+            List<CollisionBox> doorBoxes = be.config().doorCollisionBoxes(be.currentDoorProgress());
+            if (!doorBoxes.isEmpty() && hit != null && !hitsDoorBox(pos, doorBoxes, hit)) {
+                return InteractionResult.PASS;
+            }
             if (!level.isClientSide) toggleOpen(level, pos, state, !state.getValue(OPEN));
             return InteractionResult.sidedSuccess(level.isClientSide);
         }
         return InteractionResult.PASS;
+    }
+
+    static boolean hitsDoorBox(BlockPos anchorPos, List<CollisionBox> doorBoxes, BlockHitResult hit) {
+        net.minecraft.world.phys.Vec3 loc = hit.getLocation();
+        double lx = loc.x - anchorPos.getX();
+        double ly = loc.y - anchorPos.getY();
+        double lz = loc.z - anchorPos.getZ();
+        double pad = 0.15;
+        for (CollisionBox cb : doorBoxes) {
+            if (lx >= cb.minX() - pad && lx <= cb.maxX() + pad
+                    && ly >= cb.minY() - pad && ly <= cb.maxY() + pad
+                    && lz >= cb.minZ() - pad && lz <= cb.maxZ() + pad) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

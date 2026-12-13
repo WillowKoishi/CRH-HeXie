@@ -24,7 +24,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.phys.BlockHitResult;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
-import willow.train.hexie.builder.carrier.StorageMediaRef;
 
 /**
  * MC 1.21.1 native Carriage Assembly Bench (造车台) block delegating empty-tool build activation,
@@ -32,10 +31,8 @@ import willow.train.hexie.builder.carrier.StorageMediaRef;
  * {@link CarriageFlowPrefabBridge#resolveIfPrefab}), and atomic extract-pack-clear directly to Z6
  * {@link CarriageAssemblyBench}.
  *
- * <p>Strictly enforces Turn 12 Must-Keep #2 &amp; #7 and Bans #1/#3/#4/#5/#6/#8: capture box starts
- * {@link CarriageAssemblyBench#ELEVATION_Y} (+3) blocks above, floor height {@code 10..30} default
- * {@code 24}, Harmony Floppy only (Magneto-Optical Disc belongs to Blueprint Table), zero Harmony Wrench coupling,
- * and zero raw {@code .crh} bytes in item NBT.
+ * <p>Floppies must be inserted through the {@link AssemblyBenchMenu} GUI (direct RMB insertion is
+ * disabled so right-clicking the bench while holding a floppy opens the GUI cleanly).
  */
 public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock implements EntityBlock {
     public static final MapCodec<CarriageAssemblyBenchBlock> CODEC = simpleCodec(CarriageAssemblyBenchBlock::new);
@@ -68,32 +65,13 @@ public final class CarriageAssemblyBenchBlock extends HorizontalDirectionalBlock
     @Override
     protected ItemInteractionResult useItemOn(ItemStack held, BlockState state, Level level, BlockPos pos,
                                               Player player, InteractionHand hand, BlockHitResult hit) {
-        if (!(held.getItem() instanceof HarmonyMediaItem mediaItem)) {
-            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-        }
-        if (level.isClientSide) return ItemInteractionResult.SUCCESS;
-        if (!(level.getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) {
-            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
-        }
-        if (mediaItem.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
-            player.displayClientMessage(Component.literal(
-                    "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)")
-                    .withStyle(ChatFormatting.YELLOW), true);
-            return ItemInteractionResult.CONSUME;
-        }
-        var res = be.insertFloppyStack(level, held);
-        if (res.success()) {
-            held.shrink(1);
-            player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.GREEN), true);
-        } else {
-            player.displayClientMessage(Component.literal(res.message()).withStyle(ChatFormatting.RED), true);
-        }
-        return ItemInteractionResult.CONSUME;
+        return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
     }
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                Player player, BlockHitResult hit) {
+        if (player.isSpectator()) return InteractionResult.PASS;
         if (level.isClientSide) return InteractionResult.SUCCESS;
         if (!(level.getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) {
             return InteractionResult.PASS;

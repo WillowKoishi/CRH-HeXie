@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -29,6 +30,7 @@ import java.util.zip.GZIPOutputStream;
 import willow.train.hexie.base.archive.ArchiveParticipant;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
+import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
@@ -103,11 +105,86 @@ public final class CrhArchiveCodec {
 
     private static final int INITIAL_COLLECTION_CAP = 256;
     private static final int INITIAL_SMALL_CAP = 16;
+    private static final int HXMB_MAGIC = 0x48584D42;
+    private static final int HXMB_MAX_MATERIALS = 1024;
+    private static final int HXMB_MAX_BLOB_BYTES = AssetKind.WORKBENCH_MESH.maxBytes();
 
     /** Lightweight header metadata extracted without decompressing the full archive body. */
     public record HeaderSummary(CrhArchive.Kind kind, String title, String author, int carriageCount, int floorHeight) {}
 
     private CrhArchiveCodec() {}
+
+    /**
+     * Resolves all {@code directRefs} from {@code assetStore} into embedded {@code .crh} assets AND
+     * transitively harvests any {@link AssetKind#WORKBENCH_PNG} material texture hashes referenced
+     * inside gzipped {@code HXMB} ({@link AssetKind#WORKBENCH_MESH}) blobs so imported workbench
+     * models remain self-contained across worlds and servers.
+     */
+    public static Map<AssetHash, CrhArchive.EmbeddedAsset> collectEmbeddedAssets(
+            Set<AssetHash> directRefs,
+            ContentAssetStore assetStore) throws IOException {
+        Objects.requireNonNull(assetStore, "assetStore");
+        if (directRefs == null || directRefs.isEmpty()) {
+            return Map.of();
+        }
+        Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = new LinkedHashMap<>();
+        List<AssetHash> transitiveQueue = new ArrayList<>();
+        for (AssetHash hash : directRefs) {
+            if (hash == null || embedded.containsKey(hash)) {
+                continue;
+            }
+            var meta = assetStore.meta(hash)
+                    .orElseThrow(() -> new IOException("Referenced asset metadata missing: " + hash));
+            byte[] bytes = assetStore.get(hash)
+                    .orElseThrow(() -> new IOException("Referenced asset bytes missing: " + hash));
+            embedded.put(hash, new CrhArchive.EmbeddedAsset(meta.kind(), bytes));
+            if (meta.kind() == AssetKind.WORKBENCH_MESH) {
+                extractHxmbTextureHashes(bytes, transitiveQueue);
+            }
+        }
+        for (AssetHash texHash : transitiveQueue) {
+            if (texHash == null || embedded.containsKey(texHash)) {
+                continue;
+            }
+            var metaOpt = assetStore.meta(texHash);
+            var bytesOpt = assetStore.get(texHash);
+            if (metaOpt.isPresent() && bytesOpt.isPresent() && bytesOpt.get().length > 0) {
+                embedded.put(texHash, new CrhArchive.EmbeddedAsset(metaOpt.get().kind(), bytesOpt.get()));
+            }
+        }
+        return embedded;
+    }
+
+    /**
+     * Reads only the material-group header of a GZIP {@code HXMB} mesh blob (zero triangle allocation)
+     * and appends every valid SHA-256 material {@code textureHash} into {@code out}.
+     */
+    public static void extractHxmbTextureHashes(byte[] gzippedHxmb, Collection<AssetHash> out) {
+        if (gzippedHxmb == null || gzippedHxmb.length < 2 || gzippedHxmb.length > HXMB_MAX_BLOB_BYTES || out == null) {
+            return;
+        }
+        if ((gzippedHxmb[0] & 0xFF) != 0x1F || (gzippedHxmb[1] & 0xFF) != 0x8B) {
+            return;
+        }
+        try (DataInputStream dis = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(gzippedHxmb)))) {
+            int magic = dis.readInt();
+            if (magic != HXMB_MAGIC) return;
+            int ver = dis.readInt();
+            if (ver != 1 && ver != 2) return;
+            int matCount = dis.readInt();
+            if (matCount <= 0 || matCount > HXMB_MAX_MATERIALS) return;
+            for (int i = 0; i < matCount; i++) {
+                String texHex = dis.readUTF();
+                dis.readInt();     // argb
+                dis.readBoolean(); // translucent
+                if (texHex != null && !texHex.isEmpty() && AssetHash.isValidHex(texHex)) {
+                    out.add(new AssetHash(texHex));
+                }
+            }
+        } catch (IOException | IllegalArgumentException ignored) {
+            // Skip non-HXMB or malformed mesh blob without aborting archive packing.
+        }
+    }
 
     /** Encodes {@code archive} into a GZIP + CRC32 framed {@code .crh} v3.1 strong-typed binary container. */
     public static byte[] encode(CrhArchive archive) throws IOException {

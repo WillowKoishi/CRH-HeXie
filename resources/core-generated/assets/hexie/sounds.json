@@ -10,5 +10,47 @@
   },
   "chuff": {
     "sounds": ["hexie:chuff"]
+  },
+  "builder.mcintosh_floppy_insert": {
+    "subtitle": "subtitles.hexie.builder.mcintosh_floppy_insert",
+    "sounds": [
+      "hexie:builder/mcintosh_floppy_insert"
+    ]
+  },
+  "builder.mcintosh_floppy_eject": {
+    "subtitle": "subtitles.hexie.builder.mcintosh_floppy_eject",
+    "sounds": [
+      "hexie:builder/mcintosh_floppy_eject"
+    ]
+  },
+  "builder.mcintosh_floppy_stepper": {
+    "subtitle": "subtitles.hexie.builder.mcintosh_floppy_stepper",
+    "sounds": [
+      "hexie:builder/mcintosh_floppy_stepper_1",
+      "hexie:builder/mcintosh_floppy_stepper_2",
+      "hexie:builder/mcintosh_floppy_stepper_3",
+      "hexie:builder/mcintosh_floppy_stepper_4"
+    ]
+  },
+  "builder.mcintosh_optical_insert": {
+    "subtitle": "subtitles.hexie.builder.mcintosh_optical_insert",
+    "sounds": [
+      "hexie:builder/mcintosh_optical_insert"
+    ]
+  },
+  "builder.mcintosh_optical_eject": {
+    "subtitle": "subtitles.hexie.builder.mcintosh_optical_eject",
+    "sounds": [
+      "hexie:builder/mcintosh_optical_eject"
+    ]
+  },
+  "builder.mcintosh_optical_stepper": {
+    "subtitle": "subtitles.hexie.builder.mcintosh_optical_stepper",
+    "sounds": [
+      "hexie:builder/mcintosh_optical_stepper_1",
+      "hexie:builder/mcintosh_optical_stepper_2",
+      "hexie:builder/mcintosh_optical_stepper_3",
+      "hexie:builder/mcintosh_optical_stepper_4"
+    ]
   }
 }
