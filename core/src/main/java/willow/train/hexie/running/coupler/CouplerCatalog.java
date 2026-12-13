@@ -106,6 +106,26 @@ public final class CouplerCatalog {
         return CouplerAdapter.stack(baseModel, layers);
     }
 
+    /** Keep the block's own payload intact when synchronizing the runtime stack. */
+    public BlockStateData withMountedAdapter(BlockStateData state, String baseModel, CouplerAdapter mounted) {
+        if (state.isAir()) return state;
+        var next = toAdapterRecord(baseModel, mounted);
+        if (Objects.equals(adapter(state), next)) return state;
+        if (state.payload().isEmpty()) return state.withPayload(CouplerCellData.EMPTY.withAdapter(next));
+        return withAdapter(state, next);
+    }
+
+    private static CouplerCellData.AdapterRecord toAdapterRecord(String baseModel, CouplerAdapter adapter) {
+        if (adapter == null) return null;
+        List<CouplerAdapter> items = adapter.items();
+        List<CouplerCellData.AdapterRecord> converted = new ArrayList<>(items.size());
+        for (CouplerAdapter item : items) {
+            converted.add(new CouplerCellData.AdapterRecord(
+                    item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset()));
+        }
+        return CouplerCellData.AdapterRecord.stack(baseModel, converted);
+    }
+
     public BlockStateData withAdapter(BlockStateData state, CouplerCellData.AdapterRecord next) {
         var payload = state.payload().orElse(null);
         if (payload instanceof CouplerCellData nativeData) return state.withPayload(nativeData.withAdapter(next));

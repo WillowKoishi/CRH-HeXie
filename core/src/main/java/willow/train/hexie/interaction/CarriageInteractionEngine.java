@@ -2017,11 +2017,6 @@ public final class CarriageInteractionEngine {
                 consumeHeld = !req.creative();
             }
 
-            // Ensure coupler cell carries typed CouplerCellData so ConsistManager persists AdapterRecord cleanly
-            BlockStateData preMountState = space.getBlock(localCell);
-            if (preMountState.payload().isEmpty()) {
-                space.setBlock(localCell, preMountState.withPayload(CouplerCellData.EMPTY));
-            }
             CouplerAdapter stacked = CouplerAdapter.append(ep.model(), ep.adapter(), heldAdapter);
             consists.setCouplingAdapter(carriageId, ep.id(), stacked);
             installRuntimeAdapter(trainId, ep.id(), heldAdapter);

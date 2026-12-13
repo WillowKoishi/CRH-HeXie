@@ -1,8 +1,12 @@
 package willow.train.hexie.consist.model;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 
 /**
  * Coupling compatibility and direct-only mating rules.
@@ -61,6 +65,33 @@ public final class CouplingRules {
                 && first.kind() == CouplingKind.RIGID
                 && second.kind() == CouplingKind.RIGID
                 && compatible(first, second);
+    }
+
+    /**
+     * Connect the rear of the leading carriage to the front of the trailing one.
+     * A workbench can expose several different heads on the same end, even in one cell.
+     * Prefer the outermost compatible pair, as in consist rearrangement.
+     */
+    public static Optional<CouplingConnection> selectConnection(
+            List<CouplingEndpoint> leading, boolean leadingReversed,
+            List<CouplingEndpoint> trailing, boolean trailingReversed,
+            BiPredicate<CouplingEndpoint, CouplingEndpoint> available) {
+        var rear = outward(leading, leadingReversed ? CouplingFacing.NORTH : CouplingFacing.SOUTH);
+        var front = outward(trailing, trailingReversed ? CouplingFacing.SOUTH : CouplingFacing.NORTH);
+        for (var first : rear) {
+            for (var second : front) {
+                if (canCouple(first, second) && available.test(first, second)) {
+                    return Optional.of(new CouplingConnection(first.id(), second.id()));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static List<CouplingEndpoint> outward(List<CouplingEndpoint> hooks, CouplingFacing facing) {
+        var byOffset = Comparator.comparingDouble(CouplingEndpoint::routeOffset);
+        return hooks.stream().filter(hook -> hook.facing() == facing)
+                .sorted(facing == CouplingFacing.NORTH ? byOffset.reversed() : byOffset).toList();
     }
 
     /**

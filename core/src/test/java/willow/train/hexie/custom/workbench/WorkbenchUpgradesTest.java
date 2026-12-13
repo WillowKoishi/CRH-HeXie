@@ -41,7 +41,9 @@ import willow.train.hexie.packs.series25.Series25Pack;
 import willow.train.hexie.consist.CarriagePickVolumes;
 import willow.train.hexie.consist.ConsistManager;
 import willow.train.hexie.consist.model.CarriageDefinition;
+import willow.train.hexie.consist.model.ConsistEnd;
 import willow.train.hexie.consist.model.ConsistTopology;
+import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
@@ -940,6 +942,59 @@ class WorkbenchUpgradesTest {
             ConsistTopology merged = consistManager.consistOfCarriage(carA).orElseThrow();
             assertEquals(2, merged.orderedCarriages().size());
             assertEquals(1, merged.connections().size());
+        }
+    }
+
+    @Test
+    void multiHookSelectionSkipsBlockedAndWrongFacingCandidates() {
+        var blocked = endpoint(CouplerTypeDirectory.ID_KNUCKLE, CouplingFacing.SOUTH);
+        var usable = endpoint(CouplerTypeDirectory.ID_KNUCKLE, CouplingFacing.SOUTH);
+        var target = endpoint(CouplerTypeDirectory.ID_KNUCKLE, CouplingFacing.NORTH);
+        var wrongEnd = endpoint(CouplerTypeDirectory.ID_KNUCKLE, CouplingFacing.NORTH);
+        var hooks = List.of(wrongEnd, blocked, usable);
+        var link = CouplingRules.selectConnection(hooks, false, List.of(target), false,
+                (a, b) -> !a.id().equals(blocked.id())).orElseThrow();
+        assertEquals(new CouplingConnection(usable.id(), target.id()), link);
+        assertTrue(CouplingRules.selectConnection(hooks, false, List.of(target), false, (a, b) -> false).isEmpty());
+        assertTrue(CouplingRules.selectConnection(hooks, false, List.of(target), true, (a, b) -> true).isEmpty());
+    }
+
+    @Test
+    void wholeConsistRedeployMatchesCompatibleHooksOnMultiHookWorkbench() throws IOException {
+        Node outer = Node.createGroup("outer").withNodeType(NodeType.COUPLER)
+                .withCouplerSpec(new CouplerSpec(CouplerTypeDirectory.ID_SCHARFENBERG, Face.SOUTH,
+                        0, .5f, 0, 0, .5f, 1, .5f));
+        Node inner = Node.createGroup("inner").withNodeType(NodeType.COUPLER)
+                .withCouplerSpec(new CouplerSpec(CouplerTypeDirectory.ID_KNUCKLE, Face.SOUTH,
+                        0, .5f, 0, 0, .5f, .75f, .5f));
+        var both = WorkbenchModels.toCellData(new SceneConfig(List.of(outer, inner), SceneConfig.CURRENT_VERSION), false);
+        var single = WorkbenchModels.toCellData(new SceneConfig(List.of(inner), SceneConfig.CURRENT_VERSION), false);
+        try (var store = new ContentAssetStore(null)) {
+            var manager = new ConsistManager();
+            var rail = new DeployAndPickupService.RailHit(new DirectedEdge(1L, Direction.FORWARD), 5, new Point3(0, 64, 0));
+            var a = deploySingleCarriageWithWorkbenchCoupler(store, manager, rail, new Cell(0, 1, 1), both, Map.of());
+            var b = deploySingleCarriageWithWorkbenchCoupler(store, manager, rail, new Cell(0, 1, 1), single, Map.of());
+            var hooks = a.definition(a.orderedCarriages().get(0)).baseCouplings();
+            assertEquals(2, hooks.size());
+            var selected = hooks.stream().filter(e -> e.model().equals(CouplerTypeDirectory.ID_KNUCKLE)).findFirst().orElseThrow();
+            var mate = b.definition(b.orderedCarriages().get(0)).baseCouplings().get(0);
+            var train = manager.coupleConsists(a.trainId(), ConsistEnd.REAR, b.trainId(), ConsistEnd.REAR,
+                    new CouplingConnection(selected.id(), mate.id()));
+            var packed = DeployAndPickupService.pickUpConsistWithMagnetoOpticalDisc(train.trainId(), manager,
+                    store, HexieCore.archives(), "Two hooks", "tester", 1_700_000_000_000L, "3.1.0");
+            assertTrue(packed.success(), packed.message());
+            var result = DeployAndPickupService.deployOntoRail(packed.populatedMedia(), rail, manager, store,
+                    HexieCore.archives(), HexieCore.bogeys(), HexieCore.couplers());
+            assertTrue(result.success(), result.message());
+            var restored = result.spawnedConsist();
+            assertEquals(List.of(false, true), restored.reversed());
+            assertEquals(1, restored.connections().size());
+            var link = restored.connections().get(0);
+            var restoredHooks = restored.definition(restored.orderedCarriages().get(0)).baseCouplings();
+            assertEquals(2, restoredHooks.size());
+            var coupled = restoredHooks.stream().filter(e -> e.id().equals(link.first())).findFirst().orElseThrow();
+            assertEquals(selected.model(), coupled.model());
+            assertEquals(selected.localComplete(), coupled.localComplete());
         }
     }
 

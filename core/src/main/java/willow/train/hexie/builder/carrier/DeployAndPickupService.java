@@ -24,7 +24,6 @@ import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
-import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
@@ -40,6 +39,7 @@ import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
+import willow.train.hexie.consist.model.CouplingRules;
 import willow.train.hexie.consist.model.VehicleKind;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.running.bogey.BogeyModel;
@@ -74,8 +74,8 @@ import willow.train.hexie.track.graph.TrackNetwork;
  *       {@link CarriageDefinition#baseBogeys()} coordinates; {@link BogeyTuning#floorOffset(int)} is applied
  *       once per carriage via {@link CarriageDefinition} so repeated pickup/deploy cycles incur
  *       {@code deltaY == 0.0}.</li>
- *   <li><strong>Zero SNBT / zero regex:</strong> All coupler adapters and archive participant sections flow
- *       strictly through Z0 strong-typed {@link CouplerCellData} and API-4
+ *   <li><strong>Zero SNBT / zero regex:</strong> Coupler adapters and archive participant sections flow
+ *       through {@link CouplerCatalog} and API-4
  *       {@link ArchiveParticipant.SectionData}.</li>
  * </ul>
  */
@@ -388,8 +388,8 @@ public final class DeployAndPickupService {
      * track position.
      *
      * <p>Applies each carriage's own {@link CrhArchive.CarriageEntry#floorHeight()} exactly once via
-     * canonical {@link CarriageDefinition}, restores coupler adapters strictly from strong-typed
-     * {@link CouplerCellData} payloads, expands API-4 {@link ArchiveParticipant.SectionData} atomically
+     * canonical {@link CarriageDefinition}, restores coupler adapters from native and
+     * add-on payloads via {@link CouplerCatalog}, expands API-4 {@link ArchiveParticipant.SectionData} atomically
      * before registering the consist in {@link ConsistManager}, mints brand-new UUIDs, and NEVER performs
      * 36m auto-coupling.
      */
@@ -487,11 +487,18 @@ public final class DeployAndPickupService {
                 int rearIdx = Math.max(spec.frontCarriageIndex(), spec.rearCarriageIndex());
                 boolean frontRev = carEntries.get(frontIdx).reversedInConsist();
                 boolean rearRev = carEntries.get(rearIdx).reversedInConsist();
-                CouplingFacing frontPref = frontRev ? CouplingFacing.NORTH : CouplingFacing.SOUTH;
-                CouplingFacing rearPref = rearRev ? CouplingFacing.SOUTH : CouplingFacing.NORTH;
-                UUID firstEp = findOrSyntheticEndpoint(endpointsPerCarriage.get(frontIdx), frontPref, usedEndpoints);
-                UUID secondEp = findOrSyntheticEndpoint(endpointsPerCarriage.get(rearIdx), rearPref, usedEndpoints);
-                connections.add(new CouplingConnection(firstEp, secondEp));
+                var link = CouplingRules.selectConnection(
+                        endpointsPerCarriage.get(frontIdx), frontRev, endpointsPerCarriage.get(rearIdx), rearRev,
+                        (a, b) -> a.kind() == spec.kind()
+                                && !usedEndpoints.contains(a.id()) && !usedEndpoints.contains(b.id())).orElse(null);
+                if (link == null) {
+                    assetStore.releaseAll(retainedAssets);
+                    return new DeployResult(false, null, "No compatible free couplers between carriages "
+                            + (frontIdx + 1) + " and " + (rearIdx + 1));
+                }
+                usedEndpoints.add(link.first());
+                usedEndpoints.add(link.second());
+                connections.add(link);
             }
 
             ConsistTopology spawned = consistManager.createConsist(
@@ -665,7 +672,7 @@ public final class DeployAndPickupService {
             if (modelName == null || modelName.isBlank()) {
                 modelName = CouplingEndpoint.DEFAULT_MODEL;
             }
-            CouplerAdapter adapter = CouplerCatalog.instance().resolveMountedAdapter(pivotState, modelName, couplerRegistry);
+            CouplerAdapter adapter = catalog.resolveMountedAdapter(pivotState, modelName, couplerRegistry);
             endpoints.add(new CouplingEndpoint(
                     UUID.randomUUID(),
                     c.pivotLocal(),
@@ -718,7 +725,7 @@ public final class DeployAndPickupService {
             if (modelName == null || modelName.isBlank()) {
                 modelName = ModelWorkbenchCellData.CouplerSpec.DEFAULT_MODEL_ID;
             }
-            CouplerAdapter adapter = resolveMountedAdapter(state, modelName, registry);
+            CouplerAdapter adapter = CouplerCatalog.instance().resolveMountedAdapter(state, modelName, registry);
             out.add(new CouplingEndpoint(
                     UUID.randomUUID(),
                     blockCenter,
@@ -863,40 +870,6 @@ public final class DeployAndPickupService {
         return builtin != null ? builtin.profile() : BuiltinBogeyProfile.CW2;
     }
 
-    private static UUID findOrSyntheticEndpoint(
-            List<CouplingEndpoint> endpoints,
-            CouplingFacing preferredFacing,
-            Set<UUID> usedEndpoints) {
-        CouplingEndpoint best = null;
-        for (CouplingEndpoint ep : endpoints) {
-            if (ep.facing() != preferredFacing || usedEndpoints.contains(ep.id())) {
-                continue;
-            }
-            if (best == null) {
-                best = ep;
-            } else if (preferredFacing == CouplingFacing.NORTH) {
-                if (ep.routeOffset() > best.routeOffset()) {
-                    best = ep;
-                }
-            } else if (preferredFacing == CouplingFacing.SOUTH) {
-                if (ep.routeOffset() < best.routeOffset()) {
-                    best = ep;
-                }
-            }
-        }
-        if (best != null) {
-            usedEndpoints.add(best.id());
-            return best.id();
-        }
-        for (CouplingEndpoint ep : endpoints) {
-            if (!usedEndpoints.contains(ep.id())) {
-                usedEndpoints.add(ep.id());
-                return ep.id();
-            }
-        }
-        return UUID.randomUUID();
-    }
-
     private static CrhArchive.CarriageEntry packSingleCarriage(
             CarriageDefinition def,
             CarriageBlockSpace space,
@@ -964,7 +937,7 @@ public final class DeployAndPickupService {
 
     /**
      * Ensures any adapter installed on canonical {@link CarriageDefinition#baseCouplings()} is
-     * reflected in the corresponding coupler cell's typed {@link CouplerCellData} payload before
+     * reflected in the corresponding coupler cell's native or add-on payload before
      * packing, preserving existing rescue-knuckle / 25G markings fields and never erasing adapters
      * already stored on the cell payload.
      */
@@ -985,39 +958,12 @@ public final class DeployAndPickupService {
             if (current == null || current.isAir()) {
                 continue;
             }
-            CouplerCellData.AdapterRecord rec = toAdapterRecord(ep.model(), adapter);
-            if (rec == null) {
-                continue;
-            }
-            Optional<CouplerCellData> existingCoupler = current.payloadAs(CouplerCellData.class);
-            if (existingCoupler.isPresent()) {
-                if (!Objects.equals(existingCoupler.get().adapter().orElse(null), rec)) {
-                    if (updated == null) {
-                        updated = new LinkedHashMap<>(rawBlocks);
-                    }
-                    updated.put(pivotCell, current.withPayload(existingCoupler.get().withAdapter(rec)));
-                }
-            } else if (current.payload().isEmpty()) {
-                if (updated == null) {
-                    updated = new LinkedHashMap<>(rawBlocks);
-                }
-                updated.put(pivotCell, current.withPayload(CouplerCellData.EMPTY.withAdapter(rec)));
-            }
+            var next = CouplerCatalog.instance().withMountedAdapter(current, ep.model(), adapter);
+            if (next.equals(current)) continue;
+            if (updated == null) updated = new LinkedHashMap<>(rawBlocks);
+            updated.put(pivotCell, next);
         }
         return updated != null ? updated : rawBlocks;
-    }
-
-    private static CouplerCellData.AdapterRecord toAdapterRecord(String baseModel, CouplerAdapter adapter) {
-        if (adapter == null) {
-            return null;
-        }
-        List<CouplerAdapter> items = adapter.items();
-        List<CouplerCellData.AdapterRecord> converted = new ArrayList<>(items.size());
-        for (CouplerAdapter item : items) {
-            converted.add(new CouplerCellData.AdapterRecord(
-                    item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset()));
-        }
-        return CouplerCellData.AdapterRecord.stack(baseModel, converted);
     }
 
     private static Map<Cell, BlockStateData> markAssembledBlocks(Map<Cell, BlockStateData> rawBlocks) {

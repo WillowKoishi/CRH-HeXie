@@ -28,6 +28,15 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.builder.archive.CrhArchive;
+import willow.train.hexie.base.archive.ArchiveParticipant;
+import willow.train.hexie.base.asset.ContentAssetStore;
+import willow.train.hexie.builder.archive.CrhArchiveCodec;
+import willow.train.hexie.consist.ConsistManager;
+import willow.train.hexie.consist.model.BogeyDefinition;
+import willow.train.hexie.consist.model.CarriageDefinition;
+import willow.train.hexie.consist.model.CouplerAdapter;
+import willow.train.hexie.consist.model.VehicleKind;
+import willow.train.hexie.running.bogey.BuiltinBogeyProfile;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.render.RenderSubmission;
 import willow.train.hexie.running.coupler.CouplerCatalog;
@@ -105,6 +114,42 @@ class RailwaysHookTest {
         assertNull(local.adapter(unmounted));
         assertEquals(original, BlockEntityPayloadCodec.decodeTagGzip(
                 unmounted.payloadAs(OpaqueNbtFallback.class).orElseThrow().gzippedNbt()));
+    }
+
+    @Test void pickupPreservesEndpointAdapterAndCopycatMaterialWhenCellIsStale() throws IOException {
+        var original = new CompoundTag();
+        original.putString("id", "railways:copycat_headstock");
+        original.putString("Material", "minecraft:oak_planks");
+        var cells = Map.of(POS, block("copycat_headstock", "knuckle").withPayload(
+                new OpaqueNbtFallback("railways:copycat_headstock", BlockEntityPayloadCodec.encodeTagGzip(original))));
+        var carId = UUID.randomUUID();
+        var space = new CarriageBlockSpace(carId, 1, cells);
+        var entry = new CrhArchive.CarriageEntry(1, 1, 1, 4, 4, false, cells, List.of(), List.of(), Map.of());
+        var registry = new CouplerRegistry();
+        var hook = DeployAndPickupService.buildCanonicalCouplings(entry, space, registry).getFirst();
+        var adapter = new CouplerAdapter("hexie:crh2a_rescue_coupler", "railways:knuckle", "hexie:crh2_auto", .25);
+        var profile = BuiltinBogeyProfile.CW2;
+        var bogey = new BogeyDefinition(UUID.randomUUID(), "hexie:cw2", 0, profile.geometry(), profile.operating());
+        var def = new CarriageDefinition(carId, List.of(bogey), List.of(hook.withAdapter(adapter)), 4, 4);
+        var manager = new ConsistManager();
+        manager.createConsist(UUID.randomUUID(), List.of(def), List.of(false), List.of(), Map.of(carId, cells), VehicleKind.NATIVE);
+
+        catalog.setAdapterCodec(new CouplerDataReloadBridge.ForeignAdapterCodec());
+        try (var store = new ContentAssetStore(null)) {
+            var packed = DeployAndPickupService.pickUpCarriageWithFloppy(carId, manager, store,
+                    new ArchiveParticipant.Registry(), "Copycat", "tester", 1_700_000_000_000L, "3.1.0");
+            assertTrue(packed.success(), packed.message());
+            var car = CrhArchiveCodec.decode(CrhArchiveCodec.encode(packed.archive())).carriages().getFirst();
+            var restored = new CarriageBlockSpace(UUID.randomUUID(), 1, car.blocks());
+            var hooks = DeployAndPickupService.buildCanonicalCouplings(car, restored, registry);
+            assertEquals(1, hooks.size());
+            assertEquals(adapter, hooks.getFirst().adapter());
+            var cleared = catalog.withAdapter(restored.getBlock(POS), null);
+            assertEquals(original, BlockEntityPayloadCodec.decodeTagGzip(
+                    cleared.payloadAs(OpaqueNbtFallback.class).orElseThrow().gzippedNbt()));
+        } finally {
+            catalog.setAdapterCodec(null);
+        }
     }
 
     @Test void deployRecoversMissingArchiveHookWithRailwaysGeometry() {

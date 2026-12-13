@@ -17,7 +17,6 @@ import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
-import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -576,7 +575,7 @@ public final class ConsistManager {
 
     /**
      * Installs or removes a {@link CouplerAdapter} on a free (uncoupled) coupling endpoint, keeping
-     * canonical {@link CarriageDefinition} and any typed {@link CouplerCellData} in {@link CarriageBlockSpace}
+     * canonical {@link CarriageDefinition} and the native or add-on cell in {@link CarriageBlockSpace}
      * synchronized atomically.
      */
     public ConsistTopology setCouplingAdapter(UUID carriageId, UUID endpointId, CouplerAdapter nextAdapter) {
@@ -606,7 +605,7 @@ public final class ConsistManager {
         if (space != null) {
             Cell couplerCell = cellForPoint(ep.blockCenter());
             BlockStateData state = space.getBlock(couplerCell);
-            var updated = CouplerCatalog.instance().withAdapter(state, toAdapterRecord(ep.model(), nextAdapter));
+            var updated = CouplerCatalog.instance().withMountedAdapter(state, ep.model(), nextAdapter);
             if (!updated.equals(state)) cellChanged = space.setBlock(couplerCell, updated);
         }
         if (defChanged) definitions.put(carriageId, updatedDef);
@@ -791,8 +790,8 @@ public final class ConsistManager {
      * <p>Validates distinct consists, identical {@code dimensionId}, non-derailed state, actual end-carriage
      * ownership &amp; end-facing alignment, unoccupied endpoints, {@link CouplingKind#RIGID}
      * (throwing {@link UnsupportedOperationException} for non-rigid endpoints), and
-     * {@link CouplingRules#canCouple} / {@link CouplingEndpoint#matches} (including typed
-     * {@link CouplerCellData} rescue adapters). Canonical {@link #definitions} are never mutated.
+     * {@link CouplingRules#canCouple} / {@link CouplingEndpoint#matches} (including mounted
+     * rescue adapters). Canonical {@link #definitions} are never mutated.
      */
     public ConsistTopology coupleConsists(UUID trainA, ConsistEnd endA,
                                           UUID trainB, ConsistEnd endB,
@@ -1335,7 +1334,7 @@ public final class ConsistManager {
 
     /**
      * Resolves the effective coupling endpoint for {@code raw} on {@code carriageId}, enriching from
-     * typed {@link CouplerCellData} in {@link CarriageBlockSpace} when an adapter was mounted on the cell.
+     * the native or add-on cell in {@link CarriageBlockSpace} when an adapter was mounted on the cell.
      */
     private CouplingEndpoint effectiveEndpoint(UUID carriageId, CouplingEndpoint raw) {
         if (raw.adapter() != null) {
@@ -1346,14 +1345,8 @@ public final class ConsistManager {
             return raw;
         }
         Cell couplerCell = cellForPoint(raw.blockCenter());
-        var adapterData = CouplerCatalog.instance().adapter(space.getBlock(couplerCell));
-        if (adapterData != null) {
-            CouplerAdapter adapter = toCouplerAdapter(raw.model(), adapterData);
-            if (adapter != null) {
-                return raw.withAdapter(adapter);
-            }
-        }
-        return raw;
+        var adapter = CouplerCatalog.instance().resolveMountedAdapter(space.getBlock(couplerCell), raw.model(), null);
+        return adapter == null ? raw : raw.withAdapter(adapter);
     }
 
     private static double effectiveRouteOffset(CouplingEndpoint ep, boolean carriageReversed) {
@@ -1444,28 +1437,6 @@ public final class ConsistManager {
                 (int) Math.floor(point.x()),
                 (int) Math.floor(point.y()),
                 (int) Math.floor(point.z()));
-    }
-
-    private static CouplerAdapter toCouplerAdapter(String baseModel, CouplerCellData.AdapterRecord rec) {
-        if (rec == null) return null;
-        List<CouplerCellData.AdapterRecord> items = rec.items();
-        List<CouplerAdapter> converted = new ArrayList<>(items.size());
-        for (CouplerCellData.AdapterRecord item : items) {
-            converted.add(new CouplerAdapter(
-                    item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset()));
-        }
-        return CouplerAdapter.stack(baseModel, converted);
-    }
-
-    private static CouplerCellData.AdapterRecord toAdapterRecord(String baseModel, CouplerAdapter adapter) {
-        if (adapter == null) return null;
-        List<CouplerAdapter> items = adapter.items();
-        List<CouplerCellData.AdapterRecord> converted = new ArrayList<>(items.size());
-        for (CouplerAdapter item : items) {
-            converted.add(new CouplerCellData.AdapterRecord(
-                    item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset()));
-        }
-        return CouplerCellData.AdapterRecord.stack(baseModel, converted);
     }
 
     private static String normalizeDimensionId(String dimensionId) {
