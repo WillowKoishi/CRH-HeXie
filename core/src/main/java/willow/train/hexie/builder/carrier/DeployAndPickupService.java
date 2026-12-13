@@ -665,7 +665,7 @@ public final class DeployAndPickupService {
             if (modelName == null || modelName.isBlank()) {
                 modelName = CouplingEndpoint.DEFAULT_MODEL;
             }
-            CouplerAdapter adapter = resolveMountedAdapter(pivotState, modelName, couplerRegistry);
+            CouplerAdapter adapter = CouplerCatalog.instance().resolveMountedAdapter(pivotState, modelName, couplerRegistry);
             endpoints.add(new CouplingEndpoint(
                     UUID.randomUUID(),
                     c.pivotLocal(),
@@ -748,49 +748,7 @@ public final class DeployAndPickupService {
         var type = def.type();
         return new CouplingEndpoint(UUID.randomUUID(), center, BlockStateRotator.toCouplingFacing(def.direction()),
                 type.axis(), type.start(), type.complete(), type.kind(), type.maxExtension(), type.model(),
-                resolveMountedAdapter(state, type.model(), registry));
-    }
-
-    /**
-     * Reads any mounted reversible adapter stack strictly from strong-typed Z0 {@link CouplerCellData}
-     * (zero SNBT string parsing), preferring live {@link CouplerRegistry} definitions when registered.
-     */
-    private static CouplerAdapter resolveMountedAdapter(
-            BlockStateData couplerState,
-            String baseModel,
-            CouplerRegistry couplerRegistry) {
-        if (couplerState == null || couplerState.isAir()) {
-            return null;
-        }
-        var rec = CouplerCatalog.instance().adapter(couplerState);
-        if (rec == null) return null;
-        List<CouplerCellData.AdapterRecord> items = rec.items();
-        List<CouplerAdapter> layers = new ArrayList<>(items.size());
-        String exposed = CouplerAdapter.canonicalizeModel(baseModel);
-        for (CouplerCellData.AdapterRecord item : items) {
-            CouplerAdapter layer = null;
-            if (couplerRegistry != null) {
-                CouplerAdapter registered = couplerRegistry.findAdapter(item.itemId()).orElse(null);
-                if (registered != null && registered.otherModel(exposed) != null) {
-                    layer = registered;
-                }
-            }
-            if (layer == null) {
-                CouplerAdapter fromPayload = new CouplerAdapter(
-                        item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset());
-                if (fromPayload.otherModel(exposed) != null) {
-                    layer = fromPayload;
-                }
-            }
-            if (layer == null) {
-                LOG.log(Level.FINE, "Ignoring incompatible coupler adapter '" + item.itemId()
-                        + "' for exposed model '" + exposed + "'");
-                return null;
-            }
-            exposed = layer.otherModel(exposed);
-            layers.add(layer);
-        }
-        return CouplerAdapter.stack(baseModel, layers);
+                CouplerCatalog.instance().resolveMountedAdapter(state, type.model(), registry));
     }
 
     private static CouplerType resolveCouplerType(

@@ -85,6 +85,7 @@ public final class CreateConsoleTimetableBridge {
                 ? timetableItem(Schedule.fromTag(player.registryAccess(), stored), player.registryAccess())
                 : ItemStack.EMPTY;
         CompoundTag replacement = next == null ? new CompoundTag() : next.write(player.registryAccess());
+        if (next != null) rememberOwner(replacement, player);
         console.readTimetable(replacement);
         exchangeItems(player, hand, inserting, returned);
         exchangeMessage(player, inserting);
@@ -166,6 +167,7 @@ public final class CreateConsoleTimetableBridge {
                     }
                 }
                 CompoundTag baseTag = next.write(registries);
+                rememberOwner(baseTag, player);
                 byte[] ownerBytes = encodeTimetableTag(markSharedCopy(baseTag, false));
                 byte[] copyBytes = encodeTimetableTag(markSharedCopy(baseTag, true));
                 for (ConsistConsoleSlot slot : allConsoles) {
@@ -175,7 +177,7 @@ public final class CreateConsoleTimetableBridge {
                             isClicked ? ownerBytes : copyBytes);
                 }
                 CreateShadowTrainManager.onConsistSharedScheduleReplaced(
-                        topo.trainId(), msg.carriageId(), cell, next, registries);
+                        topo.trainId(), msg.carriageId(), cell, next, registries, player.getUUID());
             } else {
                 // Extraction:
                 // - During a timetable conflict, eject ONLY the consoles matching the clicked definition
@@ -203,7 +205,7 @@ public final class CreateConsoleTimetableBridge {
                 }
 
                 if (!conflicting || remainingWithSchedule.isEmpty()) {
-                    CreateShadowTrainManager.onConsistSharedScheduleCleared(topo.trainId());
+                    CreateShadowTrainManager.onConsistSharedScheduleCleared(topo.trainId(), registries);
                 } else if (!hasDistinctTimetables(remainingWithSchedule)) {
                     // Conflict resolved down to one unique surviving schedule: re-share it to empty consoles!
                     ConsistConsoleSlot survivor = remainingWithSchedule.get(0);
@@ -350,6 +352,12 @@ public final class CreateConsoleTimetableBridge {
         ItemStack item = AllItems.SCHEDULE.asStack();
         item.set(AllDataComponents.TRAIN_SCHEDULE, schedule.write(registries));
         return item;
+    }
+
+    private static void rememberOwner(CompoundTag timetable, Player player) {
+        var execution = new CompoundTag();
+        execution.putUUID("Owner", player.getUUID());
+        timetable.put(EXECUTION_KEY, execution);
     }
 
     private static Schedule readScheduleItem(Player player, InteractionHand hand) {

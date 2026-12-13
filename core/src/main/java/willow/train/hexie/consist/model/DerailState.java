@@ -30,7 +30,8 @@ public record DerailState(Status status, Reason reason, String detail,
         HIGH_STRESS,
         COLLISION,
         INCOMPATIBLE_TRACK,
-        CONSTRAINT_FAILURE
+        CONSTRAINT_FAILURE,
+        LEGACY_DERAILMENT
     }
 
     /** World pose and residual coast-down velocity (m/s) of a derailed carriage. */

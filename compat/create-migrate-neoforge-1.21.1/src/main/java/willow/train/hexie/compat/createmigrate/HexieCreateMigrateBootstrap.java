@@ -18,8 +18,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
-import net.neoforged.neoforge.event.server.ServerStoppingEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 import org.slf4j.Logger;
@@ -29,9 +28,6 @@ import org.slf4j.Logger;
  */
 final class HexieCreateMigrateBootstrap {
     private static final Logger LOGGER = LogUtils.getLogger();
-
-    /** Wait 2 ticks after ServerStarted so Create's GlobalRailwayManager and CreateTrackGraphBridge finish initial sync. */
-    private static final int INITIAL_MIGRATION_DELAY_TICKS = 2;
 
     private static final DeferredRegister<EntityType<?>> LEGACY_ENTITIES =
             DeferredRegister.create(Registries.ENTITY_TYPE, "hexie");
@@ -44,9 +40,6 @@ final class HexieCreateMigrateBootstrap {
                             .updateInterval(20)
                             .build("hexie:create_assembled_carriage"));
 
-    private static volatile boolean serverActive = false;
-    private static volatile boolean initialPassCompleted = false;
-    private static int ticksSinceStart = 0;
 
     private HexieCreateMigrateBootstrap() {
     }
@@ -57,42 +50,17 @@ final class HexieCreateMigrateBootstrap {
             modEventBus.addListener(ClientHooks::onRegisterRenderers);
         }
 
-        NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onServerStarted);
-        NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onServerStopping);
-        NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onServerTickPost);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, HexieCreateMigrateBootstrap::onServerStarted);
         NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onPlayerLoggedIn);
         LOGGER.info("[HeXie Create Migrate] Legacy Create save migration module initialized.");
     }
 
-    static boolean initialPassCompleted() {
-        return initialPassCompleted;
-    }
-
     private static void onServerStarted(ServerStartedEvent event) {
-        serverActive = true;
-        initialPassCompleted = false;
-        ticksSinceStart = 0;
-    }
-
-    private static void onServerStopping(ServerStoppingEvent event) {
-        serverActive = false;
-        initialPassCompleted = false;
-        ticksSinceStart = 0;
-    }
-
-    private static void onServerTickPost(ServerTickEvent.Post event) {
-        if (!serverActive || initialPassCompleted) {
-            return;
-        }
-        ticksSinceStart++;
-        if (ticksSinceStart < INITIAL_MIGRATION_DELAY_TICKS) {
-            return;
-        }
-        initialPassCompleted = true;
+        // Core consists and Create track graphs are ready. Managed trains have never ticked in Create.
         try {
             LegacyCreateTrainMigrator.MigrationResult result =
-                    LegacyCreateTrainMigrator.migrateServer(event.getServer(), false);
+                    LegacyCreateTrainMigrator.migrateServer(event.getServer());
             if (result.trainsMigrated() > 0 || result.assetsMigrated() > 0) {
                 LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(event.getServer());
                 for (ServerPlayer player : event.getServer().getPlayerList().getPlayers()) {
@@ -115,9 +83,6 @@ final class HexieCreateMigrateBootstrap {
 
     private static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) {
-            return;
-        }
-        if (!initialPassCompleted) {
             return;
         }
         LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(player.server);

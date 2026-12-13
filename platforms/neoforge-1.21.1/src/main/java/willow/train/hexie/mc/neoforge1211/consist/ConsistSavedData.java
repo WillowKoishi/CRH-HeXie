@@ -11,8 +11,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import willow.train.hexie.consist.ConsistManager;
 import willow.train.hexie.consist.ConsistStateCodec;
 
@@ -21,7 +19,6 @@ import willow.train.hexie.consist.ConsistStateCodec;
  * and Z1/Z3 per-consist track anchors, delegating binary v4 serialization to {@link ConsistStateCodec}.
  */
 public final class ConsistSavedData extends SavedData {
-    private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-ConsistSave-NeoForge1211");
     public static final String DATA_NAME = "hexie_consists_v3";
     private static final String KEY_BLOB = "ConsistBlob";
 
@@ -48,17 +45,19 @@ public final class ConsistSavedData extends SavedData {
     }
 
     public void bindAndRestore(ConsistManager manager, Function<UUID, ConsistStateCodec.TrackAnchor> anchorLookup) {
-        this.boundManager = Objects.requireNonNull(manager, "manager");
+        Objects.requireNonNull(manager, "manager");
         this.anchorLookup = anchorLookup == null ? id -> null : anchorLookup;
         this.restoredAnchors.clear();
         if (pendingBytes.length > 0) {
             try {
                 ConsistStateCodec.decodeInto(pendingBytes, manager, restoredAnchors);
             } catch (IOException ex) {
-                LOGGER.error("Failed to decode persisted Z2 consists", ex);
+                // Never bind an empty manager after a failed read. Shutdown may still request a save.
+                throw new IllegalStateException("Cannot restore " + DATA_NAME + ".dat. Original train data retained.", ex);
             }
             pendingBytes = new byte[0];
         }
+        this.boundManager = manager;
     }
 
     public ConsistStateCodec.TrackAnchor restoredAnchor(UUID trainId) {
@@ -71,7 +70,7 @@ public final class ConsistSavedData extends SavedData {
             try {
                 tag.putByteArray(KEY_BLOB, ConsistStateCodec.encodeAll(boundManager, anchorLookup));
             } catch (IOException ex) {
-                LOGGER.error("Failed to encode Z2 consists for SavedData", ex);
+                throw new IllegalStateException("Refusing to save empty train data after an encoding failure", ex);
             }
         } else if (pendingBytes.length > 0) {
             tag.putByteArray(KEY_BLOB, pendingBytes);

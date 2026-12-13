@@ -1,217 +1,87 @@
 package willow.train.hexie.compat.createmigrate;
 
-import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Locale;
-import java.util.Optional;
-import java.util.stream.Stream;
+import java.util.Map;
+import java.util.Set;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.storage.LevelResource;
-import org.slf4j.Logger;
 import willow.train.hexie.base.asset.AssetHash;
-import willow.train.hexie.base.asset.AssetKind;
-import willow.train.hexie.base.asset.ContentAssetStore;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
+import willow.train.hexie.consist.sync.CarriageBlockSpace;
+import willow.train.hexie.custom.CustomArchiveParticipant;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
-import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 
-/**
- * Idempotently imports legacy {@code <= 1.1.3} world asset directories into HeXie's
- * content-addressed {@code <world>/hexie_assets/} store without deleting the original files.
- *
- * <ul>
- *   <li>{@code data/hexie_paints/blobs/*.png} &rarr; {@link FreePaintServerStore#savePaintBlob}</li>
- *   <li>{@code data/hexie_stickers/*.png} &rarr; {@link FreePaintServerStore#saveStickerPng}</li>
- *   <li>{@code data/hexie_workbench_assets/*} &rarr; {@link FreePaintServerStore#saveWorkbenchAsset}</li>
- *   <li>{@code data/hexie_crh_archives/*} &rarr; {@link ContentAssetStore#put} ({@link AssetKind#CRH_ARCHIVE})</li>
- * </ul>
- */
-public final class LegacyAssetMigrator {
-    private static final Logger LOGGER = LogUtils.getLogger();
+/** Resolve only the content hashes of managed carriages. Never import the world's entire asset library. */
+final class LegacyAssetMigrator {
+    private final MinecraftServer server;
+    private final Path data;
+    private Map<String, Path> files;
+    private int imported;
 
-    public record Report(int paints, int stickers, int workbench, int archives) {
-        public int total() {
-            return paints + stickers + workbench + archives;
-        }
+    LegacyAssetMigrator(MinecraftServer server) {
+        this.server = server;
+        this.data = server.getWorldPath(LevelResource.ROOT).resolve("data");
     }
 
-    private LegacyAssetMigrator() {}
+    int imported() { return imported; }
 
-    public static Report migrateAll(MinecraftServer server) {
-        if (server == null) {
-            return new Report(0, 0, 0, 0);
+    Set<String> prepare(CarriageBlockSpace space) throws IOException {
+        Set<String> hashes = new HashSet<>();
+        for (var state : space.cells().values()) {
+            for (AssetHash hash : state.referencedAssets()) hashes.add(hash.hex());
         }
-        Path dataDir = server.getWorldPath(LevelResource.ROOT).resolve("data");
-        if (!Files.isDirectory(dataDir)) {
-            return new Report(0, 0, 0, 0);
+        for (var att : space.allAttachments()) {
+            for (AssetHash hash : att.referencedAssets()) hashes.add(hash.hex());
         }
-
-        int paints = migratePaintBlobs(server, dataDir.resolve("hexie_paints").resolve("blobs"));
-        paints += migratePaintBlobs(server, dataDir.resolve("hexie_paints"));
-        int stickers = migrateStickers(dataDir.resolve("hexie_stickers"));
-        int workbench = migrateWorkbenchAssets(dataDir.resolve("hexie_workbench_assets"));
-        int archives = migrateArchives(dataDir.resolve("hexie_crh_archives"));
-
-        Report report = new Report(paints, stickers, workbench, archives);
-        if (report.total() > 0) {
-            LOGGER.info("[HeXie Create Migrate] Imported legacy assets: {} paint(s), {} sticker(s), {} workbench blob(s), {} archive(s).",
-                    paints, stickers, workbench, archives);
-        }
-        return report;
-    }
-
-    private static int migratePaintBlobs(MinecraftServer server, Path dir) {
-        if (!Files.isDirectory(dir)) {
-            return 0;
-        }
-        int imported = 0;
-        try (Stream<Path> files = Files.list(dir)) {
-            for (Path file : files.toList()) {
-                if (!Files.isRegularFile(file)) {
-                    continue;
-                }
-                String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (!name.endsWith(".png")) {
-                    continue;
-                }
-                String expected = extractValidHashStem(name);
-                if (expected != null && FreePaintServerStore.hasVerifiedPaintBlob(expected)) {
-                    continue;
-                }
-                byte[] bytes = readSafe(file);
-                if (bytes == null || bytes.length == 0) {
-                    continue;
-                }
-                if (FreePaintServerStore.savePaintBlob(server, expected, bytes).isPresent()) {
-                    imported++;
-                } else if (expected != null && FreePaintServerStore.savePaintBlob(server, null, bytes).isPresent()) {
-                    imported++;
-                }
+        for (String hash : hashes) importIfNeeded(hash);
+        // Model blobs must be available before their embedded texture references can be resolved.
+        for (var state : space.cells().values()) {
+            var model = state.payloadAs(ModelWorkbenchCellData.class).orElse(null);
+            if (model == null) continue;
+            for (var hash : CustomArchiveParticipant.collectTransitiveWorkbenchTextures(
+                    model, key -> FreePaintServerStore.getAsset(key.hex()))) {
+                if (hashes.add(hash.hex())) importIfNeeded(hash.hex());
             }
-        } catch (IOException ex) {
-            LOGGER.warn("[HeXie Create Migrate] Failed scanning legacy paint directory {}", dir, ex);
         }
-        return imported;
+        return Set.copyOf(hashes);
     }
 
-    private static int migrateStickers(Path dir) {
-        if (!Files.isDirectory(dir)) {
-            return 0;
-        }
-        int imported = 0;
-        try (Stream<Path> files = Files.walk(dir, 2)) {
-            for (Path file : files.toList()) {
-                if (!Files.isRegularFile(file)) {
-                    continue;
-                }
-                String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (!name.endsWith(".png")) {
-                    continue;
-                }
-                String expected = extractValidHashStem(name);
-                if (expected != null && FreePaintServerStore.hasVerifiedStickerPng(expected)) {
-                    continue;
-                }
-                byte[] bytes = readSafe(file);
-                if (bytes == null || bytes.length == 0) {
-                    continue;
-                }
-                if (FreePaintServerStore.saveStickerPng(expected, bytes).isPresent()) {
-                    imported++;
-                } else if (expected != null && FreePaintServerStore.saveStickerPng(null, bytes).isPresent()) {
-                    imported++;
-                }
+    private void importIfNeeded(String hash) throws IOException {
+        if (FreePaintServerStore.hasAsset(hash)) return;
+        if (files == null) files = index(data);
+        Path file = files.get(hash);
+        if (file == null) throw new IOException("Missing managed carriage asset " + hash);
+        byte[] bytes = Files.readAllBytes(file);
+        boolean ok = switch (data.relativize(file).getName(0).toString()) {
+            case "hexie_paints" -> FreePaintServerStore.savePaintBlob(server, hash, bytes).isPresent();
+            case "hexie_stickers" -> FreePaintServerStore.saveStickerPng(hash, bytes).isPresent();
+            default -> FreePaintServerStore.saveWorkbenchAsset(hash, bytes).isPresent();
+        };
+        if (!ok) throw new IOException("Cannot import managed carriage asset " + hash);
+        imported++;
+    }
+
+    private static Map<String, Path> index(Path data) throws IOException {
+        Map<String, Path> index = new HashMap<>();
+        for (String name : new String[]{"hexie_paints", "hexie_stickers", "hexie_workbench_assets"}) {
+            Path dir = data.resolve(name);
+            if (!Files.isDirectory(dir)) continue;
+            try (var files = Files.walk(dir, 3)) {
+                files.filter(Files::isRegularFile).forEach(path -> {
+                    String filename = path.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (filename.endsWith(".tmp") || filename.endsWith(".bak")) return;
+                    if (!name.equals("hexie_workbench_assets") && !filename.endsWith(".png")) return;
+                    int dot = filename.indexOf('.');
+                    String stem = dot < 0 ? filename : filename.substring(0, dot);
+                    if (AssetHash.isValidHex(stem)) index.putIfAbsent(stem, path);
+                });
             }
-        } catch (IOException ex) {
-            LOGGER.warn("[HeXie Create Migrate] Failed scanning legacy sticker directory {}", dir, ex);
         }
-        return imported;
-    }
-
-    private static int migrateWorkbenchAssets(Path dir) {
-        if (!Files.isDirectory(dir)) {
-            return 0;
-        }
-        int imported = 0;
-        try (Stream<Path> files = Files.walk(dir, 3)) {
-            for (Path file : files.toList()) {
-                if (!Files.isRegularFile(file)) {
-                    continue;
-                }
-                String name = file.getFileName().toString();
-                if (name.endsWith(".tmp") || name.endsWith(".bak")) {
-                    continue;
-                }
-                String expected = extractValidHashStem(name);
-                if (expected != null && FreePaintServerStore.hasAsset(expected)) {
-                    continue;
-                }
-                byte[] bytes = readSafe(file);
-                if (bytes == null || bytes.length == 0) {
-                    continue;
-                }
-                if (FreePaintServerStore.saveWorkbenchAsset(expected, bytes).isPresent()) {
-                    imported++;
-                } else if (expected != null && FreePaintServerStore.saveWorkbenchAsset(null, bytes).isPresent()) {
-                    imported++;
-                }
-            }
-        } catch (IOException ex) {
-            LOGGER.warn("[HeXie Create Migrate] Failed scanning legacy workbench asset directory {}", dir, ex);
-        }
-        return imported;
-    }
-
-    private static int migrateArchives(Path dir) {
-        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
-        if (storeOpt.isEmpty() || !Files.isDirectory(dir)) {
-            return 0;
-        }
-        ContentAssetStore store = storeOpt.get();
-        int imported = 0;
-        try (Stream<Path> files = Files.walk(dir, 2)) {
-            for (Path file : files.toList()) {
-                if (!Files.isRegularFile(file)) {
-                    continue;
-                }
-                String name = file.getFileName().toString();
-                if (name.endsWith(".tmp") || name.endsWith(".bak")) {
-                    continue;
-                }
-                String expected = extractValidHashStem(name);
-                if (expected != null && store.has(new AssetHash(expected))) {
-                    continue;
-                }
-                byte[] bytes = readSafe(file);
-                if (bytes == null || bytes.length == 0) {
-                    continue;
-                }
-                try {
-                    store.put(AssetKind.CRH_ARCHIVE, bytes);
-                    imported++;
-                } catch (Exception ex) {
-                    LOGGER.debug("[HeXie Create Migrate] Skipped legacy archive {}", file, ex);
-                }
-            }
-        } catch (IOException ex) {
-            LOGGER.warn("[HeXie Create Migrate] Failed scanning legacy archive directory {}", dir, ex);
-        }
-        return imported;
-    }
-
-    private static String extractValidHashStem(String fileName) {
-        int dot = fileName.indexOf('.');
-        String stem = (dot > 0 ? fileName.substring(0, dot) : fileName).toLowerCase(Locale.ROOT);
-        return AssetHash.isValidHex(stem) ? stem : null;
-    }
-
-    private static byte[] readSafe(Path file) {
-        try {
-            return Files.readAllBytes(file);
-        } catch (IOException ex) {
-            LOGGER.warn("[HeXie Create Migrate] Could not read legacy asset file {}", file, ex);
-            return null;
-        }
+        return index;
     }
 }

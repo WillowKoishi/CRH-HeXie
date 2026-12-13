@@ -19,6 +19,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.consist.model.CouplerAdapter;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.base.util.MiniJson;
@@ -66,6 +67,43 @@ public final class CouplerCatalog {
         var codec = adapterCodec;
         return codec != null && payload instanceof OpaqueNbtFallback foreign && find(state).isPresent()
                 ? codec.read(foreign) : null;
+    }
+
+    /** The same reversible stack rules apply to archived, native and add-on blocks. */
+    public CouplerAdapter resolveMountedAdapter(
+            BlockStateData couplerState,
+            String baseModel,
+            CouplerRegistry couplerRegistry) {
+        if (couplerState == null || couplerState.isAir()) {
+            return null;
+        }
+        var rec = adapter(couplerState);
+        if (rec == null) return null;
+        List<CouplerCellData.AdapterRecord> items = rec.items();
+        List<CouplerAdapter> layers = new ArrayList<>(items.size());
+        String exposed = CouplerAdapter.canonicalizeModel(baseModel);
+        for (CouplerCellData.AdapterRecord item : items) {
+            CouplerAdapter layer = null;
+            if (couplerRegistry != null) {
+                CouplerAdapter registered = couplerRegistry.findAdapter(item.itemId()).orElse(null);
+                if (registered != null && registered.otherModel(exposed) != null) {
+                    layer = registered;
+                }
+            }
+            if (layer == null) {
+                CouplerAdapter fromPayload = new CouplerAdapter(
+                        item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset());
+                if (fromPayload.otherModel(exposed) != null) {
+                    layer = fromPayload;
+                }
+            }
+            if (layer == null) {
+                return null;
+            }
+            exposed = layer.otherModel(exposed);
+            layers.add(layer);
+        }
+        return CouplerAdapter.stack(baseModel, layers);
     }
 
     public BlockStateData withAdapter(BlockStateData state, CouplerCellData.AdapterRecord next) {

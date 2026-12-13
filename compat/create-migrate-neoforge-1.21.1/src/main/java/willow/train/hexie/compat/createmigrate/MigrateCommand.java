@@ -44,17 +44,17 @@ public final class MigrateCommand {
                 state.migratedCreateTrains().size(),
                 state.migratedAssemblies().size(),
                 state.migratedEntities().size(),
-                liveCreateTrains), false);
+                liveCreateTrains, LegacyCreateTrainMigrator.pending(server)), false);
         return 1;
     }
 
     private static int runMigration(CommandSourceStack source) {
         LegacyCreateTrainMigrator.MigrationResult result =
-                LegacyCreateTrainMigrator.migrateServer(source.getServer(), true);
+                LegacyCreateTrainMigrator.migrateServer(source.getServer());
         source.sendSuccess(() -> Component.translatable(
                 "hexie_create_migrate.cmd.run",
                 result.trainsMigrated(),
-                result.assetsMigrated()), true);
+                result.assetsMigrated(), LegacyCreateTrainMigrator.pending(source.getServer())), true);
         return Math.max(1, result.trainsMigrated() + result.assetsMigrated());
     }
 
