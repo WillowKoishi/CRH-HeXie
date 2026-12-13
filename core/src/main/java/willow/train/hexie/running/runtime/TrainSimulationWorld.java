@@ -931,7 +931,8 @@ public final class TrainSimulationWorld {
                 ? savedAnchor.dimensionId()
                 : (dimensionId == null || dimensionId.isBlank() ? topology.dimensionId() : dimensionId);
 
-        if (network != null) {
+        // A nearby rail (even an old anchor) is not a request to rerail a saved wreck.
+        if (!topology.derailState().isDerailed() && network != null) {
             if (savedAnchor != null && network.hasEdge(savedAnchor.edgeId())) {
                 DirectedEdge edge = new DirectedEdge(savedAnchor.edgeId(),
                         savedAnchor.backward() ? Direction.BACKWARD : Direction.FORWARD);

@@ -5,6 +5,7 @@
   "plugin": "willow.train.hexie.compat.createmigrate.mixin.CreateMigrateMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "MixinLegacyRailwaySavedData",
     "MixinLegacyCarriageBogey"
   ],
   "injectors": {

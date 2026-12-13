@@ -3,8 +3,6 @@ package willow.train.hexie.compat.createmigrate.mixin;
 import com.simibubi.create.AllBlocks;
 import com.simibubi.create.content.trains.bogey.AbstractBogeyBlock;
 import com.simibubi.create.content.trains.entity.CarriageBogey;
-import com.simibubi.create.content.trains.graph.DimensionPalette;
-import com.simibubi.create.content.trains.graph.TrackGraph;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
@@ -15,14 +13,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
 /**
- * Prevents {@link CarriageBogey#read(CompoundTag, TrackGraph, DimensionPalette)} from throwing a
- * {@link ClassCastException} (which aborts the entire {@code create_tracks.dat} load and drops all
- * Create {@link TrackGraph}s and {@code Train}s) when a legacy {@code <= 1.1.3} save references a
- * HeXie bogey block (now {@code StandaloneBogeyBlock}) or any removed third-party bogey block.
- *
- * <p>Substitutes {@code create:small_bogey} during deserialization and preserves the original
- * block ID under {@code BogeyData.HexieLegacyBogeyBlock} so {@code LegacyCreateTrainMigrator}
- * recovers the exact canonical HeXie bogey model and removes the legacy Create train cleanly.</p>
+ * Old HeXie bogey blocks are no longer Create bogey classes. Protect Create's cast without
+ * claiming the train. A regular train keeps its Create lifecycle, even with such a bogey.
  */
 @Mixin(value = CarriageBogey.class, remap = false)
 public abstract class MixinLegacyCarriageBogey {
@@ -34,7 +26,8 @@ public abstract class MixinLegacyCarriageBogey {
         }
         String rawType = tag.getString("Type");
         ResourceLocation rl = ResourceLocation.tryParse(rawType);
-        Block block = rl != null ? BuiltInRegistries.BLOCK.get(rl) : null;
+        if (rl == null || !"hexie".equals(rl.getNamespace())) return tag;
+        Block block = BuiltInRegistries.BLOCK.get(rl);
         if (block instanceof AbstractBogeyBlock<?>) {
             return tag;
         }
@@ -44,9 +37,7 @@ public abstract class MixinLegacyCarriageBogey {
         CompoundTag bogeyData = sanitized.contains("BogeyData", Tag.TAG_COMPOUND)
                 ? sanitized.getCompound("BogeyData").copy()
                 : new CompoundTag();
-        if (rawType != null && !rawType.isBlank()) {
-            bogeyData.putString("HexieLegacyBogeyBlock", rawType);
-        }
+        bogeyData.putString("HexieLegacyBogeyBlock", rawType);
         sanitized.put("BogeyData", bogeyData);
         return sanitized;
     }

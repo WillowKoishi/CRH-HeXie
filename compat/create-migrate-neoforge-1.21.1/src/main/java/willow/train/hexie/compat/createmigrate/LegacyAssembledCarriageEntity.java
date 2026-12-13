@@ -9,15 +9,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.Level;
 
-/**
- * Temporary collector entity registered exclusively by {@code hexie_create_migrate} under the
- * legacy entity ID {@code hexie:create_assembled_carriage}.
- *
- * <p>Prevents Minecraft from silently discarding chunk-saved legacy Create carriage entities on
- * load, captures their raw NBT ({@code HexieStructure}, {@code WorkingState}, {@code Contraption},
- * {@code HexieStickers}, {@code TrainId}), hands off unmigrated structures to
- * {@link LegacyCreateTrainMigrator}, and immediately discards itself.</p>
- */
+/** A chunk copy is never a source of train ownership. The original is held in RailwaySavedData. */
 public final class LegacyAssembledCarriageEntity extends Entity {
     private CompoundTag capturedTag;
     private UUID legacyTrainId;
@@ -28,14 +20,6 @@ public final class LegacyAssembledCarriageEntity extends Entity {
         this.noPhysics = true;
     }
 
-    public CompoundTag capturedTag() {
-        return capturedTag;
-    }
-
-    public UUID legacyTrainId() {
-        return legacyTrainId;
-    }
-
     @Override
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         // No synched data needed; entity discards immediately after migration.
@@ -43,19 +27,12 @@ public final class LegacyAssembledCarriageEntity extends Entity {
 
     @Override
     public void tick() {
-        if (level().isClientSide) {
-            return;
+        if (!(level() instanceof ServerLevel level) || legacyTrainId == null || waitTicks++ % 100 != 0) return;
+        var state = LegacyMigrationSavedData.getOrCreate(level.getServer());
+        if (state.isCreateTrainMigrated(legacyTrainId)) {
+            state.markEntityMigrated(getUUID());
+            discard();
         }
-        // Wait until the server's initial post-TrackGraph migration pass has executed so trains
-        // already converted from Create.RAILWAYS / hexie_carriage_snapshots.dat are recognized.
-        if (!HexieCreateMigrateMod.initialPassCompleted() && waitTicks < 40) {
-            waitTicks++;
-            return;
-        }
-        if (level() instanceof ServerLevel serverLevel) {
-            LegacyCreateTrainMigrator.handleLegacyEntity(serverLevel, this);
-        }
-        discard();
     }
 
     @Override
@@ -77,7 +54,7 @@ public final class LegacyAssembledCarriageEntity extends Entity {
 
     @Override
     protected void addAdditionalSaveData(CompoundTag compound) {
-        // Only preserve captured tag if unloaded before migration completed.
+        // Unclaimed or pending chunk copies must survive a save and reload.
         if (capturedTag != null) {
             for (String key : capturedTag.getAllKeys()) {
                 if (!compound.contains(key)) {
@@ -89,6 +66,6 @@ public final class LegacyAssembledCarriageEntity extends Entity {
 
     @Override
     public boolean shouldBeSaved() {
-        return !isRemoved() && capturedTag != null && !HexieCreateMigrateMod.initialPassCompleted();
+        return !isRemoved() && capturedTag != null;
     }
 }

@@ -1,12 +1,11 @@
 package willow.train.hexie.compat.createmigrate;
 
 import com.mojang.logging.LogUtils;
-import com.simibubi.create.Create;
 import com.simibubi.create.api.contraption.storage.fluid.MountedFluidStorageType;
 import com.simibubi.create.api.contraption.storage.item.MountedItemStorageType;
 import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.minecart.TrainCargoManager;
-import com.simibubi.create.content.trains.GlobalRailwayManager;
+import com.simibubi.create.content.trains.RailwaySavedData;
 import com.simibubi.create.content.trains.bogey.BogeyStyle;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageBogey;
@@ -16,8 +15,9 @@ import com.simibubi.create.content.trains.entity.Train;
 import com.simibubi.create.content.trains.entity.TravellingPoint;
 import com.simibubi.create.content.trains.graph.DimensionPalette;
 import com.simibubi.create.content.trains.graph.TrackNodeLocation;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -33,6 +33,7 @@ import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceKey;
@@ -48,14 +49,15 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
@@ -69,9 +71,7 @@ import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.builder.archive.MissingBlockMigration;
 import willow.train.hexie.builder.bench.BlockStateRotator;
 import willow.train.hexie.compat.create.shadow.CreateShadowTrainManager;
-import willow.train.hexie.compat.create.shadow.HexieShadowTrain;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
-import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.CarriageSourceInfo;
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.CreateTrainLegacyLink;
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.DimensionSnapshots;
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.LegacyCabModule;
@@ -82,9 +82,6 @@ import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.RuntimeCarri
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.SavedBodyPose;
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.SnapshotAssembly;
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.SnapshotCarriage;
-import willow.train.hexie.custom.CustomArchiveParticipant;
-import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
-import willow.train.hexie.traincontrol.cab.StationStopControl;
 import willow.train.hexie.consist.model.BogeyDefinition;
 import willow.train.hexie.consist.model.BogeyMount;
 import willow.train.hexie.consist.model.CarriageDefinition;
@@ -98,6 +95,7 @@ import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.model.VehicleKind;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
 import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlockEntity;
@@ -121,12 +119,7 @@ import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.graph.TrackGeometry;
 import willow.train.hexie.track.graph.TrackNetwork;
 
-/**
- * Converts legacy {@code <= 1.1.3} Create-based HeXie trains ({@code Create.RAILWAYS.trains},
- * {@code data/hexie_carriage_snapshots.dat}, and chunk-loaded {@code hexie:create_assembled_carriage}
- * entities) into native HeXie {@link ConsistTopology} instances attached onto live
- * {@link CreateTrackGraphBridge}-synced {@link TrackNetwork} edges.
- */
+/** Converts only legacy CompatibilityTrain records isolated from Create during deserialization. */
 public final class LegacyCreateTrainMigrator {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final double DEFAULT_TRACK_PIVOT_Y = 1.5 - BogeyTuning.RAIL_SURFACE_HEIGHT;
@@ -176,129 +169,210 @@ public final class LegacyCreateTrainMigrator {
 
     private LegacyCreateTrainMigrator() {}
 
-    /** Executes an idempotent full migration pass (assets + Create trains + orphaned snapshot assemblies). */
-    public static MigrationResult migrateServer(MinecraftServer server, boolean forceRescanAssets) {
-        if (server == null) {
-            return new MigrationResult(0, 0);
-        }
-        LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(server);
+    public static int pending(MinecraftServer server) {
+        LegacyTrainInbox inbox = inbox(RailwaySavedData.load(server));
+        return inbox == null ? 0 : inbox.pending();
+    }
+
+    private static LegacyTrainInbox inbox(RailwaySavedData data) {
+        return ((LegacyTrainInbox.Holder) (Object) data).hexie$inbox();
+    }
+
+    /** The only source of candidates is the tagged subset separated during Create's own load. */
+    public static MigrationResult migrateServer(MinecraftServer server) {
+        RailwaySavedData data = RailwaySavedData.load(server);
+        LegacyTrainInbox inbox = inbox(data);
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-        if (sim == null) {
-            return new MigrationResult(0, 0);
-        }
+        if (inbox == null || inbox.isEmpty() || sim == null) return new MigrationResult(0, 0);
 
-        // 1. Legacy world asset stores (paints, stickers, workbench, crh archives).
-        int assetsImported = 0;
-        if (!state.assetsMigrated() || forceRescanAssets) {
-            LegacyAssetMigrator.Report report = LegacyAssetMigrator.migrateAll(server);
-            assetsImported = report.total();
-            state.markAssetsMigrated(assetsImported);
-        }
-
-        // 2. Read legacy snapshot store + create_tracks.dat HeXie links once.
-        Map<String, DimensionSnapshots> snapshotsByDim = LegacySnapshotReader.readAllDimensionSnapshots(server);
-        Map<UUID, SnapshotCarriage> allSnapshots = new LinkedHashMap<>();
-        Map<UUID, SnapshotAssembly> allAssemblies = new LinkedHashMap<>();
-        Map<UUID, SnapshotAssembly> assemblyByCarriageId = new HashMap<>();
-        for (DimensionSnapshots ds : snapshotsByDim.values()) {
-            allSnapshots.putAll(ds.carriages());
-            allAssemblies.putAll(ds.assemblies());
-            for (SnapshotAssembly asm : ds.assemblies().values()) {
-                for (UUID cid : asm.carriageIds()) {
-                    assemblyByCarriageId.put(cid, asm);
-                }
-            }
-        }
-        Map<UUID, CreateTrainLegacyLink> trainLinks = LegacySnapshotReader.readCreateTrainLinks(server);
-
-        int trainsConverted = 0;
-
-        GlobalRailwayManager railways = Create.RAILWAYS;
-        int graphCount = (railways != null && railways.trackNetworks != null) ? railways.trackNetworks.size() : 0;
-        int createTrainCount = (railways != null && railways.trains != null) ? railways.trains.size() : 0;
-        LOGGER.info("[HeXie Create Migrate] Starting pass: {} Create graph(s), {} Create train(s), {} legacy train link(s), {} snapshot assembly(s).",
-                graphCount, createTrainCount, trainLinks.size(), allAssemblies.size());
-
-        // 3. Pass A: Group coupled legacy Create trains by HeXieMotionOwner so multi-train coupled consists
-        //    migrate into ONE unified native consist preserving exact carriage order & per-car orientation.
-        if (railways != null && railways.trains != null && !railways.trains.isEmpty()) {
-            Map<UUID, List<Train>> groups = new LinkedHashMap<>();
-            for (Train train : new ArrayList<>(railways.trains.values())) {
-                if (train == null || train.id == null
-                        || train instanceof HexieShadowTrain
-                        || state.isCreateTrainMigrated(train.id)) {
-                    continue;
-                }
-                CreateTrainLegacyLink link = trainLinks.get(train.id);
-                if (!isHexieCreateTrain(server, train, link)) {
-                    continue;
-                }
-                UUID groupKey = (link != null && link.motionOwnerId() != null) ? link.motionOwnerId() : train.id;
-                groups.computeIfAbsent(groupKey, ignored -> new ArrayList<>()).add(train);
-            }
-
-            boolean removedAnyCreateTrain = false;
-            for (Map.Entry<UUID, List<Train>> entry : groups.entrySet()) {
-                UUID ownerId = entry.getKey();
-                List<Train> groupTrains = entry.getValue();
-                try {
-                    if (migrateCreateTrainGroup(
-                            server, sim, state, ownerId, groupTrains,
-                            trainLinks, allSnapshots, allAssemblies, assemblyByCarriageId)) {
-                        trainsConverted++;
-                        removedAnyCreateTrain = true;
-                    }
-                } catch (Exception ex) {
-                    LOGGER.error("[HeXie Create Migrate] Failed migrating legacy Create train group {}", ownerId, ex);
-                }
-            }
-            if (removedAnyCreateTrain) {
-                railways.markTracksDirty();
-            }
-        }
-
-        // 4. Mark all remaining historical/disassembled snapshot assemblies in hexie_carriage_snapshots.dat
-        //    as migrated without spawning them — Create.RAILWAYS.trains (Pass A) is the sole authoritative
-        //    source of live trains, whereas hexie_carriage_snapshots.dat retains historical records that would
-        //    otherwise spawn duplicate phantom consists on top of active trains.
-        for (SnapshotAssembly assembly : allAssemblies.values()) {
-            if (!state.isAssemblyMigrated(assembly.id())) {
-                state.markAssemblyMigrated(assembly.id());
-            }
-            for (UUID cid : assembly.carriageIds()) {
-                if (!state.isSnapshotMigrated(cid)) {
-                    state.markSnapshotMigrated(cid);
-                }
-            }
-        }
-
-        if (trainsConverted > 0) {
-            state.recordSessionTrains(trainsConverted);
-            NeoForgeHexieServerState.markSavedDirty();
-            LOGGER.info("[HeXie Create Migrate] Converted {} legacy Create train(s) into native HeXie consists.", trainsConverted);
-        }
-
-        return new MigrationResult(trainsConverted, assetsImported);
-    }
-
-    /** Handles a lingering chunk-saved {@code hexie:create_assembled_carriage} collector entity. */
-    public static void handleLegacyEntity(ServerLevel level, LegacyAssembledCarriageEntity entity) {
-        if (level == null || entity == null) {
-            return;
-        }
-        MinecraftServer server = level.getServer();
         LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(server);
-        // Create.RAILWAYS.trains (Pass A) is the sole authoritative source of live legacy trains.
-        // Chunk-saved hexie:create_assembled_carriage entities are legacy CarriageContraptionEntity
-        // leftovers (already migrated in Pass A, or orphaned/disassembled ghost entities); never
-        // respawn them as stray standalone carriages in random chunks when players explore the world.
-        state.markEntityMigrated(entity.getUUID());
+        LegacyAssetMigrator assets = new LegacyAssetMigrator(server);
+        Map<UUID, SnapshotCarriage> snapshots = new HashMap<>();
+        Map<UUID, SnapshotAssembly> assemblies = new HashMap<>();
+        for (DimensionSnapshots dim : LegacySnapshotReader.readManagedSnapshots(server, inbox).values()) {
+            snapshots.putAll(dim.carriages());
+            assemblies.putAll(dim.assemblies());
+        }
+
+        int migrated = 0;
+        for (var group : inbox.groups().entrySet()) {
+            UUID owner = group.getKey();
+            try {
+                migrateGroup(server, sim, state, data, inbox, owner, group.getValue(), snapshots, assemblies, assets);
+                inbox.complete(owner);
+                data.setDirty();
+                migrated += group.getValue().size();
+            } catch (Exception ex) {
+                LOGGER.warn("[HeXie Create Migrate] Retained managed group {} for retry: {}", owner, ex.getMessage(), ex);
+            }
+        }
+        if (migrated > 0) {
+            state.recordSessionTrains(migrated);
+            NeoForgeHexieServerState.markSavedDirty();
+        }
+        LOGGER.info("[HeXie Create Migrate] Migrated {} managed train(s), {} pending.", migrated, inbox.pending());
+        state.recordAssets(assets.imported(), inbox.isEmpty());
+        return new MigrationResult(migrated, assets.imported());
     }
 
-    /**
-     * Converts legacy world-placed {@link StandaloneBogeyBlock}s within {@code radius} into
-     * {@link BogeyAttachmentPayload}s hosted on neutral floor blocks at the exact same Y cell.
-     */
+    private record Plan(UUID id, LegacyFormation formation, List<ExtractedCarriage> cars,
+                        TrackPlacement placement, boolean derailed, double speed, CompoundTag source,
+                        boolean hasNativeSchedule) {}
+
+    private static void migrateGroup(
+            MinecraftServer server, TrainSimulationWorld sim, LegacyMigrationSavedData state,
+            RailwaySavedData data, LegacyTrainInbox inbox, UUID ownerId, List<CompoundTag> tags,
+            Map<UUID, SnapshotCarriage> snapshots, Map<UUID, SnapshotAssembly> assemblies, LegacyAssetMigrator assets) throws IOException {
+        var links = new LinkedHashMap<UUID, CreateTrainLegacyLink>();
+        var cars = new LinkedHashMap<UUID, LinkedCreateCarriage>();
+        var sourceIds = new ArrayList<List<UUID>>();
+        var rawTrains = new HashMap<UUID, CompoundTag>();
+        var scheduleHolders = new HashMap<UUID, CompoundTag>();
+        var derailedCars = new HashSet<UUID>();
+        Map<UUID, Map<BlockPos, LegacyCabModule>> cabs = new HashMap<>();
+        DimensionPalette dimensions = DimensionPalette.read(inbox.palette());
+        for (CompoundTag raw : tags) {
+            var link = LegacySnapshotReader.readTrain(raw);
+            if (links.put(link.createTrainId(), link) != null || data.getTrains().containsKey(link.createTrainId()))
+                throw new IllegalArgumentException("Duplicate train ID " + link.createTrainId());
+            List<UUID> ids = link.carriageIds();
+            SnapshotAssembly assembly = assemblies.get(link.assemblyId());
+            if (ids.isEmpty() && !raw.contains("HeXieCarriages") && assembly != null) ids = assembly.carriageIds();
+            ListTag savedCars = raw.getList("Carriages", Tag.TAG_COMPOUND);
+            if (ids.isEmpty() || ids.size() != savedCars.size())
+                throw new IllegalArgumentException("Incomplete carriage references for " + link.createTrainId());
+
+            rawTrains.put(link.createTrainId(), raw);
+            if (raw.getBoolean("Derailed")) derailedCars.addAll(ids);
+            derailedCars.addAll(link.derailedCarriages());
+            if (raw.getCompound("Runtime").contains("Schedule", Tag.TAG_COMPOUND)) {
+                int holder = Math.clamp(raw.getInt("ScheduleHolderIndex"), 0, ids.size() - 1);
+                scheduleHolders.put(ids.get(holder), raw);
+            }
+            // Train.read reserves Station as a side effect. Only the live shadow may do that.
+            CompoundTag offline = raw.copy();
+            offline.remove("Station");
+            offline.remove("Navigation");
+            Train train = Train.read(offline, server.registryAccess(), data.getTrackNetworks(), dimensions);
+            sourceIds.add(ids);
+            for (int i = 0; i < ids.size(); i++) {
+                UUID id = ids.get(i);
+                if (sim.consists().definition(id).isPresent())
+                    throw new IllegalStateException("Existing HeXie carriage " + id);
+                cars.put(id, new LinkedCreateCarriage(train, train.carriages.get(i),
+                        savedCars.getCompound(i).getCompound("Entity")));
+            }
+            for (var cab : link.cabModules()) {
+                cabs.computeIfAbsent(cab.carriageId(), ignored -> new LinkedHashMap<>()).put(cab.localPos(), cab);
+            }
+        }
+        if (!cars.keySet().containsAll(derailedCars))
+            throw new IllegalArgumentException("Unknown derailed carriage in group " + ownerId);
+        var owner = links.get(ownerId);
+        if (owner == null) throw new IllegalArgumentException("Missing motion owner " + ownerId);
+        var formations = LegacyFormation.plan(owner, sourceIds);
+        Map<UUID, RuntimeCarriageEntry> runtime = new HashMap<>();
+        for (var car : owner.runtimeCarriages()) runtime.put(car.carriageId(), car);
+        List<Plan> plans = new ArrayList<>();
+        Set<UUID> plannedIds = new HashSet<>();
+        for (var formation : formations) {
+            var lead = cars.get(formation.cars().getFirst());
+            Train train = lead.ownerTrain();
+            var link = links.get(train.id);
+            var level = resolveTrainLevel(server, train, owner);
+            String dim = level.dimension().location().toString();
+            boolean flip = !link.nativeWheels();
+            List<ExtractedCarriage> extracted = new ArrayList<>();
+            List<RuntimeCarriageEntry> orderedRuntime = new ArrayList<>();
+            for (UUID id : formation.cars()) {
+                var linked = cars.get(id);
+                var src = owner.carriageSources().get(id);
+                var asm = assemblies.get(src != null && src.assemblyId() != null
+                        ? src.assemblyId() : links.get(linked.ownerTrain().id).assemblyId());
+                Direction forward = src != null && src.modelForward() != null ? src.modelForward()
+                        : asm != null ? asm.forward() : src != null ? src.forward() : Direction.NORTH;
+                boolean reversed = src != null && src.forward() != null && forward == src.forward().getOpposite();
+                var snapshot = snapshots.get(id);
+                var entity = linked.serializedEntity();
+                var working = entity.contains("WorkingState", Tag.TAG_COMPOUND) ? entity.getCompound("WorkingState") : null;
+                var car = snapshot != null
+                        ? extractFromSnapshot(snapshot, forward, reversed, working, cabs.get(id), level,
+                                linked.carriage(), server.registryAccess())
+                        : extractFromLinkedCreateCarriage(linked, level, dim, forward, reversed,
+                                cabs.get(id), server.registryAccess());
+                if (car == null || car.canonicalBlocks().isEmpty())
+                    throw new IllegalStateException("Missing carriage structure " + id);
+                if (cabs.containsKey(id)) verifyConsoleSchedules(id, car, cabs.get(id));
+                var rc = runtime.get(id);
+                if (rc != null) orderedRuntime.add(rc);
+                var pose = resolveSavedDerailedPose(rc == null ? null : rc.savedBodyPose(), linked,
+                        linked.ownerTrain(), car.centerShiftX(), car.centerShiftZ(), car.reversedInConsist(), flip);
+                extracted.add(car.withPreservedDerailedPose(pose));
+            }
+            boolean derailed = formation.cars().stream().anyMatch(derailedCars::contains);
+            CompoundTag scheduleSource = null;
+            for (UUID id : formation.cars()) {
+                if (!scheduleHolders.containsKey(id)) continue;
+                if (scheduleSource != null) throw new IllegalStateException("Multiple native schedules in one consist");
+                scheduleSource = scheduleHolders.get(id);
+            }
+            TrackPlacement placement = null;
+            if (!derailed && owner.savedRoute() != null && !orderedRuntime.isEmpty())
+                placement = resolveSavedRoutePlacement(owner.savedRoute(), orderedRuntime.getFirst(), orderedRuntime, dim);
+            boolean onSavedRoute = placement != null && (!placement.explicitEdges().isEmpty() || placement.edge() != null);
+            if (!derailed && !onSavedRoute) {
+                var rear = formation.cars().size() > 1 ? cars.get(formation.cars().get(1)).carriage() : null;
+                placement = resolveCreateTrainTrackPlacement(train, lead.carriage(), rear, dim, flip);
+            }
+            if (placement == null) placement = new TrackPlacement(dim, List.of(), null, 0, null);
+            double speed = onSavedRoute ? orderedRuntime.getFirst().savedSpeedMps() : train.speed * (flip ? -20 : 20);
+            if (derailed || !Double.isFinite(speed) || Math.abs(speed) > 250) speed = 0;
+            UUID id = train.id;
+            if (!plannedIds.add(id)) {
+                id = UUID.nameUUIDFromBytes(("hexie:split:" + formation.cars().getFirst()).getBytes(StandardCharsets.UTF_8));
+                if (!plannedIds.add(id)) throw new IllegalStateException("Duplicate migration target " + id);
+            }
+            if (sim.consists().consist(id).isPresent()) throw new IllegalStateException("Train ID already in use " + id);
+            plans.add(new Plan(id, formation, extracted, placement, derailed, speed,
+                    scheduleSource != null ? scheduleSource : rawTrains.get(train.id), scheduleSource != null));
+        }
+
+        // Back up the scoped, untouched input before the first change. Failed groups also remain in create_tracks.
+        inbox.backup(server.getWorldPath(LevelResource.ROOT), ownerId, tags);
+        Map<UUID, Set<String>> leases = new HashMap<>();
+        try {
+            for (Plan plan : plans) {
+                ConsistTopology result = spawnNativeConsist(sim, plan, runtime);
+                if (result == null || !result.orderedCarriages().equals(plan.formation().cars()))
+                    throw new IllegalStateException("Could not place all carriages for " + plan.id());
+                for (UUID cid : result.orderedCarriages()) {
+                    Set<String> hashes = assets.prepare(sim.consists().blockSpace(cid).orElseThrow());
+                    if (!hashes.isEmpty()) leases.put(cid, hashes);
+                }
+            }
+            for (Plan plan : plans) {
+                CreateShadowTrainManager.stageMigratedTrainState(
+                        server, plan.id(), plan.source(), plan.hasNativeSchedule(), plan.derailed());
+            }
+            leases.forEach(FreePaintServerStore::upsertCarriageHashes);
+        } catch (IOException | RuntimeException failure) {
+            leases.keySet().forEach(FreePaintServerStore::releaseCarriage);
+            for (Plan plan : plans) {
+                CreateShadowTrainManager.cancelStagedMigration(server, plan.id());
+                if (sim.consists().consist(plan.id()).isPresent())
+                    sim.consists().pickUpConsistWithMagnetoOpticalDisc(plan.id());
+            }
+            throw failure;
+        }
+        for (UUID cid : cars.keySet()) {
+            if (snapshots.containsKey(cid)) state.markSnapshotMigrated(cid);
+        }
+        for (var link : links.values()) {
+            state.markCreateTrainMigrated(link.createTrainId());
+            state.markAssemblyMigrated(link.assemblyId());
+        }
+    }
+
     public static int convertWorldStandaloneBogeys(ServerLevel level, BlockPos center, int radius) {
         if (level == null || center == null) {
             return 0;
@@ -352,483 +426,6 @@ public final class LegacyCreateTrainMigrator {
     // Create Train Group Migration
     // -------------------------------------------------------------------------
 
-    private static boolean isHexieCreateTrain(MinecraftServer server, Train train, CreateTrainLegacyLink link) {
-        if (train instanceof HexieShadowTrain) {
-            return false;
-        }
-        if (link != null) {
-            return true;
-        }
-        if (train.carriages == null || train.carriages.isEmpty()) {
-            return false;
-        }
-        for (Carriage carriage : train.carriages) {
-            if (carriage == null) {
-                continue;
-            }
-            if (hasHexieBogey(carriage.leadingBogey()) || hasHexieBogey(carriage.trailingBogey())) {
-                return true;
-            }
-            CarriageContraptionEntity live = carriage.anyAvailableEntity();
-            if (live != null && live.getContraption() != null) {
-                for (StructureBlockInfo info : live.getContraption().getBlocks().values()) {
-                    if (isHexieBlockState(info.state())) {
-                        return true;
-                    }
-                }
-                continue;
-            }
-            CompoundTag carTag = carriage.write(new DimensionPalette(), server.registryAccess());
-            if (carTag.contains("Entity", Tag.TAG_COMPOUND)) {
-                CompoundTag entityTag = carTag.getCompound("Entity");
-                if (entityTag.contains("HexieStructure", Tag.TAG_COMPOUND)) {
-                    return true;
-                }
-                if (entityTag.contains("Contraption", Tag.TAG_COMPOUND)
-                        && contraptionNbtContainsHexie(entityTag.getCompound("Contraption"))) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static boolean migrateCreateTrainGroup(
-            MinecraftServer server,
-            TrainSimulationWorld sim,
-            LegacyMigrationSavedData state,
-            UUID ownerId,
-            List<Train> groupTrains,
-            Map<UUID, CreateTrainLegacyLink> trainLinks,
-            Map<UUID, SnapshotCarriage> allSnapshots,
-            Map<UUID, SnapshotAssembly> allAssemblies,
-            Map<UUID, SnapshotAssembly> assemblyByCarriageId) {
-        CreateTrainLegacyLink ownerLink = trainLinks.get(ownerId);
-        if (ownerLink == null) {
-            for (Train t : groupTrains) {
-                CreateTrainLegacyLink l = trainLinks.get(t.id);
-                if (l != null && (!l.runtimeCarriages().isEmpty() || !l.carriageSources().isEmpty())) {
-                    ownerLink = l;
-                    break;
-                }
-            }
-            if (ownerLink == null) {
-                ownerLink = trainLinks.get(groupTrains.get(0).id);
-            }
-        }
-
-        // Index every Create Carriage in this group by its linked legacy snapshot UUID (when available).
-        Map<UUID, LinkedCreateCarriage> createCarBySnapshotId = new LinkedHashMap<>();
-        List<LinkedCreateCarriage> allGroupCreateCars = new ArrayList<>();
-        for (Train t : groupTrains) {
-            if (t.carriages == null) {
-                continue;
-            }
-            CreateTrainLegacyLink tLink = trainLinks.get(t.id);
-            SnapshotAssembly tAsm = (tLink != null && tLink.assemblyId() != null)
-                    ? allAssemblies.get(tLink.assemblyId())
-                    : null;
-            for (int i = 0; i < t.carriages.size(); i++) {
-                Carriage car = t.carriages.get(i);
-                CompoundTag serCar = car.write(new DimensionPalette(), server.registryAccess());
-                CompoundTag serEntity = serCar.contains("Entity", Tag.TAG_COMPOUND)
-                        ? serCar.getCompound("Entity")
-                        : null;
-                LinkedCreateCarriage linked = new LinkedCreateCarriage(t, car, serEntity);
-                allGroupCreateCars.add(linked);
-
-                UUID carSnapId = (tLink != null && i < tLink.carriageIds().size()) ? tLink.carriageIds().get(i) : null;
-                if (carSnapId == null && tAsm != null && i < tAsm.carriageIds().size()) {
-                    carSnapId = tAsm.carriageIds().get(i);
-                }
-                if (carSnapId != null) {
-                    createCarBySnapshotId.putIfAbsent(carSnapId, linked);
-                }
-            }
-        }
-
-        Train primaryTrain = groupTrains.get(0);
-        for (Train t : groupTrains) {
-            if (t.id.equals(ownerId)) {
-                primaryTrain = t;
-                break;
-            }
-        }
-        ServerLevel fallbackLevel = resolveTrainLevel(server, primaryTrain, ownerLink);
-        String fallbackDim = fallbackLevel != null
-                ? fallbackLevel.dimension().location().toString()
-                : ConsistTopology.DEFAULT_DIMENSION_ID;
-
-        // Collect per-carriage CabModules (controls + TimetableExecution) across all trains in this group.
-        Map<UUID, Map<BlockPos, LegacyCabModule>> cabModulesByCarriage = new HashMap<>();
-        if (ownerLink != null) {
-            for (LegacyCabModule m : ownerLink.cabModules()) {
-                cabModulesByCarriage.computeIfAbsent(m.carriageId(), ignored -> new LinkedHashMap<>())
-                        .putIfAbsent(m.localPos(), m);
-            }
-        }
-        for (Train t : groupTrains) {
-            CreateTrainLegacyLink tl = trainLinks.get(t.id);
-            if (tl != null) {
-                for (LegacyCabModule m : tl.cabModules()) {
-                    cabModulesByCarriage.computeIfAbsent(m.carriageId(), ignored -> new LinkedHashMap<>())
-                            .putIfAbsent(m.localPos(), m);
-                }
-            }
-        }
-
-        Set<UUID> usedSnapshots = new HashSet<>();
-        Set<UUID> usedAssemblies = new HashSet<>();
-        boolean anySpawned = false;
-
-        // Path 1: Authoritative HeXieMotion.Runtime.Carriages partitioned by Runtime.Connections
-        //         into true coupled consists (sorted DESCENDING by Distance within each consist:
-        //         highest distance = index 0 = front of consist, lowest distance = index N-1 = rear!).
-        //         Uncoupled trains sharing a HeXieMotionOwner (0 runtime connections between them)
-        //         are spawned as separate consists at their exact saved route coordinates instead of
-        //         being falsely welded together (which caused coupler stress / overlap derailment).
-        if (ownerLink != null && !ownerLink.runtimeCarriages().isEmpty()) {
-            List<RuntimeCarriageEntry> sortedAll = new ArrayList<>(ownerLink.runtimeCarriages());
-            sortedAll.sort(Comparator.comparingDouble(RuntimeCarriageEntry::distance).reversed());
-            List<List<RuntimeCarriageEntry>> components = partitionRuntimeCarriagesByConnections(
-                    sortedAll, ownerLink.runtimeCoupledCarriagePairs(), groupTrains);
-            Map<UUID, CarriageSourceInfo> sources = ownerLink.carriageSources();
-
-            for (List<RuntimeCarriageEntry> compCars : components) {
-                List<ExtractedCarriage> compExtracted = new ArrayList<>(compCars.size());
-                LinkedCreateCarriage compFrontAnchor = null;
-                Carriage compAdjacentRear = null;
-                RuntimeCarriageEntry compLeadCar = null;
-
-                for (RuntimeCarriageEntry rc : compCars) {
-                    UUID cid = rc.carriageId();
-                    SnapshotCarriage snap = allSnapshots.get(cid);
-                    LinkedCreateCarriage linked = createCarBySnapshotId.get(cid);
-                    CompoundTag workingState = (linked != null && linked.serializedEntity() != null
-                            && linked.serializedEntity().contains("WorkingState", Tag.TAG_COMPOUND))
-                            ? linked.serializedEntity().getCompound("WorkingState")
-                            : null;
-
-                    CarriageSourceInfo src = sources.get(cid);
-                    SnapshotAssembly owningAsm = (src != null && src.assemblyId() != null)
-                            ? allAssemblies.get(src.assemblyId())
-                            : assemblyByCarriageId.get(cid);
-                    Direction routeForward = (src != null && src.forward() != null)
-                            ? src.forward()
-                            : (owningAsm != null ? owningAsm.forward() : Direction.NORTH);
-                    Direction blockForward = (src != null && src.modelForward() != null)
-                            ? src.modelForward()
-                            : (owningAsm != null && owningAsm.forward() != null
-                                    ? owningAsm.forward()
-                                    : routeForward);
-                    boolean reversed = blockForward != null && routeForward != null
-                            && blockForward == routeForward.getOpposite();
-
-                    ExtractedCarriage extracted = null;
-                    if (snap != null) {
-                        extracted = extractFromSnapshot(
-                                snap, blockForward, reversed, workingState,
-                                cabModulesByCarriage.get(cid),
-                                fallbackLevel,
-                                linked != null ? linked.carriage() : null,
-                                server.registryAccess());
-                        usedSnapshots.add(cid);
-                        if (owningAsm != null) {
-                            usedAssemblies.add(owningAsm.id());
-                        }
-                    } else if (linked != null) {
-                        extracted = extractFromLinkedCreateCarriage(
-                                linked, fallbackLevel, fallbackDim, blockForward, reversed,
-                                cabModulesByCarriage.get(cid), server.registryAccess());
-                    }
-
-                    if (extracted != null && !extracted.canonicalBlocks().isEmpty()) {
-                        Train poseTrain = linked != null ? linked.ownerTrain() : primaryTrain;
-                        DerailState.DerailedPose savedPose = resolveSavedDerailedPose(
-                                rc.savedBodyPose(), linked, poseTrain, extracted.centerShiftX(),
-                                extracted.centerShiftZ(), extracted.reversedInConsist(), true);
-                        compExtracted.add(extracted.withPreservedDerailedPose(savedPose));
-                        if (compLeadCar == null) {
-                            compLeadCar = rc;
-                        }
-                        if (compFrontAnchor == null && linked != null) {
-                            compFrontAnchor = linked;
-                        } else if (compAdjacentRear == null && linked != null
-                                && compFrontAnchor != null && linked.carriage() != compFrontAnchor.carriage()) {
-                            compAdjacentRear = linked.carriage();
-                        }
-                    }
-                }
-
-                if (compExtracted.isEmpty()) {
-                    continue;
-                }
-                Train compTrain = compFrontAnchor != null ? compFrontAnchor.ownerTrain() : primaryTrain;
-                Carriage compAnchorCar = compFrontAnchor != null
-                        ? compFrontAnchor.carriage()
-                        : (compTrain.carriages != null && !compTrain.carriages.isEmpty() ? compTrain.carriages.get(0) : null);
-                CreateTrainLegacyLink compLink = trainLinks.get(compTrain.id);
-                boolean compDerailed = compTrain.derailed
-                        || (compLink != null && compLink.hasDerailedCarriages())
-                        || (components.size() == 1 && ownerLink.hasDerailedCarriages());
-
-                TrackPlacement placement = null;
-                boolean usedSavedRoutePlacement = false;
-                if (!compDerailed && ownerLink.savedRoute() != null && compLeadCar != null) {
-                    placement = resolveSavedRoutePlacement(ownerLink.savedRoute(), compLeadCar, compCars, fallbackDim);
-                    usedSavedRoutePlacement = placement != null
-                            && (!placement.explicitEdges().isEmpty() || placement.edge() != null);
-                }
-                if (!compDerailed && (placement == null || (placement.explicitEdges().isEmpty() && placement.edge() == null))) {
-                    placement = resolveCreateTrainTrackPlacement(
-                            compTrain, compAnchorCar, compAdjacentRear, fallbackDim, true);
-                }
-                if (placement == null) {
-                    placement = new TrackPlacement(fallbackDim, List.of(), null, 0.0, null);
-                }
-
-                double savedSpeedMps = 0.0;
-                if (!compDerailed) {
-                    if (usedSavedRoutePlacement) {
-                        for (RuntimeCarriageEntry rc : compCars) {
-                            if (Double.isFinite(rc.savedSpeedMps()) && Math.abs(rc.savedSpeedMps()) > 1e-4) {
-                                savedSpeedMps = rc.savedSpeedMps();
-                                break;
-                            }
-                        }
-                    }
-                    if (Math.abs(savedSpeedMps) <= 1e-4 && Double.isFinite(compTrain.speed) && Math.abs(compTrain.speed) > 1e-5) {
-                        double rawMps = compTrain.speed * 20.0;
-                        savedSpeedMps = !usedSavedRoutePlacement ? -rawMps : rawMps;
-                    }
-                    if (!Double.isFinite(savedSpeedMps) || Math.abs(savedSpeedMps) > 250.0) {
-                        savedSpeedMps = 0.0;
-                    }
-                }
-
-                ConsistTopology spawned = spawnNativeConsist(sim, placement, compExtracted, compDerailed, savedSpeedMps);
-                if (spawned != null) {
-                    anySpawned = true;
-                    stageMigratedShadowState(server, spawned, compTrain, compLink != null ? compLink : ownerLink);
-                }
-            }
-        } else {
-            // Path 2: Legacy Create train without HeXieMotion (or pure Create train with HeXie blocks).
-            // In H:\hexie CompatibilityTrain without HeXieMotion, reverse Create's carriage list only when
-            // linked to a HeXie snapshot assembly (where Create's index 0 was placed at lowest route distance).
-            List<ExtractedCarriage> extractedList = new ArrayList<>();
-            LinkedCreateCarriage frontAnchorCarriage = null;
-            Carriage adjacentRearCarriage = null;
-            boolean isHexieSnapshotLinked = !createCarBySnapshotId.isEmpty();
-            List<LinkedCreateCarriage> orderedCars = new ArrayList<>(allGroupCreateCars);
-            if (isHexieSnapshotLinked && orderedCars.size() > 1) {
-                java.util.Collections.reverse(orderedCars);
-            }
-
-            // Build reverse map from Carriage -> SnapshotId for lookup.
-            Map<Carriage, UUID> snapByCar = new HashMap<>();
-            for (Map.Entry<UUID, LinkedCreateCarriage> e : createCarBySnapshotId.entrySet()) {
-                snapByCar.put(e.getValue().carriage(), e.getKey());
-            }
-
-            for (LinkedCreateCarriage linked : orderedCars) {
-                UUID snapId = snapByCar.get(linked.carriage());
-                SnapshotCarriage snap = snapId != null ? allSnapshots.get(snapId) : null;
-                SnapshotAssembly owningAsm = snapId != null ? assemblyByCarriageId.get(snapId) : null;
-                Direction blockForward = owningAsm != null ? owningAsm.forward() : Direction.NORTH;
-                CompoundTag workingState = (linked.serializedEntity() != null
-                        && linked.serializedEntity().contains("WorkingState", Tag.TAG_COMPOUND))
-                        ? linked.serializedEntity().getCompound("WorkingState")
-                        : null;
-
-                ExtractedCarriage extracted = null;
-                if (snap != null) {
-                    extracted = extractFromSnapshot(
-                            snap, blockForward, false, workingState,
-                            cabModulesByCarriage.get(snapId),
-                            fallbackLevel,
-                            linked.carriage(),
-                            server.registryAccess());
-                    usedSnapshots.add(snapId);
-                    if (owningAsm != null) {
-                        usedAssemblies.add(owningAsm.id());
-                    }
-                } else {
-                    extracted = extractFromLinkedCreateCarriage(
-                            linked, fallbackLevel, fallbackDim, blockForward, false,
-                            snapId != null ? cabModulesByCarriage.get(snapId) : null,
-                            server.registryAccess());
-                }
-
-                if (extracted != null && !extracted.canonicalBlocks().isEmpty()) {
-                    DerailState.DerailedPose savedPose = resolveSavedDerailedPose(
-                            null, linked, linked.ownerTrain(), extracted.centerShiftX(),
-                            extracted.centerShiftZ(), extracted.reversedInConsist(), isHexieSnapshotLinked);
-                    extractedList.add(extracted.withPreservedDerailedPose(savedPose));
-                    if (frontAnchorCarriage == null) {
-                        frontAnchorCarriage = linked;
-                    } else if (adjacentRearCarriage == null && linked.carriage() != frontAnchorCarriage.carriage()) {
-                        adjacentRearCarriage = linked.carriage();
-                    }
-                }
-            }
-
-            if (extractedList.isEmpty()) {
-                LOGGER.warn("[HeXie Create Migrate] Legacy Create train group {} had no extractable blocks; skipping.", ownerId);
-                for (Train t : groupTrains) {
-                    state.markCreateTrainMigrated(t.id);
-                }
-                return false;
-            }
-
-            Train anchorTrain = frontAnchorCarriage != null ? frontAnchorCarriage.ownerTrain() : primaryTrain;
-            Carriage anchorCar = frontAnchorCarriage != null
-                    ? frontAnchorCarriage.carriage()
-                    : (anchorTrain.carriages != null && !anchorTrain.carriages.isEmpty() ? anchorTrain.carriages.get(0) : null);
-            boolean legacyWasDerailed = primaryTrain.derailed
-                    || (ownerLink != null && ownerLink.hasDerailedCarriages());
-            boolean flipCreatePointDirection = (ownerLink != null);
-            TrackPlacement placement = !legacyWasDerailed
-                    ? resolveCreateTrainTrackPlacement(anchorTrain, anchorCar, adjacentRearCarriage, fallbackDim, flipCreatePointDirection)
-                    : null;
-            if (placement == null) {
-                placement = new TrackPlacement(fallbackDim, List.of(), null, 0.0, null);
-            }
-            double savedSpeedMps = 0.0;
-            if (!legacyWasDerailed && Double.isFinite(primaryTrain.speed) && Math.abs(primaryTrain.speed) > 1e-5) {
-                double rawMps = primaryTrain.speed * 20.0;
-                savedSpeedMps = flipCreatePointDirection ? -rawMps : rawMps;
-                if (!Double.isFinite(savedSpeedMps) || Math.abs(savedSpeedMps) > 250.0) {
-                    savedSpeedMps = 0.0;
-                }
-            }
-            ConsistTopology spawned = spawnNativeConsist(sim, placement, extractedList, legacyWasDerailed, savedSpeedMps);
-            if (spawned != null) {
-                anySpawned = true;
-                stageMigratedShadowState(server, spawned, primaryTrain, ownerLink);
-            }
-        }
-
-        if (!anySpawned) {
-            LOGGER.warn("[HeXie Create Migrate] Skipping legacy Create train group {} (neither live track edge nor valid saved world pose).", ownerId);
-            for (Train t : groupTrains) {
-                if (t.carriages != null) {
-                    for (Carriage carriage : t.carriages) {
-                        carriage.forEachPresentEntity(Entity::discard);
-                    }
-                }
-                t.invalid = true;
-                Create.RAILWAYS.removeTrain(t.id);
-                state.markCreateTrainMigrated(t.id);
-            }
-            return false;
-        }
-
-        // Remove all legacy Create trains in this migrated group cleanly.
-        for (Train t : groupTrains) {
-            if (t.carriages != null) {
-                for (Carriage carriage : t.carriages) {
-                    carriage.forEachPresentEntity(Entity::discard);
-                }
-            }
-            t.invalid = true;
-            Create.RAILWAYS.removeTrain(t.id);
-            state.markCreateTrainMigrated(t.id);
-            CreateTrainLegacyLink tLink = trainLinks.get(t.id);
-            if (tLink != null && tLink.assemblyId() != null) {
-                usedAssemblies.add(tLink.assemblyId());
-            }
-        }
-        for (UUID asmId : usedAssemblies) {
-            state.markAssemblyMigrated(asmId);
-        }
-        for (UUID snapId : usedSnapshots) {
-            state.markSnapshotMigrated(snapId);
-        }
-        return true;
-    }
-
-    private static void stageMigratedShadowState(
-            MinecraftServer server, ConsistTopology spawned, Train sourceTrain, CreateTrainLegacyLink link) {
-        if (spawned == null || sourceTrain == null) return;
-        CompoundTag migratedRuntime = null;
-        if (sourceTrain.runtime != null && sourceTrain.runtime.getSchedule() != null) {
-            try {
-                migratedRuntime = sourceTrain.runtime.write(server.registryAccess());
-            } catch (RuntimeException ignored) {
-            }
-        }
-        StationStopControl.State migratedStop = StationStopControl.State.RUNNING;
-        if (link != null && link.waitingStationId() != null && !link.waitingStationId().isEmpty()) {
-            migratedStop = new StationStopControl.State(
-                    true, link.waitingStationId(),
-                    link.waitingStationName() != null ? link.waitingStationName() : "");
-        }
-        CreateShadowTrainManager.stageMigratedTrainState(
-                spawned.trainId(),
-                sourceTrain.name,
-                sourceTrain.throttle,
-                migratedRuntime,
-                migratedStop);
-    }
-
-    /**
-     * Partitions {@code sorted} runtime carriages into connected components defined by
-     * {@code HeXieMotion.Runtime.Connections}. Uncoupled trains sharing a {@code HeXieMotionOwner}
-     * (0 connections between them) become separate components so they are never welded into one consist.
-     */
-    private static List<List<RuntimeCarriageEntry>> partitionRuntimeCarriagesByConnections(
-            List<RuntimeCarriageEntry> sorted,
-            List<Map.Entry<UUID, UUID>> coupledPairs,
-            List<Train> groupTrains) {
-        if (sorted == null || sorted.size() <= 1) {
-            return sorted == null ? List.of() : List.of(sorted);
-        }
-        // Backward compatibility for single-train multi-carriage legacy saves lacking Runtime.Connections.
-        if ((coupledPairs == null || coupledPairs.isEmpty())
-                && groupTrains != null && groupTrains.size() == 1
-                && groupTrains.get(0).carriages != null
-                && groupTrains.get(0).carriages.size() == sorted.size()) {
-            return List.of(sorted);
-        }
-        Map<UUID, UUID> parent = new HashMap<>(sorted.size() * 2);
-        for (RuntimeCarriageEntry rc : sorted) {
-            parent.put(rc.carriageId(), rc.carriageId());
-        }
-        if (coupledPairs != null) {
-            for (Map.Entry<UUID, UUID> pair : coupledPairs) {
-                UUID a = pair.getKey();
-                UUID b = pair.getValue();
-                if (!parent.containsKey(a) || !parent.containsKey(b)) continue;
-                UUID ra = ufFind(parent, a);
-                UUID rb = ufFind(parent, b);
-                if (!ra.equals(rb)) {
-                    parent.put(rb, ra);
-                }
-            }
-        }
-        Map<UUID, List<RuntimeCarriageEntry>> grouped = new LinkedHashMap<>();
-        for (RuntimeCarriageEntry rc : sorted) {
-            UUID root = ufFind(parent, rc.carriageId());
-            grouped.computeIfAbsent(root, ignored -> new ArrayList<>()).add(rc);
-        }
-        return new ArrayList<>(grouped.values());
-    }
-
-    private static UUID ufFind(Map<UUID, UUID> parent, UUID x) {
-        UUID cur = x;
-        while (!cur.equals(parent.get(cur))) {
-            cur = parent.get(cur);
-        }
-        UUID p = x;
-        while (!p.equals(cur)) {
-            UUID next = parent.get(p);
-            parent.put(p, cur);
-            p = next;
-        }
-        return cur;
-    }
-
     private static ExtractedCarriage extractFromLinkedCreateCarriage(
             LinkedCreateCarriage linked,
             ServerLevel fallbackLevel,
@@ -850,10 +447,6 @@ public final class LegacyCreateTrainMigrator {
                         fallbackLevel, linked.carriage(), registries);
             }
         }
-        CarriageContraptionEntity liveEntity = linked.carriage().anyAvailableEntity();
-        if (liveEntity != null && liveEntity.getContraption() instanceof CarriageContraption cc) {
-            return extractFromLiveContraption(cc, linked.carriage(), serEntity, cabModules, fallbackLevel, registries);
-        }
         if (serEntity != null && serEntity.contains("Contraption", Tag.TAG_COMPOUND) && fallbackLevel != null) {
             return extractFromContraptionTag(fallbackLevel, serEntity.getCompound("Contraption"), serEntity, linked.carriage(), cabModules);
         }
@@ -865,18 +458,15 @@ public final class LegacyCreateTrainMigrator {
     // -------------------------------------------------------------------------
 
     private static ConsistTopology spawnNativeConsist(
-            TrainSimulationWorld sim,
-            TrackPlacement placement,
-            List<ExtractedCarriage> carriages,
-            boolean forceDerailed,
-            double savedSpeedMps) {
-        if (carriages == null || carriages.isEmpty()) {
-            return null;
-        }
+            TrainSimulationWorld sim, Plan plan, Map<UUID, RuntimeCarriageEntry> runtime) {
+        List<ExtractedCarriage> carriages = plan.cars();
+        TrackPlacement placement = plan.placement();
+        boolean forceDerailed = plan.derailed();
+        double savedSpeedMps = plan.speed();
         BogeyRegistry bogeyRegistry = HexieCore.bogeys();
         CouplerRegistry couplerRegistry = HexieCore.couplers();
 
-        UUID freshTrainId = UUID.randomUUID();
+        UUID freshTrainId = plan.id();
         List<UUID> orderedIds = new ArrayList<>(carriages.size());
         List<Boolean> reversedList = new ArrayList<>(carriages.size());
         Map<UUID, CarriageDefinition> definitions = new LinkedHashMap<>();
@@ -887,7 +477,7 @@ public final class LegacyCreateTrainMigrator {
 
         for (int i = 0; i < carriages.size(); i++) {
             ExtractedCarriage car = carriages.get(i);
-            UUID cid = UUID.randomUUID();
+            UUID cid = plan.formation().cars().get(i);
             orderedIds.add(cid);
             reversedList.add(car.reversedInConsist());
 
@@ -908,73 +498,29 @@ public final class LegacyCreateTrainMigrator {
                     BogeySupportResolver.writeCarriageFloorHeight(space, floorHeight, bogeyRegistry));
 
             bogeysPerCar.add(buildBogeys(space, car, bogeyRegistry));
-            endpointsPerCar.add(new ArrayList<>(buildCouplers(space, couplerRegistry)));
+            endpointsPerCar.add(LegacyFormation.restoreEndpoints(runtime.get(cid), car.centerShiftX(),
+                    car.centerShiftZ(), buildCouplers(space, couplerRegistry)));
 
             if (orderedIds.size() == 1 && placement.fallbackWorldPos() != null) {
                 Point3 p = placement.fallbackWorldPos();
                 space.updateWorldPose(new Pose(new Vec(p.x(), p.y(), p.z()), Quat.IDENTITY));
             }
-            registerMigratedCarriageAssetLeases(cid, space);
             spaces.put(cid, space);
         }
 
-        // Connect adjacent carriages honoring each carriage's reversedInConsist flag and coupler compatibility.
-        // If a legacy coupled pair lacks matching HeXie coupler blocks (e.g. Create-assembled cars or
-        // mismatched legacy coupler models), synthesize a hidden rigid fallback endpoint pair so multi-car
-        // legacy consists NEVER spawn disconnected with 0 couplings.
-        List<CouplingConnection> connections = new ArrayList<>();
-        Set<UUID> usedEndpoints = new HashSet<>();
-        for (int i = 0; i < carriages.size() - 1; i++) {
-            boolean frontRev = reversedList.get(i);
-            boolean rearRev = reversedList.get(i + 1);
-            CouplingFacing frontPref = frontRev ? CouplingFacing.NORTH : CouplingFacing.SOUTH;
-            CouplingFacing rearPref = rearRev ? CouplingFacing.SOUTH : CouplingFacing.NORTH;
-            CouplingEndpoint rearOfFront = pickExtremeEndpoint(endpointsPerCar.get(i), frontPref, usedEndpoints);
-            CouplingEndpoint frontOfRear = pickExtremeEndpoint(endpointsPerCar.get(i + 1), rearPref, usedEndpoints);
-            if (rearOfFront == null || frontOfRear == null || !rearOfFront.matches(frontOfRear)) {
-                CouplingEndpoint bestA = null;
-                CouplingEndpoint bestB = null;
-                for (CouplingEndpoint a : endpointsPerCar.get(i)) {
-                    if (usedEndpoints.contains(a.id()) || a.facing() != frontPref) continue;
-                    for (CouplingEndpoint b : endpointsPerCar.get(i + 1)) {
-                        if (usedEndpoints.contains(b.id()) || b.facing() != rearPref) continue;
-                        if (a.matches(b)) {
-                            bestA = a;
-                            bestB = b;
-                            break;
-                        }
-                    }
-                    if (bestA != null) break;
-                }
-                if (bestA != null && bestB != null) {
-                    rearOfFront = bestA;
-                    frontOfRear = bestB;
-                }
+        List<CouplingConnection> connections = new ArrayList<>(plan.formation().connections());
+        if (!plan.formation().explicit()) {
+            Set<UUID> used = new HashSet<>();
+            for (int i = 1; i < carriages.size(); i++) {
+                CouplingEndpoint a = pickExtremeEndpoint(endpointsPerCar.get(i - 1),
+                        reversedList.get(i - 1) ? CouplingFacing.NORTH : CouplingFacing.SOUTH, used);
+                CouplingEndpoint b = pickExtremeEndpoint(endpointsPerCar.get(i),
+                        reversedList.get(i) ? CouplingFacing.SOUTH : CouplingFacing.NORTH, used);
+                if (a == null || !a.matches(b)) throw new IllegalStateException("Cannot infer legacy coupling " + i);
+                connections.add(new CouplingConnection(a.id(), b.id()));
+                used.add(a.id());
+                used.add(b.id());
             }
-            if (rearOfFront == null || frontOfRear == null || !rearOfFront.matches(frontOfRear)) {
-                String fallbackModel = "janney";
-                if (rearOfFront != null && frontOfRear == null) {
-                    fallbackModel = rearOfFront.effectiveModel();
-                    frontOfRear = synthesizeGapEndpoint(carriages.get(i + 1), rearPref, fallbackModel, rearOfFront.blockCenter().y());
-                    endpointsPerCar.get(i + 1).add(frontOfRear);
-                } else if (frontOfRear != null && rearOfFront == null) {
-                    fallbackModel = frontOfRear.effectiveModel();
-                    rearOfFront = synthesizeGapEndpoint(carriages.get(i), frontPref, fallbackModel, frontOfRear.blockCenter().y());
-                    endpointsPerCar.get(i).add(rearOfFront);
-                } else {
-                    double matchY = rearOfFront != null ? rearOfFront.blockCenter().y() : 0.5;
-                    if (rearOfFront != null) {
-                        fallbackModel = rearOfFront.effectiveModel();
-                    }
-                    rearOfFront = synthesizeGapEndpoint(carriages.get(i), frontPref, fallbackModel, matchY);
-                    frontOfRear = synthesizeGapEndpoint(carriages.get(i + 1), rearPref, fallbackModel, matchY);
-                    endpointsPerCar.get(i).add(rearOfFront);
-                    endpointsPerCar.get(i + 1).add(frontOfRear);
-                }
-            }
-            usedEndpoints.add(rearOfFront.id());
-            usedEndpoints.add(frontOfRear.id());
-            connections.add(new CouplingConnection(rearOfFront.id(), frontOfRear.id()));
         }
 
         for (int i = 0; i < carriages.size(); i++) {
@@ -994,21 +540,12 @@ public final class LegacyCreateTrainMigrator {
         boolean hasExplicit = !forceDerailed && placement.explicitEdges() != null && !placement.explicitEdges().isEmpty();
         boolean hasSingle = !forceDerailed && placement.edge() != null && net != null && net.hasEdge(placement.edge().edgeId());
 
-        // Collect per-carriage exact saved world poses for off-track / derailed preservation (V3 invariant:
-        // derailed/off-track trains stay alive at their exact saved pose and are never deleted or warped).
-        Map<UUID, DerailState.DerailedPose> derailedPoses = new LinkedHashMap<>();
-        for (int i = 0; i < carriages.size(); i++) {
-            DerailState.DerailedPose dp = carriages.get(i).preservedDerailedPose();
-            if (dp != null) {
-                derailedPoses.put(orderedIds.get(i), dp);
-            }
-        }
-        boolean canPreserveDerailed = derailedPoses.size() == orderedIds.size();
-
-        if (net == null || (!hasExplicit && !hasSingle)) {
-            if (!canPreserveDerailed) {
-                LOGGER.warn("[HeXie Create Migrate] Refusing to spawn consist {} without valid live track edges or complete saved world poses.", freshTrainId);
-                return null;
+        if (forceDerailed) {
+            Map<UUID, DerailState.DerailedPose> derailedPoses = new LinkedHashMap<>();
+            for (int i = 0; i < carriages.size(); i++) {
+                var pose = carriages.get(i).preservedDerailedPose();
+                if (pose == null) throw new IllegalStateException("Missing saved derail pose for " + orderedIds.get(i));
+                derailedPoses.put(orderedIds.get(i), pose);
             }
             ConsistTopology topology = sim.consists().createConsist(
                     freshTrainId,
@@ -1020,8 +557,8 @@ public final class LegacyCreateTrainMigrator {
                     connections,
                     VehicleKind.NATIVE);
             DerailState derail = DerailState.derailed(
-                    DerailState.Reason.MISSING_TRACK_EDGE,
-                    "Preserved off-track/derailed legacy train at exact saved pose",
+                    DerailState.Reason.LEGACY_DERAILMENT,
+                    "Derailed in legacy save",
                     derailedPoses);
             topology = sim.consists().updateMotionState(freshTrainId, 0.0, 1.0, derail);
             sim.attachConsistToTrack(topology, placement.dimensionId(), null, null, 0.0);
@@ -1029,6 +566,9 @@ public final class LegacyCreateTrainMigrator {
                     freshTrainId, orderedIds.size(), placement.dimensionId());
             return topology;
         }
+
+        // A missing graph during startup must leave the original group pending, never create a wreck.
+        if (net == null || (!hasExplicit && !hasSingle)) return null;
 
         // Compensate for the oriented lead carriage's bogey-midpoint offset relative to its centered block origin
         // so bogeys land at the EXACT millimeter of their original rail coordinates (even for asymmetric head cars).
@@ -1056,7 +596,7 @@ public final class LegacyCreateTrainMigrator {
                 spaces,
                 connections,
                 VehicleKind.NATIVE);
-        if (!forceDerailed && Double.isFinite(savedSpeedMps) && Math.abs(savedSpeedMps) > 1e-4) {
+        if (Double.isFinite(savedSpeedMps) && Math.abs(savedSpeedMps) > 1e-4) {
             topology = sim.consists().updateMotionState(freshTrainId, savedSpeedMps, 1.0, DerailState.ON_TRACK);
         }
 
@@ -1084,24 +624,7 @@ public final class LegacyCreateTrainMigrator {
                         freshTrainId, ex.getMessage());
             }
         }
-        if (!attached) {
-            if (canPreserveDerailed) {
-                DerailState derail = DerailState.derailed(
-                        DerailState.Reason.MISSING_TRACK_EDGE,
-                        "Preserved legacy train in derailed state after track bind failed",
-                        derailedPoses);
-                topology = sim.consists().updateMotionState(freshTrainId, 0.0, 1.0, derail);
-                sim.attachConsistToTrack(topology, placement.dimensionId(), null, null, 0.0);
-                LOGGER.info("[HeXie Create Migrate] Track bind failed for consist {}; preserved as DERAILED at exact saved pose in {}",
-                        freshTrainId, placement.dimensionId());
-                return topology;
-            }
-            // Roll back topology only when no valid world pose exists at all.
-            try {
-                sim.consists().pickUpConsistWithMagnetoOpticalDisc(freshTrainId);
-            } catch (RuntimeException ignored) {}
-            return null;
-        }
+        if (!attached) return null;
         LOGGER.info("[HeXie Create Migrate] Spawned consist {} ({} car(s), {} coupling(s), {} explicit edge(s)) @ {}m in {}",
                 freshTrainId, orderedIds.size(), connections.size(),
                 hasExplicit ? placement.explicitEdges().size() : 1,
@@ -1573,7 +1096,8 @@ public final class LegacyCreateTrainMigrator {
             }
         }
 
-        return centerAndPackage(rotatedBlocks, rotatedStickers, List.of(), detectedFloorHeight, reversedInConsist);
+        return centerAndPackage(rotatedBlocks, rotatedStickers, extractFallbackCreateBogeys(legacyCarriage),
+                detectedFloorHeight, reversedInConsist);
     }
 
     private static ExtractedCarriage extractFromLiveContraption(
@@ -1725,7 +1249,7 @@ public final class LegacyCreateTrainMigrator {
         }
 
         List<BogeyDefinition> shiftedFallbackBogeys = fallbackCreateBogeys;
-        if (shiftZ != 0 && fallbackCreateBogeys != null && !fallbackCreateBogeys.isEmpty()) {
+        if ((shiftX != 0 || shiftZ != 0) && fallbackCreateBogeys != null && !fallbackCreateBogeys.isEmpty()) {
             shiftedFallbackBogeys = new ArrayList<>(fallbackCreateBogeys.size());
             for (BogeyDefinition bd : fallbackCreateBogeys) {
                 Point3 bp = bd.mount().bodyPoint();
@@ -1916,18 +1440,7 @@ public final class LegacyCreateTrainMigrator {
             return car.fallbackCreateBogeys();
         }
 
-        BuiltinBogeyProfile fallback = BuiltinBogeyProfile.CW2;
-        double halfWheelbase = Math.max(2.0, (car.halfLengthFront() + car.halfLengthRear()) * 0.35);
-        Point3 trackPivot = new Point3(0.0, DEFAULT_TRACK_PIVOT_Y, 0.0);
-        bogeys.add(new BogeyDefinition(UUID.randomUUID(), "hexie:cw2", -halfWheelbase,
-                fallback.geometry(), fallback.operating(),
-                new BogeyMount(new Point3(0.5, 0.5, halfWheelbase), trackPivot,
-                        fallback.mountType(), fallback.lateralLimit())));
-        bogeys.add(new BogeyDefinition(UUID.randomUUID(), "hexie:cw2", +halfWheelbase,
-                fallback.geometry(), fallback.operating(),
-                new BogeyMount(new Point3(0.5, 0.5, -halfWheelbase), trackPivot,
-                        fallback.mountType(), fallback.lateralLimit())));
-        return bogeys;
+        throw new IllegalStateException("Missing legacy bogey data");
     }
 
     private static List<CouplingEndpoint> buildCouplers(CarriageBlockSpace space, CouplerRegistry couplerRegistry) {
@@ -1949,55 +1462,21 @@ public final class LegacyCreateTrainMigrator {
             } else {
                 outwardFacing = cell.z() <= 0 ? CouplingFacing.NORTH : CouplingFacing.SOUTH;
             }
-            Optional<CouplerCatalog.ResolvedDefinition> dp = Optional.empty();
-            try {
-                dp = CouplerCatalog.instance().resolve(state);
-            } catch (IllegalArgumentException ignored) {}
-            if (dp.isPresent()) {
-                CouplerCatalog.ResolvedDefinition def = dp.get();
-                CouplingFacing dpFacing = switch (def.direction()) {
-                    case NORTH -> CouplingFacing.NORTH;
-                    case EAST -> CouplingFacing.EAST;
-                    case SOUTH -> CouplingFacing.SOUTH;
-                    case WEST -> CouplingFacing.WEST;
-                    default -> outwardFacing;
-                };
-                String modelName = CouplerAdapter.canonicalizeModel(def.model());
-                CouplerAdapter adapter = resolveMountedAdapter(state, modelName, couplerRegistry);
-                endpoints.add(new CouplingEndpoint(
-                        UUID.randomUUID(),
-                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
-                        dpFacing,
-                        new CouplingEndpoint.Axis(def.axis().x(), def.axis().z()),
-                        def.start(),
-                        def.complete(),
-                        CouplingKind.RIGID,
-                        def.maxExtension(),
-                        modelName,
-                        adapter));
-                continue;
-            }
-            CouplerType regType = couplerRegistry != null ? couplerRegistry.findType(state.blockId()).orElse(null) : null;
-            if (regType != null) {
-                String modelName = CouplerAdapter.canonicalizeModel(regType.model());
-                CouplerAdapter adapter = resolveMountedAdapter(state, modelName, couplerRegistry);
-                endpoints.add(new CouplingEndpoint(
-                        UUID.randomUUID(),
-                        new Point3(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5),
-                        outwardFacing,
-                        regType.axis(),
-                        regType.start(),
-                        regType.complete(),
-                        regType.kind(),
-                        regType.maxExtension(),
-                        modelName,
-                        adapter));
+            var catalog = CouplerCatalog.instance();
+            var custom = catalog.resolveExternal(state).orElse(null);
+            CouplerType type = custom != null ? custom.type() : couplerRegistry.findType(state.blockId()).orElse(null);
+            if (type != null) {
+                var facing = custom == null ? outwardFacing : BlockStateRotator.toCouplingFacing(custom.direction());
+                endpoints.add(new CouplingEndpoint(UUID.randomUUID(),
+                        new Point3(cell.x() + .5, cell.y() + .5, cell.z() + .5),
+                        facing, type.axis(), type.start(), type.complete(), type.kind(), type.maxExtension(),
+                        type.model(), catalog.resolveMountedAdapter(state, type.model(), couplerRegistry)));
                 continue;
             }
             String defaultModel = state.blockId().isHexie() ? COUPLER_BLOCK_DEFAULTS.get(state.blockId().path()) : null;
             if (defaultModel != null) {
                 String modelName = CouplerAdapter.canonicalizeModel(defaultModel);
-                CouplerAdapter adapter = resolveMountedAdapter(state, modelName, couplerRegistry);
+                CouplerAdapter adapter = catalog.resolveMountedAdapter(state, modelName, couplerRegistry);
                 double reach = CouplingEndpoint.DEFAULT_MAX_EXTENSION;
                 endpoints.add(new CouplingEndpoint(
                         UUID.randomUUID(),
@@ -2015,63 +1494,6 @@ public final class LegacyCreateTrainMigrator {
         return endpoints;
     }
 
-    private static CouplerAdapter resolveMountedAdapter(
-            BlockStateData state, String baseModel, CouplerRegistry couplerRegistry) {
-        if (state == null || baseModel == null) return null;
-        Optional<CouplerCellData> couplerDataOpt = state.payloadAs(CouplerCellData.class);
-        if (couplerDataOpt.isEmpty() || couplerDataOpt.get().adapter().isEmpty()) {
-            return null;
-        }
-        CouplerCellData.AdapterRecord rec = couplerDataOpt.get().adapter().get();
-        List<CouplerCellData.AdapterRecord> items = rec.items();
-        List<CouplerAdapter> layers = new ArrayList<>(items.size());
-        String exposed = CouplerAdapter.canonicalizeModel(baseModel);
-        for (CouplerCellData.AdapterRecord item : items) {
-            CouplerAdapter layer = null;
-            if (couplerRegistry != null) {
-                CouplerAdapter registered = couplerRegistry.findAdapter(item.itemId()).orElse(null);
-                if (registered != null && registered.otherModel(exposed) != null) {
-                    layer = registered;
-                }
-            }
-            if (layer == null) {
-                CouplerAdapter fromPayload = new CouplerAdapter(
-                        item.itemId(), item.firstModel(), item.secondModel(), item.thickness(), item.offset());
-                if (fromPayload.otherModel(exposed) != null) {
-                    layer = fromPayload;
-                }
-            }
-            if (layer == null) {
-                return null;
-            }
-            exposed = layer.otherModel(exposed);
-            layers.add(layer);
-        }
-        return CouplerAdapter.stack(baseModel, layers);
-    }
-
-    private static CouplingEndpoint synthesizeGapEndpoint(
-            ExtractedCarriage car, CouplingFacing facing, String model, double yHeight) {
-        double extent = facing == CouplingFacing.NORTH
-                ? Math.max(1.0, car.halfLengthFront())
-                : Math.max(1.0, car.halfLengthRear());
-        double z = facing == CouplingFacing.NORTH ? -(extent - 0.5) : (extent - 0.5);
-        double reach = CouplingEndpoint.DEFAULT_MAX_EXTENSION;
-        double safeY = Double.isFinite(yHeight) ? yHeight : 0.5;
-        return new CouplingEndpoint(
-                UUID.randomUUID(),
-                new Point3(0.5, safeY, z),
-                facing,
-                new CouplingEndpoint.Axis(0.0, 0.0),
-                new Point3(0.0, 0.0, -reach * 0.4),
-                new Point3(0.0, 0.0, -reach),
-                CouplingKind.RIGID,
-                reach,
-                CouplerAdapter.canonicalizeModel(model != null && !model.isBlank() ? model : "janney"),
-                null);
-    }
-
-    /** Matches {@code DeployAndPickupService.findOrSyntheticEndpoint}: extreme routeOffset for NORTH/SOUTH. */
     private static CouplingEndpoint pickExtremeEndpoint(
             List<CouplingEndpoint> endpoints,
             CouplingFacing preferredFacing,
@@ -2123,8 +1545,11 @@ public final class LegacyCreateTrainMigrator {
         try {
             blockId = BlockId.parse(effectiveName);
         } catch (IllegalArgumentException ex) {
-            return BlockStateData.AIR;
+            throw new IllegalArgumentException("Invalid legacy block " + effectiveName, ex);
         }
+        BlockId resolved = MissingBlockMigration.remapLegacyBlockId(blockId).orElse(blockId);
+        if (!isKnownBlockId(resolved) && !MissingBlockMigration.isRetiredToAir(blockId))
+            throw new IllegalStateException("Missing block " + resolved);
         upgradeLegacyBlockProperties(blockId, effectiveProps);
         BlockState mcState = resolveMinecraftBlockState(blockId, effectiveProps);
         if (mcState != null) {
@@ -2195,6 +1620,23 @@ public final class LegacyCreateTrainMigrator {
         }
     }
 
+    private static void verifyConsoleSchedules(
+            UUID id, ExtractedCarriage carriage, Map<BlockPos, LegacyCabModule> modules) {
+        List<CompoundTag> expected = new ArrayList<>();
+        for (var module : modules.values()) {
+            CompoundTag timetable = module.pendingTimetable();
+            if (!timetable.isEmpty()) expected.add(timetable);
+        }
+        if (expected.isEmpty()) return;
+        for (var block : carriage.canonicalBlocks().values()) {
+            var console = block.payloadAs(ConsoleCellData.class);
+            if (console.isEmpty()) continue;
+            expected.remove(BlockEntityPayloadCodec.decodeTagGzip(console.get().pendingTimetableOpaque()));
+            if (expected.isEmpty()) return;
+        }
+        throw new IllegalStateException("Missing migrated console timetable on carriage " + id);
+    }
+
     /** Merges HeXieMotion.CabModules live controls, InputSequence & TimetableExecution into matching console blocks. */
     private static void applyLegacyCabModules(
             Map<BlockPos, RawBlock> effective, Map<BlockPos, LegacyCabModule> cabModules) {
@@ -2224,25 +1666,14 @@ public final class LegacyCreateTrainMigrator {
                         ? controls.getCompound("HandlePositions").copy()
                         : new CompoundTag();
                 positions.putInt(
-                        willow.train.hexie.base.space.payload.ConsoleCellData.INPUT_SEQUENCE_KEY,
+                        ConsoleCellData.INPUT_SEQUENCE_KEY,
                         (int) Math.min(Integer.MAX_VALUE, mod.inputSequence()));
                 controls.put("HandlePositions", positions);
             }
             merged.put(BlockEntityPayloadCodec.KEY_CAB_CONTROLS, controls);
         }
-        if (mod.timetableExecutionTag() != null && !mod.timetableExecutionTag().isEmpty()) {
-            CompoundTag ttExec = mod.timetableExecutionTag();
-            if (ttExec.contains(BlockEntityPayloadCodec.KEY_PENDING_TIMETABLE, Tag.TAG_COMPOUND)) {
-                CompoundTag pending = ttExec.getCompound(BlockEntityPayloadCodec.KEY_PENDING_TIMETABLE).copy();
-                if (!pending.isEmpty()) {
-                    merged.put(BlockEntityPayloadCodec.KEY_PENDING_TIMETABLE, pending);
-                }
-            } else if (ttExec.contains("Schedule", Tag.TAG_COMPOUND)) {
-                CompoundTag pending = ttExec.getCompound("Schedule").copy();
-                pending.put("CabTimetableExecution", ttExec.copy());
-                merged.put(BlockEntityPayloadCodec.KEY_PENDING_TIMETABLE, pending);
-            }
-        }
+        CompoundTag pending = mod.pendingTimetable();
+        if (!pending.isEmpty()) merged.put(BlockEntityPayloadCodec.KEY_PENDING_TIMETABLE, pending);
         return merged;
     }
 
@@ -2260,16 +1691,11 @@ public final class LegacyCreateTrainMigrator {
             return;
         }
         TrainCargoManager cargo = legacyCarriage != null ? legacyCarriage.storage : null;
-        if (cargo == null && workingState != null
+        if (workingState != null
                 && !workingState.getBoolean("CargoInCarriage")
                 && (workingState.contains("items") || workingState.contains("fluids"))) {
-            try {
-                TrainCargoManager parsed = new TrainCargoManager();
-                parsed.read(workingState, registries, false, null);
-                cargo = parsed;
-            } catch (Throwable ignored) {
-                cargo = null;
-            }
+            cargo = new TrainCargoManager();
+            cargo.read(workingState, registries, false, null);
         }
         if (cargo == null) {
             return;
@@ -2334,42 +1760,12 @@ public final class LegacyCreateTrainMigrator {
                 if (prevTag.contains("z", Tag.TAG_INT)) out.putInt("z", prevTag.getInt("z"));
             }
             return out;
-        } catch (Throwable ignored) {
-            return prevTag;
+        } catch (RuntimeException ex) {
+            throw new IllegalStateException("Could not restore mounted cargo at " + localPos, ex);
         }
     }
 
     /** Registers owner-keyed asset leases for all paints, stickers, and workbench blobs on a migrated carriage. */
-    private static void registerMigratedCarriageAssetLeases(UUID carriageId, CarriageBlockSpace space) {
-        if (carriageId == null || space == null) {
-            return;
-        }
-        Set<String> hashes = new java.util.LinkedHashSet<>();
-        for (BlockStateData state : space.cells().values()) {
-            if (state == null || state.payload().isEmpty()) {
-                continue;
-            }
-            CellPayload payload = state.payload().get();
-            for (AssetHash h : payload.referencedAssets()) {
-                hashes.add(h.hex());
-            }
-            if (payload instanceof willow.train.hexie.base.space.payload.ModelWorkbenchCellData wb) {
-                for (AssetHash h : CustomArchiveParticipant.collectTransitiveWorkbenchTextures(
-                        wb, ah -> FreePaintServerStore.getAsset(ah.hex()))) {
-                    hashes.add(h.hex());
-                }
-            }
-        }
-        for (AttachmentData att : space.allAttachments()) {
-            for (AssetHash h : att.referencedAssets()) {
-                hashes.add(h.hex());
-            }
-        }
-        if (!hashes.isEmpty()) {
-            FreePaintServerStore.upsertCarriageHashes(carriageId, hashes);
-        }
-    }
-
     private static boolean isKnownBlockId(BlockId id) {
         if (id == null) {
             return false;
@@ -2415,56 +1811,6 @@ public final class LegacyCreateTrainMigrator {
             out.put(e.getKey(), st);
         }
         return out;
-    }
-
-    private static boolean hasHexieBogey(CarriageBogey bogey) {
-        if (bogey == null) {
-            return false;
-        }
-        BogeyStyle style = bogey.getStyle();
-        if (style != null && style.id != null && "hexie".equals(style.id.getNamespace())) {
-            return true;
-        }
-        if (bogey.bogeyData == null) {
-            return false;
-        }
-        if (bogey.bogeyData.contains("HexieLegacyBogeyBlock", Tag.TAG_STRING)
-                && bogey.bogeyData.getString("HexieLegacyBogeyBlock").startsWith("hexie:")) {
-            return true;
-        }
-        if (bogey.bogeyData.contains(BlockEntityPayloadCodec.KEY_BOGEY_STYLE, Tag.TAG_STRING)
-                && bogey.bogeyData.getString(BlockEntityPayloadCodec.KEY_BOGEY_STYLE).startsWith("hexie:")) {
-            return true;
-        }
-        return bogey.bogeyData.contains(BlockEntityPayloadCodec.KEY_BOGEY_TYPE_ID)
-                || bogey.bogeyData.contains(BogeyTuning.KEY_FLOOR_HEIGHT);
-    }
-
-    private static boolean isHexieBlockState(BlockState state) {
-        if (state == null || state.isAir()) {
-            return false;
-        }
-        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
-        return id != null && "hexie".equals(id.getNamespace());
-    }
-
-    private static boolean contraptionNbtContainsHexie(CompoundTag contraptionTag) {
-        if (contraptionTag == null) {
-            return false;
-        }
-        if (contraptionTag.contains("Blocks", Tag.TAG_COMPOUND)) {
-            CompoundTag blocks = contraptionTag.getCompound("Blocks");
-            if (blocks.contains("Palette", Tag.TAG_LIST)) {
-                var palette = blocks.getList("Palette", Tag.TAG_COMPOUND);
-                for (int i = 0; i < palette.size(); i++) {
-                    String name = palette.getCompound(i).getString("Name");
-                    if (name.startsWith("hexie:")) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
     }
 
     private static ServerLevel resolveTrainLevel(MinecraftServer server, Train train, CreateTrainLegacyLink link) {

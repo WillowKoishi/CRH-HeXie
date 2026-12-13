@@ -222,6 +222,11 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
 
         var input = new ManualCabInput(driver.getUUID(), direction);
         if (!NeoForgeCabBridge.claimManualInput(sim, topo, input)) return false;
+        // Delegate schedule pause, route cancellation and owner chat to Create, after claiming the cab.
+        if (!localAssembly && !super.startControlling(pos, player)) {
+            NeoForgeCabBridge.releaseManualInput(sim, trainId, input);
+            return false;
+        }
         // Create retains the old position until its key timeout, even when the player switches ends.
         ControlsServerHandler.receivedInputs.get(level()).remove(driver.getUUID());
         manual = input;

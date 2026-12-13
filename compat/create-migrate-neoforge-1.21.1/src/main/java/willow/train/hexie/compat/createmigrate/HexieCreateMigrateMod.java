@@ -24,8 +24,4 @@ public final class HexieCreateMigrateMod {
         }
         HexieCreateMigrateBootstrap.init(modEventBus);
     }
-
-    static boolean initialPassCompleted() {
-        return HexieCreateMigrateBootstrap.initialPassCompleted();
-    }
 }
