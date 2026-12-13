@@ -56,23 +56,19 @@ public final class NeoForgeCarriageInteractionAdapter {
         }
     }
 
+    /** Invalidate any live fallback menu before a backend takes ownership of its inventory. */
+    public static void onStorageMounted(CarriageBlockSpace space, Cell cell) {
+        MovingContainer.retire(space, cell);
+    }
+
     public static void handle(ServerPlayer player, InteractMsg msg) {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
         if (sim == null || player == null || msg == null) return;
         CarriageBlockSpace space = sim.consists().blockSpace(msg.carriageId()).orElse(null);
         long baseRev = space != null ? space.revision() : 0L;
         BlockStateData st = space != null ? space.getBlock(msg.localCell()) : BlockStateData.AIR;
-        if (space != null && !EXTERNAL_HANDLERS.isEmpty()) {
-            for (ExternalInteractionHandler handler : EXTERNAL_HANDLERS) {
-                if (handler.handle(player, sim, space, msg, st)) {
-                    return;
-                }
-            }
-        }
-        CouplerCellData.AdapterRecord preAdapter = st.payloadAs(CouplerCellData.class)
-                .flatMap(CouplerCellData::adapter)
-                .map(CouplerCellData.AdapterRecord::outer)
-                .orElse(null);
+        var mounted = willow.train.hexie.running.coupler.CouplerCatalog.instance().adapter(st);
+        CouplerCellData.AdapterRecord preAdapter = mounted != null ? mounted.outer() : null;
         ItemStack main = player.getMainHandItem(), off = player.getOffhandItem(), active = msg.offhand() ? off : main;
         ItemStack wrench = active.getItem() instanceof HarmonyWrenchItem ? active
                 : (!msg.offhand() && main.isEmpty() && off.getItem() instanceof HarmonyWrenchItem ? off : ItemStack.EMPTY);
@@ -88,10 +84,16 @@ public final class NeoForgeCarriageInteractionAdapter {
                 wrench.isEmpty() ? BogeyTuning.DEFAULT_HEIGHT : HarmonyWrenchItem.currentValue(wrench),
                 isYz ? buildYzOccupied(player, seats) : null, -1, isFp ? buildFreePlaceSlots(st, msg.localCell(), seats) : List.of(),
                 player.serverLevel().getGameTime(), (dim, from, to) -> isObstructed(player, dim, from, to));
-        applyOutcome(player, sim, space, msg, baseRev, preAdapter, engineFor(sim).interact(req));
+        InteractOutcome outcome = engineFor(sim).interact(req, (target, block) -> {
+            for (ExternalInteractionHandler handler : EXTERNAL_HANDLERS) {
+                if (handler.handle(player, sim, target, msg, block)) return true;
+            }
+            return !block.blockId().isHexie() && MovingBlockInteractions.use(player, target, msg, block);
+        });
+        applyOutcome(player, sim, space, msg, baseRev, preAdapter, outcome);
     }
     public static void onPlayerLoggedOut(UUID playerId) { if (engine != null) engine.clearPlayerState(playerId); }
-    public static void clearState() { if (engine != null) engine.clearAll(); engine = null; boundWorld = null; }
+    public static void clearState() { MovingBlockInteractions.clear(); if (engine != null) engine.clearAll(); engine = null; boundWorld = null; }
     private static CarriageInteractionEngine engineFor(TrainSimulationWorld sim) {
         if (boundWorld == sim && engine != null) return engine;
         boundWorld = sim;
@@ -102,6 +104,7 @@ public final class NeoForgeCarriageInteractionAdapter {
                                      long baseRev, CouplerCellData.AdapterRecord preAdapter, InteractOutcome out) {
         switch (out) {
             case InteractOutcome.NoOp ignored -> {}
+            case InteractOutcome.Handled ignored -> {}
             case InteractOutcome.MountSeat m -> mountSeat(p, sim, space, m);
             case InteractOutcome.DismountSeat d -> { if (p.getVehicle() instanceof HexieSeatEntity s && s.attachedCarriageId().map(d.carriageId()::equals).orElse(false)) p.stopRiding(); }
             case InteractOutcome.BlockStateUpdated u -> {
@@ -211,7 +214,7 @@ public final class NeoForgeCarriageInteractionAdapter {
         }
         return out;
     }
-    private static boolean isObstructed(ServerPlayer p, String dim, Vec f, Vec t) {
+    public static boolean isObstructed(ServerPlayer p, String dim, Vec f, Vec t) {
         ServerLevel lvl = NeoForgeHexieServerState.levelByDimension(dim);
         return lvl != null && lvl.clip(new ClipContext(new Vec3(f.x(), f.y(), f.z()), new Vec3(t.x(), t.y(), t.z()), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS;
     }

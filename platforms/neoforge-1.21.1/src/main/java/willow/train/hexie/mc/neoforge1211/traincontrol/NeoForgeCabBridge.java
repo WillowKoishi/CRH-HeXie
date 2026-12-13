@@ -1,6 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.traincontrol;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,7 @@ import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.consist.model.ConsistTopology;
+import willow.train.hexie.consist.model.TrainCommand;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
@@ -139,6 +141,36 @@ public final class NeoForgeCabBridge {
     private record ResolvedContext(ConsistTopology topology, ConsoleTarget target, PlayerAuthContext auth) {}
 
     private NeoForgeCabBridge() {}
+
+    // Server-thread only. The physical cab retains priority, including during a handover.
+    private static final Map<UUID, ManualCabInput> MANUAL_INPUTS = new HashMap<>();
+
+    public static boolean claimManualInput(TrainSimulationWorld sim, ConsistTopology topo, ManualCabInput input) {
+        if (topo.derailState().isDerailed() || MANUAL_INPUTS.containsKey(topo.trainId())
+                || SESSIONS.activeSession(input.driver()).isPresent()
+                || MANUAL_INPUTS.values().stream().anyMatch(active -> active.driver().equals(input.driver()))) return false;
+        seedConsistDesks(sim, topo);
+        if (!ManualCabInput.available(SESSIONS.deskInputsForTrain(topo.trainId()))) return false;
+        MANUAL_INPUTS.put(topo.trainId(), input);
+        return true;
+    }
+
+    public static ManualCabInput manualInput(UUID trainId) {
+        return MANUAL_INPUTS.get(trainId);
+    }
+
+    public static void releaseManualInput(TrainSimulationWorld sim, UUID trainId, ManualCabInput input) {
+        if (input == null || !MANUAL_INPUTS.remove(trainId, input) || sim == null) return;
+        sim.setManualSteer(trainId, 0);
+        // A consist without any desks would otherwise retain the last command indefinitely.
+        sim.consists().consist(trainId).ifPresent(topo -> {
+            if (SESSIONS.deskInputsForTrain(trainId).isEmpty()) {
+                sim.consists().setCommand(trainId, TrainCommand.NEUTRAL);
+            } else {
+                evaluateAndBroadcast(ServerLifecycleHooks.getCurrentServer(), sim, topo, false);
+            }
+        });
+    }
 
     public static CabServerSessionManager sessionManager() {
         return SESSIONS;
@@ -267,6 +299,7 @@ public final class NeoForgeCabBridge {
 
     public static void clearState() {
         SESSIONS.clearAll();
+        MANUAL_INPUTS.clear();
         LAST_BROADCAST_HANDLES.clear();
         LAST_SEEDED_CARRIAGES.clear();
         LAST_BROADCAST_DMI.clear();
@@ -290,6 +323,11 @@ public final class NeoForgeCabBridge {
 
     private static void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
+            for (var entry : List.copyOf(MANUAL_INPUTS.entrySet())) {
+                if (entry.getValue().driver().equals(player.getUUID())) {
+                    releaseManualInput(NeoForgeHexieServerState.simulationWorld(), entry.getKey(), entry.getValue());
+                }
+            }
             List<ReleaseEffect> effects = SESSIONS.onPlayerDisconnect(player.getUUID());
             applyReleaseEffects(NeoForgeHexieServerState.simulationWorld(), player.server, effects);
         }
@@ -298,6 +336,9 @@ public final class NeoForgeCabBridge {
     private static void onServerStopping(ServerStoppingEvent event) {
         List<ReleaseEffect> effects = SESSIONS.onServerStopping();
         applyReleaseEffects(NeoForgeHexieServerState.simulationWorld(), event.getServer(), effects);
+        for (var entry : List.copyOf(MANUAL_INPUTS.entrySet())) {
+            releaseManualInput(NeoForgeHexieServerState.simulationWorld(), entry.getKey(), entry.getValue());
+        }
         LAST_BROADCAST_HANDLES.clear();
         LAST_SEEDED_CARRIAGES.clear();
         LAST_BROADCAST_DMI.clear();
@@ -372,6 +413,9 @@ public final class NeoForgeCabBridge {
 
         // 2. Prune disassembled consists from session registry, then evaluate/broadcast all live consists.
         if (sim != null) {
+            if (!MANUAL_INPUTS.isEmpty()) {
+                MANUAL_INPUTS.keySet().removeIf(id -> sim.consists().consist(id).isEmpty());
+            }
             for (UUID trainId : SESSIONS.activeTrainIds()) {
                 if (sim.consists().consist(trainId).isEmpty()) {
                     List<ReleaseEffect> removedEffects = SESSIONS.onConsistRemoved(trainId);
@@ -386,6 +430,7 @@ public final class NeoForgeCabBridge {
             if (!couplingResets.isEmpty()) {
                 for (Map.Entry<UUID, Double> resetEntry : couplingResets.entrySet()) {
                     UUID coupledTrainId = resetEntry.getKey();
+                    MANUAL_INPUTS.remove(coupledTrainId);
                     double minBrake = resetEntry.getValue();
                     sim.consists().consist(coupledTrainId).ifPresent(coupledTopo -> {
                         seedConsistDesks(sim, coupledTopo);
@@ -850,6 +895,7 @@ public final class NeoForgeCabBridge {
     }
 
     private static boolean shouldTickConsistThisTick(ConsistTopology topo) {
+        if (MANUAL_INPUTS.containsKey(topo.trainId())) return true;
         if (Math.abs(topo.speedMps()) > 1e-5) {
             return true;
         }
@@ -893,12 +939,25 @@ public final class NeoForgeCabBridge {
     private static void evaluateAndBroadcast(
             MinecraftServer server, TrainSimulationWorld sim, ConsistTopology topo, boolean broadcastDmi) {
         List<TrainControlInput.DeskInput> deskInputs = SESSIONS.deskInputsForTrain(topo.trainId());
+        ManualCabInput manual = MANUAL_INPUTS.get(topo.trainId());
+        if (manual != null) {
+            if (topo.derailState().isDerailed() || SESSIONS.activeSession(manual.driver()).isPresent()
+                    || !ManualCabInput.available(deskInputs)) {
+                MANUAL_INPUTS.remove(topo.trainId());
+                if (deskInputs.isEmpty()) sim.consists().setCommand(topo.trainId(), TrainCommand.NEUTRAL);
+                manual = null;
+            } else {
+                deskInputs = new ArrayList<>(deskInputs);
+                deskInputs.add(manual.desk());
+            }
+        }
         StationStopControl.State stop = SESSIONS.stationStopState(topo.trainId());
         double liveSpeed = topo.speedMps();
         int activeDir = Math.abs(liveSpeed) > 1e-5
                 ? (liveSpeed > 0.0 ? 1 : -1)
-                : SESSIONS.activeTravelDirectionForTrain(topo.trainId());
-        sim.setManualSteer(topo.trainId(), SESSIONS.activeManualSteerForTrain(topo.trainId()));
+                : manual != null ? manual.travelDirection() : SESSIONS.activeTravelDirectionForTrain(topo.trainId());
+        sim.setManualSteer(topo.trainId(), manual != null
+                ? manual.steering() : SESSIONS.activeManualSteerForTrain(topo.trainId()));
 
         ExternalDispatchFeed.RouteObservation routeObs = observeRoute(sim, topo, activeDir);
         if (deskInputs.isEmpty()) {
@@ -928,7 +987,7 @@ public final class NeoForgeCabBridge {
                         willow.train.hexie.traincontrol.cab.TrainControl.Source.CREATE_AUTOMATIC,
                         liveSpeed, target, serviceDecel, nextStop);
                 if (topo.derailState().isDerailed() || (!routeObs.tractionPowerAvailable() && cmd.throttle() != 0.0)) {
-                    cmd = new willow.train.hexie.consist.model.TrainCommand(0.0, cmd.brake());
+                    cmd = new TrainCommand(0.0, cmd.brake());
                 }
                 sim.consists().setCommand(topo.trainId(), cmd);
             }
@@ -1132,20 +1191,8 @@ public final class NeoForgeCabBridge {
         RouteBinding binding = st.routeBinding();
         if (binding == null) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
 
-        double headM = 0.0;
-        var bogeyPositions = st.runtime().placement().bogeyPositions();
-        if (!bogeyPositions.isEmpty()) {
-            double best = cabDir >= 0 ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
-            for (var bp : bogeyPositions.values()) {
-                double d = bp.distance();
-                if (cabDir >= 0 ? d > best : d < best) {
-                    best = d;
-                }
-            }
-            if (Double.isFinite(best)) {
-                headM = best;
-            }
-        }
+        double headM = st.headDistanceM(cabDir);
+        if (!Double.isFinite(headM)) return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
 
         List<Z1SignalRouteObserver.OccupiedTrackPoint> occupied = new ArrayList<>();
         for (TrainSimulationWorld.ConsistState other : sim.allRuntimeStates()) {

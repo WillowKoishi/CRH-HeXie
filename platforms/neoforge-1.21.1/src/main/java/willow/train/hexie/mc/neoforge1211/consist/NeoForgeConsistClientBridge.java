@@ -1517,8 +1517,9 @@ public final class NeoForgeConsistClientBridge {
             return false;
         }
         if (!cellData.blockId().isHexie()) {
+            if (willow.train.hexie.running.coupler.CouplerCatalog.instance().resolveExternal(cellData).isPresent()) return true;
             var ext = externalInteractiveBlockPredicate;
-            return ext != null && ext.test(cellData);
+            return (ext != null && ext.test(cellData)) || MovingBlockInteractions.supports(cellData);
         }
         String path = cellData.blockId().path();
         if (path.contains("door")

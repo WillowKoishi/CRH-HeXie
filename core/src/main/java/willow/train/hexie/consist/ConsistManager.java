@@ -18,6 +18,7 @@ import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.model.BogeyDefinition;
@@ -599,25 +600,16 @@ public final class ConsistManager {
         }
         CarriageDefinition updatedDef = currentDef.withCouplingAdapter(endpointId, nextAdapter);
         boolean defChanged = !updatedDef.equals(currentDef);
-        if (defChanged) {
-            definitions.put(carriageId, updatedDef);
-        }
 
         boolean cellChanged = false;
         CarriageBlockSpace space = spaces.get(carriageId);
         if (space != null) {
             Cell couplerCell = cellForPoint(ep.blockCenter());
             BlockStateData state = space.getBlock(couplerCell);
-            Optional<CouplerCellData> couplerDataOpt = state.payloadAs(CouplerCellData.class);
-            if (couplerDataOpt.isPresent()) {
-                CouplerCellData.AdapterRecord rec = toAdapterRecord(ep.model(), nextAdapter);
-                CouplerCellData updatedPayload = couplerDataOpt.get().withAdapter(rec);
-                if (!updatedPayload.equals(couplerDataOpt.get())) {
-                    cellChanged = space.setBlock(couplerCell, state.withPayload(updatedPayload));
-                }
-            }
+            var updated = CouplerCatalog.instance().withAdapter(state, toAdapterRecord(ep.model(), nextAdapter));
+            if (!updated.equals(state)) cellChanged = space.setBlock(couplerCell, updated);
         }
-
+        if (defChanged) definitions.put(carriageId, updatedDef);
         if (defChanged || cellChanged) {
             entry.revision++;
             entry.cachedSnapshot = null;
@@ -1354,9 +1346,9 @@ public final class ConsistManager {
             return raw;
         }
         Cell couplerCell = cellForPoint(raw.blockCenter());
-        Optional<CouplerCellData> couplerData = space.getBlock(couplerCell).payloadAs(CouplerCellData.class);
-        if (couplerData.isPresent() && couplerData.get().adapter().isPresent()) {
-            CouplerAdapter adapter = toCouplerAdapter(raw.model(), couplerData.get().adapter().get());
+        var adapterData = CouplerCatalog.instance().adapter(space.getBlock(couplerCell));
+        if (adapterData != null) {
+            CouplerAdapter adapter = toCouplerAdapter(raw.model(), adapterData);
             if (adapter != null) {
                 return raw.withAdapter(adapter);
             }

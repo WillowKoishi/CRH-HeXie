@@ -287,16 +287,9 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         if (binding == null || binding.edges().isEmpty()) return null;
 
         List<DirectedEdge> edges = binding.edges();
-        boolean hasMtrEdge = false;
-        for (DirectedEdge de : edges) {
-            if (MtrTrackGraphBridge.isMtrEdge(de.edgeId())) {
-                hasMtrEdge = true;
-                break;
-            }
-        }
-        if (!hasMtrEdge) {
-            return null;
-        }
+        double headM = state.headDistanceM(cabDirection);
+        RouteBinding.Section section = binding.sectionAt(headM, cabDirection, MtrTrackGraphBridge::isMtrEdge);
+        if (section == null) return null;
 
         String dim = MtrSimulatorAccess.normalizeMcDimension(state.dimensionId());
         Optional<SimulatorSnapshot> snapOpt = MtrTrackGraphBridge.latestSnapshot(dim);
@@ -307,17 +300,6 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         TrackRoute route = binding.route();
         long selfMtrVid = MtrOccupancyBridge.mtrVehicleId(trainId);
         boolean forward = cabDirection >= 0;
-
-        double headM = 0.0;
-        var bogeyPositions = state.runtime().placement().bogeyPositions();
-        if (!bogeyPositions.isEmpty()) {
-            double best = forward ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
-            for (var bp : bogeyPositions.values()) {
-                double d = bp.distance();
-                if (forward ? d > best : d < best) best = d;
-            }
-            if (Double.isFinite(best)) headM = best;
-        }
 
         List<CtcsControl.Section> sections = new ArrayList<>();
         List<CtcsProfile.SpeedTarget> speedRestrictions = new ArrayList<>();
@@ -331,28 +313,16 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
 
         Map<String, PlatformSnapshot> railToPf = RAIL_HEX_TO_PLATFORM_BY_DIM.getOrDefault(dim, Map.of());
 
-        // Compute segment intervals along route so we can traverse in either forward or backward cab direction.
-        int n = edges.size();
-        double[] segStarts = new double[n];
-        double[] segEnds = new double[n];
-        double cursor = route.minimumDistance();
-        for (int i = 0; i < n; i++) {
-            segStarts[i] = cursor;
-            cursor += route.segmentLength(i);
-            segEnds[i] = cursor;
-        }
-
-        int startIdx = forward ? 0 : (n - 1);
-        int endIdx = forward ? n : -1;
+        int startIdx = forward ? section.first() : section.last();
+        int endIdx = forward ? section.last() + 1 : section.first() - 1;
         int step = forward ? 1 : -1;
-
         for (int i = startIdx; i != endIdx; i += step) {
             DirectedEdge de = edges.get(i);
-            double segStart = segStarts[i];
-            double segEnd = segEnds[i];
+            double segStart = route.segmentStart(i);
+            double segEnd = segStart + route.segmentLength(i);
             double entryDistM;
             double midDistM;
-            boolean containsHead = headM >= segStart - 0.5 && headM <= segEnd + 0.5;
+            boolean containsHead = i == section.head();
             if (forward) {
                 if (segEnd < headM - StationStopControl.ARRIVAL_DISTANCE_M) continue;
                 entryDistM = Math.max(0.0, segStart - headM);
@@ -363,7 +333,6 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
                 midDistM = headM - 0.5 * (segStart + segEnd);
             }
             if (entryDistM > MAX_LOOKAHEAD_M) break;
-            if (!MtrTrackGraphBridge.isMtrEdge(de.edgeId())) continue;
 
             Optional<MtrEdgeRef> refOpt = MtrTrackGraphBridge.lookupEdge(dim, de.edgeId());
             if (refOpt.isEmpty()) continue;
@@ -427,7 +396,8 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
 
         // Resolve matching MTR Route train number / label for DMI.
         String trainNumber = "";
-        Optional<PassengerDisplayEndpoints> pisOpt = resolveRouteEndpoints(dim, snap, currentPlatformRailHex, edges);
+        Optional<PassengerDisplayEndpoints> pisOpt = resolveRouteEndpoints(
+                dim, snap, currentPlatformRailHex, edges, section, cabDirection);
         if (pisOpt.isPresent()) {
             trainNumber = pisOpt.get().trainNumber();
             if (stationLabel.isEmpty() && !pisOpt.get().destination().isEmpty()) {
@@ -462,10 +432,14 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
         RouteBinding binding = stateOpt.get().routeBinding();
         if (binding == null || binding.edges().isEmpty()) return Optional.empty();
 
-        String dim = MtrSimulatorAccess.normalizeMcDimension(stateOpt.get().dimensionId());
+        TrainSimulationWorld.ConsistState state = stateOpt.get();
+        int direction = state.lastSpeedMps() < 0.0 ? -1 : 1;
+        RouteBinding.Section section = binding.sectionAt(state.headDistanceM(direction), direction, MtrTrackGraphBridge::isMtrEdge);
+        if (section == null) return Optional.empty();
+        String dim = MtrSimulatorAccess.normalizeMcDimension(state.dimensionId());
         Optional<SimulatorSnapshot> snapOpt = MtrTrackGraphBridge.latestSnapshot(dim);
         if (snapOpt.isEmpty()) return Optional.empty();
-        return resolveRouteEndpoints(dim, snapOpt.get(), null, binding.edges());
+        return resolveRouteEndpoints(dim, snapOpt.get(), null, binding.edges(), section, direction);
     }
 
     /**
@@ -591,14 +565,17 @@ public final class MtrSignalDispatchBridge implements ExternalDispatchFeed, Exte
     }
 
     private static Optional<PassengerDisplayEndpoints> resolveRouteEndpoints(
-            String dim, SimulatorSnapshot snap, String preferredRailHex, List<DirectedEdge> edges) {
+            String dim, SimulatorSnapshot snap, String preferredRailHex,
+            List<DirectedEdge> edges, RouteBinding.Section section, int direction) {
         Map<String, PlatformSnapshot> railToPf = RAIL_HEX_TO_PLATFORM_BY_DIM.getOrDefault(dim, Map.of());
         if (railToPf.isEmpty()) return Optional.empty();
 
         PlatformSnapshot matchedPf = preferredRailHex != null ? railToPf.get(preferredRailHex) : null;
         if (matchedPf == null) {
-            for (DirectedEdge de : edges) {
-                if (!MtrTrackGraphBridge.isMtrEdge(de.edgeId())) continue;
+            int step = direction < 0 ? -1 : 1;
+            int limit = step > 0 ? section.last() : section.first();
+            for (int i = section.head(); i != limit + step; i += step) {
+                DirectedEdge de = edges.get(i);
                 Optional<MtrEdgeRef> refOpt = MtrTrackGraphBridge.lookupEdge(dim, de.edgeId());
                 if (refOpt.isEmpty()) continue;
                 PlatformSnapshot candidate = railToPf.get(refOpt.get().railHexId());

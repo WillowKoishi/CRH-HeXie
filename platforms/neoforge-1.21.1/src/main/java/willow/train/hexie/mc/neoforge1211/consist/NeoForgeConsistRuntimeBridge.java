@@ -56,7 +56,6 @@ public final class NeoForgeConsistRuntimeBridge {
     private static final int L1_MAP_SYNC_INTERVAL_TICKS = 20;
     private static final Map<UUID, CarriageRuntimeEntity> ENTITIES_BY_CARRIAGE = new HashMap<>();
     private static final Map<UUID, SyncPeer> SYNC_CLIENTS = new ConcurrentHashMap<>();
-    private static final Map<UUID, Long> LAST_BROADCAST_SPACE_REV = new HashMap<>();
     private static final ServerTrainSyncScheduler SYNC_SCHEDULER = new ServerTrainSyncScheduler();
     private static final Set<TrackNetwork> PATCH_LISTENED_NETWORKS =
             Collections.newSetFromMap(new IdentityHashMap<>());
@@ -306,7 +305,6 @@ public final class NeoForgeConsistRuntimeBridge {
             boundConsists = null;
         }
         SYNC_CLIENTS.clear();
-        LAST_BROADCAST_SPACE_REV.clear();
         for (TrackNetwork net : PATCH_LISTENED_NETWORKS) {
             net.removePatchListener(REGION_PATCH_LISTENER);
         }
@@ -322,7 +320,6 @@ public final class NeoForgeConsistRuntimeBridge {
     public static void broadcastCarriageCellPatch(UUID carriageId, long baseRevision, long newRevision,
                                                   List<SyncMessage.CellChange> changes) {
         if (carriageId == null || changes == null || changes.isEmpty() || newRevision <= baseRevision) return;
-        LAST_BROADCAST_SPACE_REV.put(carriageId, newRevision);
         for (var entry : SYNC_CLIENTS.entrySet()) {
             UUID playerId = entry.getKey();
             entry.getValue().client.patch(carriageId, baseRevision, newRevision, changes).ifPresent(patch ->
@@ -333,6 +330,7 @@ public final class NeoForgeConsistRuntimeBridge {
 
     static void broadcastSpaceCellPatch(CarriageBlockSpace space, long baseRevision, List<Cell> fallbackCells) {
         if (space == null || space.revision() <= baseRevision) return;
+        if (space.hasPendingCellChanges()) baseRevision = space.pendingCellBaseRevision();
         List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
         if (changes.isEmpty() && fallbackCells != null && !fallbackCells.isEmpty()) {
             changes = new ArrayList<>(fallbackCells.size());
@@ -375,6 +373,7 @@ public final class NeoForgeConsistRuntimeBridge {
 
         ConsistManager mgr = sim.consists();
         ensureConsistListenerBound(mgr);
+        MovingBlockInteractions.tick(server, sim);
 
         boolean hasPlayers = !server.getPlayerList().getPlayers().isEmpty();
         // Tick active driving consoles BEFORE checking consist emptiness so static bench-mode cabs stay responsive
@@ -420,17 +419,9 @@ public final class NeoForgeConsistRuntimeBridge {
             for (UUID cid : topo.orderedCarriages()) {
                 mgr.blockSpace(cid).ifPresent(space -> {
                     if (!space.hasPendingCellChanges()) return;
+                    long baseRev = space.pendingCellBaseRevision();
                     List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-                    long newRev = space.revision();
-                    long baseRev = LAST_BROADCAST_SPACE_REV.getOrDefault(cid, Math.max(0L, newRev - 1L));
-                    if (baseRev >= newRev) {
-                        baseRev = Math.max(0L, newRev - 1L);
-                    }
-                    if (hasPlayers && !changes.isEmpty()) {
-                        broadcastCarriageCellPatch(cid, baseRev, newRev, changes);
-                    } else {
-                        LAST_BROADCAST_SPACE_REV.put(cid, newRev);
-                    }
+                    if (hasPlayers) broadcastCarriageCellPatch(cid, baseRev, space.revision(), changes);
                 });
             }
         }
@@ -744,7 +735,6 @@ public final class NeoForgeConsistRuntimeBridge {
 
     private static void retireCarriageFromPeers(UUID carriageId) {
         if (carriageId == null) return;
-        LAST_BROADCAST_SPACE_REV.remove(carriageId);
         for (var entry : SYNC_CLIENTS.entrySet()) {
             UUID playerId = entry.getKey();
             entry.getValue().client.tracking(carriageId, false).ifPresent(interest ->

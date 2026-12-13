@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.mtr.core.data.Rail;
 import org.mtr.core.simulation.Simulator;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongAVLTreeMap;
@@ -77,7 +78,6 @@ public final class MtrOccupancyBridge {
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
     private static final Map<String, Map<UUID, HeXieMtrTrainState>> TRAINS_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<UUID, String> TRAIN_DIM = new ConcurrentHashMap<>();
-    private static final Map<UUID, Set<String>> RESERVED_BY_TRAIN = new ConcurrentHashMap<>();
     private static final Map<String, Map<Long, String>> SIGNAL_ID_TO_RAIL_HEX_BY_DIM = new ConcurrentHashMap<>();
     private static final Map<String, Map<Long, Boolean>> SIGNAL_ID_FORWARD_BY_DIM = new ConcurrentHashMap<>();
     private static final MotionSink MOTION_SINK = new MotionSink();
@@ -97,6 +97,7 @@ public final class MtrOccupancyBridge {
                 MtrOccupancyBridge::backendHostForDimension);
         NeoForgeHexieServerState.addMotionFeedbackSink(MOTION_SINK);
         NeoForge.EVENT_BUS.addListener(MtrOccupancyBridge::onServerStopping);
+        NeoForge.EVENT_BUS.addListener(MtrOccupancyBridge::pruneDetachedTrains);
     }
 
     /** Deterministic non-zero MTR vehicle ID for a HeXie consist ({@code 0x4858_...}, never 0). */
@@ -163,14 +164,8 @@ public final class MtrOccupancyBridge {
         if (trains == null || trains.isEmpty()) {
             return;
         }
-        long now = System.currentTimeMillis();
+        // Parked consists can sleep indefinitely without motion steps. Only the server owns their lifetime.
         for (HeXieMtrTrainState state : trains.values()) {
-            if (state == null) continue;
-            // Drop stale state if a train vanished without an explicit removal callback (> 5 s without update).
-            if (now - state.updatedAtMillis() > 5000L) {
-                trains.remove(state.trainId(), state);
-                continue;
-            }
             long vid = state.mtrVehicleId();
             for (String railHexId : state.occupiedRailHexIds()) {
                 Rail rail = simulator.railIdMap.get(railHexId);
@@ -208,14 +203,25 @@ public final class MtrOccupancyBridge {
     private static void onServerStopping(ServerStoppingEvent event) {
         TRAINS_BY_DIM.clear();
         TRAIN_DIM.clear();
-        RESERVED_BY_TRAIN.clear();
         SIGNAL_ID_TO_RAIL_HEX_BY_DIM.clear();
         SIGNAL_ID_FORWARD_BY_DIM.clear();
     }
 
+    private static void pruneDetachedTrains(ServerTickEvent.Post event) {
+        if (TRAIN_DIM.isEmpty() || event.getServer().getTickCount() % 20 != 0) return;
+        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
+        if (sim == null) return;
+        TRAIN_DIM.forEach((id, dim) -> {
+            var state = sim.runtimeState(id).orElse(null);
+            if (state == null || state.routeBinding() == null
+                    || !dim.equals(MtrSimulatorAccess.normalizeMcDimension(state.dimensionId()))) {
+                removeTrain(id);
+            }
+        });
+    }
+
     private static void removeTrain(UUID trainId) {
         if (trainId == null) return;
-        RESERVED_BY_TRAIN.remove(trainId);
         String oldDim = TRAIN_DIM.remove(trainId);
         if (oldDim != null) {
             Map<UUID, HeXieMtrTrainState> m = TRAINS_BY_DIM.get(oldDim);
@@ -235,15 +241,22 @@ public final class MtrOccupancyBridge {
             Set<String> occupiedHexIds,
             Map<String, Double> aheadDistByHexId) {
         if (trainId == null) return;
+        HeXieMtrTrainState old = TRAINS_BY_DIM.getOrDefault(dim, Map.of()).get(trainId);
+        publishTrain(dim, trainId, displayName, carriageCount, speedMps, occupiedHexIds,
+                old == null ? Set.of() : old.reservedRailHexIds(), aheadDistByHexId);
+    }
+
+    private static void publishTrain(
+            String dim, UUID trainId, String displayName, int carriageCount, double speedMps,
+            Set<String> occupiedHexIds, Set<String> reserved, Map<String, Double> aheadDistByHexId) {
         String prevDim = TRAIN_DIM.get(trainId);
+        if (occupiedHexIds.isEmpty() && reserved.isEmpty() && aheadDistByHexId.isEmpty()) {
+            if (dim.equals(prevDim)) removeTrain(trainId);
+            return;
+        }
         if (prevDim != null && !prevDim.equals(dim)) {
             Map<UUID, HeXieMtrTrainState> oldMap = TRAINS_BY_DIM.get(prevDim);
             if (oldMap != null) oldMap.remove(trainId);
-        }
-        Set<String> reserved = RESERVED_BY_TRAIN.getOrDefault(trainId, Set.of());
-        if (occupiedHexIds.isEmpty() && reserved.isEmpty() && aheadDistByHexId.isEmpty()) {
-            removeTrain(trainId);
-            return;
         }
         TRAIN_DIM.put(trainId, dim);
         TRAINS_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>())
@@ -280,21 +293,21 @@ public final class MtrOccupancyBridge {
                 MtrTrackGraphBridge.lookupEdge(dim, span.edgeId())
                         .ifPresent(ref -> hexIds.add(ref.railHexId()));
             }
-            Map<String, Double> ahead = collectAheadRails(dim, train.trainId(), hexIds);
+            Map<String, Double> ahead = hexIds.isEmpty() ? Map.of() : collectAheadRails(dim, train.trainId());
             updateTrainFromSpans(dim, train.trainId(), train.displayName(),
                     train.carriageCount(), train.speedMps(), hexIds, ahead);
         }
 
         @Override
         public void reportTrainRemoved(UUID trainId) {
-            removeTrain(trainId);
+            if (trainId != null && dim.equals(TRAIN_DIM.get(trainId))) removeTrain(trainId);
         }
 
         @Override
         public boolean reserveRoute(UUID trainId, List<DirectedEdge> edges) {
             if (trainId == null) return true;
             if (edges == null || edges.isEmpty()) {
-                RESERVED_BY_TRAIN.remove(trainId);
+                releaseReservation(trainId);
                 return true;
             }
             Set<String> hexIds = new LinkedHashSet<>();
@@ -303,18 +316,22 @@ public final class MtrOccupancyBridge {
                 MtrTrackGraphBridge.lookupEdge(dim, de.edgeId())
                         .ifPresent(ref -> hexIds.add(ref.railHexId()));
             }
-            if (hexIds.isEmpty()) {
-                RESERVED_BY_TRAIN.remove(trainId);
-            } else {
-                RESERVED_BY_TRAIN.put(trainId, Set.copyOf(hexIds));
-            }
+            setReservation(trainId, hexIds);
             return true;
         }
 
         @Override
         public void releaseReservation(UUID trainId) {
-            if (trainId != null) {
-                RESERVED_BY_TRAIN.remove(trainId);
+            if (trainId != null) setReservation(trainId, Set.of());
+        }
+
+        private void setReservation(UUID trainId, Set<String> reserved) {
+            HeXieMtrTrainState old = TRAINS_BY_DIM.getOrDefault(dim, Map.of()).get(trainId);
+            if (old == null) {
+                if (!reserved.isEmpty()) publishTrain(dim, trainId, "", 1, 0.0, Set.of(), reserved, Map.of());
+            } else if (!old.reservedRailHexIds().equals(reserved)) {
+                publishTrain(dim, trainId, old.displayName(), old.carriageCount(), old.speedMps(),
+                        old.occupiedRailHexIds(), reserved, old.aheadRailDistanceM());
             }
         }
     }
@@ -375,6 +392,11 @@ public final class MtrOccupancyBridge {
     /** Motion feedback listener keeping MTR rail occupancy & PIDS lookahead updated every physics tick. */
     private static final class MotionSink implements TrainMotionFeedbackSink {
         @Override
+        public void onConsistRemoved(UUID trainId) {
+            removeTrain(trainId);
+        }
+
+        @Override
         public void onMotionStep(ConsistMotionStep step) {
             if (step == null) return;
             TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
@@ -393,13 +415,8 @@ public final class MtrOccupancyBridge {
             String dim = MtrSimulatorAccess.normalizeMcDimension(state.dimensionId());
 
             // Collect occupied MTR rail hex IDs spanning from min bogey distance to max bogey distance.
-            double minDist = Double.POSITIVE_INFINITY;
-            double maxDist = Double.NEGATIVE_INFINITY;
-            for (var bp : state.runtime().placement().bogeyPositions().values()) {
-                double d = bp.distance();
-                if (d < minDist) minDist = d;
-                if (d > maxDist) maxDist = d;
-            }
+            double minDist = state.headDistanceM(-1);
+            double maxDist = state.headDistanceM(1);
             if (!Double.isFinite(minDist) || !Double.isFinite(maxDist)) {
                 removeTrain(step.trainId());
                 return;
@@ -408,14 +425,10 @@ public final class MtrOccupancyBridge {
             Set<String> occupiedHexIds = new LinkedHashSet<>();
             TrackRoute route = binding.route();
             List<DirectedEdge> edges = binding.edges();
-            double cursorS = route.minimumDistance();
-            for (int i = 0; i < edges.size(); i++) {
+            int first = route.segmentIndex(Math.clamp(minDist - 0.5, 0.0, route.maximumDistance()));
+            int last = route.segmentIndex(Math.clamp(maxDist + 0.5, 0.0, route.maximumDistance()));
+            for (int i = first; i <= last; i++) {
                 DirectedEdge de = edges.get(i);
-                double edgeLen = route.segmentLength(i);
-                double segStart = cursorS;
-                double segEnd = cursorS + edgeLen;
-                cursorS = segEnd;
-                if (segEnd < minDist - 0.5 || segStart > maxDist + 0.5) continue;
                 if (!MtrTrackGraphBridge.isMtrEdge(de.edgeId())) continue;
                 MtrTrackGraphBridge.lookupEdge(dim, de.edgeId())
                         .ifPresent(ref -> occupiedHexIds.add(ref.railHexId()));
@@ -434,21 +447,12 @@ public final class MtrOccupancyBridge {
         }
     }
 
-    private static Map<String, Double> collectAheadRails(String dim, UUID trainId, Set<String> occupiedHexIds) {
+    private static Map<String, Double> collectAheadRails(String dim, UUID trainId) {
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
         if (sim == null) return Map.of();
-        Optional<TrainSimulationWorld.ConsistState> stOpt = sim.runtimeState(trainId);
-        if (stOpt.isEmpty()) return Map.of();
-        TrainSimulationWorld.ConsistState state = stOpt.get();
-        double minDist = Double.POSITIVE_INFINITY;
-        double maxDist = Double.NEGATIVE_INFINITY;
-        for (var bp : state.runtime().placement().bogeyPositions().values()) {
-            double d = bp.distance();
-            if (d < minDist) minDist = d;
-            if (d > maxDist) maxDist = d;
-        }
-        if (!Double.isFinite(minDist)) return Map.of();
-        return collectAheadRailsFromState(dim, state, minDist, maxDist);
+        TrainSimulationWorld.ConsistState state = sim.runtimeState(trainId).orElse(null);
+        if (state == null) return Map.of();
+        return collectAheadRailsFromState(dim, state, state.headDistanceM(-1), state.headDistanceM(1));
     }
 
     private static Map<String, Double> collectAheadRailsFromState(
@@ -460,15 +464,13 @@ public final class MtrOccupancyBridge {
         boolean forward = state.lastSpeedMps() >= 0.0;
         double headDist = forward ? maxDist : minDist;
 
+        RouteBinding.Section section = binding.sectionAt(headDist, forward ? 1 : -1, MtrTrackGraphBridge::isMtrEdge);
+        if (section == null) return Map.of();
         Map<String, Double> ahead = new LinkedHashMap<>();
-        double cursorS = route.minimumDistance();
-        for (int i = 0; i < edges.size(); i++) {
+        for (int i = section.first(); i <= section.last(); i++) {
             DirectedEdge de = edges.get(i);
-            double edgeLen = route.segmentLength(i);
-            double segStart = cursorS;
-            double segEnd = cursorS + edgeLen;
-            cursorS = segEnd;
-            if (!MtrTrackGraphBridge.isMtrEdge(de.edgeId())) continue;
+            double segStart = route.segmentStart(i);
+            double segEnd = segStart + route.segmentLength(i);
             Optional<MtrEdgeRef> refOpt = MtrTrackGraphBridge.lookupEdge(dim, de.edgeId());
             if (refOpt.isEmpty()) continue;
 

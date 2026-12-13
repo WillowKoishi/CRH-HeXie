@@ -111,6 +111,12 @@ public final class TrackRoute implements TrackPath {
         return index >= 0 ? Math.min(index + 1, spans.size() - 1) : -index - 1;
     }
 
+    /** At a joint, select the segment entered in the requested direction of travel. */
+    public int segmentIndex(double distance, int travelDirection) {
+        int index = segmentIndex(distance);
+        return travelDirection < 0 && index > 0 && distance == segmentStart(index) ? index - 1 : index;
+    }
+
     /** Inverse of locate, using exactly the same measured arc table and exposed segment parameter. */
     public double distanceAt(int segmentIndex, double parameter) {
         if (segmentIndex < 0 || segmentIndex >= spans.size()) throw new IndexOutOfBoundsException(segmentIndex);

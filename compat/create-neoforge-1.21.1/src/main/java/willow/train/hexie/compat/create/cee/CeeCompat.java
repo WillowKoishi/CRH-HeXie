@@ -10,13 +10,21 @@ import net.neoforged.fml.ModList;
  * Zero-CEE-import facade guarding optional Create: Electro Energetics ({@code electroenergetics})
  * equipment, traction power, and electric motor sound synchronization.
  *
- * <p>Deliberately does NOT offset pantograph/block heights and does NOT integrate HeXie's built-in
- * pantograph block; only CEE's own electrical/motor/sound-modifier blocks on a consist are bridged.</p>
+ * Geometry for low roofs is handled separately by PantographMounting.
  */
 public final class CeeCompat {
     private static final String MOD_ID = "electroenergetics";
 
     private CeeCompat() {}
+
+    public static void release(Train train) {
+        if (isLoaded()) CeeShadowTrainBridge.release(train);
+    }
+
+    public static void restore(willow.train.hexie.compat.create.shadow.HexieShadowTrain previous,
+                               willow.train.hexie.compat.create.shadow.HexieShadowTrain replacement) {
+        if (isLoaded()) CeeShadowTrainBridge.restore(previous, replacement);
+    }
 
     public static boolean isLoaded() {
         return ModList.get() != null && ModList.get().isLoaded(MOD_ID);

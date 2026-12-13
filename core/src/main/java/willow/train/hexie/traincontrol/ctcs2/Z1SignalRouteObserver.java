@@ -107,7 +107,8 @@ public final class Z1SignalRouteObserver {
             Collection<OccupiedTrackPoint> occupiedPoints,
             String trainNumber,
             String clockTime) {
-        if (network == null || route == null || routeEdges == null || routeEdges.isEmpty()) {
+        if (network == null || route == null || routeEdges == null || routeEdges.isEmpty()
+                || routeEdges.size() != route.segmentCount() || !Double.isFinite(headDistanceM)) {
             return ExternalDispatchFeed.RouteObservation.UNAVAILABLE;
         }
         Direction travel = cabDirection < 0 ? Direction.BACKWARD : Direction.FORWARD;
@@ -128,9 +129,17 @@ public final class Z1SignalRouteObserver {
         record DistAnchor(SignalAnchor anchor, double aheadDistanceM, double sOnRoute, int legIndex) {}
         List<DistAnchor> aheadAnchors = new ArrayList<>();
         List<Double> occupiedRouteCoords = (occupiedPoints != null && !occupiedPoints.isEmpty()) ? new ArrayList<>() : List.of();
-        double edgeStartM = 0.0;
-        for (int i = 0; i < routeEdges.size(); i++) {
+        // An external feed can temporarily have no snapshot. The fallback must respect the same boundary.
+        int head = route.segmentIndex(Math.max(0, Math.min(route.maximumDistance(), headDistanceM)), cabDirection);
+        var host = network.backendHost();
+        var owner = host.forEdge(routeEdges.get(head).edgeId());
+        int step = travel == Direction.FORWARD ? 1 : -1;
+        int lastLeg = head;
+        for (int i = head; i >= 0 && i < routeEdges.size(); i += step) {
             DirectedEdge de = routeEdges.get(i);
+            if (host.forEdge(de.edgeId()) != owner) break;
+            lastLeg = i;
+            double edgeStartM = route.segmentStart(i);
             double edgeLen = route.segmentLength(i);
             Direction effectiveEdgeTravel = (travel == Direction.FORWARD)
                     ? de.direction()
@@ -152,12 +161,12 @@ public final class Z1SignalRouteObserver {
                     occupiedRouteCoords.add(occOnRoute);
                 }
             }
-            edgeStartM += edgeLen;
         }
         aheadAnchors.sort(Comparator.comparingDouble(DistAnchor::aheadDistanceM));
 
         List<CtcsControl.Section> sections = new ArrayList<>(aheadAnchors.size() + 1);
-        int lastLeg = routeEdges.size() - 1;
+        double boundaryM = route.segmentStart(lastLeg)
+                + (travel == Direction.FORWARD ? route.segmentLength(lastLeg) : 0.0);
         for (int k = 0; k < aheadAnchors.size(); k++) {
             DistAnchor da = aheadAnchors.get(k);
             boolean blocked = false;
@@ -166,7 +175,7 @@ public final class Z1SignalRouteObserver {
                 double blockStart = da.sOnRoute();
                 double blockEnd = (k + 1 < aheadAnchors.size())
                         ? aheadAnchors.get(k + 1).sOnRoute()
-                        : (travel == Direction.FORWARD ? route.maximumDistance() : route.minimumDistance());
+                        : boundaryM;
                 for (double occS : occupiedRouteCoords) {
                     if (travel == Direction.FORWARD) {
                         if (occS >= blockStart - 1e-6 && (k + 1 < aheadAnchors.size() ? occS < blockEnd - 1e-6 : occS <= blockEnd + 1e-6)) {
@@ -197,7 +206,7 @@ public final class Z1SignalRouteObserver {
                 } else {
                     int endLeg = (k + 1 < aheadAnchors.size())
                             ? Math.min(startLeg, aheadAnchors.get(k + 1).legIndex() + 1)
-                            : 0;
+                            : lastLeg;
                     for (int leg = startLeg; leg >= endLeg; leg--) {
                         if (occupiedEdgeIds.contains(routeEdges.get(leg).edgeId())) {
                             blocked = true;

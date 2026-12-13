@@ -91,7 +91,7 @@ public final class CreateOccupancyBridge {
                 "create",
                 CreateTrackGraphBridge::isCreateEdge,
                 CreateTrackGraphBridge::isCreateNode,
-                id -> (id & 0xFF00_0000_0000_0000L) != 0x7800_0000_0000_0000L,
+                CreateSignalDispatchBridge::isCreateSignal,
                 CreateOccupancyBridge::backendHostForDimension);
         NeoForgeHexieServerState.addMotionFeedbackSink(MOTION_SINK);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOW, CreateOccupancyBridge::onOverworldTickPost);
@@ -203,6 +203,11 @@ public final class CreateOccupancyBridge {
                 }
             }
         }
+    }
+
+    /** A newly attached shadow replaces the temporary occupancy marker in the same tick. */
+    public static void onShadowAttached(UUID trainId) {
+        releaseTrain(trainId);
     }
 
     private static void releaseTrain(UUID trainId) {
@@ -609,7 +614,7 @@ public final class CreateOccupancyBridge {
                 // Mid-sync split/merge or cross-graph transient mismatch: defer to TrackNetwork's tangent check.
                 return true;
             }
-            return createIn.canTravelTo(createOut);
+            return willow.train.hexie.compat.create.shadow.RailwaysCompat.canTravel(createIn, createOut);
         }
 
         private static TrackEdge resolveDirectedCreateEdge(

@@ -30,6 +30,9 @@ import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.mc.neoforge1211.network.NeoForgeNetworkChannel;
 import willow.train.hexie.running.coupler.CouplerCatalog;
+import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
+import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.running.coupler.CouplerDataProtocol;
 
 /**
@@ -96,7 +99,11 @@ public final class CouplerDataReloadBridge {
 
         @SubscribeEvent
         public static void onCommonSetup(FMLCommonSetupEvent event) {
-            event.enqueueWork(() -> CouplerCatalog.instance().setModLoadedPredicate(ModList.get()::isLoaded));
+            event.enqueueWork(() -> {
+                var catalog = CouplerCatalog.instance();
+                catalog.setModLoadedPredicate(ModList.get()::isLoaded);
+                catalog.setAdapterCodec(new ForeignAdapterCodec());
+            });
         }
     }
 
@@ -124,6 +131,21 @@ public final class CouplerDataReloadBridge {
         @SubscribeEvent
         public static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
             CouplerCatalog.instance().clearSyncedOverlay();
+        }
+    }
+
+    public static final class ForeignAdapterCodec implements CouplerCatalog.AdapterCodec {
+        @Override public CouplerCellData.AdapterRecord read(OpaqueNbtFallback payload) {
+            return BlockEntityPayloadCodec.readCouplerAdapter(BlockEntityPayloadCodec.decodeTagGzip(payload.gzippedNbt()));
+        }
+
+        @Override public OpaqueNbtFallback write(OpaqueNbtFallback payload, CouplerCellData.AdapterRecord adapter) {
+            var tag = BlockEntityPayloadCodec.decodeTagGzip(payload.gzippedNbt());
+            if (tag == null) throw new IllegalArgumentException("Invalid headstock block entity data");
+            BlockEntityPayloadCodec.writeCouplerAdapter(tag, adapter);
+            byte[] bytes = BlockEntityPayloadCodec.encodeTagGzip(tag);
+            if (bytes.length == 0) throw new IllegalArgumentException("Cannot encode headstock block entity data");
+            return new OpaqueNbtFallback(payload.blockEntityTypeId(), bytes);
         }
     }
 

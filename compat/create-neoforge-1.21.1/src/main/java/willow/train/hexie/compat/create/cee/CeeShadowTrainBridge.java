@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import willow.train.hexie.compat.create.shadow.HexieShadowTrain;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -165,11 +166,44 @@ final class CeeShadowTrainBridge {
             }
         }
         trainData.accumulators = totalAccumulators;
+        trainData.accumulatorCharge = Math.min(trainData.accumulatorCharge, totalAccumulators);
         trainData.hasCreativeSource = trainCreative;
         electricTrain.setSoundType(trainSounds.stream()
                 .max(Comparator.comparingInt(TrainSoundModifier::priority))
                 .map(TrainSoundModifier::soundType)
                 .orElseGet(CEEElectricTrainSoundTypes.MODERN));
+    }
+
+    static void release(Train train) {
+        if (!(train instanceof ICEETrainExtension ext)) return;
+        ElectricTrainData data = ext.getElectricTrainData();
+        if (data.wireCutHandle != null && data.connectedWireState != null) {
+            data.connectedWireState.invalidateHandle(data.wireCutHandle);
+            data.wireCutHandle = null;
+        }
+    }
+
+    // Wire cuts and circuit nodes belong to a simulation step, never to a replacement train.
+    static void restore(HexieShadowTrain previous, HexieShadowTrain replacement) {
+        if (!((Object) previous instanceof ICEETrainExtension from)
+                || !((Object) replacement instanceof ICEETrainExtension to)) return;
+        var source = from.getElectricTrainData();
+        var target = to.getElectricTrainData();
+        target.accumulatorCharge = Math.max(0, Math.min(target.accumulators, source.accumulatorCharge));
+        target.lastSpeed = source.lastSpeed;
+        for (int i = 0; i < replacement.carriageIds.size(); i++) {
+            int oldIndex = previous.carriageIds.indexOf(replacement.carriageIds.get(i));
+            if (oldIndex < 0 || !(previous.carriages.get(oldIndex) instanceof IPantographList old)
+                    || !(replacement.carriages.get(i) instanceof IPantographList current)) continue;
+            for (var next : current.electroEnergetics$getPantographList()) {
+                for (var prior : old.electroEnergetics$getPantographList()) {
+                    if (prior.originalPos.equals(next.originalPos) && prior.type == next.type) {
+                        next.active = prior.active;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     static boolean hasTractionPower(Train train) {

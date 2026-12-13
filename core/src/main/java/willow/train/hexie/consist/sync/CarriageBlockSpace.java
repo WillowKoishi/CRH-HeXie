@@ -48,6 +48,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
     private final Map<Cell, List<UUID>> attachmentsByCell = new LinkedHashMap<>();
     private final Map<Cell, Optional<BlockStateData>> pendingChanges = new LinkedHashMap<>();
     private long revision;
+    private long pendingBaseRevision;
     private int bulkEditDepth;
     private boolean bulkChanged;
     private Pose worldPose = IDENTITY;
@@ -169,6 +170,11 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
     /** Returns {@code true} if cell changes have accumulated since the previous {@link #drainPendingCellChanges()}. */
     public boolean hasPendingCellChanges() {
         return !pendingChanges.isEmpty();
+    }
+
+    /** Revision before the first queued edit, even if a slot or both door halves changed several times. */
+    public long pendingCellBaseRevision() {
+        return pendingChanges.isEmpty() ? revision : pendingBaseRevision;
     }
 
     /** Drains accumulated cell mutations since the last commit for incremental {@link SyncServerTracker} patches. */
@@ -354,6 +360,7 @@ public final class CarriageBlockSpace implements BlockSpace, VehicleSyncTypes.Ca
         if (Objects.equals(previous, normalized)) {
             return false;
         }
+        if (pendingChanges.isEmpty()) pendingBaseRevision = revision;
         if (normalized.isAir()) {
             cells.remove(cell);
             pendingChanges.put(cell, Optional.empty());

@@ -31,6 +31,7 @@ import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.running.coupler.CouplerRegistry;
+import willow.train.hexie.running.coupler.CouplerCatalog;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
@@ -512,7 +513,35 @@ public final class CarriageDynamicVisualEmitter {
             Cell cell,
             String cellKey,
             BlockStateData state,
-            Face facing) {}
+            Face facing,
+            CatalogArm arm) {}
+
+    // The fixed headstock stays in the body mesh. Its moving hook uses the native blockstate model.
+    private record CatalogArm(CouplerCatalog.ResolvedDefinition definition, Vec pivot, Vec contact,
+                              List<ModelPartRef> parts) {
+        static CatalogArm of(CouplerCatalog.ResolvedDefinition def, BlockStateData source) {
+            var p = def.axis();
+            var c = def.complete();
+            var offset = def.movingOffset();
+            Vec pivot = new Vec(.5 + p.x(), .5 + c.y(), .5 + p.z());
+            var localPose = RenderPose.translated(offset.x() - pivot.x(), offset.y() - pivot.y(), offset.z() - pivot.z());
+            var part = ModelPartRef.of(CarriageRenderEmitter.blockStateGeometryId(def.movingState()), "cutout", localPose);
+            Vec contact = new Vec(.5 + c.x(), .5 + c.y(), .5 + c.z());
+            var adapter = CouplerCatalog.instance().adapter(source);
+            if (adapter == null || adapter.otherModel(def.model()) == null) {
+                return new CatalogArm(def, pivot, contact, List.of(part));
+            }
+            List<ModelPartRef> parts = new ArrayList<>();
+            parts.add(part);
+            parts.addAll(CouplerRenderEmitter.emitAdapterStack(adapter, def.model(),
+                    Mat4.translation(contact.subtract(pivot)), 0));
+            var offsetFromHook = adapter.offsetFrom(def.model());
+            return new CatalogArm(def, pivot, contact.add(new Vec(offsetFromHook.x(), offsetFromHook.y(),
+                    offsetFromHook.z())), List.copyOf(parts));
+        }
+
+        double length() { return pivot.subtract(contact).length(); }
+    }
 
     private record DynamicCellIndex(
             Map<Cell, BlockStateData> sourceCells,
@@ -520,7 +549,8 @@ public final class CarriageDynamicVisualEmitter {
             List<DynamicCellEntry> tickableCells,
             List<DynamicCellEntry> couplerAndEndFaceCells,
             double cellsFloorOffset,
-            boolean hasLiveDisplayCandidate) {}
+            boolean hasLiveDisplayCandidate,
+            Object catalogSnapshot) {}
 
     private final Map<UUID, DynamicCellIndex> cellIndexByCarriage = new HashMap<>();
     private final Map<String, VectorTextSurface> cachedSurfaces = new HashMap<>();
@@ -1205,11 +1235,16 @@ public final class CarriageDynamicVisualEmitter {
      */
     private DynamicCellIndex indexForCarriage(UUID carId, Map<Cell, BlockStateData> cells) {
         if (cells == null || cells.isEmpty()) {
-            return new DynamicCellIndex(Map.of(), List.of(), List.of(), List.of(), 0.0, false);
+            return new DynamicCellIndex(Map.of(), List.of(), List.of(), List.of(), 0.0, false, null);
         }
         DynamicCellIndex cached = cellIndexByCarriage.get(carId);
-        if (cached != null && cached.sourceCells() == cells) {
+        var catalog = CouplerCatalog.instance();
+        if (cached != null && cached.sourceCells() == cells && cached.catalogSnapshot() == catalog.definitions()) {
             return cached;
+        }
+        if (cached != null && cached.catalogSnapshot() != catalog.definitions()) {
+            rigidBundleByCarriage.remove(carId);
+            partnerCache.clear();
         }
         List<DynamicCellEntry> dynamics = new ArrayList<>(Math.min(32, cells.size()));
         List<DynamicCellEntry> tickables = new ArrayList<>(Math.min(16, cells.size()));
@@ -1236,6 +1271,12 @@ public final class CarriageDynamicVisualEmitter {
             }
             boolean standaloneBogey = isStandaloneBogeyBlock(b);
             if (!standaloneBogey && !"hexie".equals(b.blockId().namespace())) {
+                var def = catalog.resolveExternal(b).orElse(null);
+                if (def != null) {
+                    var entryHook = new DynamicCellEntry(cell, cellKey(cell), b, def.direction(), CatalogArm.of(def, b));
+                    couplers.add(entryHook);
+                    dynamics.add(entryHook);
+                }
                 continue;
             }
             Map<String, String> props = b.properties();
@@ -1273,7 +1314,7 @@ public final class CarriageDynamicVisualEmitter {
             }
             if (isDynamic || isCouplerCandidate) {
                 DynamicCellEntry dce = new DynamicCellEntry(
-                        cell, cellKey(cell), b, parseFace(props.get("facing")));
+                        cell, cellKey(cell), b, parseFace(props.get("facing")), null);
                 if (isDynamic) {
                     dynamics.add(dce);
                 }
@@ -1291,7 +1332,7 @@ public final class CarriageDynamicVisualEmitter {
                 tickables.isEmpty() ? List.of() : List.copyOf(tickables),
                 couplers.isEmpty() ? List.of() : List.copyOf(couplers),
                 floorOffset,
-                hasLiveDisplayCandidate);
+                hasLiveDisplayCandidate, catalog.definitions());
         cellIndexByCarriage.put(carId, built);
         return built;
     }
@@ -1302,7 +1343,8 @@ public final class CarriageDynamicVisualEmitter {
         if (index.couplerAndEndFaceCells().isEmpty()) return List.of();
         var endpoints = new ArrayList<CouplingEndpoint>(2);
         for (var entry : index.couplerAndEndFaceCells()) {
-            var type = registry.findType(entry.state().blockId()).orElse(null);
+            var type = entry.arm() == null ? registry.findType(entry.state().blockId()).orElse(null)
+                    : entry.arm().definition().type();
             if (type == null || (entry.facing() != Face.NORTH && entry.facing() != Face.SOUTH)) continue;
             var cell = entry.cell();
             var center = new Point3(cell.x() + .5, cell.y() + .5 - index.cellsFloorOffset(), cell.z() + .5);
@@ -1807,6 +1849,24 @@ public final class CarriageDynamicVisualEmitter {
 
         for (int di = 0, dn = cellsToEmit.size(); di < dn; di++) {
             DynamicCellEntry dce = cellsToEmit.get(di);
+            if (dce.arm() != null) {
+                if (!mergeRigid) continue;
+                var arm = dce.arm();
+                long gid = ActionGroupId.forCoupler(carId, dce.cellKey());
+                var partner = resolveCoupledPartnerCached(gid, carId, bodyPose, dce.cell(), dce.state().blockId().path(),
+                        dce.facing(), ctx.composition(), ctx.interpolatedAllPoses(), ctx.partnerCellsLookup());
+                couplerCoupledState.put(gid, partner != null);
+                Vec pivot = rotatedBlockPoint(dce.cell(), dce.facing(), arm.pivot());
+                double yaw = facingYawRadians(dce.facing());
+                if (partner != null) {
+                    Vec direction = partner.partnerContactInMyBody().subtract(pivot);
+                    if (Math.hypot(direction.x(), direction.z()) > 1e-6) yaw = Math.atan2(-direction.x(), -direction.z());
+                }
+                var pose = RenderPose.rigid(pivot, Quat.rotationY(smoothCouplerYaw(gid, yaw, partner != null)));
+                emitPoseAnimatedPartsCached(builder, gid, bodyGid, ActionGroupFrame.GroupKind.COUPLER, pose,
+                        System.identityHashCode(arm), arm::parts, InstanceParams.DEFAULT, liveChildren);
+                continue;
+            }
             Cell cell = dce.cell();
             BlockStateData b = dce.state();
             Map<String, String> props = b.properties();
@@ -2907,6 +2967,10 @@ public final class CarriageDynamicVisualEmitter {
         boolean mergedFpComplete = true;
         for (int di = 0, dn = dynamicCells.size(); di < dn; di++) {
             DynamicCellEntry dce = dynamicCells.get(di);
+            if (dce.arm() != null) {
+                nonRigid.add(dce);
+                continue;
+            }
             Cell cell = dce.cell();
             BlockStateData b = dce.state();
             Map<String, String> props = b.properties();
@@ -3336,6 +3400,7 @@ public final class CarriageDynamicVisualEmitter {
         List<DynamicCellEntry> dynamicCells = cellIndex.dynamicCells();
         for (int di = 0, dn = dynamicCells.size(); di < dn; di++) {
             DynamicCellEntry dce = dynamicCells.get(di);
+            if (dce.arm() != null) continue;
             Cell cell = dce.cell();
             BlockStateData b = dce.state();
             if (isStandaloneBogeyBlock(b)) continue;
@@ -3864,6 +3929,7 @@ public final class CarriageDynamicVisualEmitter {
         if (partnerCouplers.isEmpty()) return null;
 
         Cell pCell = null;
+        CatalogArm partnerArm = null;
         Face pFacing = null;
         String pPath = "";
         String pVariant = "original";
@@ -3881,6 +3947,7 @@ public final class CarriageDynamicVisualEmitter {
             if (d2 < bestDistSq) {
                 bestDistSq = d2;
                 pCell = c2;
+                partnerArm = dce.arm();
                 pFacing = f2;
                 pPath = bd.blockId().path();
                 pVariant = bd.properties().getOrDefault("variant", "original");
@@ -3891,20 +3958,32 @@ public final class CarriageDynamicVisualEmitter {
         BellowsDeformation.PartnerMount blockLocalMount = BellowsDeformation.PartnerMount.between(
                 ownPose, cell, facing, pCarPose, pCell, pFacing);
 
-        Vec myPivotInMyBody = rotatedBlockPoint(cell, facing, CouplerRenderEmitter.armPivotForBlock(myPath));
+        CatalogArm myArm = null;
+        var index = cellIndexByCarriage.get(carId);
+        if (index != null) {
+            for (var candidate : index.couplerAndEndFaceCells()) {
+                if (candidate.cell().equals(cell)) {
+                    myArm = candidate.arm();
+                    break;
+                }
+            }
+        }
+        Vec myPivotInMyBody = rotatedBlockPoint(cell, facing,
+                myArm == null ? CouplerRenderEmitter.armPivotForBlock(myPath) : myArm.pivot());
         Vec myPivotWorld = ownPose.transformPoint(myPivotInMyBody);
-        Vec pPivotInPBody = rotatedBlockPoint(pCell, pFacing, CouplerRenderEmitter.armPivotForBlock(pPath));
+        Vec pPivotInPBody = rotatedBlockPoint(pCell, pFacing,
+                partnerArm == null ? CouplerRenderEmitter.armPivotForBlock(pPath) : partnerArm.pivot());
         Vec pPivotWorld = pCarPose.transformPoint(pPivotInPBody);
         Vec chord = pPivotWorld.subtract(myPivotWorld);
         Vec contactWorld;
         if (chord.dot(outwardWorld) > 1e-4) {
-            double myArmLen = armLengthForCoupler(myPath);
-            double pArmLen = armLengthForCoupler(pPath);
+            double myArmLen = myArm == null ? armLengthForCoupler(myPath) : myArm.length();
+            double pArmLen = partnerArm == null ? armLengthForCoupler(pPath) : partnerArm.length();
             double denom = myArmLen + pArmLen;
             double fraction = denom > 1e-6 ? (myArmLen / denom) : 0.5;
             contactWorld = myPivotWorld.add(chord.scale(fraction));
         } else {
-            Vec pContactInPBody = rotatedBlockPoint(pCell, pFacing, contactPointForCoupler(pPath));
+            Vec pContactInPBody = rotatedBlockPoint(pCell, pFacing, partnerArm == null ? contactPointForCoupler(pPath) : partnerArm.contact());
             contactWorld = pCarPose.transformPoint(pContactInPBody);
         }
         Vec pContactInMyBody = ownPose.rotation().normalize().conjugate()

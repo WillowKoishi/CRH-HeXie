@@ -1,13 +1,21 @@
 package willow.train.hexie.compat.create.shadow;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.simibubi.create.AllItems;
 import com.simibubi.create.Create;
+import com.simibubi.create.content.contraptions.actors.trainControls.ControlsBlock;
+import com.simibubi.create.content.contraptions.actors.trainControls.ControlsServerHandler;
 import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
+import com.simibubi.create.AllBlocks;
+import com.simibubi.create.content.trains.entity.CarriageBogey;
 import com.simibubi.create.content.trains.entity.Carriage;
+import com.simibubi.create.content.trains.entity.CarriageContraption;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import com.simibubi.create.content.trains.entity.Train;
 import java.lang.ref.WeakReference;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import net.createmod.catnip.data.Couple;
@@ -17,8 +25,11 @@ import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate.StructureBlockInfo;
@@ -30,6 +41,12 @@ import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.compat.create.cee.CeeCompat;
+import willow.train.hexie.compat.create.cee.PantographMounting;
+import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.compat.create.client.CreateCompatClientInit;
+import willow.train.hexie.mc.neoforge1211.traincontrol.ManualCabInput;
+import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.consist.CarriageChunkAccess;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
@@ -49,6 +66,14 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         implements CarriageChunkAccess.ChunkIndependentEntity {
     private static final EntityDataAccessor<Optional<UUID>> HEXIE_CARRIAGE_ID =
             SynchedEntityData.defineId(ShadowCarriageEntity.class, EntityDataSerializers.OPTIONAL_UUID);
+
+    private static final EntityDataAccessor<Optional<BlockPos>> CONTROLS_POS =
+            SynchedEntityData.defineId(ShadowCarriageEntity.class, EntityDataSerializers.OPTIONAL_BLOCK_POS);
+    private ManualCabInput manual;
+    private BlockPos remoteControls;
+    private boolean switchVisible;
+    private boolean localAssembly;
+    private int lastControlsTick;
 
     private Pose prevServerPose;
     private Pose currServerPose;
@@ -82,6 +107,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         entity.trainId = trainId;
         entity.carriageIndex = carriageIndex;
         entity.setHexieCarriageId(carriageId);
+        entity.localAssembly = carriage.train.graph == null;
         entity.setCarriage(carriage);
         entity.initialized = true;
         entity.prevPosInvalid = false;
@@ -115,17 +141,29 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         }
         this.validForRender = true;
         this.firstPositionUpdate = false;
-        if (level().isClientSide() && getCarriage() == null && this.trainId != null) {
+        if (level().isClientSide() && this.trainId != null && c != null) {
+            if (localAssembly) {
+                if (getCarriage() == null) {
+                    // No railway packet exists for a local assembly. Its inventory came with the entity.
+                    var bogey = new CarriageBogey(AllBlocks.SMALL_BOGEY.get(), false, new CompoundTag());
+                    Carriage carriage = new Carriage(bogey, null, 0);
+                    carriage.storage = null;
+                    new Train(trainId, null, null, List.of(carriage), List.of(), true, 0);
+                    setCarriage(carriage);
+                    carriage.getDimensional(level()).entity = new WeakReference<>(this);
+                    CeeCompat.bindCarriage(c, carriage);
+                }
+                return;
+            }
             Train train = Create.RAILWAYS.sided(level()).trains.get(this.trainId);
             if (train != null && this.carriageIndex >= 0 && this.carriageIndex < train.carriages.size()) {
                 Carriage found = train.carriages.get(this.carriageIndex);
-                if (found != null) {
+                if (found != null && getCarriage() != found) {
+                    if (getCarriage() != null && found.storage == null) found.storage = getCarriage().storage;
                     setCarriage(found);
                     var dce = found.getDimensional(level());
                     dce.entity = new WeakReference<>(this);
-                    if (c != null) {
-                        CeeCompat.bindCarriage(c, found);
-                    }
+                    CeeCompat.bindCarriage(c, found);
                 }
             }
         }
@@ -135,6 +173,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         super.defineSynchedData(builder);
         builder.define(HEXIE_CARRIAGE_ID, Optional.empty());
+        builder.define(CONTROLS_POS, Optional.empty());
     }
 
     public Optional<UUID> hexieCarriageId() {
@@ -163,6 +202,149 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     @Override
     public boolean canBeCollidedWith() {
         return false;
+    }
+
+    // Only HeXie runs traction and braking. Create supplies the controls block and key events.
+    @Override
+    public boolean startControlling(BlockPos pos, Player player) {
+        if (!(player instanceof ServerPlayer driver) || manual != null || trainId == null || isRemoved()) return false;
+        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
+        UUID carriageId = hexieCarriageId().orElse(null);
+        if (sim == null || carriageId == null) return false;
+        var topo = sim.consists().consist(trainId).orElse(null);
+        var space = sim.consists().blockSpace(carriageId).orElse(null);
+        if (topo == null || !topo.containsCarriage(carriageId) || !canOperate(driver, space, pos)) return false;
+        var info = getContraption().getBlocks().get(pos);
+        if (info == null || !(info.state().getBlock() instanceof ControlsBlock)) return false;
+        int direction = CreateControlKeys.direction(info.state().getValue(ControlsBlock.FACING),
+                topo.isCarriageReversed(carriageId));
+        if (direction == 0) return false;
+
+        var input = new ManualCabInput(driver.getUUID(), direction);
+        if (!NeoForgeCabBridge.claimManualInput(sim, topo, input)) return false;
+        // Create retains the old position until its key timeout, even when the player switches ends.
+        ControlsServerHandler.receivedInputs.get(level()).remove(driver.getUUID());
+        manual = input;
+        lastControlsTick = driver.server.getTickCount();
+        setControllingPlayer(driver.getUUID());
+        entityData.set(CONTROLS_POS, Optional.of(pos.immutable()));
+        return true;
+    }
+
+    private boolean canOperate(ServerPlayer player, CarriageBlockSpace space, BlockPos pos) {
+        if (space == null || player == null || player.level() != level() || !player.isAlive()
+                || player.isSpectator() || player.isRemoved()) return false;
+        Vec world = space.worldPose().transform(new Vec(pos.getX() + .5, pos.getY() + .5, pos.getZ() + .5));
+        return player.getEyePosition().distanceToSqr(world.x(), world.y(), world.z()) <= 64;
+    }
+
+    @Override
+    public boolean control(BlockPos pos, Collection<Integer> heldControls, Player player) {
+        if (player instanceof ServerPlayer driver && getControllingPlayer().isEmpty()) {
+            var remote = RailwaysCompat.remote(driver, this, pos);
+            if (remote != null) return controlRemotely(remote, heldControls, driver);
+        }
+        // A late key release from a previous driver must not end the new driver's session.
+        if (manual == null || !manual.driver().equals(player.getUUID())
+                || !pos.equals(entityData.get(CONTROLS_POS).orElse(null))) return true;
+        if (!(player instanceof ServerPlayer driver) || heldControls.contains(5)
+                || NeoForgeCabBridge.manualInput(trainId) != manual) return false;
+        lastControlsTick = driver.server.getTickCount();
+        int mask = CreateControlKeys.mask(heldControls);
+        manual.update(mask);
+        if (getCarriage() != null) {
+            switchVisible = RailwaysCompat.updateSwitch(driver, getCarriage().train, mask,
+                    manual.desk().directionRelativeToTrain(), switchVisible);
+        }
+        return true;
+    }
+
+    // Railways drives controls every tick using a fake player shared by conductors.
+    // Claim by seated conductor UUID. Never mark the fake player as a human driver.
+    private boolean controlRemotely(RailwaysCompat.Remote remote, Collection<Integer> keys, ServerPlayer driver) {
+        var sim = NeoForgeHexieServerState.simulationWorld();
+        var id = hexieCarriageId().orElse(null);
+        if (sim == null || id == null || trainId == null || isRemoved() || getCarriage() == null) return false;
+        var runtime = getCarriage().train.runtime;
+        if (runtime.getSchedule() != null && !runtime.paused && !runtime.completed) return false;
+        if (manual != null && (remoteControls == null || !manual.driver().equals(remote.id()))) return false;
+        if (remoteControls != null && !remoteControls.equals(remote.controls())) releaseRemote();
+        if (manual == null) {
+            var topo = sim.consists().consist(trainId).orElse(null);
+            var info = getContraption().getBlocks().get(remote.controls());
+            if (topo == null || !topo.containsCarriage(id) || info == null
+                    || !(info.state().getBlock() instanceof ControlsBlock)) return false;
+            int direction = CreateControlKeys.direction(info.state().getValue(ControlsBlock.FACING),
+                    topo.isCarriageReversed(id));
+            if (direction == 0) return false;
+            var input = new ManualCabInput(remote.id(), direction);
+            if (!NeoForgeCabBridge.claimManualInput(sim, topo, input)) return false;
+            manual = input;
+            remoteControls = remote.controls();
+        }
+        lastControlsTick = driver.server.getTickCount();
+        manual.update(CreateControlKeys.mask(keys), remote.strength());
+        return true;
+    }
+
+    private void releaseRemote() {
+        if (remoteControls == null) return;
+        NeoForgeCabBridge.releaseManualInput(NeoForgeHexieServerState.simulationWorld(), trainId, manual);
+        remoteControls = null;
+        manual = null;
+    }
+
+    @Override
+    public void stopControlling(BlockPos pos) {
+        if (manual == null || !pos.equals(entityData.get(CONTROLS_POS).orElse(null))) return;
+        NeoForgeCabBridge.releaseManualInput(NeoForgeHexieServerState.simulationWorld(), trainId, manual);
+        if (switchVisible && level() instanceof ServerLevel server) {
+            var driver = server.getServer().getPlayerList().getPlayer(manual.driver());
+            if (driver != null) RailwaysCompat.updateSwitch(driver, null, 0, 1, true);
+        }
+        switchVisible = false;
+        manual = null;
+        setControllingPlayer(null);
+        entityData.set(CONTROLS_POS, Optional.empty());
+    }
+
+    @Override
+    public void onSyncedDataUpdated(List<SynchedEntityData.DataValue<?>> changes) {
+        super.onSyncedDataUpdated(changes);
+        if (!level().isClientSide) return;
+        for (var value : changes) {
+            if (value.id() == CONTROLS_POS.id()) {
+                CreateCompatClientInit.syncControls(this, entityData.get(CONTROLS_POS).orElse(null));
+                return;
+            }
+        }
+    }
+
+    @Override
+    public boolean handlePlayerInteraction(Player player, BlockPos pos, net.minecraft.core.Direction face,
+                                           InteractionHand hand) {
+        // Both the HeXie picker and Create's own interaction packet arrive here.
+        var info = getContraption().getBlocks().get(pos);
+        if (info != null && info.state().getBlock() instanceof ControlsBlock) {
+            if (AllItems.WRENCH.isIn(player.getItemInHand(hand))) return false;
+            if (level().isClientSide()) return true; // Wait for the server to confirm ownership.
+            releaseRemote();
+            if (manual == null) return startControlling(pos, player);
+            if (!manual.driver().equals(player.getUUID())) return false;
+            entityData.get(CONTROLS_POS).ifPresent(this::stopControlling);
+            return true;
+        }
+        var previousMenu = player.containerMenu;
+        boolean handled = super.handlePlayerInteraction(player, pos, face, hand);
+        if (handled && player instanceof ServerPlayer && getContraption() instanceof ShadowCarriageContraption shadow) {
+            shadow.capturePantographSwitch(pos);
+        }
+        if (player instanceof ServerPlayer viewer && player.containerMenu != previousMenu
+                && getContraption() instanceof ShadowCarriageContraption shadow
+                && shadow.getStorage().getAllItemStorages().containsKey(pos)) {
+            shadow.watchStorageMenu(viewer);
+        }
+        return handled;
     }
 
     @Override
@@ -199,6 +381,18 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
                 discard();
                 return;
             }
+            if (remoteControls != null && level() instanceof ServerLevel server) {
+                if (NeoForgeCabBridge.manualInput(trainId) != manual
+                        || server.getServer().getTickCount() - lastControlsTick > 1
+                        || getContraption().getSeatOf(manual.driver()) == null) releaseRemote();
+            } else if (manual != null && level() instanceof ServerLevel server) {
+                BlockPos pos = entityData.get(CONTROLS_POS).orElseThrow();
+                var driver = server.getServer().getPlayerList().getPlayer(manual.driver());
+                if (NeoForgeCabBridge.manualInput(trainId) != manual || !canOperate(driver, space, pos)
+                        || server.getServer().getTickCount() - lastControlsTick > 40) {
+                    stopControlling(pos);
+                }
+            }
             Pose pose = space.worldPose();
             Vec p = pose.position();
             if (Double.isFinite(p.x()) && Double.isFinite(p.y()) && Double.isFinite(p.z())) {
@@ -214,6 +408,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
                 this.initialized = true;
                 this.prevPosInvalid = false;
             }
+            if (c != null) c.tickStorage(this);
             boolean hasActors = c != null && !c.getActors().isEmpty();
             this.prevServerPose = (this.currServerPose != null) ? this.currServerPose : pose;
             boolean poseChanged = !pose.equals(this.currServerPose) || !this.boundsInitialized;
@@ -279,9 +474,20 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
             Contraption c = getContraption();
             if (c != null) {
                 c.entity = this;
-                if (!c.getActors().isEmpty()) {
+                // Create normally runs this on both sides before ticking movement behaviours.
+                c.tickStorage(this);
+                if (getCarriage() != null && !c.getActors().isEmpty()) {
+                    syncPantographSwitches(c);
                     tickActors();
                 }
+            }
+        }
+        // Our pose tick replaces the stock motion tick. Keep the native non-player conductor alignment.
+        if (isVehicle() && getContraption() instanceof CarriageContraption carriage) {
+            for (var passenger : getPassengers()) {
+                if (passenger instanceof Player) continue;
+                BlockPos seat = carriage.getSeatOf(passenger.getUUID());
+                if (seat != null && carriage.conductorSeats.containsKey(seat)) alignPassenger(passenger);
             }
         }
     }
@@ -313,6 +519,58 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
             }
         }
         super.applyLocalTransforms(matrixStack, partialTicks);
+    }
+
+    private long lastSwitchRevision = Long.MIN_VALUE;
+
+    private void syncPantographSwitches(Contraption contraption) {
+        var body = hexieCarriageId().flatMap(NeoForgeConsistClientBridge::clientBody).orElse(null);
+        if (body == null || lastSwitchRevision == body.contentRevision()) return;
+        boolean ready = true;
+        for (var actor : contraption.getActors()) {
+            var ctx = actor.getRight();
+            if (ctx == null || ctx.blockEntityData == null
+                    || !ctx.blockEntityData.contains(PantographMounting.EXPANDABLE)) continue;
+            BlockPos pos = ctx.localPos;
+            var data = body.cells().get(new Cell(pos.getX(), pos.getY(), pos.getZ()));
+            if (data == null || !PantographMounting.isPaw(data.blockId()) || data.payload().isEmpty()) continue;
+            var be = contraption.getBlockEntityClientSide(pos);
+            if (be == null) {
+                ready = false;
+                continue;
+            }
+            if (!(be instanceof PantographMounting.PawMount mount)) continue;
+            var tag = BlockEntityPayloadCodec.toCompoundTag(data.blockId(), data.payload().get(), ctx.state, pos);
+            boolean expanded = tag.getBoolean(PantographMounting.EXPANDABLE);
+            ctx.blockEntityData.putBoolean(PantographMounting.EXPANDABLE, expanded);
+            mount.hexie$setExpandable(expanded);
+        }
+        if (ready) lastSwitchRevision = body.contentRevision();
+    }
+
+    private Quat rotationAt(float partialTicks) {
+        if (!level().isClientSide()) return currServerPose == null ? null : currServerPose.rotation();
+        RenderPose pose = hexieCarriageId()
+                .flatMap(id -> NeoForgeConsistClientBridge.interpolatedRenderPose(id, partialTicks)).orElse(null);
+        if (pose == null) return null;
+        var q = pose.rotation();
+        return new Quat(q.x(), q.y(), q.z(), q.w());
+    }
+
+    @Override
+    public Vec3 applyRotation(Vec3 direction, float partialTicks) {
+        Quat q = rotationAt(partialTicks);
+        if (q == null) return super.applyRotation(direction, partialTicks);
+        Vec world = q.rotate(new Vec(direction.x, direction.y, direction.z));
+        return new Vec3(world.x(), world.y(), world.z());
+    }
+
+    @Override
+    public Vec3 reverseRotation(Vec3 direction, float partialTicks) {
+        Quat q = rotationAt(partialTicks);
+        if (q == null) return super.reverseRotation(direction, partialTicks);
+        Vec local = new Quat(-q.x(), -q.y(), -q.z(), q.w()).rotate(new Vec(direction.x, direction.y, direction.z));
+        return new Vec3(local.x(), local.y(), local.z());
     }
 
     @Override
@@ -376,6 +634,14 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     }
 
     @Override
+    public void setBlock(BlockPos pos, StructureBlockInfo info) {
+        super.setBlock(pos, info);
+        if (!level().isClientSide && getContraption() instanceof ShadowCarriageContraption shadow) {
+            shadow.recordChange(pos, info);
+        }
+    }
+
+    @Override
     public void handleBlockChange(BlockPos localPos, BlockState newState) {
         super.handleBlockChange(localPos, newState);
         Contraption c = getContraption();
@@ -400,34 +666,34 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
 
     @Override
     public void remove(RemovalReason reason) {
-        if (!level().isClientSide() && level() instanceof net.minecraft.server.level.ServerLevel serverLevel) {
-            try {
-                if (getContraption() instanceof ShadowCarriageContraption shadowContraption
-                        && getCarriage() != null && getCarriage().storage != null) {
-                    hexieCarriageId().ifPresent(cid -> {
-                        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-                        if (sim != null) {
-                            sim.consists().blockSpace(cid).ifPresent(space ->
-                                    shadowContraption.syncCargoBackToBlockSpace(
-                                            serverLevel, space, getCarriage().storage, true));
-                        }
-                    });
-                }
-            } catch (Throwable ignored) {
-                // Never block entity cleanup on third-party storage unmount errors.
-            }
+        if (isRemoved() || !(level() instanceof ServerLevel server)
+                || !(getContraption() instanceof ShadowCarriageContraption shadow)) {
+            super.remove(reason);
+            return;
         }
-        super.remove(reason);
+        // A menu bound to an old handler must not survive a rebind of the same contraption.
+        entityData.get(CONTROLS_POS).ifPresent(this::stopControlling);
+        releaseRemote();
+        shadow.closeStorageMenus();
+        super.remove(reason); // Create runs stopMoving here. Flush after the actors have stopped.
+        TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
+        if (sim == null || getCarriage() == null || getCarriage().storage == null) return;
+        hexieCarriageId().flatMap(sim.consists()::blockSpace).ifPresent(space -> {
+            if (shadow.syncChangedBlocks(space)) NeoForgeHexieServerState.markSavedDirty();
+            shadow.syncCargoBackToBlockSpace(server, space, getCarriage().storage, true);
+        });
     }
 
     @Override
     protected void writeAdditional(CompoundTag compound, net.minecraft.core.HolderLookup.Provider registries, boolean spawnPacket) {
         super.writeAdditional(compound, registries, spawnPacket);
         hexieCarriageId().ifPresent(id -> compound.putUUID("HeXieCarriageId", id));
+        if (localAssembly) compound.putBoolean("HeXieLocalAssembly", true);
     }
 
     @Override
     protected void readAdditional(CompoundTag compound, boolean spawnData) {
+        localAssembly = compound.getBoolean("HeXieLocalAssembly");
         super.readAdditional(compound, spawnData);
         if (compound.hasUUID("HeXieCarriageId")) {
             setHexieCarriageId(compound.getUUID("HeXieCarriageId"));

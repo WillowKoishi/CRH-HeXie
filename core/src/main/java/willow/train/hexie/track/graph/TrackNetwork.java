@@ -532,6 +532,16 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             TurnoutBackend turnoutBackend,
             boolean checkReverseTravelRule,
             int manualSteer) {
+        return nextContinuationInternal(incoming, profile, turnoutBackend, checkReverseTravelRule, manualSteer, null);
+    }
+
+    private Optional<DirectedEdge> nextContinuationInternal(
+            DirectedEdge incoming,
+            VehicleTrackProfile profile,
+            TurnoutBackend turnoutBackend,
+            boolean checkReverseTravelRule,
+            int manualSteer,
+            DirectedEdge preferred) {
         if (incoming == null || !graph.hasEdge(incoming.edgeId())) return Optional.empty();
         CachedBranchNode node = resolveCachedBranchNode(incoming);
         long exitNode = node.exitNode();
@@ -575,6 +585,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             DirectedEdge cand = bc.edge();
             if (turnoutBackend != null && !turnoutBackend.isTurnAllowed(exitNode, incoming, cand)) continue;
             if (!isEdgeCompatible(cand, profile, checkReverseTravelRule)) continue;
+            if (cand.equals(preferred)) return Optional.of(cand);
 
             double dot = bc.dot();
             if (manualSteer != 0) {
@@ -692,6 +703,24 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             VehicleTrackProfile profile,
             TurnoutBackend turnoutBackend,
             int manualSteer) {
+        return walkForward(fromEdge, maxMeters, blockedEdgeIds, profile, turnoutBackend, manualSteer, List.of());
+    }
+
+    /**
+     * Plans may contain just the chosen exits of successive junctions. Walk the intervening
+     * track normally. Manual steering overrides the plan, and active turnouts and direction
+     * restrictions still apply to every choice.
+     */
+    public List<DirectedEdge> walkForward(
+            DirectedEdge fromEdge, double maxMeters, Set<Long> blockedEdgeIds,
+            int manualSteer, List<DirectedEdge> plan) {
+        return walkForward(fromEdge, maxMeters, blockedEdgeIds, null, backendHost.turnoutBackend().orElse(null),
+                manualSteer, manualSteer == 0 && plan != null ? plan : List.of());
+    }
+
+    private List<DirectedEdge> walkForward(
+            DirectedEdge fromEdge, double maxMeters, Set<Long> blockedEdgeIds,
+            VehicleTrackProfile profile, TurnoutBackend turnoutBackend, int manualSteer, List<DirectedEdge> plan) {
         List<DirectedEdge> out = new ArrayList<>();
         if (fromEdge == null || !graph.hasEdge(fromEdge.edgeId()) || !Double.isFinite(maxMeters) || maxMeters <= 0.0) {
             return out;
@@ -700,13 +729,31 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         DirectedEdge cur = fromEdge;
         double acc = 0.0;
         int steps = 0;
+        int planIndex = plan.indexOf(fromEdge) + 1;
         while (acc < maxMeters && steps < MAX_WALK_STEPS) {
-            Optional<DirectedEdge> nextOpt = nextContinuation(cur, profile, turnoutBackend, manualSteer);
+            int choice = -1;
+            if (planIndex < plan.size()) {
+                CachedBranchNode node = resolveCachedBranchNode(cur);
+                if (node.candidates().length > 1) {
+                    Set<DirectedEdge> exits = graph.exitsFrom(node.exitNode());
+                    for (int i = planIndex; i < plan.size(); i++) {
+                        if (exits.contains(plan.get(i)) && !plan.get(i).equals(cur.reverse())) {
+                            choice = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            DirectedEdge preferred = choice < 0 ? null : plan.get(choice);
+            Optional<DirectedEdge> nextOpt = nextContinuationInternal(
+                    cur, profile, turnoutBackend, false, manualSteer, preferred);
             if (nextOpt.isEmpty()) break;
             DirectedEdge next = nextOpt.get();
             if (hasBlocked && blockedEdgeIds.contains(next.edgeId())) break;
             double edgeLen = arcLength(next.edgeId()).length();
             if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) break;
+            if (next.equals(preferred)) planIndex = choice + 1;
+            else if (planIndex < plan.size() && next.equals(plan.get(planIndex))) planIndex++;
             out.add(next);
             acc += edgeLen;
             cur = next;

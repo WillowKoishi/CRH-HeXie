@@ -1,6 +1,12 @@
 package willow.train.hexie.compat.create.client;
 
+import com.simibubi.create.content.contraptions.actors.trainControls.ControlsHandler;
+import com.simibubi.create.content.contraptions.actors.trainControls.ControlsInputPacket;
 import com.simibubi.create.content.trains.schedule.ScheduleItem;
+import java.util.List;
+import net.createmod.catnip.platform.CatnipServices;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.neoforged.bus.api.IEventBus;
@@ -12,6 +18,7 @@ import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
 import willow.train.hexie.compat.create.blocks.SemaphoreEntityInit;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.compat.create.shadow.ShadowCarriageContraption;
+import willow.train.hexie.compat.create.shadow.ShadowCarriageEntity;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
@@ -20,8 +27,30 @@ import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientControll
 public final class CreateCompatClientInit {
     private CreateCompatClientInit() {}
 
+    /** The HeXie picker sends a server click without Create's local click callback. */
+    public static void syncControls(ShadowCarriageEntity entity, BlockPos pos) {
+        var player = Minecraft.getInstance().player;
+        var previous = ControlsHandler.getContraption();
+        if (player == null) return;
+        if (pos == null || !player.getUUID().equals(entity.getControllingPlayer().orElse(null))) {
+            if (previous == entity) ControlsHandler.stopControlling();
+            return;
+        }
+        if (previous != null && previous != entity && !previous.isRemoved()) {
+            // Do not overwrite a live native Create session.
+            CatnipServices.NETWORK.sendToServer(new ControlsInputPacket(List.of(), false, entity.getId(), pos, true));
+            return;
+        }
+        if (previous == entity && pos.equals(ControlsHandler.getControlsPos())) return;
+        if (previous != null) ControlsHandler.stopControlling();
+        ControlsHandler.startControlling(entity, pos);
+    }
+
     public static void register(IEventBus modBus) {
         CreateCompatPartialModels.init();
+        if (willow.train.hexie.compat.create.cee.CeeCompat.isLoaded()) {
+            modBus.addListener(willow.train.hexie.compat.create.cee.PantographBaseModels::onBaking);
+        }
 
         modBus.addListener(CreateCompatClientInit::onRegisterMenuScreens);
         modBus.addListener(CreateCompatClientInit::onRegisterRenderers);

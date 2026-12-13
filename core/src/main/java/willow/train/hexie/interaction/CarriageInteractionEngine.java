@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiPredicate;
 import willow.train.hexie.base.collision.SeatLayout;
 import willow.train.hexie.base.math.BlockRotation;
 import willow.train.hexie.base.math.Point3;
@@ -299,6 +300,7 @@ public final class CarriageInteractionEngine {
     /** Sealed outcome hierarchy returned by {@link #interact(InteractRequest)} without leaking MC types. */
     public sealed interface InteractOutcome permits
             InteractOutcome.NoOp,
+            InteractOutcome.Handled,
             InteractOutcome.MountSeat,
             InteractOutcome.DismountSeat,
             InteractOutcome.BlockStateUpdated,
@@ -310,6 +312,12 @@ public final class CarriageInteractionEngine {
             InteractOutcome.StickerRemoved {
 
         boolean handled();
+
+        /** A platform handler already applied the interaction. */
+        enum Handled implements InteractOutcome {
+            INSTANCE;
+            @Override public boolean handled() { return true; }
+        }
 
         /** No state change occurred (either non-interactive pass-through or security/rule rejection). */
         record NoOp(boolean rejected, String reason) implements InteractOutcome {
@@ -589,6 +597,11 @@ public final class CarriageInteractionEngine {
     // =========================================================================
 
     public InteractOutcome interact(InteractRequest req) {
+        return interact(req, null);
+    }
+
+    public InteractOutcome interact(InteractRequest req,
+            BiPredicate<CarriageBlockSpace, BlockStateData> platformHandler) {
         // 1. Strict request, spectator, dimension, membership, reach, and cell guards
         if (req == null || req.msg() == null || req.playerId() == null
                 || req.playerDimensionId() == null || req.playerDimensionId().isBlank()
@@ -651,6 +664,14 @@ public final class CarriageInteractionEngine {
                     msg.trainId(), msg.carriageId(), decalOpt.get().attachmentId(),
                     req.playerId(), req.playerDimensionId(), req.playerEyeWorld(),
                     req.spectator(), req.mayBuild());
+        }
+
+        if (!state.blockId().isHexie() && couplerCatalog != null && couplerCatalog.resolveExternal(state).isPresent()
+                && findEndpointAtCell(def, localCell) != null) {
+            return handleCouplerInteraction(req, topology, space, def, localCell, state);
+        }
+        if (platformHandler != null && platformHandler.test(space, state)) {
+            return InteractOutcome.Handled.INSTANCE;
         }
 
         BlockId blockId = state.blockId();
@@ -769,6 +790,8 @@ public final class CarriageInteractionEngine {
         }
 
         // 13. Standard doors, windows, Series25/CR200J endfaces, ladders, pantograph, 25Z level window
+        // With native block dispatch available, never infer a foreign block's behavior from its property names.
+        if (platformHandler != null && !blockId.isHexie()) return InteractOutcome.NoOp.PASS;
         return handleStandardCarbodySwitches(req, space, localCell, state, activeItem);
     }
 
@@ -2099,32 +2122,10 @@ public final class CarriageInteractionEngine {
                     carriageId, ep.id(), TextSpec.literal("脱轨列车无法挂接"));
         }
 
-        Vec worldFirst = worldCompletePoint(firstSpace.worldPose(), firstEp);
-        Vec worldSecond = worldCompletePoint(space.worldPose(), ep);
-        Vec separation = worldSecond.subtract(worldFirst);
-        double distSq = separation.lengthSquared();
-        if (!Double.isFinite(distSq) || distSq > MAX_COUPLING_DISTANCE_M * MAX_COUPLING_DISTANCE_M) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("两车钩相距超过8格"));
-        }
+        TextSpec blocked = couplingObstruction(firstSpace.worldPose(), firstEp, space.worldPose(), ep,
+                topology.dimensionId(), req.obstructionChecker());
+        if (blocked != null) return InteractOutcome.CouplerAction.rejected(carriageId, ep.id(), blocked);
 
-        Vec firstDir = worldFacingDir(firstSpace.worldPose(), firstEp.facing());
-        Vec secondDir = worldFacingDir(space.worldPose(), ep.facing());
-        boolean facingEachOther = distSq <= OVERLAP_DIST_SQ
-                ? (firstDir.dot(secondDir) <= -FACING_DOT_TOLERANCE)
-                : (separation.dot(firstDir) >= -1e-5);
-        if (!facingEachOther) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("目标不在车钩前方"));
-        }
-
-        if (req.obstructionChecker() != null
-                && req.obstructionChecker().isObstructed(topology.dimensionId(), worldFirst, worldSecond)) {
-            return InteractOutcome.CouplerAction.rejected(
-                    carriageId, ep.id(), TextSpec.literal("两车钩之间有方块阻挡"));
-        }
-
-        // Preserve verbatim rigid-only UnsupportedOperationException contract (Override #1)
         CouplingRules.requireRigid(firstEp, ep);
         if (!CouplingRules.canCouple(firstEp, ep)) {
             return InteractOutcome.CouplerAction.rejected(
@@ -2546,6 +2547,12 @@ public final class CarriageInteractionEngine {
         return BLOCK_GENERAL_JANNEY.equals(id);
     }
 
+    public static boolean isCouplerReady(CarriageBlockSpace space, CouplingEndpoint endpoint, long serverGameTick) {
+        Point3 center = endpoint.blockCenter();
+        Cell cell = new Cell((int) Math.floor(center.x()), (int) Math.floor(center.y()), (int) Math.floor(center.z()));
+        return isCouplerReady(space, cell, serverGameTick);
+    }
+
     private static boolean isCouplerReady(CarriageBlockSpace space, Cell cell, long serverGameTick) {
         BlockStateData state = space.getBlock(cell);
         if (!BLOCK_CRH1A_HEAD.equals(state.blockId())) {
@@ -2696,6 +2703,35 @@ public final class CarriageInteractionEngine {
                 return ep;
             }
         }
+        return null;
+    }
+
+    /** Shared by hand coupling and backend-operated track couplers. */
+    public static TextSpec couplingObstruction(Pose firstPose, CouplingEndpoint firstEp, Pose secondPose,
+            CouplingEndpoint ep, String dimension, BlockObstructionChecker obstruction) {
+        Vec worldFirst = worldCompletePoint(firstPose, firstEp);
+        Vec worldSecond = worldCompletePoint(secondPose, ep);
+        Vec separation = worldSecond.subtract(worldFirst);
+        double distSq = separation.lengthSquared();
+        if (!Double.isFinite(distSq) || distSq > MAX_COUPLING_DISTANCE_M * MAX_COUPLING_DISTANCE_M) {
+            return TextSpec.literal("两车钩相距超过8格");
+        }
+
+        Vec firstDir = worldFacingDir(firstPose, firstEp.facing());
+        Vec secondDir = worldFacingDir(secondPose, ep.facing());
+        boolean facingEachOther = distSq <= OVERLAP_DIST_SQ
+                ? (firstDir.dot(secondDir) <= -FACING_DOT_TOLERANCE)
+                : (separation.dot(firstDir) >= -1e-5);
+        if (!facingEachOther) {
+            return TextSpec.literal("目标不在车钩前方");
+        }
+
+        if (obstruction != null
+                && obstruction.isObstructed(dimension, worldFirst, worldSecond)) {
+            return TextSpec.literal("两车钩之间有方块阻挡");
+        }
+
+        // Preserve verbatim rigid-only UnsupportedOperationException contract (Override #1)
         return null;
     }
 

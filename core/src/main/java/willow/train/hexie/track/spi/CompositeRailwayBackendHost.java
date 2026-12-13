@@ -49,10 +49,8 @@ public final class CompositeRailwayBackendHost {
             return RailwayBackendHost.MINIMAL;
         }
         List<Entry> entries = List.copyOf(rawEntries);
-        if (entries.size() == 1) {
-            return entries.get(0).host();
-        }
 
+        // A single provider can still coexist with native track or own only a subset of IDs.
         EnumSet<BackendCapability> caps = EnumSet.noneOf(BackendCapability.class);
         List<Entry> regionEntries = new ArrayList<>();
         List<Entry> turnoutEntries = new ArrayList<>();
@@ -75,7 +73,13 @@ public final class CompositeRailwayBackendHost {
         }
 
         RailwayBackendHost.Builder builder = RailwayBackendHost.builder()
-                .capabilities(BackendCapabilities.of(caps));
+                .capabilities(BackendCapabilities.of(caps))
+                .edgeOwner(id -> {
+                    for (Entry entry : entries) {
+                        if (entry.ownsEdge().test(id)) return entry.host().forEdge(id);
+                    }
+                    return RailwayBackendHost.MINIMAL;
+                });
 
         if (!regionEntries.isEmpty()) {
             builder.regionPageLoader(regionEntries.size() == 1
@@ -83,32 +87,22 @@ public final class CompositeRailwayBackendHost {
                     : new CompositeRegionPageLoader(List.copyOf(regionEntries)));
         }
         if (!turnoutEntries.isEmpty()) {
-            builder.turnoutBackend(turnoutEntries.size() == 1
-                    ? turnoutEntries.get(0).host().turnoutBackend().orElseThrow()
-                    : new CompositeTurnoutBackend(List.copyOf(turnoutEntries)));
+            builder.turnoutBackend(new CompositeTurnoutBackend(List.copyOf(turnoutEntries)));
         }
         if (!signalEntries.isEmpty()) {
-            builder.signalStateBackend(signalEntries.size() == 1
-                    ? signalEntries.get(0).host().signalStateBackend().orElseThrow()
-                    : new CompositeSignalStateBackend(List.copyOf(signalEntries)));
+            builder.signalStateBackend(new CompositeSignalStateBackend(List.copyOf(signalEntries)));
         }
         if (!occupancyEntries.isEmpty()) {
-            builder.occupancyReporter(occupancyEntries.size() == 1
-                    ? occupancyEntries.get(0).host().occupancyReporter().orElseThrow()
-                    : new CompositeOccupancyReporter(List.copyOf(occupancyEntries)));
+            builder.occupancyReporter(new CompositeOccupancyReporter(List.copyOf(occupancyEntries)));
         }
         if (!stationEntries.isEmpty()) {
             builder.stationDirectoryFeed(stationEntries.get(0).host().stationDirectoryFeed().orElseThrow());
         }
         if (!automationEntries.isEmpty()) {
-            builder.automationBackend(automationEntries.size() == 1
-                    ? automationEntries.get(0).host().automationBackend().orElseThrow()
-                    : new CompositeAutomationBackend(List.copyOf(automationEntries)));
+            builder.automationBackend(new CompositeAutomationBackend(List.copyOf(automationEntries)));
         }
         if (!assemblyEntries.isEmpty()) {
-            builder.stationAssemblyPort(assemblyEntries.size() == 1
-                    ? assemblyEntries.get(0).host().stationAssemblyPort().orElseThrow()
-                    : new CompositeStationAssemblyPort(List.copyOf(assemblyEntries)));
+            builder.stationAssemblyPort(new CompositeStationAssemblyPort(List.copyOf(assemblyEntries)));
         }
 
         return builder.build();
@@ -148,12 +142,7 @@ public final class CompositeRailwayBackendHost {
         @Override
         public Optional<TurnoutState> queryTurnout(long nodeId) {
             TurnoutBackend owner = resolve(nodeId);
-            if (owner != null) return owner.queryTurnout(nodeId);
-            for (Entry e : entries) {
-                Optional<TurnoutState> found = e.host().turnoutBackend().orElseThrow().queryTurnout(nodeId);
-                if (found.isPresent()) return found;
-            }
-            return Optional.empty();
+            return owner == null ? Optional.empty() : owner.queryTurnout(nodeId);
         }
 
         @Override
@@ -165,8 +154,13 @@ public final class CompositeRailwayBackendHost {
 
         @Override
         public boolean requestSwitch(long nodeId, DirectedEdge incoming, DirectedEdge desiredOutgoing, UUID trainId) {
-            TurnoutBackend owner = resolve(nodeId);
-            if (owner != null) return owner.requestSwitch(nodeId, incoming, desiredOutgoing, trainId);
+            if (incoming == null || desiredOutgoing == null) return false;
+            for (Entry entry : entries) {
+                if (!entry.ownsNode().test(nodeId)) continue;
+                return entry.ownsEdge().test(incoming.edgeId()) && entry.ownsEdge().test(desiredOutgoing.edgeId())
+                        && entry.host().turnoutBackend().orElseThrow()
+                                .requestSwitch(nodeId, incoming, desiredOutgoing, trainId);
+            }
             return false;
         }
     }
@@ -195,10 +189,6 @@ public final class CompositeRailwayBackendHost {
                 if (e.ownsSignal().test(signalId)) {
                     return e.host().signalStateBackend().orElseThrow().currentSignalState(signalId);
                 }
-            }
-            for (Entry e : entries) {
-                Optional<SignalState> found = e.host().signalStateBackend().orElseThrow().currentSignalState(signalId);
-                if (found.isPresent()) return found;
             }
             return Optional.empty();
         }
@@ -358,6 +348,7 @@ public final class CompositeRailwayBackendHost {
                                 .pollIntent(trainId, headCursor, currentSpeedMps, activeAuthority);
                     }
                 }
+                return Optional.empty();
             }
             for (Entry e : entries) {
                 Optional<AutomationIntent> intent = e.host().automationBackend().orElseThrow()
@@ -369,6 +360,10 @@ public final class CompositeRailwayBackendHost {
 
         @Override
         public Optional<SchedulePort> schedulePort() {
+            if (entries.size() == 1) return entries.get(0).host().automationBackend().orElseThrow().schedulePort();
+            if (entries.stream().noneMatch(e -> e.host().automationBackend().orElseThrow().schedulePort().isPresent())) {
+                return Optional.empty();
+            }
             return Optional.of(new SchedulePort() {
                 @Override
                 public Optional<ScheduleSnapshot> readSchedule(UUID trainId) {
@@ -397,6 +392,10 @@ public final class CompositeRailwayBackendHost {
 
         @Override
         public Optional<RoutePreviewQuery> routePreview() {
+            if (entries.size() == 1) return entries.get(0).host().automationBackend().orElseThrow().routePreview();
+            if (entries.stream().noneMatch(e -> e.host().automationBackend().orElseThrow().routePreview().isPresent())) {
+                return Optional.empty();
+            }
             return Optional.of((trainId, lookaheadMeters) -> {
                 for (Entry e : entries) {
                     Optional<RoutePreviewQuery> q = e.host().automationBackend().orElseThrow().routePreview();
@@ -430,11 +429,14 @@ public final class CompositeRailwayBackendHost {
                     return e.host().stationAssemblyPort().orElseThrow().assembleAtStation(request);
                 }
             }
-            return entries.get(0).host().stationAssemblyPort().orElseThrow().assembleAtStation(request);
+            return AssemblyResult.fail("NO_BACKEND", "No station assembly backend owns edge " + edgeId);
         }
 
         @Override
         public AssemblyResult disassembleAtStation(DisassemblyRequest request) {
+            if (entries.size() == 1) {
+                return entries.get(0).host().stationAssemblyPort().orElseThrow().disassembleAtStation(request);
+            }
             for (Entry e : entries) {
                 AssemblyResult res = e.host().stationAssemblyPort().orElseThrow().disassembleAtStation(request);
                 if (res.success()) return res;
@@ -450,7 +452,7 @@ public final class CompositeRailwayBackendHost {
                     return e.host().stationAssemblyPort().orElseThrow().relocateConsist(request);
                 }
             }
-            return entries.get(0).host().stationAssemblyPort().orElseThrow().relocateConsist(request);
+            return AssemblyResult.fail("NO_BACKEND", "No station assembly backend owns edge " + edgeId);
         }
     }
 }

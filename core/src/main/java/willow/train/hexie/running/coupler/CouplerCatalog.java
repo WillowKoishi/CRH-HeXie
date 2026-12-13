@@ -16,7 +16,11 @@ import java.util.function.Predicate;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.consist.model.CouplingEndpoint;
+import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.base.util.MiniJson;
 import willow.train.hexie.running.coupler.CouplerGeometryData.Axis;
 
@@ -43,6 +47,36 @@ public final class CouplerCatalog {
     private volatile Snapshot localSnapshot = Snapshot.EMPTY;
     private volatile Snapshot syncedOverlay = null;
     private volatile Predicate<String> defaultModLoaded = mod -> true;
+
+    /** Foreign headstocks own their block entity data. Edit only the adapter key in the platform codec. */
+    public interface AdapterCodec {
+        CouplerCellData.AdapterRecord read(OpaqueNbtFallback payload);
+        OpaqueNbtFallback write(OpaqueNbtFallback payload, CouplerCellData.AdapterRecord adapter);
+    }
+
+    private volatile AdapterCodec adapterCodec;
+
+    public void setAdapterCodec(AdapterCodec codec) {
+        adapterCodec = codec;
+    }
+
+    public CouplerCellData.AdapterRecord adapter(BlockStateData state) {
+        var payload = state.payload().orElse(null);
+        if (payload instanceof CouplerCellData nativeData) return nativeData.adapter().orElse(null);
+        var codec = adapterCodec;
+        return codec != null && payload instanceof OpaqueNbtFallback foreign && find(state).isPresent()
+                ? codec.read(foreign) : null;
+    }
+
+    public BlockStateData withAdapter(BlockStateData state, CouplerCellData.AdapterRecord next) {
+        var payload = state.payload().orElse(null);
+        if (payload instanceof CouplerCellData nativeData) return state.withPayload(nativeData.withAdapter(next));
+        var codec = adapterCodec;
+        if (payload instanceof OpaqueNbtFallback foreign && codec != null && find(state).isPresent()) {
+            return state.withPayload(codec.write(foreign, next));
+        }
+        return state;
+    }
 
     /** Block-state matcher parsed from a datapack entry's {@code "block"} object. */
     public record BlockSelector(BlockId blockId, Map<String, String> properties) {
@@ -199,7 +233,12 @@ public final class CouplerCatalog {
             double maxExtension,
             BlockStateData fixedState,
             BlockStateData movingState,
-            Point3 movingOffset) {}
+            Point3 movingOffset) {
+        public CouplerType type() {
+            return new CouplerType(id, model, CouplingKind.RIGID, new CouplingEndpoint.Axis(axis.x(), axis.z()),
+                    start, complete, maxExtension, false);
+        }
+    }
 
     private record Snapshot(
             Map<BlockId, Definition> byId,
@@ -358,6 +397,18 @@ public final class CouplerCatalog {
 
     public Optional<ResolvedDefinition> resolve(BlockStateData state) {
         return find(state).map(def -> def.resolve(state));
+    }
+
+    /** Partial archive states can lack a direction. Keep their entire block visible in that case. */
+    public Optional<ResolvedDefinition> resolveExternal(BlockStateData state) {
+        if (state == null || state.blockId().isHexie()) return Optional.empty();
+        var definition = find(state).orElse(null);
+        if (definition == null) return Optional.empty();
+        try {
+            return Optional.of(definition.resolve(state));
+        } catch (IllegalArgumentException missingFacing) {
+            return Optional.empty();
+        }
     }
 
     public List<Definition> definitionsForBlock(BlockId blockId) {

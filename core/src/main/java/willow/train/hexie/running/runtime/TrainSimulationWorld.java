@@ -144,6 +144,15 @@ public final class TrainSimulationWorld {
         public Solution currentPlacement() { return currentPlacement; }
         public long metaRevision() { return metaRevision; }
         public int routeRevision() { return routeRevision; }
+        /** Route coordinate of the actual leading bogey. Unplaced trains have no dispatch owner. */
+        public double headDistanceM(int direction) {
+            double head = direction < 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY;
+            for (BogeyPosition bogey : runtime.placement().bogeyPositions().values()) {
+                head = direction < 0 ? Math.min(head, bogey.distance()) : Math.max(head, bogey.distance());
+            }
+            return Double.isFinite(head) ? head : Double.NaN;
+        }
+
         public double lastSpeedMps() { return lastSpeedMps; }
         public double lastAccelMps2() { return lastAccelMps2; }
         public boolean hitTrackEnd() { return hitTrackEnd; }
@@ -2156,8 +2165,8 @@ public final class TrainSimulationWorld {
         if (needPrepend || needAppend) {
             if (needPrepend) {
                 DirectedEdge headEdge = workingEdges.get(0);
-                List<DirectedEdge> backWalk = walkWithPlan(
-                        net, headEdge.reverse(), ROUTE_EXTEND_CHUNK_M, Set.of(), -state.manualSteer, state.plannedRoute);
+                List<DirectedEdge> backWalk = net.walkForward(
+                        headEdge.reverse(), ROUTE_EXTEND_CHUNK_M, Set.of(), -state.manualSteer, state.plannedRoute);
                 if (!backWalk.isEmpty()) {
                     List<DirectedEdge> acceptedBack = new ArrayList<>(backWalk.size());
                     List<TrackRoute.DirectedSegment> acceptedBeforeSegs = new ArrayList<>(backWalk.size());
@@ -2201,8 +2210,8 @@ public final class TrainSimulationWorld {
 
             if (needAppend) {
                 DirectedEdge tailEdge = workingEdges.get(workingEdges.size() - 1);
-                List<DirectedEdge> appendEdges = walkWithPlan(
-                        net, tailEdge, ROUTE_EXTEND_CHUNK_M, Set.of(), state.manualSteer, state.plannedRoute);
+                List<DirectedEdge> appendEdges = net.walkForward(
+                        tailEdge, ROUTE_EXTEND_CHUNK_M, Set.of(), state.manualSteer, state.plannedRoute);
                 if (!appendEdges.isEmpty()) {
                     List<TrackRoute.DirectedSegment> afterSegs = new ArrayList<>(appendEdges.size());
                     for (DirectedEdge de : appendEdges) {
@@ -2301,8 +2310,8 @@ public final class TrainSimulationWorld {
 
         List<DirectedEdge> newPrefix = List.of();
         double newPrefixLen = 0.0;
-        List<DirectedEdge> backWalk = walkWithPlan(
-                net, occupied.get(0).reverse(), INITIAL_ROUTE_LOOKAHEAD_M, Set.of(), -steer, state.plannedRoute);
+        List<DirectedEdge> backWalk = net.walkForward(
+                occupied.get(0).reverse(), INITIAL_ROUTE_LOOKAHEAD_M, Set.of(), -steer, state.plannedRoute);
         if (!backWalk.isEmpty()) {
             List<DirectedEdge> reversed = new ArrayList<>(backWalk.size());
             for (int i = backWalk.size() - 1; i >= 0; i--) {
@@ -2313,8 +2322,8 @@ public final class TrainSimulationWorld {
             newPrefix = reversed;
         }
 
-        List<DirectedEdge> newSuffix = walkWithPlan(
-                net, occupied.get(occupied.size() - 1), INITIAL_ROUTE_LOOKAHEAD_M, Set.of(), steer, state.plannedRoute);
+        List<DirectedEdge> newSuffix = net.walkForward(
+                occupied.get(occupied.size() - 1), INITIAL_ROUTE_LOOKAHEAD_M, Set.of(), steer, state.plannedRoute);
 
         List<DirectedEdge> newEdges = new ArrayList<>(newPrefix.size() + occupied.size() + newSuffix.size());
         newEdges.addAll(newPrefix);
@@ -2347,66 +2356,6 @@ public final class TrainSimulationWorld {
         } catch (RuntimeException ex) {
             LOG.log(Level.FINE, "Manual turnout resteer rebind skipped", ex);
         }
-    }
-
-    /**
-     * Walks forward from {@code startEdge} up to {@code targetLenM}, honoring an advisory
-     * {@code plannedRoute} whenever {@code steer == 0} and {@code startEdge} appears on the plan,
-     * then falling back to {@link TrackNetwork#walkForward} for any remaining distance.
-     */
-    private static List<DirectedEdge> walkWithPlan(
-            TrackNetwork net,
-            DirectedEdge startEdge,
-            double targetLenM,
-            Set<Long> usedIds,
-            int steer,
-            List<DirectedEdge> plan) {
-        if (steer != 0 || plan == null || plan.isEmpty()) {
-            return net.walkForward(startEdge, targetLenM, usedIds, steer);
-        }
-        int matchIdx = -1;
-        for (int i = 0; i < plan.size(); i++) {
-            if (plan.get(i).equals(startEdge)) {
-                matchIdx = i;
-                break;
-            }
-        }
-        if (matchIdx < 0 || matchIdx + 1 >= plan.size()) {
-            return net.walkForward(startEdge, targetLenM, usedIds, steer);
-        }
-
-        List<DirectedEdge> out = new ArrayList<>();
-        boolean hasBlocked = usedIds != null && !usedIds.isEmpty();
-        double walked = 0.0;
-        DirectedEdge cursor = startEdge;
-        for (int i = matchIdx + 1; i < plan.size() && walked < targetLenM; i++) {
-            DirectedEdge next = plan.get(i);
-            if (!net.hasEdge(next.edgeId()) || (hasBlocked && usedIds.contains(next.edgeId()))) {
-                break;
-            }
-            // Verify exact topological continuity at the exit node of cursor.
-            EdgeGeometry curGeo = net.graph().geometry(cursor.edgeId());
-            EdgeGeometry nextGeo = net.graph().geometry(next.edgeId());
-            long exitNode = cursor.direction() == Direction.FORWARD ? curGeo.toNode() : curGeo.fromNode();
-            long enterNode = next.direction() == Direction.FORWARD ? nextGeo.fromNode() : nextGeo.toNode();
-            if (exitNode != enterNode) {
-                break;
-            }
-            double edgeLen = net.arcLength(next.edgeId()).length();
-            if (!Double.isFinite(edgeLen) || edgeLen <= 1e-9) {
-                break;
-            }
-            out.add(next);
-            walked += edgeLen;
-            cursor = next;
-        }
-        if (walked < targetLenM) {
-            List<DirectedEdge> tail = net.walkForward(cursor, targetLenM - walked, usedIds, 0);
-            if (!tail.isEmpty()) {
-                out.addAll(tail);
-            }
-        }
-        return out;
     }
 
     private Point3 savedLeadWorldPosition(ConsistTopology topology) {

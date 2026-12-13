@@ -2,6 +2,7 @@ package willow.train.hexie.track.spi;
 
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.LongFunction;
 import willow.train.hexie.track.engine.RegionKey;
 
 /**
@@ -14,6 +15,7 @@ public final class RailwayBackendHost {
     public static final RailwayBackendHost MINIMAL = builder().build();
 
     private final BackendCapabilities capabilities;
+    private final LongFunction<RailwayBackendHost> edgeOwner;
     private final RegionPageLoader regionPageLoader;
     private final TurnoutBackend turnoutBackend;
     private final SignalStateBackend signalStateBackend;
@@ -24,6 +26,7 @@ public final class RailwayBackendHost {
 
     private RailwayBackendHost(Builder builder) {
         this.capabilities = builder.capabilities == null ? BackendCapabilities.NONE : builder.capabilities;
+        this.edgeOwner = builder.edgeOwner;
         this.regionPageLoader = builder.regionPageLoader;
         this.turnoutBackend = builder.turnoutBackend;
         this.signalStateBackend = builder.signalStateBackend;
@@ -35,6 +38,11 @@ public final class RailwayBackendHost {
 
     public static Builder builder() {
         return new Builder();
+    }
+
+    /** Scoped services for one rail. A dimension-wide capabilities union is not a per-edge guarantee. */
+    public RailwayBackendHost forEdge(long edgeId) {
+        return edgeOwner == null ? this : edgeOwner.apply(edgeId);
     }
 
     public BackendCapabilities capabilities() {
@@ -82,6 +90,7 @@ public final class RailwayBackendHost {
 
     public static final class Builder {
         private BackendCapabilities capabilities = BackendCapabilities.NONE;
+        private LongFunction<RailwayBackendHost> edgeOwner;
         private RegionPageLoader regionPageLoader;
         private TurnoutBackend turnoutBackend;
         private SignalStateBackend signalStateBackend;
@@ -91,6 +100,11 @@ public final class RailwayBackendHost {
         private ExternalStationAssemblyPort stationAssemblyPort;
 
         private Builder() {}
+
+        Builder edgeOwner(LongFunction<RailwayBackendHost> edgeOwner) {
+            this.edgeOwner = edgeOwner;
+            return this;
+        }
 
         public Builder capabilities(BackendCapabilities capabilities) {
             this.capabilities = Objects.requireNonNull(capabilities, "capabilities");

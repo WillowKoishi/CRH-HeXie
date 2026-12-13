@@ -191,6 +191,15 @@ public interface AutomationBackend {
             double currentSpeedMps,
             ControlAuthority activeAuthority);
 
+    /**
+     * First non-passable point on a swept directed edge. Distances are measured from the entrance
+     * in the direction of travel. A backend reports track constraints only; physics applies the stop.
+     */
+    default double firstStopOnEdge(UUID trainId, String dimension, DirectedEdge edge,
+                                    double length, double from, double to) {
+        return Double.NaN;
+    }
+
     default Optional<SchedulePort> schedulePort() {
         return Optional.empty();
     }

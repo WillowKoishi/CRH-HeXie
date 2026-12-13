@@ -66,6 +66,13 @@ public final class HexieShadowTrain extends Train {
 
     /** Portable Storage / Fluid Interface stall flag (forwarded as departure hold, never physics override). */
     public boolean psiStalled = false;
+    public boolean strictSignals;
+
+    // Dispatches through the IStrictSignalTrain interface supplied on Train by Steam 'n' Rails.
+    // The superclass is transformed at load time, so the method does not exist in the compile-time API.
+    public void railways$setStrictSignals(boolean enabled) {
+        strictSignals = enabled;
+    }
 
     /** External traction power availability (e.g. CEE catenary/pantograph when present; defaults to true). */
     public boolean externalTractionPowered = true;

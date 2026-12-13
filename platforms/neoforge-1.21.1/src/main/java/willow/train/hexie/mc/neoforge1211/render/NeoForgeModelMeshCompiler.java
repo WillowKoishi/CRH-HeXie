@@ -1537,6 +1537,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private static BlockStateData normalizeCarriageBodyState(BlockStateData b) {
+        var hook = willow.train.hexie.running.coupler.CouplerCatalog.instance().resolveExternal(b).orElse(null);
+        if (hook != null) return hook.fixedState(); // Keep the original BE payload for copycat material lookup.
         if (b.properties().containsKey("assembled")
                 || (b.blockId().isHexie() && EndFaceDeformEmitter.isSupportedEndFace(b.blockId().path()))) {
             return "true".equals(b.properties().get("assembled")) ? b : b.withProperty("assembled", "true");

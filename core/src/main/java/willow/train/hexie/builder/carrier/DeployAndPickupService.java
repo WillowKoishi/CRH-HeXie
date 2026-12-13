@@ -49,6 +49,8 @@ import willow.train.hexie.running.bogey.BogeyType;
 import willow.train.hexie.running.bogey.BuiltinBogeyModel;
 import willow.train.hexie.running.bogey.BuiltinBogeyProfile;
 import willow.train.hexie.running.coupler.CouplerRegistry;
+import willow.train.hexie.running.coupler.CouplerCatalog;
+import willow.train.hexie.builder.bench.BlockStateRotator;
 import willow.train.hexie.running.coupler.CouplerType;
 import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
@@ -608,14 +610,23 @@ public final class DeployAndPickupService {
         return bogeys;
     }
 
-    private static List<CouplingEndpoint> buildCanonicalCouplings(
+    static List<CouplingEndpoint> buildCanonicalCouplings(
             CrhArchive.CarriageEntry car,
             CarriageBlockSpace space,
             CouplerRegistry couplerRegistry) {
         List<CouplingEndpoint> endpoints = new ArrayList<>(car.couplers().size());
+        var catalog = CouplerCatalog.instance();
+        // Archives created while the optional definitions were absent contain the blocks but no hooks.
+        var captured = new java.util.HashSet<Cell>();
         for (CrhArchive.CouplerSnapshot c : car.couplers()) {
             Cell pivotCell = cellForPoint(c.pivotLocal());
+            captured.add(pivotCell);
             BlockStateData pivotState = space.getBlock(pivotCell);
+            var custom = catalog.resolveExternal(pivotState).orElse(null);
+            if (custom != null) {
+                endpoints.add(catalogEndpoint(custom, c.pivotLocal(), pivotState, couplerRegistry));
+                continue;
+            }
             CouplerType regType = resolveCouplerType(couplerRegistry, pivotState, c.profileId());
             Point3 start;
             Point3 complete;
@@ -660,7 +671,24 @@ public final class DeployAndPickupService {
                     adapter
             ));
         }
+        if (!catalog.isEmpty()) {
+            for (var entry : space.cells().entrySet()) {
+                Cell cell = entry.getKey();
+                var custom = catalog.resolveExternal(entry.getValue()).orElse(null);
+                if (custom == null || captured.contains(cell)) continue;
+                endpoints.add(catalogEndpoint(custom, new Point3(cell.x() + .5, cell.y() + .5, cell.z() + .5),
+                        entry.getValue(), couplerRegistry));
+            }
+        }
         return endpoints;
+    }
+
+    private static CouplingEndpoint catalogEndpoint(CouplerCatalog.ResolvedDefinition def, Point3 center,
+                                                    BlockStateData state, CouplerRegistry registry) {
+        var type = def.type();
+        return new CouplingEndpoint(UUID.randomUUID(), center, BlockStateRotator.toCouplingFacing(def.direction()),
+                type.axis(), type.start(), type.complete(), type.kind(), type.maxExtension(), type.model(),
+                resolveMountedAdapter(state, type.model(), registry));
     }
 
     /**
@@ -674,11 +702,8 @@ public final class DeployAndPickupService {
         if (couplerState == null || couplerState.isAir()) {
             return null;
         }
-        Optional<CouplerCellData> couplerDataOpt = couplerState.payloadAs(CouplerCellData.class);
-        if (couplerDataOpt.isEmpty() || couplerDataOpt.get().adapter().isEmpty()) {
-            return null;
-        }
-        CouplerCellData.AdapterRecord rec = couplerDataOpt.get().adapter().get();
+        var rec = CouplerCatalog.instance().adapter(couplerState);
+        if (rec == null) return null;
         List<CouplerCellData.AdapterRecord> items = rec.items();
         List<CouplerAdapter> layers = new ArrayList<>(items.size());
         String exposed = CouplerAdapter.canonicalizeModel(baseModel);

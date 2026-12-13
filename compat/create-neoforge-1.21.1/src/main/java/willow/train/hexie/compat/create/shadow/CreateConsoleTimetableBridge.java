@@ -3,7 +3,6 @@ package willow.train.hexie.compat.create.shadow;
 import com.simibubi.create.AllDataComponents;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.AllSoundEvents;
-import com.simibubi.create.api.behaviour.interaction.MovingInteractionBehaviour;
 import com.simibubi.create.content.trains.schedule.Schedule;
 import com.simibubi.create.content.trains.schedule.ScheduleItem;
 import com.simibubi.create.foundation.utility.CreateLang;
@@ -39,12 +38,7 @@ import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 
-/**
- * Bridges Create {@link ScheduleItem} insertion/extraction onto both static world driving consoles
- * and running V3 carriage consoles, and routes moving-carriage right-clicks on Create-managed blocks
- * (Blaze Burners, mounted containers, Create sliding doors, Conductors, etc.) into the carriage's
- * {@link ShadowCarriageEntity} through HeXie's single picking raycast.
- */
+/** Handles Create schedule insertion and extraction on stationary and moving HeXie consoles. */
 public final class CreateConsoleTimetableBridge {
     private static final String EXECUTION_KEY = "CabTimetableExecution";
     private static final String SHARED_COPY_KEY = "SharedTimetableCopy";
@@ -112,14 +106,6 @@ public final class CreateConsoleTimetableBridge {
                 event.getLevel(), pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, item));
     }
 
-    /**
-     * Intercepts moving-carriage right-clicks for:
-     * <ol>
-     *   <li>Create {@link ScheduleItem} insertion/extraction on HeXie driving consoles;</li>
-     *   <li>Create-managed functional blocks (Blaze Burners, mounted chests/vaults/tanks,
-     *       Create sliding doors, seats, Steam 'n' Rails conductors, third-party interactors).</li>
-     * </ol>
-     */
     private static boolean onMovingCarriageInteract(
             ServerPlayer player,
             TrainSimulationWorld sim,
@@ -132,7 +118,6 @@ public final class CreateConsoleTimetableBridge {
         InteractionHand hand = msg.offhand() ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
         ItemStack held = player.getItemInHand(hand);
 
-        // 1. ScheduleItem insertion/extraction on a moving HeXie driving console
         if (CabServerSessionManager.isDrivingConsoleBlock(blockState)) {
             if (hand == InteractionHand.MAIN_HAND
                     && held.isEmpty()
@@ -252,11 +237,6 @@ public final class CreateConsoleTimetableBridge {
             return true;
         }
 
-        // 2. Non-HeXie Create-managed block interaction inside a moving carriage (Blaze Burner, Chest, Vault, Door, etc.)
-        if (!blockState.blockId().isHexie()) {
-            return CreateShadowTrainManager.handleCreateBlockInteraction(
-                    player, sim, space, msg.carriageId(), msg.localCell(), hand);
-        }
         return false;
     }
 
@@ -415,20 +395,5 @@ public final class CreateConsoleTimetableBridge {
             AllSoundEvents.playItemPickup(player);
             player.displayClientMessage(CreateLang.translateDirect("schedule.removed_from_train"), true);
         }
-    }
-
-    /** Convenience helper invoked by {@link CreateShadowTrainManager} for non-HeXie moving block interactions. */
-    static boolean dispatchMovingInteractor(
-            ServerPlayer player,
-            InteractionHand hand,
-            BlockPos localPos,
-            ShadowCarriageEntity entity,
-            ShadowCarriageContraption contraption) {
-        if (entity == null || contraption == null) return false;
-        MovingInteractionBehaviour interactor = contraption.getInteractors().get(localPos);
-        if (interactor != null) {
-            return interactor.handlePlayerInteraction(player, hand, localPos, entity);
-        }
-        return false;
     }
 }

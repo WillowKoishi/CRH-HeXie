@@ -462,6 +462,19 @@ public final class VehicleRuntime {
         return VehicleRouteTransfers.merge(target, first, firstOffset, second, secondOffset, reverseSecond);
     }
 
+    /** A tight curve can prevent the constrained solve from converging. Retain the last valid position. */
+    public void stopAtBoundary(UUID member, UUID bogeyId, double distance, Solution beforeStep) {
+        try {
+            stopAtTrackPoint(member, bogeyId, distance);
+        } catch (VehicleConstraintSolver.ConstraintFailure failure) {
+            commit(beforeStep);
+            for (var car : cars.values()) {
+                car.speed = 0;
+                for (var bogey : car.definition.bogeys()) bogeySpeeds.put(bogey.id(), 0.0);
+            }
+        }
+    }
+
     public void stopAtTrackPoint(UUID member, UUID bogeyId, double exactBogeyDistance) {
         dynamics.stopAtTrackPoint(member, bogeyId, exactBogeyDistance);
     }

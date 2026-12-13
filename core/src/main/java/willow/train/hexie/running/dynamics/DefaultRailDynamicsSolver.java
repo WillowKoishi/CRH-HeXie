@@ -183,12 +183,11 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         }
 
         // Snapshot pre-tick positions for exact deltaS calculation.
-        Map<UUID, Double> beforeBogeyDist = new LinkedHashMap<>();
-        runtime.placement().bogeyPositions().forEach((id, pos) -> beforeBogeyDist.put(id, pos.distance()));
+        Solution beforeStep = runtime.placement();
         Map<UUID, Double> beforeCarRefDist = new LinkedHashMap<>();
         for (CarriageDefinition def : defs) {
             UUID refBogey = def.referenceBogey().id();
-            beforeCarRefDist.put(def.id(), beforeBogeyDist.get(refBogey));
+            beforeCarRefDist.put(def.id(), beforeStep.bogeyPositions().get(refBogey).distance());
         }
 
         // Apply commanded throttle/brake inputs.
@@ -232,6 +231,9 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
         }
 
         // 5. High-stress derailment check (Create Train.java:449: maxStress > 4.0).
+        if (failure == null && input.routeBinding() != null) {
+            stopAtBackendBoundary(input, defs, beforeStep);
+        }
         double maxStress = computeMaxStress(runtime, defs);
         if (maxStress > HIGH_STRESS_THRESHOLD_M) {
             String msg = "High track/coupler stress (" + String.format(java.util.Locale.ROOT, "%.3f", maxStress) + "m > 4.0m)";
@@ -333,6 +335,31 @@ public final class DefaultRailDynamicsSolver implements DynamicsSolver {
             }
         }
         return null;
+    }
+
+    private static void stopAtBackendBoundary(DynamicsInput input, List<CarriageDefinition> defs,
+                                               Solution previous) {
+        var runtime = input.runtime();
+        var placement = runtime.placement();
+        UUID car = null, wheel = null;
+        double from = 0, to = 0;
+        for (var def : defs) {
+            for (var bogey : def.bogeys()) {
+                var pos = placement.bogeyPositions().get(bogey.id());
+                var prior = previous.bogeyPositions().get(bogey.id());
+                if (pos == null || prior == null) continue;
+                double before = prior.distance();
+                double delta = pos.distance() - before;
+                if (Math.abs(delta) < 1e-10 || (wheel != null && (delta > 0 ? before <= from : before >= from))) continue;
+                car = def.id();
+                wheel = bogey.id();
+                from = before;
+                to = pos.distance();
+            }
+        }
+        if (wheel == null) return;
+        double target = input.routeBinding().firstStop(input.trainId(), from, to);
+        if (Double.isFinite(target)) runtime.stopAtBoundary(car, wheel, target, previous);
     }
 
     private void clampAtTrackEnd(VehicleRuntime runtime, List<CarriageDefinition> defs) {

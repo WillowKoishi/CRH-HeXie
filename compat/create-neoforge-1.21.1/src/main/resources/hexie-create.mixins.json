@@ -5,6 +5,16 @@
   "plugin": "willow.train.hexie.compat.create.mixin.CreateCompatMixinPlugin",
   "compatibilityLevel": "JAVA_21",
   "mixins": [
+    "MixinSnrWhistle",
+    "MixinSnrCoupler",
+    "MixinCeeCatenaryCircuit",
+    "MixinPawPantographShape",
+    "MixinPawPantographMovement",
+    "MixinCeePantographShape",
+    "MixinCeePantographMovement",
+    "MixinCeePantographMount",
+    "MixinCrnTrackedTrain",
+    "MixinCrnJourneyParser",
     "MixinBezieratorNormalize",
     "MixinTrackBallastData",
     "MixinRailxTrackValueBox",
@@ -20,6 +30,10 @@
     "MixinShadowContraptionCollider"
   ],
   "client": [
+    "MixinPawMount",
+    "MixinPawPantographRenderer",
+    "MixinCeePantographRenderer",
+    "MixinCeePantographMovementRenderer",
     "MixinBallastCurveMaterial",
     "MixinBallastCurveSmoothing",
     "MixinBallastModelData",

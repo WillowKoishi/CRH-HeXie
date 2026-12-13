@@ -2,6 +2,8 @@ package willow.train.hexie.running.dynamics;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
+import java.util.function.LongPredicate;
 import willow.train.hexie.base.math.MathClamp;
 import willow.train.hexie.track.engine.DirectedEdge;
 import willow.train.hexie.track.engine.Direction;
@@ -26,7 +28,58 @@ public record RouteBinding(String dimensionId, TrackRoute route, List<DirectedEd
         }
     }
 
+    /** Inclusive segment indices of the contiguous track belonging to the provider under the leading bogey. */
+    public record Section(int first, int head, int last) {}
+
+    /** At a joint use the segment being entered, including when travelling backwards. */
+    public Section sectionAt(double headDistanceM, int travelDirection, LongPredicate ownsEdge) {
+        if (!Double.isFinite(headDistanceM)) return null;
+        double d = MathClamp.clamp(headDistanceM, route.minimumDistance(), route.maximumDistance());
+        int head = route.segmentIndex(d, travelDirection);
+        if (!ownsEdge.test(edges.get(head).edgeId())) return null;
+        int first = head;
+        int last = head;
+        while (first > 0 && ownsEdge.test(edges.get(first - 1).edgeId())) first--;
+        while (last + 1 < edges.size() && ownsEdge.test(edges.get(last + 1).edgeId())) last++;
+        return new Section(first, head, last);
+    }
+
+    /** Tests just the occupied span; unoccupied approach and departure track do not count. */
+    public boolean ownsSpan(double minM, double maxM, LongPredicate ownsEdge) {
+        if (!Double.isFinite(minM) || !Double.isFinite(maxM) || minM > maxM) return false;
+        int first = route.segmentIndex(MathClamp.clamp(minM, route.minimumDistance(), route.maximumDistance()));
+        int last = route.segmentIndex(MathClamp.clamp(maxM, route.minimumDistance(), route.maximumDistance()));
+        for (int i = first; i <= last; i++) {
+            if (!ownsEdge.test(edges.get(i).edgeId())) return false;
+        }
+        return true;
+    }
+
     /** Maps a route distance onto its exact directed edge and edge-local arc length in metres. */
+    /** Visit only segments crossed by the leading wheel, including a stop on a segment joint. */
+    public double firstStop(UUID trainId, double before, double after) {
+        if (network == null || edges.isEmpty() || !Double.isFinite(before) || !Double.isFinite(after)
+                || Math.abs(after - before) < 1e-10) return Double.NaN;
+        int step = after > before ? 1 : -1;
+        double start = MathClamp.clamp(before, route.minimumDistance(), route.maximumDistance());
+        double end = MathClamp.clamp(after, route.minimumDistance(), route.maximumDistance());
+        int first = route.segmentIndex(start, step);
+        int last = route.segmentIndex(end, step);
+        for (int i = first; i != last + step; i += step) {
+            DirectedEdge edge = edges.get(i);
+            var backend = network.backendHost().forEdge(edge.edgeId()).automationBackend().orElse(null);
+            if (backend == null) continue;
+            double length = route.segmentLength(i);
+            double origin = route.segmentStart(i) + (step < 0 ? length : 0);
+            double from = MathClamp.clamp(step * (start - origin), 0, length);
+            double to = MathClamp.clamp(step * (end - origin), 0, length);
+            double distance = backend.firstStopOnEdge(trainId, dimensionId, step > 0 ? edge : edge.reverse(),
+                    length, from, to);
+            if (Double.isFinite(distance) && distance >= from && distance <= to) return origin + step * distance;
+        }
+        return Double.NaN;
+    }
+
     public EdgePosition locateEdge(double routeDistanceM) {
         double clamped = MathClamp.clamp(routeDistanceM, route.minimumDistance(), route.maximumDistance());
         int segIdx = route.segmentIndex(clamped);
