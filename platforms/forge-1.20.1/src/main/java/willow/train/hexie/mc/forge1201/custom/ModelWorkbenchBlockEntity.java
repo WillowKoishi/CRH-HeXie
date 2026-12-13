@@ -312,11 +312,15 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     @Override
     protected void write(CompoundTag tag, boolean clientPacket) {
         super.write(tag, clientPacket);
-        WorkbenchNbtCodec.writeScene(tag, config);
-        if (!clientPacket && !spawnedColliders.isEmpty()) {
-            ListTag list = new ListTag();
-            for (BlockPos p : spawnedColliders) list.add(LongTag.valueOf(p.asLong()));
-            tag.put("wb_colliders", list);
+        if (clientPacket) {
+            WorkbenchNbtCodec.writeSceneCompact(tag, config);
+        } else {
+            WorkbenchNbtCodec.writeScene(tag, config);
+            if (!spawnedColliders.isEmpty()) {
+                ListTag list = new ListTag();
+                for (BlockPos p : spawnedColliders) list.add(LongTag.valueOf(p.asLong()));
+                tag.put("wb_colliders", list);
+            }
         }
     }
 

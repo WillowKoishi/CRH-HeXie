@@ -17,6 +17,7 @@ import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.WorkbenchColliderCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.custom.protocol.CustomBinaryCodec;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Keyframe;
@@ -33,6 +34,7 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 public final class WorkbenchNbtCodec {
     public static final String KEY_VERSION = "wb_ver";
     public static final String KEY_ROOTS = "wb_roots";
+    public static final String KEY_GZIP = "wb_gz";
     public static final String KEY_COLLIDERS = "wb_colliders";
     public static final String KEY_COLLIDER_ANCHOR = "wb_anchor";
     public static final String KEY_COLLIDER_STATIC_BOXES = "wb_sb";
@@ -40,9 +42,20 @@ public final class WorkbenchNbtCodec {
 
     private WorkbenchNbtCodec() {}
 
+    /**
+     * Writes {@code cfg} into {@code tag}. Automatically switches to compact GZIP-compressed binary
+     * ({@value #KEY_GZIP}) when scene complexity exceeds {@link CustomBinaryCodec#COMPACT_WORKBENCH_NBT_THRESHOLD}
+     * so neither world saves nor copied {@link ModelWorkbenchItem} stacks can ever approach MC's 2 MiB
+     * {@code NbtAccounter} cap; small scenes retain classic {@value #KEY_ROOTS} NBT verbatim.
+     */
     public static void writeScene(CompoundTag tag, SceneConfig cfg) {
         Objects.requireNonNull(tag, "tag");
         SceneConfig c = cfg != null ? cfg : SceneConfig.EMPTY;
+        if (CustomBinaryCodec.shouldUseCompactWorkbenchNbt(c)) {
+            writeSceneCompact(tag, c);
+            return;
+        }
+        tag.remove(KEY_GZIP);
         tag.putInt(KEY_VERSION, c.version());
         ListTag list = new ListTag();
         int limit = Math.min(c.roots().size(), SceneConfig.MAX_ROOTS);
@@ -50,8 +63,33 @@ public final class WorkbenchNbtCodec {
         tag.put(KEY_ROOTS, list);
     }
 
+    /**
+     * Writes {@code cfg} into {@code tag} using GZIP-compressed binary ({@value #KEY_GZIP}) when non-empty.
+     * Used by {@link ModelWorkbenchBlockEntity#getUpdateTag} so chunk/BE update packets remain tens of KB
+     * even for multi-thousand-node imported models.
+     */
+    public static void writeSceneCompact(CompoundTag tag, SceneConfig cfg) {
+        Objects.requireNonNull(tag, "tag");
+        SceneConfig c = cfg != null ? cfg : SceneConfig.EMPTY;
+        tag.putInt(KEY_VERSION, c.version());
+        if (c.isEmpty()) {
+            tag.remove(KEY_GZIP);
+            tag.put(KEY_ROOTS, new ListTag());
+            return;
+        }
+        tag.remove(KEY_ROOTS);
+        tag.putByteArray(KEY_GZIP, CustomBinaryCodec.encodeWorkbenchGzip(c));
+    }
+
     public static SceneConfig readScene(CompoundTag tag) {
-        if (tag == null || !tag.contains(KEY_ROOTS, Tag.TAG_LIST)) return SceneConfig.EMPTY;
+        if (tag == null) return SceneConfig.EMPTY;
+        if (tag.contains(KEY_GZIP, Tag.TAG_BYTE_ARRAY)) {
+            byte[] gz = tag.getByteArray(KEY_GZIP);
+            if (gz.length > 0) {
+                return CustomBinaryCodec.decodeWorkbenchGzip(gz);
+            }
+        }
+        if (!tag.contains(KEY_ROOTS, Tag.TAG_LIST)) return SceneConfig.EMPTY;
         int ver = tag.contains(KEY_VERSION) ? tag.getInt(KEY_VERSION) : SceneConfig.CURRENT_VERSION;
         ListTag list = tag.getList(KEY_ROOTS, Tag.TAG_COMPOUND);
         int limit = Math.min(list.size(), SceneConfig.MAX_ROOTS);

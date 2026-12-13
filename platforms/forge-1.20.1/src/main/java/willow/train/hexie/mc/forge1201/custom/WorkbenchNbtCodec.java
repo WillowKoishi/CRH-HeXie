@@ -7,6 +7,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.FriendlyByteBuf;
 import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.custom.protocol.CustomBinaryCodec;
 import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.CollisionBox;
 import willow.train.hexie.custom.workbench.WorkbenchModels.Keyframe;
@@ -19,10 +20,17 @@ import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
  * {@link Node}, {@link Keyframe}, and {@link CollisionBox}, matching {@code H:\hexie} verbatim.
  */
 public final class WorkbenchNbtCodec {
+    public static final String KEY_GZIP = "wb_gz";
+
     private WorkbenchNbtCodec() {}
 
     public static void writeScene(CompoundTag tag, SceneConfig cfg) {
         SceneConfig c = cfg != null ? cfg : SceneConfig.EMPTY;
+        if (CustomBinaryCodec.shouldUseCompactWorkbenchNbt(c)) {
+            writeSceneCompact(tag, c);
+            return;
+        }
+        tag.remove(KEY_GZIP);
         tag.putInt("wb_ver", c.version());
         ListTag list = new ListTag();
         int limit = Math.min(c.roots().size(), SceneConfig.MAX_ROOTS);
@@ -30,8 +38,27 @@ public final class WorkbenchNbtCodec {
         tag.put("wb_roots", list);
     }
 
+    public static void writeSceneCompact(CompoundTag tag, SceneConfig cfg) {
+        SceneConfig c = cfg != null ? cfg : SceneConfig.EMPTY;
+        tag.putInt("wb_ver", c.version());
+        if (c.isEmpty()) {
+            tag.remove(KEY_GZIP);
+            tag.put("wb_roots", new ListTag());
+            return;
+        }
+        tag.remove("wb_roots");
+        tag.putByteArray(KEY_GZIP, CustomBinaryCodec.encodeWorkbenchGzip(c));
+    }
+
     public static SceneConfig readScene(CompoundTag tag) {
-        if (tag == null || !tag.contains("wb_roots", Tag.TAG_LIST)) return SceneConfig.EMPTY;
+        if (tag == null) return SceneConfig.EMPTY;
+        if (tag.contains(KEY_GZIP, Tag.TAG_BYTE_ARRAY)) {
+            byte[] gz = tag.getByteArray(KEY_GZIP);
+            if (gz.length > 0) {
+                return CustomBinaryCodec.decodeWorkbenchGzip(gz);
+            }
+        }
+        if (!tag.contains("wb_roots", Tag.TAG_LIST)) return SceneConfig.EMPTY;
         int ver = tag.contains("wb_ver") ? tag.getInt("wb_ver") : SceneConfig.CURRENT_VERSION;
         ListTag list = tag.getList("wb_roots", Tag.TAG_COMPOUND);
         List<Node> roots = new ArrayList<>(list.size());

@@ -6,11 +6,13 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.asset.ContentAssetStore;
@@ -1450,5 +1452,117 @@ class WorkbenchUpgradesTest {
             default -> throw new IllegalArgumentException("Expected horizontal face: " + facing);
         };
         return new Quat(0.0, Math.sin(theta * 0.5), 0.0, Math.cos(theta * 0.5));
+    }
+
+    // ==================== 17. Compact GZIP Workbench Codec (2,000+ Node Round-Trip & Zip-Bomb Guards) ====================
+
+    @Test
+    void workbenchGzipCodecCompressesHugeMultiThousandNodeSceneAndGuardsAgainstZipBombs() throws IOException {
+        // 1) Compact threshold checks
+        assertFalse(CustomBinaryCodec.shouldUseCompactWorkbenchNbt(SceneConfig.EMPTY));
+        SceneConfig smallScene = new SceneConfig(
+                List.of(Node.createGroup("small").withChildren(List.of(Node.createCube("c1"), Node.createCube("c2")))),
+                SceneConfig.CURRENT_VERSION);
+        assertFalse(CustomBinaryCodec.shouldUseCompactWorkbenchNbt(smallScene));
+
+        // 64 weighted nodes hits threshold exactly
+        List<Node> sixtyFourLeaves = new ArrayList<>(CustomBinaryCodec.COMPACT_WORKBENCH_NBT_THRESHOLD);
+        for (int i = 0; i < CustomBinaryCodec.COMPACT_WORKBENCH_NBT_THRESHOLD; i++) {
+            sixtyFourLeaves.add(Node.createCube("n_" + i));
+        }
+        assertTrue(CustomBinaryCodec.shouldUseCompactWorkbenchNbt(
+                new SceneConfig(List.of(Node.createGroup("g64").withChildren(sixtyFourLeaves)), SceneConfig.CURRENT_VERSION)));
+
+        // 2) Realistic 2,000+ node multi-depth imported model (mirroring 2,003-node '6k' scene from saves/新的世界)
+        List<Node> roots = new ArrayList<>();
+        String fakeMeshHash = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+        String fakeTexHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        int totalNodes = 0;
+
+        // 20 top-level groups x 5 nested sub-groups x 20 leaves = 2,120 nodes (depth 3-4)
+        for (int g = 0; g < 20; g++) {
+            List<Node> subGroups = new ArrayList<>(5);
+            for (int s = 0; s < 5; s++) {
+                List<Node> leaves = new ArrayList<>(20);
+                for (int l = 0; l < 20; l++) {
+                    Node leaf = Node.createImportedModel("part_" + g + "_" + s + "_" + l, fakeMeshHash, fakeTexHash, "bbmodel")
+                            .withPos((l - 10) * 0.125f, s * 0.25f, g * 0.5f)
+                            .withRot(0f, (l % 4) * 90f, 0f)
+                            .withScale(1.0f, 1.0f, 1.0f);
+                    if (l == 0) {
+                        leaf = leaf.withRenderLayer(RenderLayer.GLASS).withGlassOpacity(0.45f);
+                    } else if (l == 1) {
+                        leaf = leaf.withLampSpec(new LampSpec(LampMode.HEADLIGHT, 1.25f));
+                    }
+                    leaves.add(leaf);
+                    totalNodes++;
+                }
+                subGroups.add(Node.createGroup("sub_" + g + "_" + s).withChildren(leaves));
+                totalNodes++;
+            }
+            Node topGrp = Node.createGroup("assembly_" + g)
+                    .withChildren(subGroups)
+                    .withCollisionBoxes(List.of(new CollisionBox(
+                            "cb_" + g, "cb_" + g, 0.0f, 0.0f, g * 0.5f, 1.0f, 1.0f, g * 0.5f + 1.0f, true)));
+            roots.add(topGrp);
+            totalNodes++;
+        }
+
+        // Add specialized DOOR (PLUG) and COUPLER roots to verify full v5 fidelity
+        Node doorRoot = Node.createGroup("cab_door")
+                .withNodeType(NodeType.DOOR)
+                .applyDoorPreset(new DoorPreset(DoorMotionType.PLUG, DoorDirection.POS_Z, DoorDirection.POS_X))
+                .withChildren(List.of(Node.createCube("door_panel")));
+        Node couplerRoot = Node.createGroup("front_coupler")
+                .withNodeType(NodeType.COUPLER)
+                .withCouplerSpec(new CouplerSpec(CouplerTypeDirectory.ID_KNUCKLE, Face.NORTH, 0f, 0.5f, 0.2f, 0f, 0.5f, -0.6f, 0.5f))
+                .withChildren(List.of(Node.createCube("coupler_head")));
+        roots.add(doorRoot);
+        roots.add(couplerRoot);
+        totalNodes += 4;
+        assertTrue(totalNodes > 2_000, "Expected > 2,000 nodes, got " + totalNodes);
+
+        SceneConfig hugeScene = new SceneConfig(roots, SceneConfig.CURRENT_VERSION);
+        assertTrue(CustomBinaryCodec.shouldUseCompactWorkbenchNbt(hugeScene));
+
+        byte[] gz = CustomBinaryCodec.encodeWorkbenchGzip(hugeScene);
+        assertTrue(gz.length > 0 && gz.length < 128 * 1024,
+                "Compressed 2,000+ node scene must stay far below 2 MiB (got " + gz.length + " bytes)");
+
+        SceneConfig decoded = CustomBinaryCodec.decodeWorkbenchGzip(gz);
+        assertEquals(hugeScene, decoded);
+
+        // 3) Safety & DoS guards: null, empty, garbage, truncated, trailing bytes, and >16 MiB zip-bomb
+        assertThrows(IllegalArgumentException.class, () -> CustomBinaryCodec.decodeWorkbenchGzip(null));
+        assertThrows(IllegalArgumentException.class, () -> CustomBinaryCodec.decodeWorkbenchGzip(new byte[0]));
+        assertThrows(IllegalArgumentException.class, () -> CustomBinaryCodec.decodeWorkbenchGzip(new byte[]{1, 2, 3, 4, 5}));
+        assertThrows(IllegalArgumentException.class, () -> CustomBinaryCodec.decodeWorkbenchGzip(
+                java.util.Arrays.copyOf(gz, gz.length / 2)));
+
+        // GZIP-wrapped binary payload with trailing garbage byte
+        byte[] rawValid = CustomBinaryCodec.encodeWorkbench(smallScene);
+        ByteArrayOutputStream trailingOut = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzos = new GZIPOutputStream(trailingOut)) {
+            gzos.write(rawValid);
+            gzos.write(0x7F);
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> CustomBinaryCodec.decodeWorkbenchGzip(trailingOut.toByteArray()));
+
+        // Zip-bomb: tiny compressed stream (~17 KiB) inflating beyond MAX_WORKBENCH_GZIP_UNCOMPRESSED_BYTES (16 MiB)
+        ByteArrayOutputStream bombOut = new ByteArrayOutputStream();
+        byte[] zeroChunk = new byte[65_536];
+        int targetUncompressed = CustomBinaryCodec.MAX_WORKBENCH_GZIP_UNCOMPRESSED_BYTES + 65_536;
+        try (GZIPOutputStream gzos = new GZIPOutputStream(bombOut)) {
+            for (int written = 0; written < targetUncompressed; written += zeroChunk.length) {
+                gzos.write(zeroChunk);
+            }
+        }
+        byte[] zipBomb = bombOut.toByteArray();
+        assertTrue(zipBomb.length < 64 * 1024, "Zip bomb compressed size should be tiny: " + zipBomb.length);
+        IllegalArgumentException bombEx = assertThrows(IllegalArgumentException.class,
+                () -> CustomBinaryCodec.decodeWorkbenchGzip(zipBomb));
+        assertTrue(bombEx.getMessage().contains("exceeds max uncompressed size"),
+                "Unexpected zip-bomb exception message: " + bombEx.getMessage());
     }
 }

@@ -7,8 +7,11 @@ import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.component.DataComponentMap;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.component.CustomData;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -89,6 +92,7 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     public void setConfig(SceneConfig next) {
         SceneConfig safe = next == null ? SceneConfig.EMPTY : next;
         this.config = safe;
+        stripCopiedSceneComponent();
         this.configRevision++;
         this.cachedShapeRevision = -1;
         this.cachedShapeProgress = Float.NaN;
@@ -103,9 +107,27 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     @Override
     public void onLoad() {
         super.onLoad();
+        stripCopiedSceneComponent();
         if (this.level instanceof ServerLevel sl) {
             syncServerAssetLeases(sl, this.config);
         }
+    }
+
+    /**
+     * Strips any {@link ModelWorkbenchItem#COPIED_SCENE_KEY} copied into {@code BlockEntity.components}
+     * when placing a cloned {@link ModelWorkbenchItem}, preventing duplicate multi-MB scene storage in
+     * chunk NBT ({@code components.minecraft:custom_data}) alongside {@code wb_roots}/{@code wb_gz}.
+     */
+    private void stripCopiedSceneComponent() {
+        DataComponentMap current = components();
+        if (current == null || current.isEmpty()) return;
+        CustomData cd = current.get(DataComponents.CUSTOM_DATA);
+        if (cd == null || !cd.contains(ModelWorkbenchItem.COPIED_SCENE_KEY)) return;
+        CompoundTag cleaned = cd.copyTag();
+        cleaned.remove(ModelWorkbenchItem.COPIED_SCENE_KEY);
+        DataComponentMap.Builder builder = DataComponentMap.builder().addAll(current);
+        builder.set(DataComponents.CUSTOM_DATA, cleaned.isEmpty() ? null : CustomData.of(cleaned));
+        setComponents(builder.build());
     }
 
     private void syncServerAssetLeases(ServerLevel sl, SceneConfig cfg) {
@@ -371,8 +393,11 @@ public class ModelWorkbenchBlockEntity extends HexieBlockEntity {
     @Override
     protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
         super.write(tag, registries, clientPacket);
-        WorkbenchNbtCodec.writeScene(tag, config);
-        if (!clientPacket) {
+        stripCopiedSceneComponent();
+        if (clientPacket) {
+            WorkbenchNbtCodec.writeSceneCompact(tag, config);
+        } else {
+            WorkbenchNbtCodec.writeScene(tag, config);
             WorkbenchNbtCodec.writeSpawnedColliderPositions(tag, spawnedColliders);
         }
     }
