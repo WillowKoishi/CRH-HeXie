@@ -23,6 +23,7 @@ import willow.train.hexie.base.picking.CaptureSession;
 import willow.train.hexie.base.picking.ControlInput;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
+import willow.train.hexie.traincontrol.ctcs2.Ctcs2Panel;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 
@@ -157,9 +158,14 @@ public final class CabInteractionProtocol {
                     Integer v = e.getValue();
                     if (k != null && !k.isEmpty() && v != null
                             && !ConsoleCellData.INPUT_SEQUENCE_KEY.equals(k)
+                            && !ConsoleCellData.INPUT_SEQUENCE_HIGH_KEY.equals(k)
                             && copy.size() < ConsoleCellData.MAX_CONTROL_ENTRIES) {
                         copy.put(k, v);
                     }
+                }
+                if (!copy.isEmpty() && (copy.containsKey(Ctcs2Panel.AUTOMATIC_KEY)
+                        || copy.size() < ConsoleCellData.MAX_CONTROL_ENTRIES)) {
+                    copy.put(Ctcs2Panel.AUTOMATIC_KEY, automatic && !simple ? 1 : 0);
                 }
                 controlValues = copy.isEmpty() ? Map.of() : Collections.unmodifiableMap(copy);
             }

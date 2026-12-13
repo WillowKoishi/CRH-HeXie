@@ -700,6 +700,11 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     protected void readAdditional(CompoundTag compound, boolean spawnData) {
         localAssembly = compound.getBoolean("HeXieLocalAssembly");
         super.readAdditional(compound, spawnData);
+        // Servers predating the bounds fix still send the unpadded subset of managed blocks.
+        Contraption loaded = getContraption();
+        if (level().isClientSide() && loaded != null && loaded.bounds != null) {
+            loaded.bounds = ShadowRenderBounds.forCreate(loaded.bounds);
+        }
         if (compound.hasUUID("HeXieCarriageId")) {
             setHexieCarriageId(compound.getUUID("HeXieCarriageId"));
         }

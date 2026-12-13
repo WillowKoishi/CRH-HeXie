@@ -1,6 +1,5 @@
 package dev.hexie.renderer.iris;
 
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -59,13 +58,7 @@ public final class IrisInstancedPatcher {
             #endif
             """;
 
-    private static final AtomicLong PATCH_GEN = new AtomicLong(1L);
-
     private IrisInstancedPatcher() {}
-
-    public static long generation() {
-        return PATCH_GEN.get();
-    }
 
     /** Patches Iris {@code TransformPatcher.patchVanilla} vertex shaders ({@code iris_Position}, etc.). */
     public static String patchVertexShader(String vsh) {
@@ -268,7 +261,6 @@ public final class IrisInstancedPatcher {
         out.append("    }\n");
         out.append("    hexie_orig_main();\n");
         out.append("}\n");
-        PATCH_GEN.incrementAndGet();
         return out.toString();
     }
 

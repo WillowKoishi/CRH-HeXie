@@ -29,7 +29,8 @@ public final class LegacyAssembledCarriageEntity extends Entity {
     public void tick() {
         if (!(level() instanceof ServerLevel level) || legacyTrainId == null || waitTicks++ % 100 != 0) return;
         var state = LegacyMigrationSavedData.getOrCreate(level.getServer());
-        if (state.isCreateTrainMigrated(legacyTrainId)) {
+        if (state.isCreateTrainMigrated(legacyTrainId)
+                && !LegacyCreateTrainMigrator.pending(level.getServer(), legacyTrainId)) {
             state.markEntityMigrated(getUUID());
             discard();
         }

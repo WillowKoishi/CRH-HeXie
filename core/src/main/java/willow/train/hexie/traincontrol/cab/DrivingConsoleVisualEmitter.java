@@ -368,7 +368,7 @@ public final class DrivingConsoleVisualEmitter {
             out.add(new ModelPartRef(part.model().toString(), "cutout", RenderPose.fromMat4(orient), InstanceParams.DEFAULT));
         }
         for (ControlSurface.Mount mount : surface.mounts()) {
-            if (mount.module() == Ctcs2Panel.INSTANCE && kind != ConsoleKind.CRH1A) {
+            if (mount.module() == Ctcs2Panel.INSTANCE) {
                 Mat4 shellMat = orient.mul(mount.transform());
                 out.add(new ModelPartRef(DMI_SHELL_GREY, "solid", RenderPose.fromMat4(shellMat), InstanceParams.DEFAULT));
             }
@@ -443,38 +443,16 @@ public final class DrivingConsoleVisualEmitter {
         if (kind == null || kind == ConsoleKind.CRH2A_STANDARD) {
             return null;
         }
-        CabConsoleGeometry.DmiMountSpec mount = CabConsoleGeometry.dmiMount(kind);
-        if (mount == null) {
-            return null;
-        }
-        Mat4 cellOrigin = Mat4.translation(cell.x(), cell.y(), cell.z()).mul(ControlSurface.orientMatrix(facing));
-        double scaleX = mount.scaleX();
-        double scaleY = mount.scaleY();
-        Mat4 screenMat = cellOrigin
-                .mul(mount.rigidMount())
-                .mul(Mat4.translation(
-                        DMI_SCREEN_OFFSET.x() * scaleX,
-                        DMI_SCREEN_OFFSET.y() * scaleY,
-                        DMI_SCREEN_OFFSET.z()));
-        double widthM = Ctcs2DmiSurface.PHYSICAL_WIDTH_M * scaleX;
-        double heightM = Ctcs2DmiSurface.PHYSICAL_HEIGHT_M * scaleY;
-
-        // VectorSurfaceManager front quad faces +Z, directly matching Ctcs2DmiDisplay (+Z toward driver).
-        RenderPose surfacePose = RenderPose.fromMat4(screenMat);
-        VectorTextSurface base = Ctcs2DmiSurface.buildSurface(
-                surfaceId, ownerGroupId, revision, surfacePose,
+        Mat4 mount = CabConsoleGeometry.dmiMountTransform(kind);
+        if (mount == null) return null;
+        // The housing and the panel's hit targets use the same rigid mount. LCD dimensions
+        // and its inset are authored in metres relative to the front centre of the housing.
+        Mat4 screenMat = Mat4.translation(cell.x(), cell.y(), cell.z())
+                .mul(ControlSurface.orientMatrix(facing))
+                .mul(mount)
+                .mul(Mat4.translation(DMI_SCREEN_OFFSET));
+        return Ctcs2DmiSurface.buildSurface(surfaceId, ownerGroupId, revision, RenderPose.fromMat4(screenMat),
                 displayState != null ? displayState : staticBenchDisplayState(), rangeM);
-        if (Math.abs(widthM - base.physicalWidthMeters()) < 1e-6
-                && Math.abs(heightM - base.physicalHeightMeters()) < 1e-6) {
-            return base;
-        }
-        // Preserve verticalDepthProfile and dynamicSurface (true from Z4-C05 Ctcs2DmiSurface) to avoid 20 Hz rebuilds!
-        return new VectorTextSurface(
-                base.surfaceId(), base.ownerGroupId(), base.revision(), base.localPose(),
-                widthM, heightM, base.canvasWidthPx(), base.canvasHeightPx(),
-                base.backgroundArgb(), base.emissive(),
-                base.rects(), base.lines(), base.textRuns(), base.images(), base.quads(),
-                base.doubleSided(), base.opaque(), base.verticalDepthProfile(), base.dynamicSurface());
     }
 
     /**

@@ -18,6 +18,8 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
@@ -41,6 +43,8 @@ final class HexieCreateMigrateBootstrap {
                             .build("hexie:create_assembled_carriage"));
 
 
+    private static long lastGraphGeneration;
+
     private HexieCreateMigrateBootstrap() {
     }
 
@@ -51,13 +55,26 @@ final class HexieCreateMigrateBootstrap {
         }
 
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, HexieCreateMigrateBootstrap::onServerStarted);
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, HexieCreateMigrateBootstrap::afterTrackSync);
         NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onPlayerLoggedIn);
         LOGGER.info("[HeXie Create Migrate] Legacy Create save migration module initialized.");
     }
 
+    private static void afterTrackSync(ServerTickEvent.Post event) {
+        long generation = CreateTrackGraphBridge.syncGeneration();
+        if (generation == lastGraphGeneration) return;
+        lastGraphGeneration = generation;
+        try {
+            if (LegacyCreateTrainMigrator.pending(event.getServer()) > 0)
+                LegacyCreateTrainMigrator.migrateServer(event.getServer());
+        } catch (RuntimeException ex) {
+            LOGGER.error("[HeXie Create Migrate] Could not finish migration after track sync", ex);
+        }
+    }
+
     private static void onServerStarted(ServerStartedEvent event) {
-        // Core consists and Create track graphs are ready. Managed trains have never ticked in Create.
+        lastGraphGeneration = CreateTrackGraphBridge.syncGeneration();
         try {
             LegacyCreateTrainMigrator.MigrationResult result =
                     LegacyCreateTrainMigrator.migrateServer(event.getServer());

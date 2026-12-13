@@ -1,6 +1,7 @@
 package willow.train.hexie.compat.createmigrate;
 
 import com.mojang.logging.LogUtils;
+import com.simibubi.create.content.trains.graph.TrackNodeLocation;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,11 +14,14 @@ import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.Tag;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.dimension.DimensionType;
@@ -86,35 +90,18 @@ public final class LegacySnapshotReader {
         }
     }
 
-    public record LegacyRouteNode(
-            int x,
-            int y,
-            int z,
-            int yOffsetPixels) {}
-
-    public record LegacySavedRoute(
-            String dimensionId,
-            double originDistance,
-            List<LegacyRouteNode> nodes) {}
-
-    public record SavedBodyPose(
-            double x,
-            double y,
-            double z,
-            double yaw,
-            double pitch,
-            double roll) {}
+    public record LegacySavedRoute(String dimensionId, List<UUID> graphIds, List<CompoundTag> nodes) {
+        List<TrackNodeLocation> locations(String dim) {
+            var key = ResourceKey.create(Registries.DIMENSION, ResourceLocation.parse(dim));
+            return nodes.stream().map(n -> TrackNodeLocation.read(n, null).in(key)).toList();
+        }
+    }
 
     public record RuntimeCarriageEntry(
             UUID carriageId,
             double distance,
-            double meanBogeyRouteOffset,
-            double solvedBogeyMidDistance,
-            boolean hasSolvedBogeyMidDistance,
-            double minBogeyDistance,
-            double maxBogeyDistance,
+            double bogeyMidpoint,
             double savedSpeedMps,
-            SavedBodyPose savedBodyPose,
             List<CouplingEndpoint> endpoints) {}
 
     public record LegacyCabModule(
@@ -153,6 +140,7 @@ public final class LegacySnapshotReader {
             boolean explicitConnections,
             boolean nativeWheels,
             LegacySavedRoute savedRoute,
+            LegacyRuntimePlacement placement,
             Set<UUID> derailedCarriages,
             List<LegacyCabModule> cabModules) {}
 
@@ -164,7 +152,7 @@ public final class LegacySnapshotReader {
         Set<UUID> fallbackAssemblies = new HashSet<>();
         for (var group : inbox.groups().values()) {
             for (var train : group) {
-                if (!train.contains("HeXieCarriages")) fallbackAssemblies.add(train.getUUID("HeXieAssembly"));
+                if (train.getList("HeXieCarriages", Tag.TAG_COMPOUND).isEmpty()) fallbackAssemblies.add(train.getUUID("HeXieAssembly"));
                 for (Tag entry : train.getList("HeXieCarriages", Tag.TAG_COMPOUND)) {
                     if (((CompoundTag) entry).hasUUID("Id")) ids.add(((CompoundTag) entry).getUUID("Id"));
                 }
@@ -319,6 +307,7 @@ public final class LegacySnapshotReader {
         List<CouplingConnection> connections = new ArrayList<>();
         boolean explicitConnections = false;
         LegacySavedRoute savedRoute = null;
+        LegacyRuntimePlacement placement = null;
         Set<UUID> derailedCarriages = new HashSet<>();
         List<LegacyCabModule> cabModules = new ArrayList<>();
         if (trainTag.contains("HeXieMotion", Tag.TAG_COMPOUND)) {
@@ -332,21 +321,14 @@ public final class LegacySnapshotReader {
                 String routeDim = routeTag.contains("Dimension", Tag.TAG_STRING)
                         ? routeTag.getString("Dimension")
                         : motionDim;
-                double originDist = readRuntimeDouble(routeTag, "Origin");
-                List<LegacyRouteNode> routeNodes = new ArrayList<>();
-                if (routeTag.contains("Nodes", Tag.TAG_LIST)) {
-                    ListTag nodeList = routeTag.getList("Nodes", Tag.TAG_COMPOUND);
-                    for (int j = 0; j < nodeList.size(); j++) {
-                        CompoundTag nt = nodeList.getCompound(j);
-                        BlockPos np = nt.contains("Pos")
-                                ? readPosFlexible(nt, "Pos")
-                                : new BlockPos(nt.getInt("X"), nt.getInt("Y"), nt.getInt("Z"));
-                        int yo = nt.getInt("YO");
-                        routeNodes.add(new LegacyRouteNode(np.getX(), np.getY(), np.getZ(), yo));
-                    }
-                }
-                if (routeNodes.size() >= 2) {
-                    savedRoute = new LegacySavedRoute(routeDim, originDist, List.copyOf(routeNodes));
+                ListTag nodes = routeTag.getList("Nodes", Tag.TAG_COMPOUND);
+                if (nodes.size() >= 2) {
+                    List<UUID> graphIds = new ArrayList<>();
+                    for (Tag graph : routeTag.getList("Graphs", Tag.TAG_COMPOUND))
+                        graphIds.add(((CompoundTag) graph).getUUID("Id"));
+                    if (graphIds.isEmpty() && routeTag.hasUUID("Graph")) graphIds.add(routeTag.getUUID("Graph"));
+                    savedRoute = new LegacySavedRoute(routeDim, List.copyOf(graphIds),
+                            nodes.stream().map(CompoundTag.class::cast).toList());
                 }
             }
             if (motionTag.contains("CarriageSources", Tag.TAG_LIST)) {
@@ -376,93 +358,38 @@ public final class LegacySnapshotReader {
             }
             if (motionTag.contains("Runtime", Tag.TAG_COMPOUND)) {
                 CompoundTag rtTag = motionTag.getCompound("Runtime");
-                Map<UUID, Double> solvedBogeyDist = new LinkedHashMap<>();
-                Map<UUID, SavedBodyPose> savedBodies = new LinkedHashMap<>();
-                if (rtTag.contains("Placement", Tag.TAG_COMPOUND)) {
-                    CompoundTag placementTag = rtTag.getCompound("Placement");
-                    if (placementTag.contains("Bodies", Tag.TAG_LIST)) {
-                        ListTag bodyList = placementTag.getList("Bodies", Tag.TAG_COMPOUND);
-                        for (int j = 0; j < bodyList.size(); j++) {
-                            CompoundTag bd = bodyList.getCompound(j);
-                            if (bd.hasUUID("Id") && bd.contains("Position", Tag.TAG_COMPOUND)) {
-                                CompoundTag pt = bd.getCompound("Position");
-                                double px = readRuntimeDouble(pt, "X");
-                                double py = readRuntimeDouble(pt, "Y");
-                                double pz = readRuntimeDouble(pt, "Z");
-                                double yaw = readRuntimeDouble(bd, "Yaw");
-                                double pitch = readRuntimeDouble(bd, "Pitch");
-                                double roll = readRuntimeDouble(bd, "Roll");
-                                if (Double.isFinite(px) && Double.isFinite(py) && Double.isFinite(pz)
-                                        && Double.isFinite(yaw) && Double.isFinite(pitch) && Double.isFinite(roll)) {
-                                    savedBodies.put(bd.getUUID("Id"), new SavedBodyPose(px, py, pz, yaw, pitch, roll));
-                                }
-                            }
-                        }
-                    }
-                    if (placementTag.contains("Bogeys", Tag.TAG_LIST)) {
-                        ListTag pbList = placementTag.getList("Bogeys", Tag.TAG_COMPOUND);
-                        for (int j = 0; j < pbList.size(); j++) {
-                            CompoundTag pb = pbList.getCompound(j);
-                            if (pb.hasUUID("Id") && pb.contains("Distance")) {
-                                double d = readRuntimeDouble(pb, "Distance");
-                                if (Double.isFinite(d)) {
-                                    solvedBogeyDist.put(pb.getUUID("Id"), d);
-                                }
-                            }
-                        }
-                    }
-                }
+                if (rtTag.contains("Placement", Tag.TAG_COMPOUND)) placement = new LegacyRuntimePlacement(rtTag);
                 if (rtTag.contains("Carriages", Tag.TAG_LIST)) {
                     ListTag rcList = rtTag.getList("Carriages", Tag.TAG_COMPOUND);
                     for (int j = 0; j < rcList.size(); j++) {
                         CompoundTag rc = rcList.getCompound(j);
                         if (rc.hasUUID("Id")) {
                             UUID carUuid = rc.getUUID("Id");
+                            if (motionTag.getInt("Version") == 1)
+                                sources.put(carUuid, new CarriageSourceInfo(carUuid, motionTag.getUUID("Assembly"),
+                                        fallbackForward, null));
                             double carDist = readRuntimeDouble(rc, "Distance");
                             double carSpeed = readRuntimeDouble(rc, "Speed");
                             if (!Double.isFinite(carSpeed)) carSpeed = 0.0;
-                            double sumOff = 0.0;
-                            int offCount = 0;
-                            double sumSolved = 0.0;
-                            int solvedCount = 0;
-                            double minB = Double.POSITIVE_INFINITY;
-                            double maxB = Double.NEGATIVE_INFINITY;
-                            if (rc.contains("Bogeys", Tag.TAG_LIST)) {
-                                ListTag bList = rc.getList("Bogeys", Tag.TAG_COMPOUND);
-                                for (int k = 0; k < bList.size(); k++) {
-                                    CompoundTag bt = bList.getCompound(k);
-                                    double bOff = readRuntimeDouble(bt, "Offset");
-                                    if (bt.contains("TrackPivot", Tag.TAG_COMPOUND)) {
-                                        bOff += readRuntimeDouble(bt.getCompound("TrackPivot"), "Z");
-                                    }
-                                    if (Double.isFinite(bOff)) {
-                                        sumOff += bOff;
-                                        offCount++;
-                                    }
-                                    Double sd = bt.hasUUID("Id") ? solvedBogeyDist.get(bt.getUUID("Id")) : null;
-                                    double effectiveDist = sd != null ? sd : (carDist + bOff);
-                                    if (sd != null) {
-                                        sumSolved += sd;
-                                        solvedCount++;
-                                    }
-                                    if (Double.isFinite(effectiveDist)) {
-                                        minB = Math.min(minB, effectiveDist);
-                                        maxB = Math.max(maxB, effectiveDist);
-                                    }
+                            // Only archives without a solved placement need a deployment anchor.
+                            double midpoint = carDist;
+                            if (placement == null) {
+                                ListTag bogeys = rc.getList("Bogeys", Tag.TAG_COMPOUND);
+                                double sum = 0;
+                                for (Tag value : bogeys) {
+                                    var b = (CompoundTag) value;
+                                    sum += readRuntimeDouble(b, "Offset") + readRuntimeDouble(b.getCompound("TrackPivot"), "Z");
                                 }
+                                if (!bogeys.isEmpty()) midpoint += sum / bogeys.size();
                             }
+                            double floorOffset = readRuntimeDouble(rc, "FloorOffset");
                             List<CouplingEndpoint> endpoints = new ArrayList<>();
                             for (Tag endpoint : rc.getList("Endpoints", Tag.TAG_COMPOUND)) {
-                                endpoints.add(readEndpoint((CompoundTag) endpoint));
+                                endpoints.add(readEndpoint((CompoundTag) endpoint, floorOffset, rtTag.getInt("Version")));
                             }
-                            double meanOff = offCount > 0 ? (sumOff / offCount) : 0.0;
-                            boolean hasSolved = solvedCount > 0;
-                            double solvedMid = hasSolved ? (sumSolved / solvedCount) : (carDist + meanOff);
-                            if (!Double.isFinite(minB)) minB = carDist;
-                            if (!Double.isFinite(maxB)) maxB = carDist;
                             runtimeCars.add(new RuntimeCarriageEntry(
-                                    carUuid, carDist, meanOff, solvedMid, hasSolved, minB, maxB,
-                                    carSpeed, savedBodies.get(carUuid), List.copyOf(endpoints)));
+                                    carUuid, carDist, midpoint,
+                                    carSpeed, List.copyOf(endpoints)));
                         }
                     }
                 }
@@ -501,15 +428,15 @@ public final class LegacySnapshotReader {
                 trainId, assemblyId, motionOwnerId, motionDim,
                 List.copyOf(carriageIds), Map.copyOf(sources), List.copyOf(runtimeCars),
                 List.copyOf(connections), explicitConnections, trainTag.getBoolean("HeXieNativeWheelOrder"),
-                savedRoute, Set.copyOf(derailedCarriages),
+                savedRoute, placement, Set.copyOf(derailedCarriages),
                 List.copyOf(cabModules));
     }
 
-    // Legacy motion saves use canonical cell coordinates relative to the snapshot origin.
-    // Re-centering belongs to the carriage, after its blocks have been rotated.
-    private static CouplingEndpoint readEndpoint(CompoundTag tag) {
-        String model = tag.getString("Model");
-        CompoundTag axis = tag.getCompound("Axis");
+    // Runtime endpoints are already route-oriented and floor-adjusted. Undo the height
+    // adjustment here so the new CarriageDefinition applies it exactly once.
+    private static CouplingEndpoint readEndpoint(CompoundTag tag, double floorOffset, int version) {
+        String model = tag.contains("Model") ? tag.getString("Model") : CouplingEndpoint.DEFAULT_MODEL;
+        CompoundTag axis = tag.getCompound(tag.contains("Axis", Tag.TAG_COMPOUND) ? "Axis" : "Pivot");
         CouplerAdapter adapter = null;
         if (tag.contains("Adapter", Tag.TAG_COMPOUND)) {
             CompoundTag data = tag.getCompound("Adapter");
@@ -520,13 +447,31 @@ public final class LegacySnapshotReader {
             adapter = CouplerAdapter.stack(model, parts);
         }
         Point3 cell = point(tag.getCompound("Block"));
-        return new CouplingEndpoint(tag.getUUID("Id"), cell.plus(new Point3(.5, .5, .5)),
+        Point3 up = new Point3(0, floorOffset, 0);
+        var centerAxis = new CouplingEndpoint.Axis(readRuntimeDouble(axis, "X"), readRuntimeDouble(axis, "Z"));
+        var complete = point(tag.getCompound("Complete")).plus(up);
+        CouplingEndpoint.Visual visual = null;
+        if (tag.contains("Visual", Tag.TAG_COMPOUND)) {
+            var v = tag.getCompound("Visual");
+            var origin = version < 11 ? centerAxis.atHeight(complete.y()) : point(v.getCompound("Origin"));
+            visual = new CouplingEndpoint.Visual(CouplingFacing.valueOf(v.getString("Facing")),
+                    renderState(v.getCompound("Fixed")), renderState(v.getCompound("ShiftedFixed")),
+                    v.contains("Moving") ? renderState(v.getCompound("Moving")) : null, origin,
+                    point(v.getCompound("Offset")));
+        }
+        return new CouplingEndpoint(tag.getUUID("Id"), cell,
                 CouplingFacing.valueOf(tag.getString("Facing")),
-                new CouplingEndpoint.Axis(readRuntimeDouble(axis, "X"), readRuntimeDouble(axis, "Z")),
-                point(tag.getCompound("Start")), point(tag.getCompound("Complete")),
+                centerAxis, point(tag.getCompound("Start")).plus(up), complete,
                 CouplingKind.valueOf(tag.getString("Kind")),
                 tag.contains("MaxExtension") ? readRuntimeDouble(tag, "MaxExtension") : CouplingEndpoint.DEFAULT_MAX_EXTENSION,
-                model, adapter);
+                model, adapter, visual);
+    }
+
+    private static CouplingEndpoint.RenderState renderState(CompoundTag tag) {
+        var props = tag.getCompound("Properties");
+        Map<String, String> values = new LinkedHashMap<>();
+        for (String key : props.getAllKeys()) values.put(key, props.getString(key));
+        return new CouplingEndpoint.RenderState(tag.getString("Block"), values);
     }
 
     private static CouplerAdapter readAdapter(CompoundTag tag) {
@@ -546,7 +491,7 @@ public final class LegacySnapshotReader {
      * standard {@code TAG_DOUBLE}. Calling {@code CompoundTag.getDouble()} on a {@code TAG_LONG} casts
      * the raw 64-bit pattern to {@code ±4.6e18}!
      */
-    private static double readRuntimeDouble(CompoundTag tag, String key) {
+    static double readRuntimeDouble(CompoundTag tag, String key) {
         if (tag == null || !tag.contains(key)) {
             return 0.0;
         }

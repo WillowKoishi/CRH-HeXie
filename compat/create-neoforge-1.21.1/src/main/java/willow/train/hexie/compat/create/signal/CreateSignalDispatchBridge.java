@@ -419,7 +419,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
             HexieShadowTrain shadow = shadowOpt.get();
             boolean hasActiveAutoOrApproach = !shadow.cabConflict
                     && !shadow.timetableConflict
-                    && !shadow.manualCabMode
+                    && (!shadow.hasEnabledHexieCab || shadow.hasConsoleConductor)
                     && (shadow.navigation.destination != null
                             || shadow.runtime.getSchedule() != null
                             || shadow.waypointTransitionActive

@@ -35,6 +35,8 @@ import org.slf4j.Logger;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.compat.create.railx.RailxCompat;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
+import willow.train.hexie.track.engine.DirectedEdge;
+import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.Id;
 import willow.train.hexie.track.engine.RailwayGraph;
@@ -171,6 +173,12 @@ public final class CreateTrackGraphBridge {
         h = mix64(h ^ qy);
         h = mix64(h ^ qz);
         return CREATE_NODE_TAG | (h & ~TAG_MASK);
+    }
+
+    /** Use the same node order as syncAllDimensions, including primary curves stored backwards. */
+    public static DirectedEdge directedEdge(String dimensionId, TrackNodeLocation from, TrackNodeLocation to) {
+        return new DirectedEdge(edgeId(dimensionId, from, to),
+                compareLocations(from, to) <= 0 ? Direction.FORWARD : Direction.BACKWARD);
     }
 
     /** Deterministic canonical 64-bit undirected edge ID tagged with {@code 0x7D}. */

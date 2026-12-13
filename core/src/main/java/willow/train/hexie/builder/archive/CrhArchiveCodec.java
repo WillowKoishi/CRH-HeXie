@@ -41,6 +41,7 @@ import willow.train.hexie.base.space.payload.CellPayloadBinaryCodec;
 import willow.train.hexie.base.space.payload.OpaqueAttachmentPayload;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.consist.ConsistStateCodec;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.MountType;
@@ -77,7 +78,9 @@ public final class CrhArchiveCodec {
     public static final int FLAG_GZIP = 0x01;
     public static final int FLAG_CRC32 = 0x02;
     public static final int FLAG_TYPED_V31 = 0x04;
-    private static final int KNOWN_FLAGS_MASK = FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31;
+    /** Picked-up consists carry exact endpoint geometry and the indices of each connected pair. */
+    public static final int FLAG_EXACT_COUPLERS = 0x08;
+    private static final int KNOWN_FLAGS_MASK = FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | FLAG_EXACT_COUPLERS;
 
     /** Marker {@link OpaqueNbtFallback#blockEntityTypeId()} identifying legacy v3.0 UTF-8 block-entity bytes. */
     public static final String LEGACY_V30_BE_MARKER = "hexie:legacy_v3_be";
@@ -193,10 +196,12 @@ public final class CrhArchiveCodec {
         }
 
         // Stream-compress directly into GZIPOutputStream without materializing an uncompressed body byte[].
+        boolean exact = archive.couplings().stream().anyMatch(link -> link.frontEndpoint() >= 0)
+                || archive.carriages().stream().anyMatch(car -> car.couplers().stream().anyMatch(ep -> ep.start() != null));
         ByteArrayOutputStream gzOut = new ByteArrayOutputStream(65_536);
         try (GZIPOutputStream gz = new GZIPOutputStream(gzOut, STREAM_BUFFER_BYTES);
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(gz, STREAM_BUFFER_BYTES))) {
-            writeArchiveBodyV31(out, archive);
+            writeArchiveBodyV31(out, archive, exact);
             out.flush();
         }
         byte[] compressed = gzOut.toByteArray();
@@ -205,7 +210,7 @@ public final class CrhArchiveCodec {
         ByteArrayOutputStream frame = new ByteArrayOutputStream(compressed.length + 14);
         frame.write(MAGIC);
         frame.write(FORMAT_VERSION);
-        frame.write(FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31);
+        frame.write(FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | (exact ? FLAG_EXACT_COUPLERS : 0));
         try (DataOutputStream headerOut = new DataOutputStream(frame)) {
             headerOut.writeInt(compressed.length);
             headerOut.write(compressed);
@@ -224,7 +229,7 @@ public final class CrhArchiveCodec {
         return full;
     }
 
-    private static void writeArchiveBodyV31(DataOutputStream out, CrhArchive archive) throws IOException {
+    private static void writeArchiveBodyV31(DataOutputStream out, CrhArchive archive, boolean exact) throws IOException {
         out.writeByte(archive.kind().wireId());
         writeUtf(out, archive.title(), MAX_TITLE_BYTES);
         writeUtf(out, archive.author(), MAX_AUTHOR_BYTES);
@@ -235,7 +240,7 @@ public final class CrhArchiveCodec {
         // Carriages
         out.writeInt(archive.carriages().size());
         for (CrhArchive.CarriageEntry car : archive.carriages()) {
-            writeCarriageV31(out, car);
+            writeCarriageV31(out, car, exact);
         }
 
         // Couplings
@@ -244,6 +249,10 @@ public final class CrhArchiveCodec {
             out.writeInt(c.frontCarriageIndex());
             out.writeInt(c.rearCarriageIndex());
             writeUtf(out, c.kind().name(), MAX_ENUM_BYTES);
+            if (exact) {
+                out.writeInt(c.frontEndpoint());
+                out.writeInt(c.rearEndpoint());
+            }
         }
 
         // Embedded deduplicated assets
@@ -426,7 +435,7 @@ public final class CrhArchiveCodec {
         FileFrame frame = verifyFrame(file);
         try (InputStream raw = new BufferedInputStream(Files.newInputStream(file), STREAM_BUFFER_BYTES);
              DataInputStream in = openBody(raw, frame)) {
-            return readArchiveBody(in, (frame.flags() & FLAG_TYPED_V31) != 0, migrationCapabilities);
+            return readArchiveBody(in, frame.flags(), migrationCapabilities);
         }
     }
 
@@ -488,8 +497,6 @@ public final class CrhArchiveCodec {
         }
         boolean hasGzip = (flags & FLAG_GZIP) != 0;
         boolean hasCrc32 = (flags & FLAG_CRC32) != 0;
-        boolean isTypedV31 = (flags & FLAG_TYPED_V31) != 0;
-
         if (hasCrc32) {
             int bodyEnd = raw.length - 4;
             long expected = ((long) (raw[bodyEnd] & 0xFF) << 24)
@@ -513,14 +520,16 @@ public final class CrhArchiveCodec {
         InputStream payloadStream = new ByteArrayInputStream(raw, 10, payloadLen);
         InputStream bodyStream = hasGzip ? new GZIPInputStream(payloadStream, STREAM_BUFFER_BYTES) : payloadStream;
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(bodyStream, STREAM_BUFFER_BYTES))) {
-            return readArchiveBody(in, isTypedV31, migrationCapabilities);
+            return readArchiveBody(in, flags, migrationCapabilities);
         }
     }
 
     private static CrhArchive readArchiveBody(
             DataInputStream in,
-            boolean isTypedV31,
+            int flags,
             MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+        boolean isTypedV31 = (flags & FLAG_TYPED_V31) != 0;
+        boolean exact = (flags & FLAG_EXACT_COUPLERS) != 0;
         try {
             CrhArchive.Kind kind = CrhArchive.Kind.fromWireId(in.readUnsignedByte());
             String title = readUtf(in, MAX_TITLE_BYTES);
@@ -539,7 +548,7 @@ public final class CrhArchiveCodec {
             }
             List<CrhArchive.CarriageEntry> carriages = new ArrayList<>(Math.min(carriageCount, INITIAL_SMALL_CAP));
             for (int i = 0; i < carriageCount; i++) {
-                carriages.add(readCarriage(in, isTypedV31, normalizedHeaderFloorHeight, migrationCapabilities));
+                carriages.add(readCarriage(in, isTypedV31, exact, normalizedHeaderFloorHeight, migrationCapabilities));
             }
 
             int couplingCount = readNonNegativeCount(in, "couplings");
@@ -548,7 +557,8 @@ public final class CrhArchiveCodec {
                 int front = in.readInt();
                 int rear = in.readInt();
                 CouplingKind ck = CouplingKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
-                couplings.add(new CrhArchive.CouplingSpec(front, rear, ck));
+                couplings.add(exact ? new CrhArchive.CouplingSpec(front, rear, ck, in.readInt(), in.readInt())
+                        : new CrhArchive.CouplingSpec(front, rear, ck));
             }
 
             int assetCount = readNonNegativeCount(in, "embedded assets");
@@ -590,7 +600,7 @@ public final class CrhArchiveCodec {
     // Carriage & Palette Serialization (v3.1 Typed + Legacy v3.0 Read Compat)
     // -------------------------------------------------------------------------
 
-    private static void writeCarriageV31(DataOutputStream out, CrhArchive.CarriageEntry car) throws IOException {
+    private static void writeCarriageV31(DataOutputStream out, CrhArchive.CarriageEntry car, boolean exact) throws IOException {
         out.writeInt(car.sizeX());
         out.writeInt(car.sizeY());
         out.writeInt(car.sizeZ());
@@ -624,6 +634,18 @@ public final class CrhArchiveCodec {
             writeUtf(out, c.couplingKind().name(), MAX_ENUM_BYTES);
             out.writeDouble(c.reachMeters());
             writeUtf(out, c.profileId(), MAX_PROFILE_ID_BYTES);
+            if (exact) {
+                out.writeBoolean(c.start() != null);
+                if (c.start() != null) {
+                    for (Point3 point : List.of(c.start(), c.complete())) {
+                        out.writeDouble(point.x());
+                        out.writeDouble(point.y());
+                        out.writeDouble(point.z());
+                    }
+                    ConsistStateCodec.writeCouplerAdapter(out, c.adapter());
+                    ConsistStateCodec.writeCouplerVisual(out, c.visual());
+                }
+            }
         }
 
         out.writeInt(car.participantSections().size());
@@ -636,6 +658,7 @@ public final class CrhArchiveCodec {
     private static CrhArchive.CarriageEntry readCarriage(
             DataInputStream in,
             boolean isTypedV31,
+            boolean exact,
             int headerFloorHeight,
             MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
         int sx = in.readInt();
@@ -679,7 +702,14 @@ public final class CrhArchiveCodec {
             CouplingKind ck = CouplingKind.valueOf(readUtf(in, MAX_ENUM_BYTES));
             double reach = in.readDouble();
             String profileId = readUtf(in, MAX_PROFILE_ID_BYTES);
-            couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId));
+            if (exact && in.readBoolean()) {
+                var start = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
+                var complete = new Point3(in.readDouble(), in.readDouble(), in.readDouble());
+                couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId,
+                        start, complete, ConsistStateCodec.readCouplerAdapter(in), ConsistStateCodec.readCouplerVisual(in)));
+            } else {
+                couplers.add(new CrhArchive.CouplerSnapshot(facing, pivot, axisX, axisZ, ck, reach, profileId));
+            }
         }
 
         int secCount = readNonNegativeCount(in, "participant sections");

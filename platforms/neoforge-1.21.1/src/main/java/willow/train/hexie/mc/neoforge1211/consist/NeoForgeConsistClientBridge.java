@@ -216,6 +216,11 @@ public final class NeoForgeConsistClientBridge {
         }
 
         @Override
+        public boolean simple(UUID carriageId, Cell cell, BlockStateData state) {
+            return NeoForgeCabClientController.simpleForCab(carriageId, cell, HandleLookup.super.simple(carriageId, cell, state));
+        }
+
+        @Override
         public HandleState forTrain(UUID trainId) {
             HandleState synced = NeoForgeCabClientController.handleStateForTrain(trainId);
             return synced != null ? synced : HandleState.NEUTRAL;

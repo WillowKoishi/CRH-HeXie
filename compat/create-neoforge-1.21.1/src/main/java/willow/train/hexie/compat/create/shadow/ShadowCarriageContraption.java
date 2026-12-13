@@ -488,7 +488,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         for (BlockPos pos : cargo.getFluids().storages.keySet()) rememberStorage(space, pos);
 
         if (Double.isFinite(minX)) {
-            this.bounds = new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+            this.bounds = ShadowRenderBounds.forCreate(new AABB(minX, minY, minZ, maxX, maxY, maxZ));
         } else {
             this.bounds = new AABB(0, 0, 0, 1, 1, 1);
         }

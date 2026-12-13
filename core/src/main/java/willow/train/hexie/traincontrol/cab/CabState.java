@@ -54,6 +54,8 @@ public record CabState(Input input, Mode mode, BrakeState brakes,
     }
 
     public boolean automatic() { return mode == Mode.AUTOMATIC; }
+    /** Simple controls retain the physical switch for returning to the detailed desk. */
+    public Mode drivingMode() { return simple ? Mode.MANUAL : mode; }
     public boolean enabled() { return deskEnabled || simple; }
 
     public CabState withApproach(boolean held) {

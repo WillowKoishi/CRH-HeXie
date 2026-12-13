@@ -834,6 +834,19 @@ public final class TrainSimulationWorld {
             runtime = buildRuntimeOnPath(topology, fallbackPath, 0.0);
         }
 
+        return registerRuntime(topology, dimensionId, runtime, binding);
+    }
+
+    /** Restore the backend's saved path and poses without walking the graph or solving a new consist. */
+    public ConsistState restoreConsistOnExplicitRoute(
+            ConsistTopology topology, RouteBinding binding, VehicleRuntime.Checkpoint saved) {
+        // The legacy backend already supplied both the route and its solved placement. Preserve
+        // those samples, including curve/cant precision, exactly as for an in-place route transfer.
+        return registerRuntime(topology, binding.dimensionId(), VehicleRuntime.restoreSavedState(saved, binding.route()), binding);
+    }
+
+    private ConsistState registerRuntime(ConsistTopology topology, String dimensionId, VehicleRuntime runtime,
+                                         RouteBinding binding) {
         ConsistState existing = runtimes.get(topology.trainId());
         ConsistState state = new ConsistState(topology.trainId(), dimensionId, runtime, binding, solvers);
         if (existing != null) {
@@ -905,18 +918,7 @@ public final class TrainSimulationWorld {
                 throw ex;
             }
         }
-        ConsistState existing = runtimes.get(topology.trainId());
-        ConsistState state = new ConsistState(topology.trainId(), dimensionId, runtime, binding, solvers);
-        if (existing != null) {
-            state.metaRevision = existing.metaRevision + 1L;
-            state.routeRevision = existing.routeRevision + 1;
-        }
-        state.lastOrderedCarriages = List.copyOf(topology.orderedCarriages());
-        state.lastReversed = List.copyOf(topology.reversed());
-        state.lastMetaDefinitions = topology.definitions();
-        runtimes.put(topology.trainId(), state);
-        syncCarriageSpacesAndFrames(topology, state);
-        return state;
+        return registerRuntime(topology, dimensionId, runtime, binding);
     }
 
     /**
@@ -1856,9 +1858,7 @@ public final class TrainSimulationWorld {
         int carCount = topology.orderedCarriages().size();
         List<CarriageDefinition> orientedDefs = new ArrayList<>(carCount);
         for (int i = 0; i < carCount; i++) {
-            CarriageDefinition rawDef = topology.definitions().get(topology.orderedCarriages().get(i));
-            boolean rev = i < topology.reversed().size() && Boolean.TRUE.equals(topology.reversed().get(i));
-            orientedDefs.add(rev ? reversedForRuntime(rawDef) : rawDef);
+            orientedDefs.add(runtimeDefinition(topology, i));
         }
 
         // Compute exact inter-carriage center spacings from actual coupled endpoints (routeOffset) when present,
@@ -1951,6 +1951,12 @@ public final class TrainSimulationWorld {
 
     private static Point3 halfTurn(Point3 point) {
         return new Point3(-point.x(), point.y(), -point.z());
+    }
+
+    public static CarriageDefinition runtimeDefinition(ConsistTopology topology, int index) {
+        var def = topology.definitions().get(topology.orderedCarriages().get(index));
+        return index < topology.reversed().size() && Boolean.TRUE.equals(topology.reversed().get(index))
+                ? reversedForRuntime(def) : def;
     }
 
     private static CarriageDefinition reversedForRuntime(CarriageDefinition def) {

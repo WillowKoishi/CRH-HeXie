@@ -520,17 +520,20 @@ public final class CabServerSessionManager {
         if (data == null) {
             return defaultCabState(effective);
         }
-        boolean simple = effective == ConsoleKind.CRH2A_STANDARD || data.simple();
+        CabTrainControl desk = CabControlLayouts.trainControlFor(effective);
+        boolean simple = desk == CabTrainControl.NONE || data.simple();
         Map<String, Integer> rawControls = data.controlValues();
         Map<String, Integer> handlePositions = rawControls;
-        if (rawControls.containsKey(ConsoleCellData.INPUT_SEQUENCE_KEY)) {
+        if (rawControls.containsKey(ConsoleCellData.INPUT_SEQUENCE_KEY)
+                || rawControls.containsKey(ConsoleCellData.INPUT_SEQUENCE_HIGH_KEY)) {
             Map<String, Integer> filtered = new LinkedHashMap<>(rawControls);
             filtered.remove(ConsoleCellData.INPUT_SEQUENCE_KEY);
+            filtered.remove(ConsoleCellData.INPUT_SEQUENCE_HIGH_KEY);
             handlePositions = filtered;
         }
         CabState raw = new CabState(
                 new CabState.Input(data.power(), data.brake(), data.reverser()),
-                data.automatic() ? CabState.Mode.AUTOMATIC : CabState.Mode.MANUAL,
+                desk != CabTrainControl.NONE && data.automatic() ? CabState.Mode.AUTOMATIC : CabState.Mode.MANUAL,
                 new CabState.BrakeState(
                         data.serviceBrake(),
                         data.emergencyHandle(),
@@ -541,7 +544,7 @@ public final class CabServerSessionManager {
                 data.enabled(),
                 simple,
                 handlePositions);
-        return CabDeskControls.normalize(CabControlLayouts.trainControlFor(effective), raw);
+        return CabDeskControls.normalize(desk, raw);
     }
 
     /** Serializes a {@link CabState} into Z0 typed {@link ConsoleCellData}, preserving opaque timetable bytes. */
@@ -563,7 +566,7 @@ public final class CabServerSessionManager {
         if (inputSequence > 0L) {
             Map<String, Integer> withSeq = new LinkedHashMap<>(positions.size() + 1);
             withSeq.putAll(positions);
-            withSeq.put(ConsoleCellData.INPUT_SEQUENCE_KEY, (int) Math.min(Integer.MAX_VALUE, inputSequence));
+            ConsoleCellData.writeInputSequence(inputSequence, withSeq::put);
             positions = withSeq;
         }
         return new ConsoleCellData(
@@ -599,7 +602,7 @@ public final class CabServerSessionManager {
             }
             CabState st = rec.state;
             return DrivingConsoleVisualEmitter.staticBenchDisplayState(
-                    st.automatic(), st.input().power(), st.input().brake());
+                    st.drivingMode() == CabState.Mode.AUTOMATIC, st.input().power(), st.input().brake());
         }
     }
 
@@ -1301,7 +1304,7 @@ public final class CabServerSessionManager {
                 return List.of();
             }
             return desks.values().stream()
-                    .sorted(Comparator.comparingLong(r -> r.inputSequence))
+                    .sorted(CAB_ORDER)
                     .map(r -> {
                         boolean approach = r.state.approachHeld()
                                 || (r.keyboardMask & SimpleCabControls.APPROACH) != 0;
@@ -1316,6 +1319,24 @@ public final class CabServerSessionManager {
         }
     }
 
+    // Match legacy cab arbitration when two desks have the same saved input sequence.
+    private static final Comparator<ConsoleRecord> CAB_ORDER = Comparator
+            .comparingLong((ConsoleRecord r) -> r.inputSequence)
+            .thenComparing(r -> r.key.targetId())
+            .thenComparingLong(r -> {
+                Cell pos = r.key.cell();
+                return ((long) pos.x() << 38) | ((pos.z() & 0x3ffffffL) << 12) | (pos.y() & 0xfffL);
+            });
+
+    private static ConsoleRecord activeDesk(Map<ConsoleKey, ConsoleRecord> desks) {
+        ConsoleRecord selected = null;
+        for (var desk : desks.values()) {
+            if (desk.state.enabled() && (selected == null || CAB_ORDER.compare(desk, selected) > 0))
+                selected = desk;
+        }
+        return selected;
+    }
+
     /** Returns the travel direction ({@code +1} or {@code -1}) of the most recently operated enabled desk on {@code trainId}. */
     public int activeDeskDirectionForTrain(UUID trainId) {
         if (trainId == null) {
@@ -1326,15 +1347,8 @@ public final class CabServerSessionManager {
             if (desks == null || desks.isEmpty()) {
                 return 1;
             }
-            int dir = 1;
-            long bestSeq = Long.MIN_VALUE;
-            for (ConsoleRecord r : desks.values()) {
-                if (r.state.enabled() && r.inputSequence >= bestSeq) {
-                    bestSeq = r.inputSequence;
-                    dir = r.directionRelativeToTrain;
-                }
-            }
-            return dir;
+            ConsoleRecord selected = activeDesk(desks);
+            return selected == null ? 1 : selected.directionRelativeToTrain;
         }
     }
 
@@ -1352,14 +1366,7 @@ public final class CabServerSessionManager {
             if (desks == null || desks.isEmpty()) {
                 return 1;
             }
-            ConsoleRecord selected = null;
-            long bestSeq = Long.MIN_VALUE;
-            for (ConsoleRecord r : desks.values()) {
-                if (r.state.enabled() && r.inputSequence >= bestSeq) {
-                    bestSeq = r.inputSequence;
-                    selected = r;
-                }
-            }
+            ConsoleRecord selected = activeDesk(desks);
             if (selected == null) {
                 return 1;
             }
@@ -1382,15 +1389,8 @@ public final class CabServerSessionManager {
             if (desks == null || desks.isEmpty()) {
                 return 0;
             }
-            ConsoleRecord selected = null;
-            long bestSeq = Long.MIN_VALUE;
-            for (ConsoleRecord r : desks.values()) {
-                if (r.state.enabled() && r.inputSequence >= bestSeq) {
-                    bestSeq = r.inputSequence;
-                    selected = r;
-                }
-            }
-            if (selected == null || selected.state.automatic()) {
+            ConsoleRecord selected = activeDesk(desks);
+            if (selected == null || selected.state.drivingMode() == CabState.Mode.AUTOMATIC) {
                 return 0;
             }
             int rawSteer = SimpleCabControls.steering(selected.keyboardMask);
@@ -1458,7 +1458,7 @@ public final class CabServerSessionManager {
             LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
             if (desks == null || desks.isEmpty()) return List.of();
             List<ConsoleRecord> ordered = desks.values().stream()
-                    .sorted(Comparator.comparingLong(r -> r.inputSequence))
+                    .sorted(CAB_ORDER)
                     .toList();
             List<CabState> states = ordered.stream().map(r -> r.state).toList();
             CabControlArbitration.Selection selection = CabControlArbitration.select(states);
@@ -1496,7 +1496,7 @@ public final class CabServerSessionManager {
             LinkedHashMap<ConsoleKey, ConsoleRecord> desks = trainDesks.get(trainId);
             if (desks == null || desks.isEmpty()) return false;
             List<CabState> states = desks.values().stream()
-                    .sorted(Comparator.comparingLong(r -> r.inputSequence))
+                    .sorted(CAB_ORDER)
                     .map(r -> r.state)
                     .toList();
             return CabControlArbitration.select(states).conflicting();

@@ -17,21 +17,30 @@ import net.minecraft.nbt.NbtIo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
 import willow.train.hexie.consist.ConsistManager;
 import willow.train.hexie.consist.ConsistStateCodec;
 import willow.train.hexie.mc.neoforge1211.consist.ConsistSavedData;
 import willow.train.hexie.consist.model.BogeyDefinition;
 import willow.train.hexie.consist.model.CarriageDefinition;
+import willow.train.hexie.consist.model.BogeyMount;
+import willow.train.hexie.consist.model.CouplingEndpoint;
+import willow.train.hexie.consist.model.CouplingFacing;
+import willow.train.hexie.consist.model.CouplingKind;
+import willow.train.hexie.track.engine.DirectedEdge;
+import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.model.VehicleKind;
 import willow.train.hexie.running.bogey.BuiltinBogeyProfile;
 import willow.train.hexie.running.dynamics.DynamicsSolverRegistry;
+import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.feedback.TrainMotionFeedbackSink;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.Id;
 import willow.train.hexie.track.engine.RailwayGraph;
 import willow.train.hexie.track.graph.TrackNetwork;
+import willow.train.hexie.track.graph.TrackRoute;
 
 class LegacyTrainMigrationTest {
     private static CompoundTag id(UUID id) {
@@ -92,7 +101,7 @@ class LegacyTrainMigrationTest {
         var original = input.copy();
         var inbox = new LegacyTrainInbox();
         var filtered = inbox.separate(input);
-        assertEquals(list(normal), filtered.get("Trains"));
+        assertEquals(input, filtered);
         assertEquals(3, inbox.pending());
         inbox.complete(done.getUUID("Id"));
         assertEquals(2, inbox.pending());
@@ -207,7 +216,7 @@ class LegacyTrainMigrationTest {
         var formation = LegacyFormation.plan(link, List.of(link.carriageIds())).getFirst();
         assertEquals(List.of(a, b), formation.cars());
         assertEquals(front, formation.connections().getFirst().second());
-        var restored = LegacyFormation.restoreEndpoints(link.runtimeCarriages().getLast(), 1, -1, List.of()).getFirst();
+        var restored = LegacyFormation.restoreEndpoints(link.runtimeCarriages().getLast(), new LegacyCarriageFrame(1, -1, false), List.of()).getFirst();
         assertEquals(rear, restored.id());
         assertEquals(new Point3(1.5, .5, 1.5), restored.blockCenter());
         assertEquals(.375, restored.axis().z());
@@ -217,6 +226,186 @@ class LegacyTrainMigrationTest {
         edge.putUUID("Second", UUID.randomUUID());
         assertThrows(IllegalArgumentException.class,
                 () -> LegacyFormation.plan(LegacySnapshotReader.readTrain(tag), List.of(link.carriageIds())));
+    }
+
+    private static CompoundTag legacyPoint(double x, double y, double z) {
+        var point = new CompoundTag();
+        point.putLong("X", Double.doubleToRawLongBits(x));
+        point.putLong("Y", Double.doubleToRawLongBits(y));
+        point.putLong("Z", Double.doubleToRawLongBits(z));
+        return point;
+    }
+
+    // Legacy VehicleRuntimeNbt wrote route-oriented cells, with FloorOffset already applied to the hook.
+    private static CompoundTag endFace(UUID hook, boolean reversed, double floorOffset) {
+        var saved = endpoint(hook, reversed ? "NORTH" : "SOUTH", reversed ? -4 : 4);
+        saved.putString("Model", "hexie:crh2_semiauto");
+        saved.put("Axis", legacyPoint(0, 0, -.08125));
+        saved.put("Start", legacyPoint(0, -.05 - floorOffset, -.875));
+        saved.put("Complete", legacyPoint(0, -.05 - floorOffset, -.8125));
+        saved.putDouble("MaxExtension", .125);
+        return saved;
+    }
+
+    private static CompoundTag savedSupport(UUID id, double z) {
+        var b = id(id);
+        var profile = BuiltinBogeyProfile.DT206;
+        var params = profile.operating();
+        b.putString("Model", "hexie:dt206");
+        b.putDouble("Offset", -z);
+        b.put("BodyMount", legacyPoint(0, -.2, z));
+        b.put("TrackPivot", legacyPoint(0, .75, 0));
+        b.putString("MountType", profile.mountType().name());
+        b.putDouble("LateralLimit", profile.lateralLimit());
+        b.putDouble("GeometryWheelRadius", profile.geometry().wheelRadius());
+        var axles = new ListTag();
+        for (double pos : profile.geometry().axlePositions())
+            axles.add(net.minecraft.nbt.LongTag.valueOf(Double.doubleToRawLongBits(pos)));
+        b.put("Axles", axles);
+        b.putDouble("LoadKg", params.loadKg());
+        b.putDouble("TractionN", params.tractionForceN());
+        b.putDouble("BrakeN", params.brakeForceN());
+        b.putDouble("ResistanceN", params.rollingResistanceN());
+        b.putDouble("WheelRadius", params.wheelRadiusM());
+        b.putDouble("DriveRatio", params.driveRatio());
+        b.putDouble("Throttle", 0);
+        b.putDouble("Brake", .35);
+        return b;
+    }
+
+    private static CompoundTag savedSupportPose(UUID id, double z) {
+        var p = id(id);
+        p.putLong("Distance", Double.doubleToRawLongBits(128 - z));
+        p.putLong("MotionDistance", Double.doubleToRawLongBits(129 - z));
+        p.put("TrackPosition", legacyPoint(0, 64, z));
+        p.put("TrackTangent", legacyPoint(0, 0, -1));
+        p.put("TrackNormal", legacyPoint(0, 1, 0));
+        p.put("Pivot", legacyPoint(0, 64.75, z));
+        p.put("Attachment", legacyPoint(0, 64.75, z));
+        p.put("Position", legacyPoint(0, 64, z));
+        p.put("OffRailOffset", legacyPoint(0, 0, 0));
+        for (String key : List.of("Cant", "Lateral", "Vertical", "SuspensionLateral", "Speed")) p.putDouble(key, 0);
+        return p;
+    }
+
+    private static CompoundTag bodyPose(UUID id, double z) {
+        var p = id(id);
+        p.put("Position", legacyPoint(0, 64.95, z));
+        for (String key : List.of("Yaw", "Pitch", "Roll")) p.putDouble(key, 0);
+        return p;
+    }
+
+    private static CompoundTag savedHookPose(UUID id, int sign) {
+        var p = id(id);
+        p.put("Pivot", legacyPoint(0, 64.70, 4.8125 - sign * (.8125 - .08125)));
+        p.put("Start", legacyPoint(0, 64.70, 4.8125 + sign * .0625));
+        p.put("Complete", legacyPoint(0, 64.70, 4.8125));
+        return p;
+    }
+
+    private static CompoundTag routeNode(int z) {
+        var node = new CompoundTag();
+        node.putIntArray("Pos", new int[] {0, 128, z * 2});
+        return node;
+    }
+
+    @Test void restoresSavedRuntimeByIdWithoutDeployingOrMovingOnFirstTick() throws IOException {
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID(), first = UUID.randomUUID(), second = UUID.randomUUID();
+        UUID a1 = UUID.randomUUID(), a2 = UUID.randomUUID(), b1 = UUID.randomUUID(), b2 = UUID.randomUUID();
+        var train = managed(UUID.randomUUID(), a, b);
+        var lead = id(a);
+        var tail = id(b);
+        lead.put("Endpoints", list(endFace(first, false, .2)));
+        tail.put("Endpoints", list(endFace(second, true, .2)));
+        lead.put("Bogeys", list(savedSupport(a1, 0), savedSupport(a2, -15)));
+        tail.put("Bogeys", list(savedSupport(b1, 0), savedSupport(b2, 15)));
+        for (var car : List.of(lead, tail)) {
+            car.putDouble("FloorOffset", .2);
+            car.putDouble("Speed", 0);
+        }
+        lead.putLong("Distance", Double.doubleToRawLongBits(128));
+        tail.putLong("Distance", Double.doubleToRawLongBits(118.375));
+        var rt = runtime(train, lead, tail);
+        var edge = new CompoundTag();
+        edge.putUUID("First", first);
+        edge.putUUID("Second", second);
+        rt.put("Connections", list(edge));
+        var placement = new CompoundTag();
+        placement.put("Bodies", list(bodyPose(b, 9.625), bodyPose(a, 0)));
+        placement.put("Bogeys", list(savedSupportPose(b2, 24.625), savedSupportPose(a1, 0),
+                savedSupportPose(b1, 9.625), savedSupportPose(a2, -15)));
+        placement.put("Endpoints", list(savedHookPose(second, -1), savedHookPose(first, 1)));
+        rt.put("Placement", placement);
+        var route = new CompoundTag();
+        var dim = "minecraft:overworld";
+        route.putString("Dimension", dim);
+        route.putDouble("Origin", 128);
+        route.put("Nodes", list(routeNode(128), routeNode(-128)));
+        train.getCompound("HeXieMotion").put("Route", route);
+
+        var link = LegacySnapshotReader.readTrain(train);
+        var saved = link.placement();
+        var frames = Map.of(a, new LegacyCarriageFrame(0, 8, false), b, new LegacyCarriageFrame(0, 8, true));
+        var defs = new java.util.ArrayList<CarriageDefinition>();
+        for (var car : link.runtimeCarriages()) {
+            var frame = frames.get(car.carriageId());
+            var detected = new CouplingEndpoint(UUID.randomUUID(), new Point3(.5, .5, 12.5), CouplingFacing.SOUTH,
+                    new CouplingEndpoint.Axis(0, -.08125), new Point3(0, -.05, -.875), new Point3(0, -.05, -.8125),
+                    CouplingKind.RIGID, .125, "hexie:crh2_semiauto");
+            var hooks = LegacyFormation.restoreEndpoints(car, frame, List.of(detected));
+            var id = car.carriageId();
+            defs.add(new CarriageDefinition(id, saved.bogeys(id, frame), hooks, 13, 12, saved.floorHeight(id)));
+        }
+        var manager = new ConsistManager();
+        var sim = new TrainSimulationWorld(manager, new DynamicsSolverRegistry(), new TrainMotionFeedbackSink.Registry());
+        var formation = LegacyFormation.plan(link, List.of(link.carriageIds())).getFirst();
+        assertEquals(List.of(a, b), formation.cars());
+        var topo = manager.createConsist(UUID.randomUUID(), dim, defs, List.of(false, true), formation.connections(),
+                Map.of(), VehicleKind.NATIVE);
+        var net = new TrackNetwork(Id.parse(dim), 1);
+        var nodes = link.savedRoute().locations(dim);
+        long eid = CreateTrackGraphBridge.edgeId(dim, nodes.getFirst(), nodes.getLast());
+        long start = CreateTrackGraphBridge.nodeId(nodes.getFirst()), end = CreateTrackGraphBridge.nodeId(nodes.getLast());
+        net.addEdge(new RailwayGraph.TrackEdge(new EdgeGeometry(eid, end, start, 1,
+                List.of(new Point3(0, 64, -128), new Point3(0, 64, 128))), Set.of(0L)));
+        var edges = List.of(CreateTrackGraphBridge.directedEdge(dim, nodes.getFirst(), nodes.getLast()));
+        assertEquals(List.of(new DirectedEdge(eid, Direction.BACKWARD)), edges);
+        var checkpoint = saved.checkpoint(topo, frames);
+        var path = TrackRoute.directed(List.of(new TrackRoute.DirectedSegment(net.arcLength(eid), true)));
+        var state = sim.restoreConsistOnExplicitRoute(topo, new RouteBinding(dim, path, edges, net), checkpoint);
+        assertEquals(checkpoint, state.runtime().checkpoint());
+        assertEquals(104.375, state.runtime().checkpoint().motionDistances().get(b2));
+        assertEquals(.35, state.runtime().checkpoint().carriages().getLast().controls().get(b1).brake());
+        for (int stage = 0; stage <= 2; stage++) {
+            if (stage == 1) state.runtime().tick(.05);
+            if (stage == 2) {
+                byte[] bytes = ConsistStateCodec.encodeAll(manager, id -> sim.currentTrackAnchor(id).orElseThrow());
+                var next = new ConsistManager();
+                var anchors = new java.util.HashMap<UUID, ConsistStateCodec.TrackAnchor>();
+                ConsistStateCodec.decodeInto(bytes, next, anchors);
+                var reloaded = new TrainSimulationWorld(next, new DynamicsSolverRegistry(), new TrainMotionFeedbackSink.Registry());
+                var restored = next.consist(topo.trainId()).orElseThrow();
+                state = reloaded.restoreConsistRuntime(restored, dim, net, anchors.get(restored.trainId()));
+                assertNotNull(state.routeBinding());
+            }
+            assertTrue(state.runtime().constraintFailure().isEmpty());
+            var solved = state.runtime().placement();
+            for (var e : Map.of(a1, 0., a2, -15., b1, 9.625, b2, 24.625).entrySet()) {
+                var p = solved.bogeyPositions().get(e.getKey());
+                assertEquals(e.getValue(), p.track().position().z(), 1e-5);
+                assertEquals(128 - e.getValue(), p.distance(), 1e-5);
+            }
+            for (var def : defs) {
+                assertEquals(1, def.baseCouplings().size());
+                assertEquals(-.25, def.couplings().getFirst().complete().y(), 1e-6);
+                var pose = solved.bodyPoses().get(def.id());
+                assertEquals(def.id().equals(a) ? -8.5 : 18.125, pose.position().z(), 1e-5);
+                assertEquals(64.45, pose.position().y(), 1e-5);
+            }
+            assertEquals(4.8125, solved.endpointPoses().get(first).complete().z(), 1e-5);
+            assertEquals(4.8125, solved.endpointPoses().get(second).complete().z(), 1e-5);
+            assertEquals(link.connections(), state.runtime().checkpoint().connections());
+        }
     }
 
     @Test void nativeWheelOrderIsRespectedWhenThereIsNoRuntime() {

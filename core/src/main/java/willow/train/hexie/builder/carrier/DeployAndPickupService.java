@@ -295,8 +295,8 @@ public final class DeployAndPickupService {
         ConsistTopology topology = existing.get();
 
         List<CrhArchive.CarriageEntry> entries = new ArrayList<>(topology.carriageCount());
-        Map<UUID, Integer> endpointToCarriageIdx = new HashMap<>();
-        Map<UUID, CouplingKind> endpointKinds = new HashMap<>();
+        record EndpointRef(int car, int slot, CouplingKind kind) {}
+        Map<UUID, EndpointRef> endpointRefs = new HashMap<>();
         Set<AssetHash> refs = new LinkedHashSet<>();
 
         for (int i = 0; i < topology.orderedCarriages().size(); i++) {
@@ -307,28 +307,22 @@ public final class DeployAndPickupService {
             if (def == null || spaceOpt.isEmpty()) {
                 return new PickupResult(false, null, null, "Missing live space for carriage " + cid);
             }
-            for (CouplingEndpoint ep : def.baseCouplings()) {
-                endpointToCarriageIdx.put(ep.id(), i);
-                endpointKinds.put(ep.id(), ep.kind());
+            for (int slot = 0; slot < def.baseCouplings().size(); slot++) {
+                CouplingEndpoint ep = def.baseCouplings().get(slot);
+                endpointRefs.put(ep.id(), new EndpointRef(i, slot, ep.kind()));
             }
             entries.add(packSingleCarriage(def, spaceOpt.get(), rev, participants, refs));
         }
 
         List<CrhArchive.CouplingSpec> couplings = new ArrayList<>();
-        Set<Long> seenPairs = new HashSet<>();
         for (CouplingConnection conn : topology.connections()) {
-            Integer idxA = endpointToCarriageIdx.get(conn.first());
-            Integer idxB = endpointToCarriageIdx.get(conn.second());
-            if (idxA != null && idxB != null && !idxA.equals(idxB)) {
-                int frontIdx = Math.min(idxA, idxB);
-                int rearIdx = Math.max(idxA, idxB);
-                long pairKey = (((long) frontIdx) << 32) | (rearIdx & 0xFFFFFFFFL);
-                if (seenPairs.add(pairKey)) {
-                    CouplingKind kind = endpointKinds.getOrDefault(
-                            conn.first(), endpointKinds.getOrDefault(conn.second(), CouplingKind.RIGID));
-                    couplings.add(new CrhArchive.CouplingSpec(frontIdx, rearIdx, kind));
-                }
-            }
+            var a = endpointRefs.get(conn.first());
+            var b = endpointRefs.get(conn.second());
+            if (a == null || b == null || a.car() == b.car())
+                return new PickupResult(false, null, null, "Broken consist connection " + conn);
+            var front = a.car() < b.car() ? a : b;
+            var rear = a.car() < b.car() ? b : a;
+            couplings.add(new CrhArchive.CouplingSpec(front.car(), rear.car(), front.kind(), front.slot(), rear.slot()));
         }
 
         Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = gatherEmbeddedAssets(refs, assetStore);
@@ -465,7 +459,8 @@ public final class DeployAndPickupService {
                         BogeySupportResolver.writeCarriageFloorHeight(space, carFloorHeight, bogeyRegistry));
 
                 List<BogeyDefinition> bogeys = buildCanonicalBogeys(car, space, bogeyRegistry);
-                List<CouplingEndpoint> endpoints = buildCanonicalCouplings(car, space, couplerRegistry);
+                List<CouplingEndpoint> endpoints = buildCanonicalCouplings(car, space, couplerRegistry,
+                        archive.kind() == CrhArchive.Kind.CONSIST);
                 endpointsPerCarriage.add(endpoints);
 
                 CarriageDefinition carDef = new CarriageDefinition(
@@ -483,6 +478,16 @@ public final class DeployAndPickupService {
             List<CouplingConnection> connections = new ArrayList<>(archive.couplings().size());
             Set<UUID> usedEndpoints = new HashSet<>();
             for (CrhArchive.CouplingSpec spec : archive.couplings()) {
+                if (spec.frontEndpoint() >= 0) {
+                    var a = endpointsPerCarriage.get(spec.frontCarriageIndex()).get(spec.frontEndpoint());
+                    var b = endpointsPerCarriage.get(spec.rearCarriageIndex()).get(spec.rearEndpoint());
+                    if (a.kind() != spec.kind() || !a.matches(b)
+                            || !usedEndpoints.add(a.id()) || !usedEndpoints.add(b.id())) {
+                        throw new IOException("Invalid stored coupling " + spec);
+                    }
+                    connections.add(new CouplingConnection(a.id(), b.id()));
+                    continue;
+                }
                 int frontIdx = Math.min(spec.frontCarriageIndex(), spec.rearCarriageIndex());
                 int rearIdx = Math.max(spec.frontCarriageIndex(), spec.rearCarriageIndex());
                 boolean frontRev = carEntries.get(frontIdx).reversedInConsist();
@@ -493,7 +498,7 @@ public final class DeployAndPickupService {
                                 && !usedEndpoints.contains(a.id()) && !usedEndpoints.contains(b.id())).orElse(null);
                 if (link == null) {
                     assetStore.releaseAll(retainedAssets);
-                    return new DeployResult(false, null, "No compatible free couplers between carriages "
+                    return new DeployResult(false, null, "Could not restore legacy disc connection between carriages "
                             + (frontIdx + 1) + " and " + (rearIdx + 1));
                 }
                 usedEndpoints.add(link.first());
@@ -622,27 +627,57 @@ public final class DeployAndPickupService {
             CrhArchive.CarriageEntry car,
             CarriageBlockSpace space,
             CouplerRegistry couplerRegistry) {
+        return buildCanonicalCouplings(car, space, couplerRegistry, false);
+    }
+
+    private static List<CouplingEndpoint> buildCanonicalCouplings(
+            CrhArchive.CarriageEntry car, CarriageBlockSpace space, CouplerRegistry couplerRegistry, boolean pickedUp) {
         List<CouplingEndpoint> endpoints = new ArrayList<>(car.couplers().size());
         var catalog = CouplerCatalog.instance();
         // Archives created while the optional definitions were absent contain the blocks but no hooks.
         var captured = new java.util.HashSet<Cell>();
+        Map<Cell, List<CouplingEndpoint>> workbenchHeads = new HashMap<>();
         for (CrhArchive.CouplerSnapshot c : car.couplers()) {
             Cell pivotCell = cellForPoint(c.pivotLocal());
             boolean firstForCell = captured.add(pivotCell);
+            if (c.start() != null) {
+                // A pickup stores one entry per live endpoint, including multiple heads in the same cell.
+                endpoints.add(new CouplingEndpoint(UUID.randomUUID(), c.pivotLocal(), c.facing(),
+                        new CouplingEndpoint.Axis(c.axisX(), c.axisZ()), c.start(), c.complete(),
+                        c.couplingKind(), c.reachMeters(), c.profileId(), c.adapter(), c.visual()));
+                continue;
+            }
             BlockStateData pivotState = space.getBlock(pivotCell);
             Optional<ModelWorkbenchCellData> wbOpt = pivotState.payloadAs(ModelWorkbenchCellData.class);
             if (wbOpt.isPresent() && wbOpt.get().hasCouplerRoots()) {
-                if (firstForCell) {
-                    appendWorkbenchCouplerEndpoints(endpoints, wbOpt.get(), c.pivotLocal(), pivotState, couplerRegistry);
+                if (!pickedUp) {
+                    if (firstForCell)
+                        appendWorkbenchCouplerEndpoints(endpoints, wbOpt.get(), c.pivotLocal(), pivotState, couplerRegistry);
+                    continue;
                 }
-                continue;
+                // Older discs have one snapshot per endpoint, including multiple heads at a single pivot.
+                var candidates = workbenchHeads.computeIfAbsent(pivotCell, key -> {
+                    var heads = new ArrayList<CouplingEndpoint>();
+                    appendWorkbenchCouplerEndpoints(heads, wbOpt.get(), c.pivotLocal(), pivotState, couplerRegistry);
+                    return heads;
+                });
+                var head = candidates.stream().filter(ep -> ep.facing() == c.facing()
+                        && ep.model().equals(CouplerAdapter.canonicalizeModel(c.profileId()))
+                        && ep.axis().x() == c.axisX() && ep.axis().z() == c.axisZ()).findFirst().orElse(null);
+                if (head != null) {
+                    endpoints.add(head);
+                    candidates.remove(head);
+                    continue;
+                }
             }
             var custom = catalog.resolveExternal(pivotState).orElse(null);
-            if (custom != null) {
+            if (custom != null && !pickedUp) {
                 endpoints.add(catalogEndpoint(custom, c.pivotLocal(), pivotState, couplerRegistry));
                 continue;
             }
-            CouplerType regType = resolveCouplerType(couplerRegistry, pivotState, c.profileId());
+            CouplerType regType = custom != null && CouplerAdapter.canonicalizeModel(custom.type().model())
+                    .equals(CouplerAdapter.canonicalizeModel(c.profileId()))
+                    ? custom.type() : resolveCouplerType(couplerRegistry, pivotState, c.profileId());
             Point3 start;
             Point3 complete;
             CouplingEndpoint.Axis axis;
@@ -672,6 +707,14 @@ public final class DeployAndPickupService {
             if (modelName == null || modelName.isBlank()) {
                 modelName = CouplingEndpoint.DEFAULT_MODEL;
             }
+            if (pickedUp) {
+                // Old discs persisted these fields from the live consist. The registry only fills
+                // the start/contact geometry that was absent from the old format.
+                if (!c.profileId().isBlank()) modelName = CouplerAdapter.canonicalizeModel(c.profileId());
+                kind = c.couplingKind();
+                maxExt = c.reachMeters();
+                axis = new CouplingEndpoint.Axis(c.axisX(), c.axisZ());
+            }
             CouplerAdapter adapter = catalog.resolveMountedAdapter(pivotState, modelName, couplerRegistry);
             endpoints.add(new CouplingEndpoint(
                     UUID.randomUUID(),
@@ -686,6 +729,7 @@ public final class DeployAndPickupService {
                     adapter
             ));
         }
+        if (pickedUp && !car.couplers().isEmpty()) return endpoints;
         for (var entry : space.cells().entrySet()) {
             Cell cell = entry.getKey();
             if (captured.contains(cell)) continue;
@@ -906,9 +950,7 @@ public final class DeployAndPickupService {
         List<CouplingEndpoint> canonicalCouplings = def.baseCouplings();
         List<CrhArchive.CouplerSnapshot> couplers = new ArrayList<>(canonicalCouplings.size());
         for (CouplingEndpoint ep : canonicalCouplings) {
-            couplers.add(new CrhArchive.CouplerSnapshot(
-                    ep.facing(), ep.blockCenter(), ep.axis().x(), ep.axis().z(),
-                    ep.kind(), ep.maxExtension(), CouplerAdapter.canonicalizeModel(ep.model())));
+            couplers.add(new CrhArchive.CouplerSnapshot(ep));
         }
 
         // Pure strong-typed API-4 extraction (blocks + attachments including air-cell attachments)

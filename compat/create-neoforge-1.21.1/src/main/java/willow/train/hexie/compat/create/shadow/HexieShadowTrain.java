@@ -46,7 +46,7 @@ public final class HexieShadowTrain extends Train {
     /** Only set {@code true} by {@link CreateShadowTrainManager} when Z2 removes or rebuilds this consist. */
     public volatile boolean allowRemovalFromManager = false;
 
-    /** Set {@code true} when an enabled HeXie cab in automatic/approach mode authorizes unmanned schedule runs. */
+    /** Whether a detailed desk or a station approach supplies a conductor for Create pathfinding. */
     public boolean hasConsoleConductor = false;
 
     /** Live count of players standing on or seated in this HeXie consist (for {@code PlayerPassengerCondition}). */

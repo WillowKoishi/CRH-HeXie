@@ -42,6 +42,10 @@ final class RailxTrackCompatibility {
         return graph instanceof MergedTrackGraph merged ? List.copyOf(merged.getGraphs()) : List.of(graph);
     }
 
+    static TrackGraph merged(List<TrackGraph> graphs) {
+        return new MergedTrackGraphImpl(graphs);
+    }
+
     static TrackGraph connected(GlobalRailwayManager manager, TrackGraph graph) {
         TrackGraph base = MergedTrackGraphBase.getBase(graph);
         TrackGraph current = manager.trackNetworks.get(base.id);

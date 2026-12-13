@@ -13,6 +13,7 @@ import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.CreateTrainL
 import willow.train.hexie.compat.createmigrate.LegacySnapshotReader.RuntimeCarriageEntry;
 import willow.train.hexie.consist.model.CouplingConnection;
 import willow.train.hexie.consist.model.CouplingEndpoint;
+import willow.train.hexie.consist.model.CouplingFacing;
 
 /** Split a shared motion owner only at real gaps. Missing metadata is different from an explicit empty list. */
 record LegacyFormation(List<UUID> cars, List<CouplingConnection> connections, boolean explicit) {
@@ -46,55 +47,57 @@ record LegacyFormation(List<UUID> cars, List<CouplingConnection> connections, bo
             return parts;
         }
 
-        Map<UUID, List<UUID>> adjacent = new HashMap<>();
+        // Runtime.Carriages is insertion order (including when two runtimes have been merged).
+        // Connections name the actual pairs. A route-facing SOUTH hook is the rear of the leading car.
+        Map<UUID, List<UUID>> adjacent = new LinkedHashMap<>();
+        Map<UUID, CouplingFacing> facing = new HashMap<>();
+        Map<UUID, CouplingFacing> joinedSide = new HashMap<>();
+        for (var car : runtime.values()) {
+            adjacent.put(car.carriageId(), new ArrayList<>(2));
+            for (var hook : car.endpoints()) facing.put(hook.id(), hook.facing());
+        }
         Set<UUID> used = new HashSet<>();
         for (var link : owner.connections()) {
             UUID a = endpointOwners.get(link.first());
             UUID b = endpointOwners.get(link.second());
             if (a == null || b == null || a.equals(b) || !used.add(link.first()) || !used.add(link.second()))
                 throw new IllegalArgumentException("Invalid saved coupling " + link);
-            adjacent.computeIfAbsent(a, k -> new ArrayList<>()).add(b);
-            adjacent.computeIfAbsent(b, k -> new ArrayList<>()).add(a);
+            adjacent.get(a).add(b);
+            adjacent.get(b).add(a);
+            joinedSide.put(a, facing.get(link.first()));
+            joinedSide.put(b, facing.get(link.second()));
         }
         Set<UUID> visited = new HashSet<>();
-        for (UUID first : runtime.keySet()) {
-            if (!visited.add(first)) continue;
+        for (UUID end : adjacent.keySet()) {
+            if (adjacent.get(end).size() > 2) throw new IllegalArgumentException("Branched legacy consist " + end);
+            if (adjacent.get(end).size() > 1 || visited.contains(end)) continue;
             List<UUID> cars = new ArrayList<>();
-            cars.add(first);
-            for (int i = 0; i < cars.size(); i++) {
-                for (UUID next : adjacent.getOrDefault(cars.get(i), List.of()))
-                    if (visited.add(next)) cars.add(next);
+            UUID next = end;
+            while (next != null && visited.add(next)) {
+                cars.add(next);
+                next = adjacent.get(next).stream().filter(id -> !visited.contains(id)).findFirst().orElse(null);
             }
-            cars.sort(frontFirst);
+            if (joinedSide.get(end) == CouplingFacing.NORTH)
+                java.util.Collections.reverse(cars);
             Set<UUID> members = Set.copyOf(cars);
             List<CouplingConnection> links = owner.connections().stream()
-                    .filter(c -> members.contains(endpointOwners.get(c.first()))).toList();
-            if (links.size() != cars.size() - 1) throw new IllegalArgumentException("Cyclic consist");
-            for (int i = 1; i < cars.size(); i++) {
-                if (!adjacent.get(cars.get(i)).contains(cars.get(i - 1)))
-                    throw new IllegalArgumentException("Saved couplings disagree with carriage order");
-            }
+                    .filter(link -> members.contains(endpointOwners.get(link.first()))).toList();
             parts.add(new LegacyFormation(List.copyOf(cars), links, true));
         }
+        if (visited.size() != runtime.size())
+            throw new IllegalArgumentException("Legacy coupling graph is not a linear consist");
         return parts;
     }
 
-    static List<CouplingEndpoint> restoreEndpoints(RuntimeCarriageEntry runtime, int shiftX, int shiftZ,
+    static List<CouplingEndpoint> restoreEndpoints(RuntimeCarriageEntry runtime, LegacyCarriageFrame frame,
                                                     List<CouplingEndpoint> detected) {
-        if (runtime == null || runtime.endpoints().isEmpty()) return detected;
-        var result = new ArrayList<CouplingEndpoint>();
-        var remaining = new ArrayList<>(detected);
+        if (runtime == null) return detected;
+        var result = new ArrayList<CouplingEndpoint>(runtime.endpoints().size());
         for (var saved : runtime.endpoints()) {
-            var center = saved.blockCenter().plus(new willow.train.hexie.base.math.Point3(shiftX, 0, shiftZ));
-            var match = remaining.stream().filter(e -> e.blockCenter().equals(center)).findFirst().orElse(null);
-            if (match != null) remaining.remove(match);
-            var adapter = saved.adapter() != null || match == null ? saved.adapter() : match.adapter();
-            result.add(new CouplingEndpoint(saved.id(), center, saved.facing(), saved.axis(), saved.start(),
-                    saved.complete(), saved.kind(), saved.maxExtension(), saved.model(), adapter,
-                    match == null ? null : match.visual()));
+            result.add(new CouplingEndpoint(saved.id(), frame.canonical(saved.blockCenter()),
+                    frame.reversed() ? saved.facing().opposite() : saved.facing(), saved.axis(), saved.start(),
+                    saved.complete(), saved.kind(), saved.maxExtension(), saved.model(), saved.adapter(), saved.visual()));
         }
-        // An old runtime may predate support for a block that now has a coupler definition.
-        result.addAll(remaining);
         return List.copyOf(result);
     }
 }

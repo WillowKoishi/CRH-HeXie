@@ -9,6 +9,7 @@ import willow.train.hexie.traincontrol.cab.AutomaticTrainControl;
 import willow.train.hexie.traincontrol.cab.CabControlArbitration;
 import willow.train.hexie.traincontrol.cab.CabDisplayState;
 import willow.train.hexie.traincontrol.cab.CabModule;
+import willow.train.hexie.traincontrol.cab.CabController;
 import willow.train.hexie.traincontrol.cab.CabState;
 import willow.train.hexie.traincontrol.cab.DmiGuidance;
 import willow.train.hexie.traincontrol.cab.DmiSpeedReadings;
@@ -82,18 +83,21 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
             module.keyboard(desk.keyboardMask());
             boolean selected = (i == lastEnabledIdx);
             TrainCommand controlled;
-            if (desk.state().simple()) {
-                controlled = module.updateSimple(desk.approachingStation(), desk.directionRelativeToTrain(),
+            // Only the selected cab runs the automatic controller. A cut-out or trailing
+            // cab still contributes its physical brake, never another automatic brake curve.
+            boolean approaching = selected && desk.approachingStation();
+            boolean automatic = selected && desk.state().drivingMode() == CabState.Mode.AUTOMATIC;
+            if (!selected) {
+                controlled = CabController.manual(desk.state().input().direction(desk.directionRelativeToTrain()));
+            } else if (desk.state().simple()) {
+                controlled = module.updateSimple(approaching, desk.directionRelativeToTrain(),
                         speed, autoTarget, serviceDecel, nextStop);
             } else {
-                CabState.Mode effectiveMode = selected && selection.hasEnabledCab()
-                        ? selection.mode() : desk.state().mode();
-                controlled = module.update(effectiveMode, desk.directionRelativeToTrain(),
-                        speed, autoTarget, serviceDecel, nextStop);
+                controlled = module.update(approaching ? CabState.Mode.AUTOMATIC : desk.state().drivingMode(),
+                        desk.directionRelativeToTrain(), speed, autoTarget, serviceDecel, nextStop);
             }
             TrainCommand deskOut = module.convertOutput(desk.deskControl(), controlled,
-                    desk.directionRelativeToTrain(), speed, selected,
-                    desk.state().automatic() || desk.state().approachHeld());
+                    desk.directionRelativeToTrain(), speed, selected, automatic || approaching);
             strongestBrake = Math.max(strongestBrake, deskOut.brake());
             deskCommands.add(new CabControlArbitration.Command(desk.state().enabled(), deskOut));
         }
@@ -125,7 +129,7 @@ public final class Ctcs2TrainControlSystem implements TrainControlSystem {
             dmiMode = DmiState.Mode.UNKNOWN;
         } else {
             CabState dmiCab = input.desks().get(dmiDeskIdx).state();
-            dmiMode = dmiCab.automatic() ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL;
+            dmiMode = dmiCab.drivingMode() == CabState.Mode.AUTOMATIC ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL;
         }
         CabDisplayState display = TrainDisplayReadings.read(input.readings(), dmiMode, displayRoute,
                 input.route().trainNumber(), input.route().clockTime(), input.route().kilometerMarker());

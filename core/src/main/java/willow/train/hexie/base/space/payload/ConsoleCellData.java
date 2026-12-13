@@ -33,6 +33,14 @@ public record ConsoleCellData(
     public static final int MAX_TIMETABLE_BYTES = 2 * 1024 * 1024;
     /** Reserved persisted cab arbitration sequence key stored inside {@link #controlValues()}. */
     public static final String INPUT_SEQUENCE_KEY = "hexie:cab_input_sequence";
+    public static final String INPUT_SEQUENCE_HIGH_KEY = "hexie:cab_input_sequence_high";
+
+    /** Older payloads store one positive int. Keep that representation until the sequence overflows it. */
+    public static void writeInputSequence(long sequence, java.util.function.BiConsumer<String, Integer> put) {
+        if (sequence <= 0) return;
+        put.accept(INPUT_SEQUENCE_KEY, (int) sequence);
+        if (sequence > Integer.MAX_VALUE) put.accept(INPUT_SEQUENCE_HIGH_KEY, (int) (sequence >>> 32));
+    }
 
     public static final ConsoleCellData NEUTRAL = new ConsoleCellData(
             false, false, false,
@@ -98,8 +106,10 @@ public record ConsoleCellData(
 
     /** Returns the persisted cab input-arbitration sequence (0 if unset). */
     public long persistedInputSequence() {
-        Integer raw = controlValues.get(INPUT_SEQUENCE_KEY);
-        return raw != null && raw > 0 ? raw.longValue() : 0L;
+        int low = controlValues.getOrDefault(INPUT_SEQUENCE_KEY, 0);
+        Integer high = controlValues.get(INPUT_SEQUENCE_HIGH_KEY);
+        if (high == null) return Math.max(0, low);
+        return Math.max(0L, ((long) high << 32) | Integer.toUnsignedLong(low));
     }
 
     public ConsoleCellData withPendingTimetableOpaque(byte[] nextBytes) {

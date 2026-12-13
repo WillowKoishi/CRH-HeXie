@@ -76,7 +76,7 @@ public final class CabModule implements CabTrainInput {
     }
 
     public TrainCommand convertOutput(CabTrainControl desk, TrainCommand controlled, int direction, double speed) {
-        return convertOutput(desk, controlled, direction, speed, true, state.automatic() || state.approachHeld());
+        return convertOutput(desk, controlled, direction, speed, true, state.drivingMode() == CabState.Mode.AUTOMATIC || state.approachHeld());
     }
 
     public TrainCommand convertOutput(CabTrainControl desk, TrainCommand controlled, int direction, double speed,

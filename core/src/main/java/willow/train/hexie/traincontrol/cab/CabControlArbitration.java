@@ -30,7 +30,7 @@ public final class CabControlArbitration {
             Objects.requireNonNull(cab);
             if (!cab.enabled()) continue;
             enabled++;
-            mode = cab.mode();
+            mode = cab.drivingMode();
         }
         return new Selection(enabled, mode);
     }

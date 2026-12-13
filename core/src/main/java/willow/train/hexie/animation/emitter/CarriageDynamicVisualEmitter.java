@@ -32,7 +32,6 @@ import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.running.coupler.CouplerRegistry;
 import willow.train.hexie.running.coupler.CouplerCatalog;
-import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
@@ -96,7 +95,7 @@ import willow.train.hexie.signage.SignageSurfaceEmitter;
 import willow.train.hexie.station.sign.GroundStationSignService;
 import willow.train.hexie.traincontrol.cab.CabDisplayState;
 import willow.train.hexie.traincontrol.cab.CabDmiClientState;
-import willow.train.hexie.traincontrol.cab.ControlSurface;
+import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
@@ -168,6 +167,10 @@ public final class CarriageDynamicVisualEmitter {
         HandleLookup NEUTRAL = (trainId, carriageId, cell, state) -> handleStateFromCellData(state);
 
         HandleState forConsole(UUID trainId, UUID carriageId, Cell cell, BlockStateData state);
+
+        default boolean simple(UUID carriageId, Cell cell, BlockStateData state) {
+            return state.payloadAs(ConsoleCellData.class).map(ConsoleCellData::simple).orElse(false);
+        }
 
         /** Train-level handle lookup used for stationary headlight direction fallback (reverser). */
         default HandleState forTrain(UUID trainId) {
@@ -939,10 +942,9 @@ public final class CarriageDynamicVisualEmitter {
         if (opt.isEmpty()) return HandleState.NEUTRAL;
         ConsoleCellData data = opt.get();
         ConsoleKind kind = ConsoleKind.fromBlockPath(state.blockId().path());
-        if (!data.controlValues().isEmpty()) {
-            return HandleState.fromControlState(kind, new ControlState(data.controlValues()), ControlSurface.Animation.AT_TARGET);
-        }
-        return new HandleState(data.power(), data.brake(), data.reverser(), data.emergencyHandle(), data.automatic());
+        // Automatic belongs to this desk. A cached CTCS2 readout or a sequence number
+        // in HandlePositions must never override the saved mode before the first sync.
+        return HandleState.fromCabState(CabServerSessionManager.fromConsoleCellData(data, kind), kind);
     }
 
     /** Recursively checks whether a {@link ModelWorkbenchCellData} tree contains any {@code DOOR} node. */
@@ -2901,7 +2903,7 @@ public final class CarriageDynamicVisualEmitter {
             }
 
             // 9b. 3D Driving Console Handles + 28m-Culled CTCS2-200H LCD
-            //     Static sub-parts (CRH1A buttons, CRH2A DMI_SHELL_GREY) are merged into bodyGid (carriage) or
+            //     Static sub-parts (buttons and DMI housings) are merged into bodyGid (carriage) or
             //     STATIC_WORLD (world); ONLY genuinely moving handles/levers live in cab:<cell> (DOOR_OR_MOVING_PART)!
             if (path.endsWith("_driving_console")) {
                 ConsoleKind kind = ConsoleKind.fromBlockPath(path);
@@ -2951,16 +2953,14 @@ public final class CarriageDynamicVisualEmitter {
                     Optional<CabDmiClientState.Entry> dmiOpt = ctx.dmiLookup().apply(trainId);
                     double liveSpeedKmh = Math.round(Math.abs(speedMps) * 3.6 * 2.0) * 0.5;
                     CabDisplayState display;
+                    boolean automatic = currHs.automatic() && !handleLookup.simple(carId, cell, b);
                     if (bodyGid == ActionGroupFrame.ROOT_PARENT) {
                         display = DrivingConsoleVisualEmitter.staticBenchDisplayState(
-                                currHs.automatic(), currHs.power(), currHs.brake());
+                                automatic, currHs.power(), currHs.brake());
                     } else {
-                        display = dmiOpt
-                                .map(e -> new CabDisplayState(
-                                        liveSpeedKmh,
-                                        e.displayState().lamps(),
-                                        e.displayState().dmi()))
-                                .orElseGet(() -> CabDisplayState.speedOnly(liveSpeedKmh));
+                        display = dmiOpt.map(CabDmiClientState.Entry::displayState)
+                                .orElseGet(() -> CabDisplayState.speedOnly(liveSpeedKmh))
+                                .forDesk(liveSpeedKmh, automatic);
                     }
                     int planRange = dmiOpt.map(CabDmiClientState.Entry::planningRangeM)
                             .orElse(Ctcs2DmiSurface.RANGE_16KM);
@@ -3468,7 +3468,7 @@ public final class CarriageDynamicVisualEmitter {
                 continue;
             }
 
-            // Driving consoles: merge static sub-parts (CRH1A buttons, CRH2A DMI_SHELL_GREY) into bodyGid
+            // Driving consoles: merge static sub-parts (buttons and DMI housings) into bodyGid
             // while ONLY genuinely moving handles/levers stay in nonRigid!
             if (path.endsWith("_driving_console")) {
                 ConsoleKind kind = ConsoleKind.fromBlockPath(path);
@@ -3716,21 +3716,7 @@ public final class CarriageDynamicVisualEmitter {
             }
             Optional<SignageCellData.VehicleMarkingPanel> vmpOpt = b.payloadAs(SignageCellData.VehicleMarkingPanel.class);
             if (vmpOpt.isPresent()) {
-                if (props.containsKey("part") && !"0".equals(props.get("part"))) continue;
-                SignageCellData.VehicleMarkingPanel vmp = vmpOpt.get();
-                if (!vmp.hasMarkings()) continue;
-                boolean rightHinge = "right".equalsIgnoreCase(props.get("hinge"));
-                PanelMarkingProfile profile = PanelMarkingProfile.inferFromModelName(path);
-                AABB area = resolveMarkingBounds(path, rightHinge);
-                int slots = PanelAttachmentPicker.markingSlots(area);
-                String sid = "cmrk_" + cellId;
-                long rev = nextSurfaceRev(sid, Objects.hash(vmp, facing.ordinal(), rightHinge, area, slots, profile), keys);
-                emitCachedSurface(temp, sid, rev, () -> {
-                    String modelId = CarriageRenderEmitter.blockStateGeometryId(b);
-                    return SignageSurfaceEmitter.buildVehicleMarkingSurface(
-                            sid, bodyGid, rev, SignageSurfaceEmitter.blockFacingPose(cell, facing),
-                            area, slots, profile, vmp, triangleSource, modelId, "cutout");
-                });
+                emitPanelMarkings(temp, keys, cellId, bodyGid, cell, facing, b, vmpOpt.get(), triangleSource);
             }
         }
         for (int i = 0, n = signageAttachments.size(); i < n; i++) {
@@ -4049,24 +4035,36 @@ public final class CarriageDynamicVisualEmitter {
             return;
         }
 
-        // 10h. Modern Vehicle Marking Panels (CRH1A/CRH2A curved D3-07 depth profile & 25G flat)
         if (vmpOpt.isPresent()) {
-            if (props.containsKey("part") && !"0".equals(props.get("part"))) return;
-            SignageCellData.VehicleMarkingPanel vmp = vmpOpt.get();
-            if (!vmp.hasMarkings()) return;
-            boolean rightHinge = "right".equalsIgnoreCase(props.get("hinge"));
-            PanelMarkingProfile profile = PanelMarkingProfile.inferFromModelName(path);
-            AABB area = resolveMarkingBounds(path, rightHinge);
-            int slots = PanelAttachmentPicker.markingSlots(area);
-            String sid = "cmrk_" + cellId;
-            long rev = nextSurfaceRev(sid, Objects.hash(vmp, facing.ordinal(), rightHinge, area, slots, profile), liveSurfaces);
-            emitCachedSurface(builder, sid, rev, () -> {
-                String modelId = CarriageRenderEmitter.blockStateGeometryId(b);
-                return SignageSurfaceEmitter.buildVehicleMarkingSurface(
-                        sid, bodyGid, rev, SignageSurfaceEmitter.blockFacingPose(cell, facing),
-                        area, slots, profile, vmp, ctx.triangleSource(), modelId, "cutout");
-            });
+            emitPanelMarkings(builder, liveSurfaces, cellId, bodyGid, cell, facing, b, vmpOpt.get(), ctx.triangleSource());
         }
+    }
+
+    private void emitPanelMarkings(RenderSubmission.Builder builder, Set<String> liveSurfaces, String cellId,
+                                   long bodyGid, Cell cell, Face facing, BlockStateData block,
+                                   SignageCellData.VehicleMarkingPanel panel, PartTriangleSource triangles) {
+        if (!panel.hasMarkings() || !"0".equals(block.propertyOrDefault("part", "0"))) return;
+        String path = block.blockId().path();
+        boolean rightHinge = "right".equalsIgnoreCase(block.properties().get("hinge"));
+        AABB area = resolveMarkingBounds(path, rightHinge);
+        int slots = PanelAttachmentPicker.markingSlots(area);
+        PanelMarkingProfile profile = PanelMarkingProfile.inferFromModelName(path);
+        String sid = "cmrk_" + cellId;
+        long rev = nextSurfaceRev(sid, Objects.hash(panel, block.blockId(), block.properties()), liveSurfaces);
+        emitCachedSurface(builder, sid, rev, () -> {
+            // All bounds and depths are in the NORTH panel frame. Apply the block yaw exactly once.
+            RenderPose root = SignageSurfaceEmitter.blockFacingPose(cell, facing);
+            if (block.blockId().isHexie() && BUILTIN_MARKING_PANEL_NORTH_BOUNDS.containsKey(path)) {
+                // The continuous exterior matches the panel picker, including across window gaps
+                // and where a wide emblem extends past the root block's mesh.
+                return SignageSurfaceEmitter.buildVehicleMarkingSurface(
+                        sid, bodyGid, rev, root, area, slots, profile, panel);
+            }
+            BlockStateData local = block.properties().containsKey("facing")
+                    ? block.withProperty("facing", "north") : block;
+            return SignageSurfaceEmitter.buildVehicleMarkingSurface(sid, bodyGid, rev, root, area, slots,
+                    profile, panel, triangles, CarriageRenderEmitter.blockStateGeometryId(local), "cutout");
+        });
     }
 
     private void emitSignageAttachment(

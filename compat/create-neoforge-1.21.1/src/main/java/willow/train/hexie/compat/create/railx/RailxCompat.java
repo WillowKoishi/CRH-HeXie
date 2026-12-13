@@ -62,6 +62,11 @@ public final class RailxCompat {
                 : edge.getPosition(graph, first ? 0.0 : 1.0);
     }
 
+    /** Resolve the physical graphs listed by CreateRoutePersistence, in their saved order. */
+    public static TrackGraph savedGraph(List<TrackGraph> graphs) {
+        return graphs.size() == 1 || !isLoaded() ? graphs.getFirst() : RailxTrackCompatibility.merged(graphs);
+    }
+
     public static TrackGraph connected(TrackGraph graph) {
         if (graph == null || !isLoaded()) {
             return graph;

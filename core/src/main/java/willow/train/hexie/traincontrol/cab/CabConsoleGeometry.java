@@ -49,11 +49,17 @@ public final class CabConsoleGeometry {
     /** Verbatim {@code CRH2CabGeometry.BRAKE_LIFT}: vertical lift (m) of the brake lever between RAPID (8) and REMOVE (9). */
     public static final double CRH2A_BRAKE_LIFT = 0.028;
 
-    /** Verbatim {@code CRH1CabGeometry} reserved 4th sloped-panel DMI mount transform constants. */
-    public static final Vec CRH1A_DMI_POS = new Vec(0.6950281, 1.0593939, 0.2692587);
+    // console.obj: the fourth recess spans UV pixels [75,80] x [54,58]. The upper edge
+    // starts at (0.5,1.225,0.209375) / UV (74.3875,53) at 16 pixels per metre.
+    // Centre the complete 340 x 290 mm housing there. Its backing is 2.5 mm behind
+    // the bezel, so 3.5 mm along the panel normal leaves 1 mm clear of the desk.
     public static final double CRH1A_DMI_PITCH_RAD = -Math.atan(0.95 / 2.8);
-    public static final double CRH1A_DMI_SCALE_X = 1.478744;
-    public static final double CRH1A_DMI_SCALE_Y = 1.577312;
+    private static final Mat4 CRH1A_DMI_MOUNT = Mat4.translation(0.5, 1.225, 0.209375)
+            .mul(Mat4.rotationX(CRH1A_DMI_PITCH_RAD))
+            .mul(Mat4.translation((77.5 - 74.3875) / 16, (53 - 56) / 16.0, 0.0035));
+    public static final Vec CRH1A_DMI_POS = CRH1A_DMI_MOUNT.extractTranslation();
+    public static final double CRH1A_DMI_SCALE_X = 1.0;
+    public static final double CRH1A_DMI_SCALE_Y = 1.0;
 
     /** Verbatim {@code ForCRH1CabGeometry.controlBounds(NORTH)} full-motion control &amp; entry bounds (including wing door buttons). */
     public static final AABB CRH1A_CONTROL_BOUNDS_NORTH = new AABB(-0.22, 0.63, 0.08, 1.22, 1.42, 0.96);
@@ -70,13 +76,6 @@ public final class CabConsoleGeometry {
     private static final Face[] HORIZONTALS = {Face.NORTH, Face.EAST, Face.SOUTH, Face.WEST};
     private static final Map<Face, AABB> CRH1A_BOUNDS = createRotatedBounds(CRH1A_CONTROL_BOUNDS_NORTH);
     private static final Map<Face, AABB> CRH2A_BOUNDS = createRotatedBounds(CRH2A_CONTROL_BOUNDS_NORTH);
-    private static final Mat4 CRH1A_DMI_RIGID = Mat4.translation(CRH1A_DMI_POS)
-            .mul(Mat4.rotationX(CRH1A_DMI_PITCH_RAD));
-    private static final Mat4 CRH1A_DMI_FULL = CRH1A_DMI_RIGID
-            .mul(Mat4.scale(CRH1A_DMI_SCALE_X, CRH1A_DMI_SCALE_Y, 1.0));
-    private static final DmiMountSpec CRH1A_DMI_SPEC = new DmiMountSpec(
-            CRH1A_DMI_RIGID, CRH1A_DMI_SCALE_X, CRH1A_DMI_SCALE_Y);
-
     private static final CabControlHost CRH1A_HOST = createHost(ConsoleKind.CRH1A);
     private static final CabControlHost CRH2A_NONSTANDARD_HOST = createHost(ConsoleKind.CRH2A_NONSTANDARD);
     private static final CabControlHost CRH2A_STANDARD_HOST = createHost(ConsoleKind.CRH2A_STANDARD);
@@ -507,8 +506,8 @@ public final class CabConsoleGeometry {
         ControlSurface surface = new ControlSurface(
                 List.of(handlePart, buttonPart, leftDoor, rightDoor),
                 ControlSurface.mesh(bodyFaces),
-                List.of(new ControlSurface.Mount(Ctcs2Panel.INSTANCE, CRH1A_DMI_FULL)));
-        return new ParsedSurface(surface, CRH1A_DMI_SPEC);
+                List.of(new ControlSurface.Mount(Ctcs2Panel.INSTANCE, CRH1A_DMI_MOUNT)));
+        return new ParsedSurface(surface, new DmiMountSpec(CRH1A_DMI_MOUNT, CRH1A_DMI_SCALE_X, CRH1A_DMI_SCALE_Y));
     }
 
     private static ControlSurface.Part crh1aDoorButton(Crh1CabControls.DoorButton control, double x) {

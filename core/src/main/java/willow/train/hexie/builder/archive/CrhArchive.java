@@ -16,6 +16,8 @@ import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.consist.model.CouplerAdapter;
+import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.MountType;
@@ -144,9 +146,22 @@ public record CrhArchive(
             double axisZ,
             CouplingKind couplingKind,
             double reachMeters,
-            String profileId
+            String profileId,
+            Point3 start, Point3 complete, CouplerAdapter adapter, CouplingEndpoint.Visual visual
     ) {
+        public CouplerSnapshot(CouplingFacing facing, Point3 pivotLocal, double axisX, double axisZ,
+                               CouplingKind couplingKind, double reachMeters, String profileId) {
+            this(facing, pivotLocal, axisX, axisZ, couplingKind, reachMeters, profileId, null, null, null, null);
+        }
+
+        public CouplerSnapshot(CouplingEndpoint ep) {
+            this(ep.facing(), ep.blockCenter(), ep.axis().x(), ep.axis().z(), ep.kind(), ep.maxExtension(),
+                    ep.model(), ep.start(), ep.complete(), ep.adapter(), ep.visual());
+        }
+
         public CouplerSnapshot {
+            if ((start == null) != (complete == null) || (start == null && (adapter != null || visual != null)))
+                throw new IllegalArgumentException("Incomplete coupler geometry");
             Objects.requireNonNull(facing, "facing");
             Objects.requireNonNull(pivotLocal, "pivotLocal");
             Objects.requireNonNull(couplingKind, "couplingKind");
@@ -281,9 +296,17 @@ public record CrhArchive(
         }
     }
 
-    public record CouplingSpec(int frontCarriageIndex, int rearCarriageIndex, CouplingKind kind) {
+    /** Endpoint indices refer to each carriage's own couplers list. Older media only identify cars. */
+    public record CouplingSpec(int frontCarriageIndex, int rearCarriageIndex, CouplingKind kind,
+                               int frontEndpoint, int rearEndpoint) {
+        public CouplingSpec(int frontCarriageIndex, int rearCarriageIndex, CouplingKind kind) {
+            this(frontCarriageIndex, rearCarriageIndex, kind, -1, -1);
+        }
+
         public CouplingSpec {
             Objects.requireNonNull(kind, "kind");
+            if (frontEndpoint < -1 || rearEndpoint < -1 || (frontEndpoint < 0) != (rearEndpoint < 0))
+                throw new IllegalArgumentException("Invalid coupling endpoint indices");
             if (frontCarriageIndex < 0 || rearCarriageIndex < 0 || frontCarriageIndex == rearCarriageIndex) {
                 throw new IllegalArgumentException("Invalid coupling indices");
             }
@@ -369,6 +392,9 @@ public record CrhArchive(
             if (c.frontCarriageIndex() >= carriages.size() || c.rearCarriageIndex() >= carriages.size()) {
                 throw new IllegalArgumentException("Coupling index out of range");
             }
+            if (c.frontEndpoint() >= carriages.get(c.frontCarriageIndex()).couplers().size()
+                    || c.rearEndpoint() >= carriages.get(c.rearCarriageIndex()).couplers().size())
+                throw new IllegalArgumentException("Coupling endpoint index out of range");
         }
         // Archive-level summary floorHeight ALWAYS reflects carriages.get(0).floorHeight()
         // while preserving distinct per-carriage floorHeight values across multi-carriage consists.

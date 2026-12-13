@@ -66,6 +66,17 @@ public final class CreateTrackGeometry implements TrackGeometry {
         }
     }
 
+    /** The legacy Create route measured curves between consecutive rail sections. */
+    public TrackGeometry sectionGeometry() {
+        if (curveSurface == null) return this;
+        return new TrackGeometry() {
+            @Override public double length() { return length; }
+            @Override public int linearSpanCount() { return curveSurface.count(); }
+            @Override public double linearSpanEnd(int index) { return curveSurface.parameter(index + 1); }
+            @Override public Sample sample(double parameter) { return curveSurface.contact(parameter); }
+        };
+    }
+
     @Override
     public double length() {
         return length;

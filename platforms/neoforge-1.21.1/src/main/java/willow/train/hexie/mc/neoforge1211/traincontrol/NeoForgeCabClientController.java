@@ -396,6 +396,10 @@ public final class NeoForgeCabClientController {
     }
 
     /** Returns the per-cab server-synced 3D handle state for an exact console (inactive rear cabs stay neutral). */
+    public static boolean simpleForCab(UUID carriageId, Cell cell, boolean fallback) {
+        return CONTROLLER.isSimpleMode(new CabTargetKey(carriageId, cell), fallback);
+    }
+
     public static HandleState handleStateForCab(UUID trainId, UUID carriageId, Cell cell) {
         return CONTROLLER.handleStateForCab(trainId, carriageId, cell);
     }
@@ -455,12 +459,16 @@ public final class NeoForgeCabClientController {
                 fallbackKmh = Math.abs(poseOpt.get().speedMps()) * 3.6;
             }
         }
-        double finalFallbackKmh = fallbackKmh;
         CabDisplayState effective = CabDmiClientState.forTrain(trainId)
-                .map(e -> inCarriage
-                        ? new CabDisplayState(finalFallbackKmh, e.displayState().lamps(), e.displayState().dmi())
-                        : e.displayState())
-                .orElseGet(() -> CabDisplayState.speedOnly(finalFallbackKmh));
+                .map(CabDmiClientState.Entry::displayState).orElseGet(() -> CabDisplayState.speedOnly(0));
+        if (inCarriage) {
+            Cell cell = NeoForgeLevelBlockSpace.toCell(consolePos);
+            boolean automatic = !simple && syncedHandleStateForCab(carriageId, cell).map(HandleState::automatic)
+                    .orElseGet(() -> NeoForgeConsistClientBridge.clientBody(carriageId)
+                            .map(body -> body.cells().get(cell)).flatMap(st -> st.payloadAs(ConsoleCellData.class))
+                            .map(ConsoleCellData::automatic).orElse(false));
+            effective = effective.forDesk(fallbackKmh, automatic);
+        }
         return new ActiveCab(trainId, carriageId, consolePos, inCarriage, simple, effective, fallbackKmh);
     }
 
@@ -1185,13 +1193,8 @@ public final class NeoForgeCabClientController {
             Optional<ControlState> fromBody = NeoForgeConsistClientBridge.clientBody(desc.targetId())
                     .map(body -> body.cells().get(desc.cell()))
                     .flatMap(st -> st.payloadAs(ConsoleCellData.class))
-                    .map(data -> {
-                        if (!data.controlValues().isEmpty()) {
-                            return new ControlState(data.controlValues());
-                        }
-                        return new HandleState(data.power(), data.brake(), data.reverser(),
-                                data.emergencyHandle(), data.automatic()).toControlState(desc.kind());
-                    });
+                    .map(data -> CabConsoleGeometry.surfaceState(desc.kind(),
+                            CabServerSessionManager.fromConsoleCellData(data, desc.kind())));
             if (fromBody.isPresent()) {
                 return fromBody.get();
             }

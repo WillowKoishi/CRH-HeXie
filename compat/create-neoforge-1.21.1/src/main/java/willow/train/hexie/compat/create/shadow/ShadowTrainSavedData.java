@@ -11,7 +11,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.saveddata.SavedData;
 
 /** World-owned Create metadata. No entities, carriages, graph edges or duplicate console items. */
-final class ShadowTrainSavedData extends SavedData {
+public final class ShadowTrainSavedData extends SavedData {
     private static final Factory<ShadowTrainSavedData> FACTORY =
             new Factory<>(ShadowTrainSavedData::new, ShadowTrainSavedData::load);
 
@@ -61,6 +61,15 @@ final class ShadowTrainSavedData extends SavedData {
 
     void remove(UUID id) {
         if (trains.remove(id) != null) setDirty();
+    }
+
+    /** Import by the original train ID. A resumed handoff must not overwrite newer execution progress. */
+    public static void importLegacyState(MinecraftServer server, CompoundTag raw, boolean derailed) {
+        var data = get(server);
+        var id = raw.getUUID("Id");
+        if (!data.trains.containsKey(id)) {
+            data.migrate(id, raw, raw.getCompound("Runtime").contains("Schedule", Tag.TAG_COMPOUND), derailed);
+        }
     }
 
     void migrate(UUID id, CompoundTag raw, boolean ownsSchedule, boolean derailed) {

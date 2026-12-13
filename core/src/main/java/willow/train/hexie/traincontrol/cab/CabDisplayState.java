@@ -22,6 +22,16 @@ public record CabDisplayState(double speedKmh, Map<String, Lamp> lamps, DmiState
         return new CabDisplayState(speedKmh, Map.of());
     }
 
+    /** Keep shared train readings, but show the local desk's own driving mode. */
+    public CabDisplayState forDesk(double speed, boolean automatic) {
+        var mode = automatic ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL;
+        var local = dmi.mode() == mode ? dmi : new DmiState(mode, dmi.target(), dmi.lineLimitKmh(),
+                dmi.serviceDeceleration(), dmi.traction(), dmi.brake(), dmi.compatibilityStatus(),
+                dmi.stationName(), dmi.trainNumber(), dmi.time(), dmi.kilometerMarker(),
+                dmi.ctcs(), dmi.speedReadings(), dmi.limits());
+        return new CabDisplayState(speed, lamps, local);
+    }
+
     /** Explicit visual state of one connected lamp; colour is packed RGB. */
     public record Lamp(int rgb, boolean lit) {
         public Lamp {

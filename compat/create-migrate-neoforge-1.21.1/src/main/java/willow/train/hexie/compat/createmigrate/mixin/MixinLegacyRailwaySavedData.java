@@ -26,7 +26,10 @@ public abstract class MixinLegacyRailwaySavedData implements LegacyTrainInbox.Ho
                                                                Operation<RailwaySavedData> original) {
         LegacyTrainInbox inbox = new LegacyTrainInbox();
         RailwaySavedData data = original.call(inbox.separate(tag), registries);
-        if (!inbox.isEmpty()) ((LegacyTrainInbox.Holder) (Object) data).hexie$inbox(inbox);
+        if (!inbox.isEmpty()) {
+            inbox.rememberOriginals(data);
+            ((LegacyTrainInbox.Holder) (Object) data).hexie$inbox(inbox);
+        }
         return data;
     }
 

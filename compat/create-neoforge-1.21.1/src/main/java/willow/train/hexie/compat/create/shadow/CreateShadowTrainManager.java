@@ -126,15 +126,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     }
     private static final Set<UUID> PENDING_REBUILDS = ConcurrentHashMap.newKeySet();
 
-    public static void stageMigratedTrainState(
-            MinecraftServer server, UUID id, CompoundTag source, boolean ownsSchedule, boolean derailed) {
-        ShadowTrainSavedData.get(server).migrate(id, source, ownsSchedule, derailed);
-    }
-
-    public static void cancelStagedMigration(MinecraftServer server, UUID id) {
-        ShadowTrainSavedData.get(server).remove(id);
-    }
-
     private static final class ShadowCarriageBinding {
         final UUID carriageId;
         final int index;
@@ -602,30 +593,26 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         List<DeskTimetableView> desks = sessions.carriageConsoleViews(topo.trainId());
         DeskTimetableView activeDesk = null;
         boolean anyEnabled = false;
-        boolean anyApproaching = false;
         for (DeskTimetableView d : desks) {
             if (d.state().enabled()) anyEnabled = true;
             if (d.activeSelected()) activeDesk = d;
-            if (d.approachingStation()) anyApproaching = true;
         }
         var manual = anyEnabled ? null : NeoForgeCabBridge.manualInput(topo.trainId());
         if (manual != null) {
             anyEnabled = true;
-            anyApproaching = manual.desk().approachingStation();
         }
         boolean conflicting = sessions.hasConflictingCabs(topo.trainId());
-        // Detailed cab MANUAL mode and AUTOMATIC mode both participate in schedule / navigation / CRN tracking
-        // (detailed manual keeps throttle/brake under player control in Z5, while still routing & advancing stops);
-        // ONLY simple SHUNTING mode (CabState.simple() == true) acts as Create manual mode.
-        boolean shuntingCabMode = !conflicting && (manual != null || (activeDesk != null && activeDesk.state().simple()));
-        boolean scheduleCabMode = !conflicting && activeDesk != null && !activeDesk.state().simple();
+        // A detailed desk can run a timetable in manual mode. Navigation observations
+        // and conductor availability do not give it automatic driving authority.
+        boolean detailed = !conflicting && activeDesk != null && !activeDesk.state().simple();
         train.hasEnabledHexieCab = anyEnabled;
         train.cabConflict = conflicting;
-        train.approachingStation = !conflicting && anyApproaching;
-        train.automaticCabMode = scheduleCabMode;
-        train.manualCabMode = shuntingCabMode && !train.approachingStation;
+        train.approachingStation = !conflicting && (manual != null ? manual.desk().approachingStation()
+                : activeDesk != null && activeDesk.approachingStation());
+        train.automaticCabMode = detailed && activeDesk.state().automatic();
+        train.manualCabMode = anyEnabled && !train.automaticCabMode && !train.approachingStation;
         train.manualTick = train.manualCabMode;
-        train.hasConsoleConductor = scheduleCabMode || train.approachingStation;
+        train.hasConsoleConductor = detailed || train.approachingStation;
 
         int steer = state.manualSteer();
         train.manualSteer = steer < 0 ? TravellingPoint.SteerDirection.LEFT
@@ -682,7 +669,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         // 5. Tick Create's real ScheduleRuntime (handles ALL vanilla & addon ScheduleInstructions/Conditions!).
         boolean allowScheduleTick = !train.cabConflict
                 && !train.timetableConflict
-                && (train.automaticCabMode || (!train.hasEnabledHexieCab && train.runtime.getSchedule() != null));
+                && (detailed || !train.hasEnabledHexieCab);
         if (allowScheduleTick && train.runtime.getSchedule() != null) {
             try {
                 if (train.navigation.isActive() && !train.runtime.paused && !train.approachingStation) {
@@ -1982,6 +1969,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             }
             train.allowRemovalFromManager = true;
             train.invalid = true;
+            if (railways.trains.get(trainId) != train) return;
             railways.removeTrain(trainId);
             try {
                 CatnipServices.NETWORK.sendToAllClients(new RemoveTrainPacket(train));

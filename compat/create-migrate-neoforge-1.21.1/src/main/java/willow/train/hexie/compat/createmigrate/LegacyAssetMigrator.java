@@ -1,5 +1,6 @@
 package willow.train.hexie.compat.createmigrate;
 
+import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -21,6 +22,7 @@ final class LegacyAssetMigrator {
     private final MinecraftServer server;
     private final Path data;
     private Map<String, Path> files;
+    private final Set<String> unavailable = new HashSet<>();
     private int imported;
 
     LegacyAssetMigrator(MinecraftServer server) {
@@ -30,7 +32,7 @@ final class LegacyAssetMigrator {
 
     int imported() { return imported; }
 
-    Set<String> prepare(CarriageBlockSpace space) throws IOException {
+    Set<String> prepare(CarriageBlockSpace space) {
         Set<String> hashes = new HashSet<>();
         for (var state : space.cells().values()) {
             for (AssetHash hash : state.referencedAssets()) hashes.add(hash.hex());
@@ -38,17 +40,29 @@ final class LegacyAssetMigrator {
         for (var att : space.allAttachments()) {
             for (AssetHash hash : att.referencedAssets()) hashes.add(hash.hex());
         }
-        for (String hash : hashes) importIfNeeded(hash);
+        for (String hash : hashes) importReferenced(hash);
         // Model blobs must be available before their embedded texture references can be resolved.
         for (var state : space.cells().values()) {
             var model = state.payloadAs(ModelWorkbenchCellData.class).orElse(null);
             if (model == null) continue;
             for (var hash : CustomArchiveParticipant.collectTransitiveWorkbenchTextures(
                     model, key -> FreePaintServerStore.getAsset(key.hex()))) {
-                if (hashes.add(hash.hex())) importIfNeeded(hash.hex());
+                if (hashes.add(hash.hex())) importReferenced(hash.hex());
             }
         }
         return Set.copyOf(hashes);
+    }
+
+    // Assets are external to the train. Keep the original references even when a file is unavailable.
+    private void importReferenced(String hash) {
+        if (unavailable.contains(hash)) return;
+        try {
+            importIfNeeded(hash);
+        } catch (IOException | java.io.UncheckedIOException | IllegalArgumentException ex) {
+            unavailable.add(hash);
+            LogUtils.getLogger().warn("[HeXie Create Migrate] Retaining reference to unavailable asset {}: {}",
+                    hash, ex.getMessage());
+        }
     }
 
     private void importIfNeeded(String hash) throws IOException {

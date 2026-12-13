@@ -516,7 +516,7 @@ public final class ConsistStateCodec {
     // CouplerAdapter & CouplingEndpoint.Visual
     // -------------------------------------------------------------------------
 
-    private static void writeCouplerAdapter(DataOutputStream out, CouplerAdapter adapter) throws IOException {
+    public static void writeCouplerAdapter(DataOutputStream out, CouplerAdapter adapter) throws IOException {
         out.writeBoolean(adapter != null);
         if (adapter == null) {
             return;
@@ -540,7 +540,7 @@ public final class ConsistStateCodec {
         }
     }
 
-    private static CouplerAdapter readCouplerAdapter(DataInputStream in) throws IOException {
+    public static CouplerAdapter readCouplerAdapter(DataInputStream in) throws IOException {
         if (!in.readBoolean()) {
             return null;
         }
@@ -598,7 +598,7 @@ public final class ConsistStateCodec {
         return new CouplingEndpoint.RenderState(block, props);
     }
 
-    private static void writeCouplerVisual(DataOutputStream out, CouplingEndpoint.Visual visual) throws IOException {
+    public static void writeCouplerVisual(DataOutputStream out, CouplingEndpoint.Visual visual) throws IOException {
         out.writeBoolean(visual != null);
         if (visual == null) {
             return;
@@ -611,7 +611,7 @@ public final class ConsistStateCodec {
         writePoint3(out, visual.movingOffset());
     }
 
-    private static CouplingEndpoint.Visual readCouplerVisual(DataInputStream in) throws IOException {
+    public static CouplingEndpoint.Visual readCouplerVisual(DataInputStream in) throws IOException {
         if (!in.readBoolean()) {
             return null;
         }
