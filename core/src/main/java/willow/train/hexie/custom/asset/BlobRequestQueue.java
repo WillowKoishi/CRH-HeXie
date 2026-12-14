@@ -90,13 +90,9 @@ public final class BlobRequestQueue {
         return batch.isEmpty() ? List.of() : List.copyOf(batch);
     }
 
-    /** Give a visible miss priority over prefetch without bypassing an existing retry timer. */
-    synchronized boolean claimMissing(String hash, long nowMs) {
-        if (!ContentAddressedBlobStore.validHash(hash)) return false;
-        Request request = requests.computeIfAbsent(hash, ignored -> new Request());
-        if (nowMs < request.nextAttemptMs) return false;
-        scheduleRetry(request, nowMs);
-        return true;
+    synchronized void progress(String hash, long nowMs) {
+        Request req = requests.get(hash);
+        if (req != null) req.nextAttemptMs = Math.max(req.nextAttemptMs, nowMs + initialRetryMs);
     }
 
     private void scheduleRetry(Request req, long nowMs) {

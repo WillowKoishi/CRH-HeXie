@@ -167,7 +167,7 @@ public final class CustomClientAssetManager {
     // swallow a mesh request for the same content (and vice versa).
     private final Set<String> loadingImages = ConcurrentHashMap.newKeySet();
     private final Set<String> loadingMeshes = ConcurrentHashMap.newKeySet();
-    private final Map<String, byte[]> incomingStickers = new ConcurrentHashMap<>();
+    private final Map<String, byte[]> incomingAssets = new ConcurrentHashMap<>();
 
     // ---- Bounded in-memory LRU caches (persistent immutable SHA-256 content) ----
     private final Object blobCacheLock = new Object();
@@ -192,6 +192,7 @@ public final class CustomClientAssetManager {
     private static final int PAINT_CHECK_BATCH = DEFAULT_MAX_BATCH_REQUEST * 4;
     private final Set<String> pendingPaintChecks = new LinkedHashSet<>();
     private final Set<String> renderPaints = ConcurrentHashMap.newKeySet();
+    private final Set<String> renderStickers = ConcurrentHashMap.newKeySet();
     private CompletableFuture<Map<String, Boolean>> paintCheck;
     private long pendingPaintAck = -1L;
     private Object playConnection;
@@ -202,8 +203,8 @@ public final class CustomClientAssetManager {
     private CompletableFuture<Map<String, byte[]>> recoveryRead;
     private CompletableFuture<Void> paintWrites = CompletableFuture.completedFuture(null);
     private long paintWriteSession = -1L;
-    private final BlobRequestQueue paintRequestQueue = new BlobRequestQueue();
-    private final BlobRequestQueue stickerRequestQueue = new BlobRequestQueue();
+    private final ImageRequestQueue paintRequestQueue = new ImageRequestQueue();
+    private final ImageRequestQueue stickerRequestQueue = new ImageRequestQueue();
     private final BlobRequestQueue assetRequestQueue = new BlobRequestQueue();
     private final Map<String, Long> pendingRequests = new ConcurrentHashMap<>();
 
@@ -406,8 +407,9 @@ public final class CustomClientAssetManager {
         pendingRequests.clear();
         resetPaintSync();
         renderPaints.clear();
+        renderStickers.clear();
         paintRequestQueue.clear();
-        incomingStickers.clear();
+        incomingAssets.clear();
         stickerRequestQueue.clear();
         assetRequestQueue.clear();
         synchronized (downloadLock) {
@@ -688,6 +690,15 @@ public final class CustomClientAssetManager {
         return image;
     }
 
+    /** Decals use the sticker channel even on carriages without a world chunk entry. */
+    public RgbaImage stickerForRender(String hash) {
+        String key = normalizeHash(hash);
+        if (key == null) return null;
+        RgbaImage image = rgbaForHashNonBlocking(key, null);
+        if (image == null) renderStickers.add(key);
+        return image;
+    }
+
     /**
      * Render-thread lookup. Return decoded pixels immediately or schedule one background
      * decode, including when the compressed bytes are already in RAM.
@@ -706,7 +717,7 @@ public final class CustomClientAssetManager {
         if (negativeImageHashes.contains(key)) {
             return null;
         }
-        if (incomingStickers.containsKey(key)) return null;
+        if (incomingAssets.containsKey(key)) return null;
         byte[] memRaw;
         synchronized (blobCacheLock) {
             memRaw = rawBlobCache.get(key);
@@ -925,7 +936,7 @@ public final class CustomClientAssetManager {
     }
 
     private boolean isLoading(String key) {
-        return loadingImages.contains(key) || loadingMeshes.contains(key) || incomingStickers.containsKey(key);
+        return loadingImages.contains(key) || loadingMeshes.contains(key) || incomingAssets.containsKey(key);
     }
 
     public boolean isDiskLoadInFlight(String hash) {
@@ -1048,7 +1059,7 @@ public final class CustomClientAssetManager {
     }
 
     /**
-     * Drains up to {@code maxPerTick} queued missing paint hashes whose exponential backoff timer is due.
+     * Drains new paint requests. Only renewed render demand can retry them.
      */
     public List<String> drainPendingRequests(long nowMs, int maxPerTick) {
         return paintRequestQueue.pollDue(nowMs, maxPerTick, this::hasCachedBlob);
@@ -1059,7 +1070,15 @@ public final class CustomClientAssetManager {
         if (key == null || isLoading(key) || hasCachedBlob(key)) {
             return;
         }
-        stickerRequestQueue.markMissing(key);
+        stickerRequestQueue.requestSticker(key, clockMs.getAsLong());
+    }
+
+    /** The last referencing chunk is gone. Keep in-flight replies, retry timers and persistent files. */
+    public void cancelQueuedSticker(String hash) {
+        String key = normalizeHash(hash);
+        if (key == null) return;
+        renderStickers.remove(key);
+        stickerRequestQueue.cancelQueued(key);
     }
 
     public List<String> drainPendingStickerRequests(int maxPerTick) {
@@ -1067,8 +1086,15 @@ public final class CustomClientAssetManager {
     }
 
     public List<String> drainPendingStickerRequests(long nowMs, int maxPerTick) {
-        return stickerRequestQueue.pollDue(nowMs, maxPerTick,
-                hash -> incomingStickers.containsKey(hash) || hasCachedBlob(hash));
+        for (String key : renderStickers) {
+            if (loadingImages.contains(key) || incomingAssets.containsKey(key)) continue;
+            renderStickers.remove(key);
+            if (!knownMissingDiskHashes.contains(key) && !unusableDiskHashes.contains(key)) continue;
+            assetRequestQueue.onReceived(key);
+            stickerRequestQueue.requestSticker(key, nowMs);
+        }
+        return stickerRequestQueue.pollSticker(nowMs, maxPerTick,
+                hash -> incomingAssets.containsKey(hash) || hasCachedBlob(hash));
     }
 
     public void requestMissingAsset(String hash) {
@@ -1130,6 +1156,7 @@ public final class CustomClientAssetManager {
                 continue;
             }
             serverKnownHashes.remove(key);
+            paintRequestQueue.unavailable(key, clockMs.getAsLong());
             if (requestRecovery) {
                 byte[] verified = getVerifiedPaintBlob(key);
                 if (verified != null && verified.length > 0) {
@@ -1143,11 +1170,13 @@ public final class CustomClientAssetManager {
         return toRestore == null ? Map.of() : Collections.unmodifiableMap(toRestore);
     }
 
-    /**
-     * Handles {@code STICKER_IMAGE_MISSING_S2C}: if the local append-only cache holds a SHA-256-verified
-     * valid PNG copy, returns it for immediate {@code STICKER_IMAGE_RESTORE_C2S} repair back to server.
-     */
+    /** Apply the reply on the play thread before dispatching the optional cache lookup. */
+    public void pauseMissingSticker(String hash) {
+        stickerRequestQueue.unavailable(normalizeHash(hash), clockMs.getAsLong());
+    }
+
     public Optional<byte[]> onServerReportedMissingSticker(String hash) {
+        pauseMissingSticker(hash);
         byte[] verified = getVerifiedStickerBlob(hash);
         return verified != null && verified.length > 0 ? Optional.of(verified) : Optional.empty();
     }
@@ -1197,6 +1226,7 @@ public final class CustomClientAssetManager {
                 String key = normalizeHash(h);
                 if (key != null) {
                     serverKnownHashes.add(key);
+                    paintRequestQueue.availableAgain(key);
                     // An early render miss may have been queued before the hash was classified.
                     assetRequestQueue.onReceived(key);
                 }
@@ -1259,7 +1289,7 @@ public final class CustomClientAssetManager {
         List<String> due = new ArrayList<>(limit);
         long now = clockMs.getAsLong();
         for (String key : renderPaints) {
-            if (loadingImages.contains(key) || incomingStickers.containsKey(key)) continue;
+            if (loadingImages.contains(key) || incomingAssets.containsKey(key)) continue;
             renderPaints.remove(key);
             if (!knownMissingDiskHashes.contains(key) && !unusableDiskHashes.contains(key)) continue;
             assetRequestQueue.onReceived(key);
@@ -1359,6 +1389,7 @@ public final class CustomClientAssetManager {
                 String key = normalizeHash(h);
                 if (key != null) {
                     serverKnownHashes.add(key);
+                    paintRequestQueue.availableAgain(key);
                     pendingPaintChecks.add(key);
                 }
             }
@@ -1424,6 +1455,36 @@ public final class CustomClientAssetManager {
         return ready;
     }
 
+    /** Keep the connection's request order while decoding and persisting paint batches off-tick. */
+    public void enqueuePaintBatch(Map<String, byte[]> blobs) {
+        if (blobs == null || blobs.isEmpty()) return;
+        long session = sessionId;
+        Map<String, byte[]> batch = new LinkedHashMap<>();
+        blobs.forEach((hash, bytes) -> {
+            String key = normalizeHash(hash);
+            if (key == null || bytes == null || bytes.length > AssetKind.PAINT_PNG.maxBytes()) return;
+            pendingPaintChecks.remove(key);
+            // Process server metadata in packet order. A later eviction must win over a slow decode.
+            serverKnownHashes.add(key);
+            batch.put(key, bytes.clone());
+        });
+        paintWriteSession = session;
+        paintWrites = paintWrites.handleAsync((ignored, failure) -> {
+            boolean changed = false;
+            for (var entry : batch.entrySet()) {
+                if (session != sessionId) break;
+                String key = entry.getKey();
+                if (putBlob(AssetKind.PAINT_PNG, key, entry.getValue(), false)) {
+                    if (paintDiskStore != null) changed |= persistPaintBlob(key, entry.getValue());
+                } else if (session == sessionId) {
+                    paintRequestQueue.markMissing(key);
+                }
+            }
+            if (changed) persistPaintIndexBestEffort(cachePaths.paintDir());
+            return null;
+        }, ON_DEMAND_DISK_POOL);
+    }
+
     /** Publish validated pixels immediately. Serialize durable writes off the play thread. */
     public int onPaintBatchReceived(Map<String, byte[]> blobs) {
         if (blobs == null || blobs.isEmpty()) {
@@ -1464,20 +1525,38 @@ public final class CustomClientAssetManager {
         return !paintWrites.isDone();
     }
 
-    /** Network path only. Keep PNG validation, conversion and durable writes off the client tick. */
-    public void enqueueStickerImage(String hash, byte[] pngBytes) {
+    public void onDownloadProgress(String hash) {
         String key = normalizeHash(hash);
-        if (key == null || pngBytes == null || pngBytes.length > AssetKind.STICKER_PNG.maxBytes()) return;
-        byte[] bytes = pngBytes.clone();
-        if (incomingStickers.putIfAbsent(key, bytes) != null) return;
+        if (key == null) return;
+        long now = clockMs.getAsLong();
+        stickerRequestQueue.progress(key, now);
+        assetRequestQueue.progress(key, now);
+    }
+
+    public void enqueueStickerImage(String hash, byte[] pngBytes) {
+        if (pngBytes != null && pngBytes.length <= AssetKind.STICKER_PNG.maxBytes()) {
+            enqueueDownload(hash, pngBytes.clone(), true);
+        }
+    }
+
+    /** Takes ownership of the assembler's private copy. Preserve the original sticker request's type. */
+    public void enqueueDownload(String hash, byte[] bytes) {
+        enqueueDownload(hash, bytes, stickerRequestQueue.requested(normalizeHash(hash)));
+    }
+
+    private void enqueueDownload(String hash, byte[] bytes, boolean sticker) {
+        String key = normalizeHash(hash);
+        int max = sticker ? AssetKind.STICKER_PNG.maxBytes() : AssetKind.WORKBENCH_PNG.maxBytes();
+        if (key == null || bytes == null || bytes.length == 0 || bytes.length > max) return;
+        if (incomingAssets.putIfAbsent(key, bytes) != null) return;
         ON_DEMAND_DISK_POOL.execute(() -> {
             boolean stored = false;
             try {
-                if (incomingStickers.get(key) == bytes) {
-                    stored = putBlob(AssetKind.STICKER_PNG, key, bytes, true);
+                if (incomingAssets.get(key) == bytes) {
+                    stored = putBlob(sticker ? AssetKind.STICKER_PNG : inferKind(bytes), key, bytes, true);
                 }
             } finally {
-                if (incomingStickers.remove(key, bytes) && !stored) stickerRequestQueue.markMissing(key);
+                if (incomingAssets.remove(key, bytes) && !stored && sticker) stickerRequestQueue.markMissing(key);
             }
         });
     }

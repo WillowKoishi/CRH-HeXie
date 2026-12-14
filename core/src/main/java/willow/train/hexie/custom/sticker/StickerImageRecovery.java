@@ -12,7 +12,7 @@ import willow.train.hexie.custom.asset.ContentAddressedBlobStore;
  *
  * <p>Ensures the server only accepts {@code STICKER_IMAGE_RESTORE_C2S} payloads for SHA-256 digests
  * that the server explicitly requested as missing within {@value #REQUEST_EXPIRY_MS} ms, and throttles
- * outbound {@code STICKER_IMAGE_MISSING_S2C} broadcasts to at most once per {@value #REQUEST_COOLDOWN_MS} ms
+ * registration of recovery attempts to at most once per {@value #REQUEST_COOLDOWN_MS} ms
  * per digest per dimension.
  */
 public final class StickerImageRecovery {
@@ -35,7 +35,7 @@ public final class StickerImageRecovery {
     /**
      * Records a recovery request for {@code hash} in {@code dimensionId} if within bounds and past cooldown.
      *
-     * @return {@code true} if the caller should broadcast {@code STICKER_IMAGE_MISSING_S2C} to players in this dimension
+     * @return {@code true} if a new recovery request was registered
      */
     public synchronized boolean beginRequest(String dimensionId, String hash) {
         if (!ContentAddressedBlobStore.validHash(hash)) {
@@ -82,6 +82,13 @@ public final class StickerImageRecovery {
                 requestsByDimension.remove(dim);
             }
         }
+    }
+
+    public synchronized void markCompletedEverywhere(String hash) {
+        requestsByDimension.values().removeIf(requests -> {
+            requests.remove(hash);
+            return requests.isEmpty();
+        });
     }
 
     public synchronized void clearDimension(String dimensionId) {

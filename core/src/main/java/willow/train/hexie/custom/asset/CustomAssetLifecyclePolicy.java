@@ -379,11 +379,13 @@ public final class CustomAssetLifecyclePolicy {
      * Validates a custom sticker decal PNG (&lt;= 2 MiB) via {@link StickerImageValidation} and
      * durably stores/repairs it persistently (never GC-deleted).
      */
-    public synchronized Optional<String> saveStickerPng(byte[] pngBytes) {
+    // These operations use only the final, thread-safe byte stores. Do not hold the world
+    // lifecycle monitor while doing disk I/O or validating an image on a transfer worker.
+    public Optional<String> saveStickerPng(byte[] pngBytes) {
         return saveStickerPng(null, pngBytes);
     }
 
-    public synchronized Optional<String> saveStickerPng(String expectedHash, byte[] pngBytes) {
+    public Optional<String> saveStickerPng(String expectedHash, byte[] pngBytes) {
         if (pngBytes == null || pngBytes.length == 0 || pngBytes.length > MAX_STICKER_PNG_BYTES) {
             return Optional.empty();
         }
@@ -412,12 +414,12 @@ public final class CustomAssetLifecyclePolicy {
      * Validates and stores a ModelWorkbench mesh ({@code .hxmb}) or texture ({@code .png}) blob
      * (&lt;= 16 MiB) persistently in {@link ContentAssetStore}.
      */
-    public synchronized Optional<String> saveWorkbenchAsset(String expectedHash, byte[] bytes) {
+    public Optional<String> saveWorkbenchAsset(String expectedHash, byte[] bytes) {
         AssetKind inferred = isPngMagic(bytes) ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH;
         return saveWorkbenchAsset(inferred, expectedHash, bytes);
     }
 
-    public synchronized Optional<String> saveWorkbenchAsset(AssetKind kind, String expectedHash, byte[] bytes) {
+    public Optional<String> saveWorkbenchAsset(AssetKind kind, String expectedHash, byte[] bytes) {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_WORKBENCH_BLOB_BYTES) {
             return Optional.empty();
         }
@@ -462,7 +464,7 @@ public final class CustomAssetLifecyclePolicy {
     }
 
     /** Reads a verified FreePaint PNG (SHA-256 + decode check on disk when disk-backed). */
-    public synchronized Optional<byte[]> getVerifiedPaintPng(String hash) {
+    public Optional<byte[]> getVerifiedPaintPng(String hash) {
         if (!AssetHash.isValidHex(hash)) {
             return Optional.empty();
         }
@@ -496,7 +498,7 @@ public final class CustomAssetLifecyclePolicy {
     }
 
     /** Reads a verified sticker decal PNG (SHA-256 + {@link StickerImageValidation} on disk when disk-backed). */
-    public synchronized Optional<byte[]> getVerifiedStickerPng(String hash) {
+    public Optional<byte[]> getVerifiedStickerPng(String hash) {
         if (!AssetHash.isValidHex(hash)) {
             return Optional.empty();
         }
@@ -661,7 +663,7 @@ public final class CustomAssetLifecyclePolicy {
         return savePaintPng(expectedHash, pngBytes);
     }
 
-    public synchronized Optional<byte[]> getAsset(String hash) {
+    public Optional<byte[]> getAsset(String hash) {
         if (!AssetHash.isValidHex(hash)) {
             return Optional.empty();
         }
@@ -1231,13 +1233,20 @@ public final class CustomAssetLifecyclePolicy {
 
         private final LongSupplier clockMs;
         private final Map<UploadKey, Assembly> inFlight = new HashMap<>();
+        private final int maxAssemblies;
 
         public UploadStagingPolicy() {
             this(System::currentTimeMillis);
         }
 
         public UploadStagingPolicy(LongSupplier clockMs) {
+            this(clockMs, Integer.MAX_VALUE);
+        }
+
+        public UploadStagingPolicy(LongSupplier clockMs, int maxAssemblies) {
             this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
+            if (maxAssemblies <= 0) throw new IllegalArgumentException("Invalid assembly limit");
+            this.maxAssemblies = maxAssemblies;
         }
 
         public ChunkIngestResult acceptChunk(
@@ -1294,6 +1303,10 @@ public final class CustomAssetLifecyclePolicy {
             UploadKey key = new UploadKey(playerId, normalizedClaimed);
             Assembly asm = inFlight.get(key);
             if (asm == null) {
+                if (inFlight.size() >= maxAssemblies) {
+                    purgeExpiredLocked(nowMs);
+                    if (inFlight.size() >= maxAssemblies) return ChunkIngestResult.rejected("Too many partial transfers");
+                }
                 asm = new Assembly(totalChunks, maxTotalBytes, nowMs);
                 inFlight.put(key, asm);
             } else if (asm.totalChunks != totalChunks || asm.maxTotalBytes != maxTotalBytes) {

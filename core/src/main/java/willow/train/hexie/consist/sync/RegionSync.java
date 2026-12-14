@@ -1,5 +1,6 @@
 package willow.train.hexie.consist.sync;
 
+import java.io.ByteArrayOutputStream;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -9,7 +10,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import willow.train.hexie.consist.sync.ConsistSyncProtocol.RegionMsg;
+import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.RegionKey;
+import willow.train.hexie.track.engine.RegionPage;
 import willow.train.hexie.track.engine.RegionPatch;
 import willow.train.hexie.track.engine.RegionSnapshot;
 
@@ -48,12 +52,85 @@ public final class RegionSync {
     public static final class Cache {
         private final Set<RegionKey> wanted = new HashSet<>();
         private final Map<RegionKey, RegionSnapshot> pages = new HashMap<>();
+        private final Map<RegionKey, ByteArrayOutputStream> fragments = new HashMap<>();
+
+        /** Ordered transport permits references only to complete pages still held by this peer. */
+        private EdgeGeometry sharedEdge(RegionKey key, long id, long revision) {
+            for (var entry : pages.entrySet()) {
+                RegionKey owner = entry.getKey();
+                if (owner.equals(key) || owner.networkId() != key.networkId()
+                        || !owner.dimensionId().equals(key.dimensionId())) continue;
+                EdgeGeometry edge = entry.getValue().edges().get(id);
+                if (edge != null && edge.geometryRevision() == revision) return edge;
+            }
+            return null;
+        }
+
+        public RegionMsg referenceSharedEdges(RegionMsg msg) {
+            Map<Long, Long> refs = new HashMap<>();
+            for (var edge : msg.geometry().values()) {
+                if (sharedEdge(msg.key(), edge.edgeId(), edge.geometryRevision()) != null) {
+                    refs.put(edge.edgeId(), edge.geometryRevision());
+                }
+            }
+            if (refs.isEmpty()) return msg;
+            var inline = new HashMap<>(msg.geometry());
+            refs.keySet().forEach(inline::remove);
+            return withGeometry(msg, inline, refs);
+        }
+
+        /** Missing or changed owners require a self-contained GET_REGION response. */
+        public Optional<RegionMsg> resolveReferences(RegionMsg msg) {
+            if (msg.references().isEmpty()) return Optional.of(msg);
+            var edges = new HashMap<>(msg.geometry());
+            for (var ref : msg.references().entrySet()) {
+                EdgeGeometry edge = sharedEdge(msg.key(), ref.getKey(), ref.getValue());
+                if (edge == null) return Optional.empty();
+                edges.put(ref.getKey(), edge);
+            }
+            return Optional.of(withGeometry(msg, edges, Map.of()));
+        }
+
+        private static RegionMsg withGeometry(RegionMsg msg, Map<Long, EdgeGeometry> edges, Map<Long, Long> refs) {
+            if (msg instanceof RegionMsg.Snapshot s) {
+                var page = s.page().page();
+                var updated = new RegionPage(page.key(), page.regionRevision(),
+                        edges.keySet().stream().sorted().toList(), page.boundary());
+                return new RegionMsg.Snapshot(new RegionSnapshot(updated, edges), s.subscribe(), refs);
+            }
+            var patch = ((RegionMsg.Delta) msg).patch();
+            return new RegionMsg.Delta(new RegionPatch(patch.key(), patch.baseRevision(), patch.newRevision(),
+                    edges, patch.removed(), patch.boundary()), refs);
+        }
+
+        /** A higher priority page may be sent between fragments of a background page. */
+        public Optional<RegionMsg> assemble(RegionMsg msg) {
+            if (!(msg instanceof RegionMsg.Fragment f)) {
+                fragments.remove(msg.key());
+                return Optional.of(msg);
+            }
+            if (f.offset() == 0) fragments.put(f.key(), new ByteArrayOutputStream());
+            var buffer = fragments.get(f.key());
+            if (buffer == null || buffer.size() != f.offset() || f.data().length == 0) {
+                fragments.remove(f.key());
+                throw new IllegalArgumentException("Out-of-order track region fragment");
+            }
+            buffer.writeBytes(f.data());
+            if (!f.last()) return Optional.empty();
+            fragments.remove(f.key());
+            RegionMsg complete = ConsistSyncProtocol.REGION_CODEC.decode(buffer.toByteArray());
+            if (complete instanceof RegionMsg.Fragment || !complete.key().equals(f.key())) {
+                throw new IllegalArgumentException("Invalid fragmented region message");
+            }
+            return Optional.of(complete);
+        }
 
         public void subscribe(RegionKey key) { wanted.add(key); }
 
         public void unsubscribe(RegionKey key) {
             wanted.remove(key);
             pages.remove(key);
+            fragments.remove(key);
         }
 
         public Optional<RegionSnapshot> page(RegionKey key) { return Optional.ofNullable(pages.get(key)); }

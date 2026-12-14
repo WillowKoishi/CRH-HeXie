@@ -53,7 +53,6 @@ public final class CustomClientInit {
                     var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromBlock(pos);
                     mc.setScreen(new FreePaintStudioScreen(initial, anchor, cfg -> {
                         CustomClientAssetCache.setActiveBrushPanelConfig(cfg);
-                        CustomClientAssetCache.uploadMissingPaintBlobs(cfg.allReferencedHashes());
                         CustomNetworkHandlers.sendPaintPanelApply(pos, cfg);
                     }));
                 },
@@ -67,7 +66,6 @@ public final class CustomClientInit {
                     var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromBlock(pos);
                     mc.setScreen(new FreePaintRoofStudioScreen(initial, anchor, acOpen, cfg -> {
                         CustomClientAssetCache.setActiveBrushRoofConfig(cfg);
-                        CustomClientAssetCache.uploadMissingPaintBlobs(cfg.allReferencedHashes());
                         CustomNetworkHandlers.sendPaintRoofApply(pos, cfg);
                     }));
                 },
@@ -86,7 +84,6 @@ public final class CustomClientInit {
                                 || active.wallHeight() != RoofConfig.DEFAULT_WALL_HEIGHT
                                 || active.verticalOffset() != 0);
                         if (!sample && hasActive) {
-                            CustomClientAssetCache.uploadMissingPaintBlobs(active.allReferencedHashes());
                             CustomNetworkHandlers.sendPaintRoofApply(pos, active);
                             if (player != null) {
                                 player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
@@ -101,7 +98,6 @@ public final class CustomClientInit {
                         PanelConfig active = CustomClientAssetCache.activeBrushPanelConfig();
                         boolean hasActive = active != null && active.hasAnyTexture();
                         if (!sample && hasActive) {
-                            CustomClientAssetCache.uploadMissingPaintBlobs(active.allReferencedHashes());
                             CustomNetworkHandlers.sendPaintPanelApply(pos, active);
                             if (player != null) {
                                 player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
@@ -184,7 +180,6 @@ public final class CustomClientInit {
                     var anchor = FreePaintEntranceAnimator.WorldAnchor.captureFromBlock(pos);
                     mc.setScreen(new FreePaintOmniStudioScreen(initial, anchor, cfg -> {
                         CustomClientAssetCache.setActiveBrushOmniConfig(cfg);
-                        CustomClientAssetCache.uploadMissingPaintBlobs(cfg.allReferencedHashes());
                         CustomNetworkHandlers.sendPaintOmniApply(pos, cfg);
                     }));
                 },
@@ -207,7 +202,6 @@ public final class CustomClientInit {
                             || Float.compare(active.offsetZ(), 0.0f) != 0
                             || active.noCollision());
                     if (!sample && hasActive) {
-                        CustomClientAssetCache.uploadMissingPaintBlobs(active.allReferencedHashes());
                         CustomNetworkHandlers.sendPaintOmniApply(pos, active);
                         if (player != null) {
                             player.displayClientMessage(Component.translatable("message.hexie.free_paint.stamped"), true);
@@ -302,7 +296,7 @@ public final class CustomClientInit {
         });
 
         CustomNetworkHandlers.setClientReceivers(
-                CustomClientAssetCache::putLocalBlob,
+                CustomClientAssetCache::onAssetDownload,
                 StickerClientController::onChunkSync,
                 StickerClientController::hasStickerTouching);
         CustomNetworkHandlers.setClientPaintSyncReceivers(
@@ -332,7 +326,7 @@ public final class CustomClientInit {
             StickerClientController.clearAll();
             CustomClientAssetCache.onServerDisconnect(event.getConnection());
             CrhPanelStorage.clearSessionUploads();
-            CustomNetworkHandlers.clearClientDownloadStaging();
+            CustomNetworkHandlers.clearClientDownloadStaging(event.getConnection());
         });
     }
 

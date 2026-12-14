@@ -2,7 +2,7 @@ package willow.train.hexie.running.sync;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -16,7 +16,6 @@ import java.util.function.Function;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.model.DerailState;
-import willow.train.hexie.consist.sync.ConsistSyncProtocol;
 import willow.train.hexie.consist.sync.RegionSync;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
 import willow.train.hexie.running.sync.TrainMotionProtocol.TrainMetaMsg;
@@ -42,6 +41,8 @@ public final class ServerTrainSyncScheduler {
     public static final double DEFAULT_TRAIN_AOI_RADIUS_M = 320.0;
     public static final double DEFAULT_TRAIN_AOI_EXIT_RADIUS_M = 352.0;
     public static final int DEFAULT_REGION_RADIUS = 2;
+    /** Uncompressed L0 payload bytes per player per server tick, including fragmentation headers. */
+    public static final int REGION_BYTES_PER_TICK = 32 * 1024;
     public static final int MOVING_HEARTBEAT_INTERVAL_TICKS = 4;
     public static final int HIGH_SPEED_HEARTBEAT_INTERVAL_TICKS = 2;
     public static final double HIGH_SPEED_HEARTBEAT_THRESHOLD_MPS = 25.0;
@@ -52,7 +53,7 @@ public final class ServerTrainSyncScheduler {
     public record PlayerTickOutput(
             List<TrainMetaMsg> metaMessages,
             Optional<TrainMotionBatchMsg> motionBatch,
-            List<ConsistSyncProtocol.RegionMsg> regionMessages) {
+            List<byte[]> regionPayloads) {
         public static final PlayerTickOutput EMPTY = new PlayerTickOutput(List.of(), Optional.empty(), List.of());
 
         public PlayerTickOutput(List<TrainMetaMsg> metaMessages, Optional<TrainMotionBatchMsg> motionBatch) {
@@ -62,7 +63,7 @@ public final class ServerTrainSyncScheduler {
         public PlayerTickOutput {
             metaMessages = List.copyOf(metaMessages);
             Objects.requireNonNull(motionBatch, "motionBatch");
-            regionMessages = List.copyOf(regionMessages);
+            regionPayloads = List.copyOf(regionPayloads);
         }
     }
 
@@ -83,6 +84,7 @@ public final class ServerTrainSyncScheduler {
         int lastRegionCenterZ = Integer.MIN_VALUE;
         Function<RegionKey, RegionSnapshot> currentSnapshotProvider;
         final RegionSync.Subscription subscription;
+        final RegionSendQueue regions = new RegionSendQueue();
         final Set<RegionKey> windowRegions = new LinkedHashSet<>();
         final Map<UUID, Set<RegionKey>> trainPinnedRegions = new HashMap<>();
         final Set<RegionKey> activeRegions = new LinkedHashSet<>();
@@ -143,12 +145,8 @@ public final class ServerTrainSyncScheduler {
         players.clear();
     }
 
-    /**
-     * Updates a player's L0 track-region subscription window around {@code (playerX, playerZ)},
-     * emitting {@link ConsistSyncProtocol.RegionMsg.Leave} for departed regions and
-     * {@link ConsistSyncProtocol.RegionMsg.Snapshot} for newly entered regions.
-     */
-    public List<ConsistSyncProtocol.RegionMsg> updatePlayerRegionWindow(
+    /** Queue window changes. tickPlayer assigns the shared budget after discovering train routes. */
+    public void updatePlayerRegionWindow(
             UUID playerId,
             String dimensionId,
             double playerX,
@@ -172,7 +170,7 @@ public final class ServerTrainSyncScheduler {
                 && regionX == state.lastRegionCenterX
                 && regionZ == state.lastRegionCenterZ
                 && !state.activeRegions.isEmpty()) {
-            return List.of();
+            return;
         }
         if (!dimensionId.equals(state.lastRegionDim)) {
             state.trainPinnedRegions.clear();
@@ -200,7 +198,6 @@ public final class ServerTrainSyncScheduler {
             retained.addAll(pinned);
         }
 
-        List<ConsistSyncProtocol.RegionMsg> messages = new ArrayList<>();
         // Unsubscribe departed regions first
         List<RegionKey> departed = new ArrayList<>();
         for (RegionKey existing : state.activeRegions) {
@@ -212,41 +209,31 @@ public final class ServerTrainSyncScheduler {
             state.activeRegions.remove(oldKey);
             state.activeRegionsVersion++;
             state.subscription.unsubscribe(oldKey);
-            messages.add(new ConsistSyncProtocol.RegionMsg.Leave(oldKey));
+            state.regions.leave(oldKey);
         }
 
         // Subscribe newly entered regions
         for (RegionKey key : target) {
             if (state.activeRegions.add(key)) {
                 state.activeRegionsVersion++;
-                RegionSnapshot snap = state.subscription.subscribe(key);
-                messages.add(new ConsistSyncProtocol.RegionMsg.Snapshot(snap, true));
+                state.regions.snapshot(state.subscription.subscribe(key), false);
             }
         }
-        return messages.isEmpty() ? List.of() : List.copyOf(messages);
     }
 
     /** Routes each {@link RegionPatch} strictly to players currently subscribed to {@code patch.key()}. */
-    public Map<UUID, List<ConsistSyncProtocol.RegionMsg>> publishRegionPatches(Collection<RegionPatch> patches) {
-        if (patches == null || patches.isEmpty() || players.isEmpty()) {
-            return Map.of();
-        }
-        Map<UUID, List<ConsistSyncProtocol.RegionMsg>> routed = new LinkedHashMap<>();
-        for (Map.Entry<UUID, PlayerSyncState> entry : players.entrySet()) {
-            List<RegionPatch> matched = entry.getValue().subscription.publish(patches);
-            if (!matched.isEmpty()) {
-                List<ConsistSyncProtocol.RegionMsg> msgs = new ArrayList<>(matched.size());
-                for (RegionPatch patch : matched) {
-                    msgs.add(new ConsistSyncProtocol.RegionMsg.Delta(patch));
-                }
-                routed.put(entry.getKey(), List.copyOf(msgs));
+    public void publishRegionPatches(Collection<RegionPatch> patches) {
+        if (patches == null || patches.isEmpty()) return;
+        for (PlayerSyncState state : players.values()) {
+            for (RegionPatch patch : state.subscription.publish(patches)) {
+                state.regions.patch(patch, state.subscription);
+                state.activeRegionsVersion++;
             }
         }
-        return routed.isEmpty() ? Map.of() : Collections.unmodifiableMap(routed);
     }
 
-    /** Handles client on-demand/recovery {@code GET_REGION}, subscribing if needed and returning a snapshot. */
-    public Optional<ConsistSyncProtocol.RegionMsg> handleGetRegion(
+    /** On-demand subscriptions and repairs always carry full geometry under the normal budget. */
+    public void handleGetRegion(
             UUID playerId,
             RegionKey key,
             Function<RegionKey, RegionSnapshot> snapshotProvider) {
@@ -254,13 +241,11 @@ public final class ServerTrainSyncScheduler {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(snapshotProvider, "snapshotProvider");
         PlayerSyncState state = players.computeIfAbsent(playerId, ignored -> new PlayerSyncState());
-        state.currentSnapshotProvider = snapshotProvider;
-        RegionSnapshot snap = safeSnapshot(snapshotProvider, key);
-        state.subscription.subscribe(snap);
-        if (state.activeRegions.add(key)) {
-            state.activeRegionsVersion++;
-        }
-        return Optional.of(new ConsistSyncProtocol.RegionMsg.Snapshot(snap, true));
+        RegionSnapshot snapshot = safeSnapshot(snapshotProvider, key);
+        state.subscription.subscribe(snapshot);
+        state.activeRegions.add(key);
+        state.regions.snapshot(snapshot, true);
+        state.activeRegionsVersion++;
     }
 
     /**
@@ -321,11 +306,19 @@ public final class ServerTrainSyncScheduler {
         }
 
         // 3. Emit metadata changes, on-demand train L0 regions, & gated motion updates for each visible train
-        List<ConsistSyncProtocol.RegionMsg> regionMessages = new ArrayList<>();
+        state.regions.beginTick(serverTick);
+        List<byte[]> regionPayloads = new ArrayList<>();
         List<TrainMetaMsg> metaMessages = new ArrayList<>();
         List<TrainMotionEntry> updatedTrains = new ArrayList<>();
 
-        for (UUID trainId : nowVisible) {
+        // The rider's own train takes precedence over other trains entering the AOI this tick.
+        Collection<UUID> sendOrder = nowVisible;
+        if (!forced.isEmpty() && nowVisible.size() > 1) {
+            var ordered = new ArrayList<>(nowVisible);
+            ordered.sort(Comparator.comparing(id -> !forced.contains(id)));
+            sendOrder = ordered;
+        }
+        for (UUID trainId : sendOrder) {
             Optional<TrainSimulationWorld.TrainMotionStatus> statusOpt = sim.probeTrainMotionStatus(trainId);
             if (statusOpt.isEmpty()) continue;
             TrainSimulationWorld.TrainMotionStatus status = statusOpt.get();
@@ -354,7 +347,8 @@ public final class ServerTrainSyncScheduler {
             boolean movingHeartbeat = !status.stopped()
                     && prev != null
                     && (serverTick - prev.lastSentTick) >= heartbeatInterval;
-            boolean regionsChanged = prev != null && prev.lastRegionsVersion != state.activeRegionsVersion;
+            boolean regionsChanged = prev != null && (prev.lastRegionsVersion != state.activeRegionsVersion
+                    || (prev.lastUsedFallback && state.trainPinnedRegions.containsKey(trainId)));
 
             // Fast-path: avoid calling extractTrainMotionSnapshot at 20 Hz on non-trigger ticks!
             if (!newlyEntered && !metaChanged && !derailChanged && !routeChanged
@@ -371,8 +365,7 @@ public final class ServerTrainSyncScheduler {
             TrainMotionEntry probeEntry = probe.entry();
 
             boolean derailed = probeEntry.derailStatus() == DerailState.Status.DERAILED;
-            // On-demand pin & subscribe any L0 regions required by this visible on-track train's route
-            // BEFORE emitting TRAIN_MOTION_S2C, eliminating high-speed region-boundary fallback flips!
+            // A subscription is only usable once every fragment has gone out ahead of motion.
             if (!derailed && probeEntry.onTrack() && !probe.requiredRegions().isEmpty()) {
                 Set<RegionKey> prevPinned = state.trainPinnedRegions.put(trainId, probe.requiredRegions());
                 if (prevPinned != null && !prevPinned.equals(probe.requiredRegions())) {
@@ -382,18 +375,18 @@ public final class ServerTrainSyncScheduler {
                     for (RegionKey reqKey : probe.requiredRegions()) {
                         if (state.activeRegions.add(reqKey)) {
                             state.activeRegionsVersion++;
-                            RegionSnapshot snap = state.subscription.subscribe(reqKey);
-                            regionMessages.add(new ConsistSyncProtocol.RegionMsg.Snapshot(snap, true));
+                            state.regions.snapshot(state.subscription.subscribe(reqKey), false);
                         }
                     }
                 }
+                state.regions.drain(probe.requiredRegions(), regionPayloads);
             } else if (state.trainPinnedRegions.remove(trainId) != null) {
                 pinnedChanged = true;
             }
 
             boolean hasAllRegions = probeEntry.onTrack()
                     && !probe.requiredRegions().isEmpty()
-                    && state.activeRegions.containsAll(probe.requiredRegions());
+                    && state.regions.ready(probe.requiredRegions());
             boolean needFallback = derailed || !hasAllRegions;
             boolean fallbackFlipped = prev != null && prev.lastUsedFallback != needFallback;
 
@@ -458,20 +451,21 @@ public final class ServerTrainSyncScheduler {
                     state.activeRegions.remove(oldKey);
                     state.activeRegionsVersion++;
                     state.subscription.unsubscribe(oldKey);
-                    regionMessages.add(new ConsistSyncProtocol.RegionMsg.Leave(oldKey));
+                    state.regions.leave(oldKey);
                 }
             }
         }
 
+        state.regions.drainBackground(regionPayloads);
         if (updatedTrains.isEmpty() && removedTrainIds.isEmpty()) {
-            return (metaMessages.isEmpty() && regionMessages.isEmpty())
+            return (metaMessages.isEmpty() && regionPayloads.isEmpty())
                     ? PlayerTickOutput.EMPTY
-                    : new PlayerTickOutput(metaMessages, Optional.empty(), regionMessages);
+                    : new PlayerTickOutput(metaMessages, Optional.empty(), regionPayloads);
         }
         return new PlayerTickOutput(
                 metaMessages,
                 Optional.of(new TrainMotionBatchMsg(serverTick, updatedTrains, removedTrainIds)),
-                regionMessages);
+                regionPayloads);
     }
 
     public boolean isPlayerTrackingTrain(UUID playerId, UUID trainId) {

@@ -60,7 +60,7 @@ public final class NeoForgeConsistRuntimeBridge {
     private static final Set<TrackNetwork> PATCH_LISTENED_NETWORKS =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Consumer<RegionPatch> REGION_PATCH_LISTENER =
-            patch -> broadcastRegionPatches(List.of(patch));
+            patch -> SYNC_SCHEDULER.publishRegionPatches(List.of(patch));
     private static volatile boolean registered = false;
     private static ConsistManager boundConsists;
     private static long lastBroadcastCompositionRev = -1L;
@@ -175,8 +175,7 @@ public final class NeoForgeConsistRuntimeBridge {
             TrackNetwork net = NeoForgeHexieServerState.trackNetwork(dim);
             if (net == null) return;
             ensurePatchListenerBound(net);
-            SYNC_SCHEDULER.handleGetRegion(playerId, key, k -> net.graph().snapshot(k)).ifPresent(msg ->
-                    ctx.reply(ConsistSyncProtocol.REGION, ConsistSyncProtocol.REGION_CODEC.encode(msg)));
+            SYNC_SCHEDULER.handleGetRegion(playerId, key, k -> net.graph().snapshot(k));
         });
 
         HexieCore.network().register(PacketDirection.C2S, ConsistSyncProtocol.L1_MAP_SUBSCRIBE_C2S, (ctx, payload) -> {
@@ -493,9 +492,8 @@ public final class NeoForgeConsistRuntimeBridge {
                 new Point3(sp.getX(), sp.getY(), sp.getZ()),
                 sim,
                 forceVisible);
-        for (ConsistSyncProtocol.RegionMsg rmsg : out.regionMessages()) {
-            HexieCore.network().sendToPlayer(sp.getUUID(), ConsistSyncProtocol.REGION,
-                    ConsistSyncProtocol.REGION_CODEC.encode(rmsg));
+        for (byte[] payload : out.regionPayloads()) {
+            HexieCore.network().sendToPlayer(sp.getUUID(), ConsistSyncProtocol.REGION, payload);
         }
         for (TrainMotionProtocol.TrainMetaMsg meta : out.metaMessages()) {
             HexieCore.network().sendToPlayer(sp.getUUID(), TrainMotionProtocol.TRAIN_META_S2C,
@@ -514,29 +512,13 @@ public final class NeoForgeConsistRuntimeBridge {
         TrackNetwork net = NeoForgeHexieServerState.trackNetwork(level);
         if (net == null) return;
         ensurePatchListenerBound(net);
-        List<ConsistSyncProtocol.RegionMsg> regionMsgs = SYNC_SCHEDULER.updatePlayerRegionWindow(
+        SYNC_SCHEDULER.updatePlayerRegionWindow(
                 sp.getUUID(), dimId, sp.getX(), sp.getZ(), k -> net.graph().snapshot(k));
-        for (ConsistSyncProtocol.RegionMsg rmsg : regionMsgs) {
-            HexieCore.network().sendToPlayer(sp.getUUID(), ConsistSyncProtocol.REGION,
-                    ConsistSyncProtocol.REGION_CODEC.encode(rmsg));
-        }
     }
 
     private static void ensurePatchListenerBound(TrackNetwork net) {
         if (net != null && PATCH_LISTENED_NETWORKS.add(net)) {
             net.addPatchListener(REGION_PATCH_LISTENER);
-        }
-    }
-
-    private static void broadcastRegionPatches(List<RegionPatch> patches) {
-        if (patches == null || patches.isEmpty()) return;
-        Map<UUID, List<ConsistSyncProtocol.RegionMsg>> routed = SYNC_SCHEDULER.publishRegionPatches(patches);
-        for (var entry : routed.entrySet()) {
-            UUID playerId = entry.getKey();
-            for (ConsistSyncProtocol.RegionMsg msg : entry.getValue()) {
-                HexieCore.network().sendToPlayer(playerId, ConsistSyncProtocol.REGION,
-                        ConsistSyncProtocol.REGION_CODEC.encode(msg));
-            }
         }
     }
 

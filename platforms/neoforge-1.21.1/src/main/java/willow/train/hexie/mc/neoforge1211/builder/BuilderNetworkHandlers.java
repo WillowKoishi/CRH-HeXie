@@ -379,7 +379,8 @@ public final class BuilderNetworkHandlers {
         registerC2S(BLUEPRINT_UPLOAD_INIT_C2S, BuilderNetworkHandlers::handleBlueprintUploadInit);
         registerC2S(BLUEPRINT_UPLOAD_CHUNK_C2S, BuilderNetworkHandlers::handleBlueprintUploadChunk);
         registerC2S(BLUEPRINT_TRANSFER_ACK_C2S, BuilderNetworkHandlers::handleDownloadAckFromClient);
-        registerC2S(BLUEPRINT_PICK_BLOCK_C2S, BuilderNetworkHandlers::handleBlueprintPickBlock);
+        registerC2S(BLUEPRINT_PICK_BLOCK_C2S, (player, payload) ->
+                CustomNetworkHandlers.afterPlayerUploads(player, () -> handleBlueprintPickBlock(player, payload)));
         registerC2S(BLUEPRINT_DISCARD_CARRIED_C2S, BuilderNetworkHandlers::handleBlueprintDiscardCarried);
         registerC2S(BLUEPRINT_PREVIEW_REQ_C2S, BuilderNetworkHandlers::handleBlueprintPreviewReq);
         registerC2S(BENCH_CONFIG_C2S, BuilderNetworkHandlers::handleBenchConfig);
@@ -629,7 +630,7 @@ public final class BuilderNetworkHandlers {
         }
 
         byte[] compressedNbt = encodeWhitelistedPickCustomData(stack);
-        sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
+        CustomNetworkHandlers.afterAssetUploads(() -> sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
             out.writeInt(containerId);
             out.writeUTF(id.toString());
             out.writeBoolean(fullStack);
@@ -639,7 +640,7 @@ public final class BuilderNetworkHandlers {
             } else {
                 out.writeInt(0);
             }
-        });
+        }));
     }
 
     private static byte[] encodeWhitelistedPickCustomData(ItemStack stack) {

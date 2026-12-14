@@ -42,7 +42,8 @@ public final class NeoForgeNetworkChannel implements NetworkChannel {
     private final NetworkRegistry registry = new NetworkRegistry();
 
     public void onRegisterPayloads(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar(HexieCore.PROTOCOL_VERSION);
+        // Only the NeoForge transport uses shared-edge references and fragmented track pages.
+        PayloadRegistrar registrar = event.registrar(HexieCore.PROTOCOL_VERSION + ".1");
         registrar.playBidirectional(RawEnvelope.TYPE, RawEnvelope.STREAM_CODEC, this::handleEnvelope);
     }
 
