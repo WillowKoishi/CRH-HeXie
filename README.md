@@ -67,7 +67,7 @@ CRH Hexie works smoothly with Create: Steam'n'Rails, Create: Simurail, Create: A
 ## License
 
 - **Code, build scripts and documentation:** [MIT](LICENSE.txt), unless a separate notice states otherwise.
-- **Artwork in `art_assets/`:** [GNU GPL version 3 only (`GPL-3.0-only`)](art_assets/LICENSE.txt), including artwork in its subdirectories and asset archives. See the [art asset licensing scope](art_assets/README.md).
+- **Artwork in `art_assets/`:** [GNU GPL version 3 only (`GPL-3.0-only`)](art_assets/LICENSE.txt), including artwork in its subdirectories and asset archives. See the [art asset licensing scope](art_assets/README.md) and [source-to-export map](art_assets/ASSET_MAP.md) ([`MANIFEST.json`](art_assets/MANIFEST.json)).
 - **Third-party components:** retain their original licenses and copyright notices; see [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) and the notices accompanying those components.
 
 The GPLv3 license for the artwork does not change the MIT license of the project's code.

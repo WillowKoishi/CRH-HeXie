@@ -4,7 +4,8 @@ License reference revision: 3d4322b07fa208ff65c181bbcae4f50cd68b119f
 
 HeXie includes inherited and modified KuaYue code and assets. The upstream
 MIT copyright and permission notice is preserved in
-META-INF/licenses/kuayue/MIT.txt (in the repository under src/main/resources/).
+META-INF/licenses/kuayue/MIT.txt (in this repository at
+resources/core-main/META-INF/licenses/kuayue/MIT.txt).
 Copyright (c) 2022 WillowKoishi(Team FairingStudio)
 This notice applies to the inherited portions; it does not attribute all
 HeXie content to the upstream author. Preserve any additional file-level
@@ -19,10 +20,9 @@ HeXie includes code derived from Create, with modifications by HeXie
 contributors. The copyright and MIT license notice below applies to the
 Create-derived portions of the following files:
 
-- src/main/java/willow/train/hexie/blocks/semaphore/through/ThroughSignalBlock.java
-- src/main/java/willow/train/hexie/blocks/semaphore/through/ThroughSignalBlockEntity.java
-- src/main/java/willow/train/hexie/client/render/blockentity/ThroughSignalRenderer.java
-- src/main/java/willow/train/hexie/compat/create/CreateAssemblyWorld.java
+- compat/create-neoforge-1.21.1/src/main/java/willow/train/hexie/compat/create/blocks/ThroughSignalBlock.java
+- compat/create-neoforge-1.21.1/src/main/java/willow/train/hexie/compat/create/blocks/ThroughSignalBlockEntity.java
+- compat/create-neoforge-1.21.1/src/main/java/willow/train/hexie/compat/create/client/ThroughSignalRenderer.java
 
 The following license applies to the Create-derived portions. HeXie's
 own license does not replace the original copyright and permission notice.
@@ -53,9 +53,15 @@ SOFTWARE.
 HeXie Fonts companion mod
 
 Font binaries, sign font profiles and their licenses are distributed in the
-separate HeXie Fonts JAR. See that JAR's META-INF/THIRD_PARTY_NOTICES.txt and
-META-INF/licenses/. The main mod does not bundle these font resources.
-The development tree and sources JAR retain the font resources and notices.
+separate HeXie Fonts JAR (for both NeoForge 1.21.1 and Forge 1.20.1).
+See that JAR's META-INF/THIRD_PARTY_NOTICES.txt and META-INF/licenses/.
+In this repository, the font binaries/profiles live under
+resources/core-generated/assets/hexie/sign_fonts/, the font notices live at
+resources/fonts/common/META-INF/THIRD_PARTY_NOTICES.txt, and the upstream
+font licenses live under resources/core-main/META-INF/licenses/sign-fonts/
+and resources/core-main/META-INF/licenses/tex-gyre/. The main mod does not
+bundle these font resources. The development tree and sources JAR retain the
+font resources and notices.
 
 
 Create Simurail (bogey selection interface)
@@ -63,17 +69,21 @@ Upstream: https://github.com/Crystaelix/Create-Simurail
 Source version: 0.1.0+mc1.21.1+a923282 (revision a923282)
 License: https://github.com/Crystaelix/Create-Simurail/blob/a923282/LICENSE
 
-HeXie's bogey selection screen and supporting widgets adapt the layout,
-interaction and preview behavior of Simurail's PhysicsBogeyMenuScreen and
-SLabel. The background texture at
-assets/hexie/textures/gui/bogey_selection.png is an unmodified copy of
-Simurail's assets/simurail/textures/gui/physics_bogey_menu.png.
+HeXie's bogey selection screen
+(platforms/neoforge-1.21.1/src/main/java/willow/train/hexie/mc/neoforge1211/running/BogeySelectionScreen.java)
+and supporting widgets adapt the layout, interaction and preview behavior of
+Simurail's PhysicsBogeyMenuScreen and SLabel. The background texture at
+assets/hexie/textures/gui/bogey_selection.png (in this repository at
+resources/core-main/assets/hexie/textures/gui/bogey_selection.png) is an
+unmodified copy of Simurail's
+assets/simurail/textures/gui/physics_bogey_menu.png.
 The upstream screen credits its preview rendering code to Blocks & Bogies;
 that attribution is retained here for the adapted preview implementation.
 
 Copyright (c) 2026 TheLMiffy1111
 The upstream MIT copyright and permission notice is preserved in
-META-INF/licenses/simurail/MIT.txt (under src/main/resources/ in the repository).
+META-INF/licenses/simurail/MIT.txt (in this repository at
+resources/core-main/META-INF/licenses/simurail/MIT.txt).
 HeXie's own license does not replace the original notice for these portions.
 
 
@@ -83,5 +93,10 @@ License: MIT License
 
 Copyright (c) 2026 WillowKoishi (https://github.com/WillowKoishi/)
 The NeoForge 1.21.1 distribution bundles the minimal pure-Java WillowTracker runtime
-modules (willowtracker-model, willowtracker-core, willowtracker-codec) via Jar-in-Jar
+modules (willowtracker-model, willowtracker-core, willowtracker-codec; in this
+repository under platforms/neoforge-1.21.1/libs/) via Jar-in-Jar
 under META-INF/jarjar/willowtracker-runtime-0.1.0-SNAPSHOT.jar.
+The upstream MIT copyright and permission notice is preserved in
+META-INF/licenses/willowtracker/MIT.txt (in this repository at
+resources/core-main/META-INF/licenses/willowtracker/MIT.txt) and inside the
+bundled runtime JAR at META-INF/LICENSE.txt.

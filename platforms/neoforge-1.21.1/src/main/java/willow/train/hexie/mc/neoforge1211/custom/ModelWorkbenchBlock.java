@@ -44,7 +44,7 @@ public class ModelWorkbenchBlock extends Block implements EntityBlock {
     private static final VoxelShape DEFAULT_INTERACT_SHAPE = Block.box(3, 3, 3, 13, 13, 13);
 
     public ModelWorkbenchBlock(Properties properties) {
-        super(properties);
+        super(properties.noOcclusion().dynamicShape().forceSolidOn());
         this.registerDefaultState(this.stateDefinition.any()
                 .setValue(OPEN, false)
                 .setValue(POWERED, false)

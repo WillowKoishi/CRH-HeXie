@@ -39,7 +39,7 @@ public class FreePaintPanelBlock extends BaseEntityBlock {
     public static final DirectionProperty FACING = BlockStateProperties.FACING;
 
     public FreePaintPanelBlock(Properties properties) {
-        super(properties.noOcclusion().dynamicShape());
+        super(properties.noOcclusion().dynamicShape().forceSolidOn());
         registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH));
     }
 

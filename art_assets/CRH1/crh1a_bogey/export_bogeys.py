@@ -10,7 +10,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent
 ROOT = SOURCE.parents[2]
-RESOURCES = ROOT / "src/generated/resources"
+RESOURCES = ROOT / "resources/packs/crh1a"
 MODELS = RESOURCES / "assets/hexie/models/block/bogey"
 TEXTURES = RESOURCES / "assets/hexie/textures/block/bogey"
 # These visible, fully textured meshes were disabled together with the frame's wheel references.
