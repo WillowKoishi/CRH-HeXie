@@ -244,7 +244,6 @@ public final class LegacyCreateTrainMigrator {
             persist(server, ConsistSavedData.DATA_NAME, ConsistSavedData.getOrCreate(server.overworld()));
             replacements.keySet().forEach(inbox::complete);
             data.setDirty();
-            state.recordSessionTrains(migrated);
 
             // HeXie already owns these trains. Import only Create's execution metadata.
             for (var group : replacements.values()) {

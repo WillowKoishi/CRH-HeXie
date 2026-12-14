@@ -26,11 +26,6 @@ public final class LegacyMigrationSavedData extends SavedData {
     private final Set<UUID> migratedSnapshots = new LinkedHashSet<>();
     private final Set<UUID> migratedEntities = new LinkedHashSet<>();
 
-    // Transient per-server-boot notification counters (not saved across restarts).
-    private transient int sessionTrainsMigrated;
-    private transient int sessionAssetsMigrated;
-    private transient final Set<UUID> notifiedPlayers = new LinkedHashSet<>();
-
     public static LegacyMigrationSavedData getOrCreate(MinecraftServer server) {
         if (server == null) {
             return new LegacyMigrationSavedData();
@@ -53,7 +48,6 @@ public final class LegacyMigrationSavedData extends SavedData {
         this.assetsMigrated = complete;
         if (newlyImported > 0) {
             this.totalAssetsMigrated += newlyImported;
-            this.sessionAssetsMigrated += newlyImported;
         }
         setDirty();
     }
@@ -100,30 +94,6 @@ public final class LegacyMigrationSavedData extends SavedData {
         if (entityId != null && migratedEntities.add(entityId)) {
             setDirty();
         }
-    }
-
-    public void recordSessionTrains(int count) {
-        if (count > 0) {
-            this.sessionTrainsMigrated += count;
-        }
-    }
-
-    public int sessionTrainsMigrated() {
-        return sessionTrainsMigrated;
-    }
-
-    public int sessionAssetsMigrated() {
-        return sessionAssetsMigrated;
-    }
-
-    public boolean consumePlayerNotice(UUID playerId) {
-        if (playerId == null) {
-            return false;
-        }
-        if (sessionTrainsMigrated <= 0 && sessionAssetsMigrated <= 0) {
-            return false;
-        }
-        return notifiedPlayers.add(playerId);
     }
 
     public Set<UUID> migratedCreateTrains() {

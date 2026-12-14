@@ -5,9 +5,7 @@ import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.neoforged.api.distmarker.Dist;
@@ -16,7 +14,6 @@ import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
@@ -58,7 +55,6 @@ final class HexieCreateMigrateBootstrap {
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, HexieCreateMigrateBootstrap::onServerStarted);
         NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, HexieCreateMigrateBootstrap::afterTrackSync);
         NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onRegisterCommands);
-        NeoForge.EVENT_BUS.addListener(HexieCreateMigrateBootstrap::onPlayerLoggedIn);
         LOGGER.info("[HeXie Create Migrate] Legacy Create save migration module initialized.");
     }
 
@@ -77,20 +73,8 @@ final class HexieCreateMigrateBootstrap {
     private static void onServerStarted(ServerStartedEvent event) {
         lastGraphGeneration = CreateTrackGraphBridge.syncGeneration();
         try {
-            LegacyCreateTrainMigrator.MigrationResult result =
-                    LegacyCreateTrainMigrator.migrateServer(event.getServer(),
-                            PaintRegistrySavedData.get(event.getServer()).lastLegacyImport());
-            if (result.trainsMigrated() > 0 || result.assetsMigrated() > 0) {
-                LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(event.getServer());
-                for (ServerPlayer player : event.getServer().getPlayerList().getPlayers()) {
-                    if (state.consumePlayerNotice(player.getUUID())) {
-                        player.sendSystemMessage(Component.translatable(
-                                "hexie_create_migrate.notice.done",
-                                state.sessionTrainsMigrated(),
-                                state.sessionAssetsMigrated()));
-                    }
-                }
-            }
+            LegacyCreateTrainMigrator.migrateServer(event.getServer(),
+                    PaintRegistrySavedData.get(event.getServer()).lastLegacyImport());
         } catch (Exception ex) {
             LOGGER.error("[HeXie Create Migrate] Automatic legacy world migration pass failed", ex);
         }
@@ -98,19 +82,6 @@ final class HexieCreateMigrateBootstrap {
 
     private static void onRegisterCommands(RegisterCommandsEvent event) {
         MigrateCommand.register(event.getDispatcher());
-    }
-
-    private static void onPlayerLoggedIn(PlayerEvent.PlayerLoggedInEvent event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)) {
-            return;
-        }
-        LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(player.server);
-        if (state.consumePlayerNotice(player.getUUID())) {
-            player.sendSystemMessage(Component.translatable(
-                    "hexie_create_migrate.notice.done",
-                    state.sessionTrainsMigrated(),
-                    state.sessionAssetsMigrated()));
-        }
     }
 
     private static final class ClientHooks {
