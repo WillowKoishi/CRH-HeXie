@@ -9,8 +9,8 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * Discovery queues an image once. Only renewed render demand can retry a lost response.
- * Completed and timed-out requests are never scanned by the per-tick drain.
+ * Discovery queues an image once. Renewed render demand or an interrupted transfer
+ * can retry it. The per-tick drain only visits queued requests.
  */
 final class ImageRequestQueue {
     private static final int MAX_ATTEMPTS = 3;
@@ -22,6 +22,7 @@ final class ImageRequestQueue {
         long lastDemand;
         long next;
         int count;
+        boolean interrupted;
     }
 
     private final Set<String> ready = new LinkedHashSet<>();
@@ -36,16 +37,35 @@ final class ImageRequestQueue {
     private boolean due(String hash, long now) {
         Attempt attempt = sent.get(hash);
         if (attempt == null) return true;
-        // A new visit can discover a manual repair even without a manifest delta.
-        if (now - attempt.lastDemand >= REARM_MS) attempt.count = 0;
-        attempt.lastDemand = now;
+        // A visible block keeps issuing demand. Measure the cooldown from the last
+        // actual request or negative reply, not from the most recent render frame.
+        if (attempt.count >= MAX_ATTEMPTS && now - attempt.lastDemand >= REARM_MS) {
+            attempt.count = 0;
+        }
         return attempt.count < MAX_ATTEMPTS && now >= attempt.next;
     }
 
     private void dispatched(String hash, long now) {
         Attempt attempt = sent.computeIfAbsent(hash, ignored -> new Attempt());
+        attempt.interrupted = false;
         attempt.lastDemand = now;
         attempt.next = now + (BlobRequestQueue.INITIAL_RETRY_MS << attempt.count++);
+        inFlight.put(hash, now + BlobRequestQueue.INITIAL_RETRY_MS);
+    }
+
+    /** Keep login prefetch bounded even when many pages of hashes arrive before the first PNG. */
+    synchronized int paintSlots(long now, int limit) {
+        inFlight.values().removeIf(deadline -> now >= deadline);
+        return Math.min(limit, CustomClientAssetManager.DEFAULT_MAX_BATCH_REQUEST * 2 - inFlight.size());
+    }
+
+    synchronized void interrupted(String hash, long now) {
+        Attempt attempt = sent.get(hash);
+        if (attempt == null || attempt.interrupted || attempt.count >= MAX_ATTEMPTS) return;
+        attempt.interrupted = true;
+        inFlight.remove(hash);
+        attempt.next = now + BlobRequestQueue.INITIAL_RETRY_MS;
+        ready.add(hash);
     }
 
     synchronized boolean claimMissing(String hash, long now) {
@@ -70,7 +90,6 @@ final class ImageRequestQueue {
         List<String> batch = pollDue(now, 1, available);
         if (!batch.isEmpty()) {
             nextSticker = now + STICKER_INTERVAL_MS;
-            inFlight.put(batch.get(0), now + BlobRequestQueue.INITIAL_RETRY_MS);
         }
         return batch;
     }
@@ -81,9 +100,11 @@ final class ImageRequestQueue {
         var it = ready.iterator();
         while (it.hasNext() && batch.size() < limit) {
             String hash = it.next();
+            if (!due(hash, now)) continue;
             it.remove();
             if (available.test(hash)) {
                 sent.remove(hash);
+                inFlight.remove(hash);
                 continue;
             }
             dispatched(hash, now);
@@ -98,7 +119,7 @@ final class ImageRequestQueue {
 
     synchronized void progress(String hash, long now) {
         Attempt attempt = sent.get(hash);
-        if (attempt == null) return;
+        if (attempt == null || attempt.interrupted) return;
         ready.remove(hash);
         long deadline = now + BlobRequestQueue.INITIAL_RETRY_MS;
         attempt.next = Math.max(attempt.next, deadline);

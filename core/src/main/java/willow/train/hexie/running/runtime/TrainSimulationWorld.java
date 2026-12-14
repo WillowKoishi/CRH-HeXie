@@ -3172,6 +3172,9 @@ public final class TrainSimulationWorld {
         List<TrainMotionProtocol.RouteEdgeRef> routeEdges = List.of();
         List<Float> bogeyOffsets = List.of();
 
+        List<TrainMotionProtocol.FallbackCarriagePose> fallbackPoses = includeFallbackPoses
+                ? buildFallbackPoses(topo, state, sol)
+                : List.of();
         if (onTrack) {
             Double anchorDist = null;
             for (UUID cid : topo.orderedCarriages()) {
@@ -3200,16 +3203,20 @@ public final class TrainSimulationWorld {
                 double segLen = route.segmentLength(segIdx);
                 anchorEdgeDistM = MathClamp.clamp(clampedAnchor - segStart, 0.0, segLen);
 
-                List<Float> offsets = new ArrayList<>();
-                for (UUID cid : topo.orderedCarriages()) {
-                    CarriageDefinition def = topo.definitions().get(cid);
-                    if (def == null) continue;
-                    for (BogeyDefinition bd : def.bogeys()) {
-                        BogeyPosition bp = sol.bogeyPositions().get(bd.id());
-                        offsets.add(bp != null ? (float) (bp.distance() - clampedAnchor) : 0.0f);
+                // The fallback solver consumes explicit poses. The first scalar update after
+                // route delivery supplies fresh offsets, so sending both would be redundant.
+                if (fallbackPoses.isEmpty()) {
+                    List<Float> offsets = new ArrayList<>();
+                    for (UUID cid : topo.orderedCarriages()) {
+                        CarriageDefinition def = topo.definitions().get(cid);
+                        if (def == null) continue;
+                        for (BogeyDefinition bd : def.bogeys()) {
+                            BogeyPosition bp = sol.bogeyPositions().get(bd.id());
+                            offsets.add(bp != null ? (float) (bp.distance() - clampedAnchor) : 0.0f);
+                        }
                     }
+                    bogeyOffsets = offsets;
                 }
-                bogeyOffsets = offsets;
 
                 if (state.cachedRequiredRegionsRouteRev == state.routeRevision && !state.cachedRequiredRegions.isEmpty()) {
                     requiredRegions = state.cachedRequiredRegions;
@@ -3245,10 +3252,6 @@ public final class TrainSimulationWorld {
         boolean stopped = Math.abs(rawSpeed) <= DefaultRailDynamicsSolver.STANDSTILL_EPSILON_MPS;
         float speedF = stopped ? 0.0f : (float) rawSpeed;
         float accelF = stopped ? 0.0f : (float) rawAccel;
-
-        List<TrainMotionProtocol.FallbackCarriagePose> fallbackPoses = includeFallbackPoses
-                ? buildFallbackPoses(topo, state, sol)
-                : List.of();
 
         var entry = new TrainMotionProtocol.TrainMotionEntry(
                 trainId,

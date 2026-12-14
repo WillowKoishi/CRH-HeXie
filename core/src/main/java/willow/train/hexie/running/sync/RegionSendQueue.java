@@ -36,6 +36,12 @@ final class RegionSendQueue {
 
     void snapshot(RegionSnapshot page, boolean repair) {
         RegionKey key = page.page().key();
+        if (repair && recovery.contains(key)) {
+            RegionMsg current = pending.get(key);
+            if (current == null && partial.containsKey(key)) current = partial.get(key).original();
+            if (current instanceof RegionMsg.Snapshot queued
+                    && queued.page().page().regionRevision() >= page.page().regionRevision()) return;
+        }
         partial.remove(key);
         pending.put(key, new RegionMsg.Snapshot(page, true));
         if (repair) recovery.add(key);
@@ -102,13 +108,20 @@ final class RegionSendQueue {
     }
 
     void drain(Collection<RegionKey> keys, List<byte[]> out) {
+        if (remaining == 0) return;
         for (var key : keys) {
             while (remaining > 0 && (partial.containsKey(key) || pending.containsKey(key))) {
                 Transfer transfer = partial.get(key);
                 if (transfer == null) {
                     RegionMsg msg = pending.get(key);
                     RegionMsg wire = recovery.contains(key) ? msg : sent.referenceSharedEdges(msg);
-                    transfer = new Transfer(msg, ConsistSyncProtocol.REGION_CODEC.encode(wire), 0);
+                    byte[] encoded = ConsistSyncProtocol.REGION_CODEC.encode(wire);
+                    // A leave or revision change can overtake a partially sent page. References
+                    // are safe only when the complete message goes out in this ordered drain.
+                    if (encoded.length > remaining && !wire.references().isEmpty()) {
+                        encoded = ConsistSyncProtocol.REGION_CODEC.encode(msg);
+                    }
+                    transfer = new Transfer(msg, encoded, 0);
                 }
                 byte[] bytes = transfer.bytes();
                 int offset = transfer.offset();

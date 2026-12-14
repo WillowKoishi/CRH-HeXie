@@ -2498,7 +2498,7 @@ public final class ModelWorkbenchScreen extends Screen {
                 ExternalModelImporter.ImportResult res = ExternalModelImporter.importFile(Path.of(picked));
                 Minecraft.getInstance().execute(() -> {
                     fileDialogBusy = false;
-                    storeAndUploadBlobs(res.assetBlobs());
+                    if (!storeAndUploadBlobs(res.assetBlobs())) return;
                     state.applyImportedModel(res, CustomClientAssetCache::meshForHash);
                 });
             } catch (Throwable ex) {
@@ -2535,7 +2535,7 @@ public final class ModelWorkbenchScreen extends Screen {
                 Map.Entry<String, byte[]> entry = ExternalModelImporter.loadImageAsPngBlob(Path.of(picked));
                 Minecraft.getInstance().execute(() -> {
                     fileDialogBusy = false;
-                    storeAndUploadBlobs(Map.of(entry.getKey(), entry.getValue()));
+                    if (!storeAndUploadBlobs(Map.of(entry.getKey(), entry.getValue()))) return;
                     state.applyTextureToNode(targetNodeId, entry.getKey());
                 });
             } catch (Throwable ex) {
@@ -2549,8 +2549,8 @@ public final class ModelWorkbenchScreen extends Screen {
         t.start();
     }
 
-    private static void storeAndUploadBlobs(Map<String, byte[]> blobs) {
-        if (blobs == null || blobs.isEmpty()) return;
+    private static boolean storeAndUploadBlobs(Map<String, byte[]> blobs) {
+        if (blobs == null || blobs.isEmpty()) return true;
         List<DynamicTextureSpec> dynamicTextures = new ArrayList<>();
         for (Map.Entry<String, byte[]> e : blobs.entrySet()) {
             String hash = e.getKey();
@@ -2563,8 +2563,8 @@ public final class ModelWorkbenchScreen extends Screen {
                     && bytes[3] == 'G';
             CustomClientAssetCache.putLocalBlob(hash, bytes);
             SESSION.receiveBlob(hash, bytes);
-            CustomNetworkHandlers.sendAssetUpload(
-                    isPng ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH, hash, bytes);
+            if (!CustomNetworkHandlers.sendAssetUpload(
+                    isPng ? AssetKind.WORKBENCH_PNG : AssetKind.WORKBENCH_MESH, hash, bytes)) return false;
             if (isPng) {
                 CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
                 if (rgba != null) {
@@ -2576,6 +2576,7 @@ public final class ModelWorkbenchScreen extends Screen {
             }
         }
         ModelWorkbenchOverlay.submitDynamicTextures(dynamicTextures);
+        return true;
     }
 
     private static String pickFileNative(String title, String[] patterns, String filterDesc) {
@@ -2602,7 +2603,7 @@ public final class ModelWorkbenchScreen extends Screen {
         commitCouplerIdEdit();
         state.commitActiveField();
         state.commitRename();
-        CustomNetworkHandlers.sendWorkbenchApply(anchorPos, state.currentDraft());
+        if (!CustomNetworkHandlers.sendWorkbenchApply(anchorPos, state.currentDraft())) return;
         super.onClose();
     }
 

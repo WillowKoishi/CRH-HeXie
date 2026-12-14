@@ -341,7 +341,7 @@ public final class CustomAssetSyncPolicy {
                 }
             }
             if (toSend != null && !toSend.isEmpty()) {
-                known.addAll(toSend.keySet());
+                // The connection marks these hashes known only after dispatching the data.
                 perPlayer.put(playerId, Collections.unmodifiableMap(toSend));
             }
         }

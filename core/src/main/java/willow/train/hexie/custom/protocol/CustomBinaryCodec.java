@@ -1535,6 +1535,19 @@ public final class CustomBinaryCodec {
         });
     }
 
+    public static byte[] encodeAssetStored(CustomNetOps.AssetStoredMsg msg) {
+        return encodeWith(out -> {
+            out.writeByte(msg.kind().ordinal());
+            writeUtf(out, msg.hash(), UTF_SHORT_TEXT_BYTES);
+        });
+    }
+
+    public static CustomNetOps.AssetStoredMsg decodeAssetStored(byte[] data) {
+        return decodeWith(data, in -> new CustomNetOps.AssetStoredMsg(
+                readEnum(in, AssetKind.values(), "AssetKind"),
+                readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_ASSET_HASH_LENGTH, "assetHash")));
+    }
+
     public static byte[] encodeAssetRequest(AssetRequestMsg msg) {
         Objects.requireNonNull(msg, "msg");
         return encodeWith(out -> writeUtf(out, msg.hash(), UTF_SHORT_TEXT_BYTES));

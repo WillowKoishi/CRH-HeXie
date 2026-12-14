@@ -16,6 +16,7 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.custom.asset.ImageDeliveryQueue;
 import willow.train.hexie.custom.asset.AssetTransferQueue;
 import willow.train.hexie.custom.asset.AssetTransferQueue.Frame;
 import willow.train.hexie.custom.asset.CustomAssetLifecyclePolicy.UploadStagingPolicy;
@@ -37,12 +38,39 @@ final class ImageTransfers {
     });
     private static final Map<UUID, Session> SERVER = new HashMap<>();
     static Supplier<Object> connection = () -> null;
+    static Runnable clientFailure = () -> {};
     private static Session client;
 
     static final class Session {
         final Object identity;
-        final AssetTransferQueue outgoing = new AssetTransferQueue(WORKERS);
+        private final AssetTransferQueue.Budget budget = new AssetTransferQueue.Budget();
+        // Keep order inside each dependency chain. A mesh must not hold up a paint or a repair.
+        final AssetTransferQueue outgoing = new AssetTransferQueue(WORKERS, budget);
+        final AssetTransferQueue decals = new AssetTransferQueue(WORKERS, budget);
+        final AssetTransferQueue bulk = new AssetTransferQueue(WORKERS, budget);
+        final AssetTransferQueue repairs = new AssetTransferQueue(WORKERS, budget);
+        private final AssetTransferQueue[] lanes = {outgoing, decals, repairs, bulk};
         final AssetTransferQueue incoming = new AssetTransferQueue(WORKERS);
+        final ImageDeliveryQueue paints = new ImageDeliveryQueue();
+        final ImageDeliveryQueue stickers = new ImageDeliveryQueue();
+        final ImageDeliveryQueue assets = new ImageDeliveryQueue();
+        final java.util.Set<String> storedWorkbench = new java.util.HashSet<>();
+        boolean awaitStickerRepair;
+        private int cursor;
+        private boolean rejected;
+
+        boolean accept(boolean accepted) {
+            if (!accepted) rejected = true;
+            return accepted;
+        }
+
+        void reject() { rejected = true; }
+
+        boolean takeRejection() {
+            boolean result = rejected;
+            rejected = false;
+            return result;
+        }
         final UploadStagingPolicy staging = new UploadStagingPolicy(System::currentTimeMillis, 4);
         final UploadStagingPolicy edits = new UploadStagingPolicy(System::currentTimeMillis, 4);
         private long nextCleanup;
@@ -52,22 +80,36 @@ final class ImageTransfers {
 
         void tick() {
             incoming.drain(0, 8);
-            outgoing.drain(TICK_BYTES, 4);
+            int remaining = TICK_BYTES;
+            // Rotate the first chance at a full budget, even if small frames fill this tick.
+            int next = cursor;
+            cursor = (cursor + 1) % lanes.length;
+            for (int frames = 0; frames < 4; frames++) {
+                int tried = 0;
+                int bytes;
+                do {
+                    bytes = lanes[next].drainOne(remaining);
+                    next = (next + 1) % lanes.length;
+                } while (bytes < 0 && ++tried < lanes.length);
+                if (bytes < 0) break;
+                remaining -= bytes;
+            }
+            if (awaitStickerRepair && repairs.isIdle()) awaitStickerRepair = false;
             long now = System.currentTimeMillis();
             if (now >= nextCleanup) {
                 nextCleanup = now + 30_000;
-                incoming.submit(null, 0, () -> {
+                if (!incoming.submit(null, 0, () -> {
                     staging.purgeExpired(now);
                     edits.purgeExpired(now);
                     return Stream.empty();
-                });
+                })) nextCleanup = now + 1000;
             }
         }
 
         void close() {
             closed = true;
             incoming.close();
-            outgoing.close();
+            for (var lane : lanes) lane.close();
             // The session owns its staging area. An old worker can never populate a new session.
         }
     }
@@ -87,7 +129,19 @@ final class ImageTransfers {
             Session session = SERVER.get(player.getUUID());
             if (session != null && session.identity == player.connection && player.connection.isAcceptingMessages()) {
                 session.tick();
+                if (session.paints.canBegin() || session.stickers.canBegin() || session.assets.canBegin()) {
+                    CustomNetworkHandlers.pumpDownloads(player, session);
+                }
+                if (session.takeRejection()) player.displayClientMessage(
+                        net.minecraft.network.chat.Component.translatable(CustomNetworkHandlers.MSG_TRANSFER_BUSY), true);
             }
+        }
+    }
+
+    static void published(String hash, boolean sticker) {
+        for (Session session : SERVER.values()) {
+            (sticker ? session.stickers : session.paints).published(hash);
+            session.assets.published(hash);
         }
     }
 
@@ -120,21 +174,41 @@ final class ImageTransfers {
 
     static void afterUploads(Runnable action) {
         Session session = client();
-        if (session != null) session.outgoing.afterPending(action);
+        if (session == null) return;
+        // Builder operations may refer to both paint and workbench uploads.
+        session.accept(session.bulk.afterPending(0,
+                () -> session.accept(session.outgoing.afterPending(0, action, session::reject)), session::reject));
     }
 
-    static void upload(AssetKind kind, String hash, byte[] bytes) {
+    static boolean upload(AssetKind kind, String hash, byte[] bytes) {
+        return upload(kind, hash, bytes, false);
+    }
+
+    static boolean upload(AssetKind kind, String hash, byte[] bytes, boolean repair) {
         Session session = client();
-        if (session == null) return;
+        if (session == null) return false;
         String key = hash == null ? null : kind + ":" + hash;
-        if (key != null && session.outgoing.contains(key)) return;
+        if ((kind == AssetKind.WORKBENCH_PNG || kind == AssetKind.WORKBENCH_MESH)
+                && session.storedWorkbench.contains(hash)) return true;
+        var lane = repair ? session.repairs : switch (kind) {
+            case PAINT_PNG -> session.outgoing;
+            case STICKER_PNG -> session.decals;
+            default -> session.bulk;
+        };
+        if (key != null && lane.contains(key)) return true;
+        if (repair && session.decals.contains(key)) return true;
+        if (kind == AssetKind.STICKER_PNG && !repair && session.repairs.contains(key)) {
+            // The decal edit must follow the existing repair, even when the upload is deduplicated.
+            session.awaitStickerRepair = true;
+            return true;
+        }
         byte[] snapshot = bytes.clone();
-        session.outgoing.submit(key, snapshot.length, () -> {
+        return session.accept(lane.submit(key, snapshot.length, () -> {
             String digest = AssetHash.ofBytes(snapshot).hex();
             if (hash != null && !digest.equals(hash)) throw new IllegalArgumentException("Upload SHA-256 mismatch");
             return slices(snapshot, (i, n, part) -> toServer(CustomNetOps.ASSET_CHUNK_UP_C2S,
                     CustomBinaryCodec.encodeAssetChunkUpload(new AssetChunkUploadMsg(kind, digest, i, n, part))));
-        });
+        }, session::reject));
     }
 
     // The operation byte is covered by the digest. Keep multi-image edits atomic and
@@ -142,7 +216,7 @@ final class ImageTransfers {
     static void paintEdit(PacketId id, byte[] payload) {
         Session session = client();
         if (session == null) return;
-        session.outgoing.submit(null, payload.length, () -> {
+        session.accept(session.outgoing.submit(null, payload.length, () -> {
             if (payload.length <= FRAME_BYTES) return Stream.of(toServer(id, payload));
             byte[] edit = new byte[1 + payload.length];
             edit[0] = CustomNetOps.spec(id).opcode();
@@ -150,7 +224,7 @@ final class ImageTransfers {
             String hash = AssetHash.ofBytes(edit).hex();
             return slices(edit, (i, n, part) -> toServer(CustomNetOps.PAINT_EDIT_CHUNK_C2S,
                     CustomBinaryCodec.encodeAssetChunkDownload(new AssetChunkDownloadMsg(hash, i, n, part))));
-        });
+        }, session::reject));
     }
 
     static Stream<Frame> download(UUID player, String hash, byte[] bytes) {

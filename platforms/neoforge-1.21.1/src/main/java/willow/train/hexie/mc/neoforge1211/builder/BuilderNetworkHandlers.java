@@ -380,7 +380,7 @@ public final class BuilderNetworkHandlers {
         registerC2S(BLUEPRINT_UPLOAD_CHUNK_C2S, BuilderNetworkHandlers::handleBlueprintUploadChunk);
         registerC2S(BLUEPRINT_TRANSFER_ACK_C2S, BuilderNetworkHandlers::handleDownloadAckFromClient);
         registerC2S(BLUEPRINT_PICK_BLOCK_C2S, (player, payload) ->
-                CustomNetworkHandlers.afterPlayerUploads(player, () -> handleBlueprintPickBlock(player, payload)));
+                CustomNetworkHandlers.afterPlayerUploads(player, payload.length, () -> handleBlueprintPickBlock(player, payload)));
         registerC2S(BLUEPRINT_DISCARD_CARRIED_C2S, BuilderNetworkHandlers::handleBlueprintDiscardCarried);
         registerC2S(BLUEPRINT_PREVIEW_REQ_C2S, BuilderNetworkHandlers::handleBlueprintPreviewReq);
         registerC2S(BENCH_CONFIG_C2S, BuilderNetworkHandlers::handleBenchConfig);
@@ -625,9 +625,7 @@ public final class BuilderNetworkHandlers {
         ResourceLocation id = BuiltInRegistries.ITEM.getKey(item);
         if (id == null) return;
 
-        if (FMLEnvironment.dist == Dist.CLIENT) {
-            ClientSideHooks.ensurePickedItemAssetsUploaded(stack);
-        }
+        if (FMLEnvironment.dist == Dist.CLIENT && !ClientSideHooks.ensurePickedItemAssetsUploaded(stack)) return;
 
         byte[] compressedNbt = encodeWhitelistedPickCustomData(stack);
         CustomNetworkHandlers.afterAssetUploads(() -> sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
@@ -1922,7 +1920,6 @@ public final class BuilderNetworkHandlers {
      */
     private static final class ClientSideHooks {
         private static final Map<AssetHash, Path> PREVIEW_CACHE = new ConcurrentHashMap<>();
-        private static final Set<String> UPLOADED_PICK_ASSETS = ConcurrentHashMap.newKeySet();
 
         private ClientSideHooks() {}
 
@@ -1954,27 +1951,23 @@ public final class BuilderNetworkHandlers {
          * Ensures any client-cached ModelWorkbench (.hxmb + nested .png) or FreePaint (.png) blobs
          * referenced by a picked CarriageFlow item are uploaded to the server before placement.
          */
-        static void ensurePickedItemAssetsUploaded(ItemStack stack) {
-            if (stack == null || stack.isEmpty()) return;
+        static boolean ensurePickedItemAssetsUploaded(ItemStack stack) {
+            if (stack == null || stack.isEmpty()) return true;
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-            if (mc == null || mc.player == null || !mc.player.isCreative()) return;
+            if (mc == null || mc.player == null || !mc.player.isCreative()) return true;
 
             Item item = stack.getItem();
             if (item instanceof ModelWorkbenchItem && ModelWorkbenchItem.hasCopiedScene(stack)) {
                 SceneConfig cfg = ModelWorkbenchItem.readCopiedScene(stack);
-                if (cfg == null || cfg.isEmpty()) return;
+                if (cfg == null || cfg.isEmpty()) return true;
                 for (String hash : cfg.referencedAssetHashes()) {
                     if (hash == null || hash.isEmpty()) continue;
                     byte[] bytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
                     if (bytes == null || bytes.length == 0) continue;
                     if (isPngMagic(bytes)) {
-                        if (UPLOADED_PICK_ASSETS.add(hash)) {
-                            CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, hash, bytes);
-                        }
+                        if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, hash, bytes)) return false;
                     } else {
-                        if (UPLOADED_PICK_ASSETS.add(hash)) {
-                            CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_MESH, hash, bytes);
-                        }
+                        if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_MESH, hash, bytes)) return false;
                         if (isGzipMagic(bytes)) {
                             try {
                                 WorkbenchMeshData mesh = WorkbenchMeshData.decodeGzip(bytes);
@@ -1982,8 +1975,9 @@ public final class BuilderNetworkHandlers {
                                     if (texHash == null || texHash.isEmpty()) continue;
                                     byte[] texBytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache
                                             .getCachedBlob(texHash);
-                                    if (texBytes != null && texBytes.length > 0 && UPLOADED_PICK_ASSETS.add(texHash)) {
-                                        CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, texHash, texBytes);
+                                    if (texBytes != null && texBytes.length > 0
+                                            && !CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, texHash, texBytes)) {
+                                        return false;
                                     }
                                 }
                             } catch (Exception ex) {
@@ -1992,7 +1986,7 @@ public final class BuilderNetworkHandlers {
                         }
                     }
                 }
-                return;
+                return true;
             }
 
             Set<String> paintHashes = null;
@@ -2023,11 +2017,11 @@ public final class BuilderNetworkHandlers {
                     if (png == null) {
                         png = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
                     }
-                    if (png != null && png.length > 0 && UPLOADED_PICK_ASSETS.add(hash)) {
-                        CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, hash, png);
-                    }
+                    if (png != null && png.length > 0
+                            && !CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, hash, png)) return false;
                 }
             }
+            return true;
         }
 
         private static BlueprintTableService localService() {
@@ -2073,7 +2067,6 @@ public final class BuilderNetworkHandlers {
                 } catch (IOException ignored) {}
             }
             PREVIEW_CACHE.clear();
-            UPLOADED_PICK_ASSETS.clear();
         }
 
         static boolean hasMatchingLocalBlueprint(String fileName, long expectedSize, AssetHash expectedHash) {

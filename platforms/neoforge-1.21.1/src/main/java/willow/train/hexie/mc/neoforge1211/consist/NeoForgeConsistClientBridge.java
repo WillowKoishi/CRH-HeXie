@@ -1681,7 +1681,9 @@ public final class NeoForgeConsistClientBridge {
         if (needTrainEmit) {
             synchronized (ORCHESTRATOR_LOCK) {
                 if (assetChanged) {
-                    orch.markAllTrainsDirty();
+                    var changes = CustomClientAssetCache.changesSince(lastEmittedAssetGen);
+                    orch.assetsPublished(changes.generation(), changes.full(), changes.hashes());
+                    curAssetGen = changes.generation();
                 }
                 frameCounter++;
                 anyLightInputsChanged = orch.emitDirtyTrainSnapshots(

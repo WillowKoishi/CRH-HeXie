@@ -347,8 +347,20 @@ public final class ServerTrainSyncScheduler {
             boolean movingHeartbeat = !status.stopped()
                     && prev != null
                     && (serverTick - prev.lastSentTick) >= heartbeatInterval;
-            boolean regionsChanged = prev != null && (prev.lastRegionsVersion != state.activeRegionsVersion
-                    || (prev.lastUsedFallback && state.trainPinnedRegions.containsKey(trainId)));
+            boolean regionsChanged = prev != null && prev.lastRegionsVersion != state.activeRegionsVersion;
+            boolean waitingForRoute = false;
+            boolean routeBecameReady = false;
+            if (prev != null && prev.lastUsedFallback && !derailChanged && !routeChanged) {
+                // Drain the pinned route at its normal priority without rebuilding a pose just to
+                // poll for completion. A real motion trigger must still send the fallback.
+                Set<RegionKey> pinned = state.trainPinnedRegions.get(trainId);
+                if (pinned != null && state.activeRegions.containsAll(pinned)) {
+                    state.regions.drain(pinned, regionPayloads);
+                    routeBecameReady = state.regions.ready(pinned);
+                    waitingForRoute = !routeBecameReady;
+                    regionsChanged = routeBecameReady;
+                }
+            }
 
             // Fast-path: avoid calling extractTrainMotionSnapshot at 20 Hz on non-trigger ticks!
             if (!newlyEntered && !metaChanged && !derailChanged && !routeChanged
@@ -357,9 +369,10 @@ public final class ServerTrainSyncScheduler {
             }
 
             boolean derailedStatus = status.derailStatus() == DerailState.Status.DERAILED;
-            boolean wantRouteEdgesUpfront = !derailedStatus && (newlyEntered || routeChanged);
+            boolean wantRouteEdgesUpfront = !derailedStatus && (newlyEntered || routeChanged || routeBecameReady);
+            boolean wantPosesUpfront = derailedStatus || waitingForRoute;
             Optional<TrainSimulationWorld.TrainMotionSnapshot> probeOpt =
-                    sim.extractTrainMotionSnapshot(trainId, wantRouteEdgesUpfront, derailedStatus);
+                    sim.extractTrainMotionSnapshot(trainId, wantRouteEdgesUpfront, wantPosesUpfront);
             if (probeOpt.isEmpty()) continue;
             TrainSimulationWorld.TrainMotionSnapshot probe = probeOpt.get();
             TrainMotionEntry probeEntry = probe.entry();
@@ -405,7 +418,7 @@ public final class ServerTrainSyncScheduler {
                         && probeEntry.onTrack()
                         && (newlyEntered || routeChanged || fallbackFlipped);
                 boolean alreadyHasRoute = !includeRouteEdges || wantRouteEdgesUpfront;
-                boolean alreadyHasFallback = !needFallback || derailedStatus;
+                boolean alreadyHasFallback = needFallback == wantPosesUpfront;
                 TrainMotionEntry finalEntry;
                 if (!alreadyHasRoute || !alreadyHasFallback) {
                     finalEntry = sim.extractTrainMotionSnapshot(trainId, includeRouteEdges, needFallback)

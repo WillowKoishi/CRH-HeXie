@@ -282,8 +282,7 @@ public final class FreePaintOmniStudioScreen extends Screen {
                     CustomClientAssetCache::serverKnowsHash,
                     CustomClientAssetCache::putLocalBlob);
             for (Map.Entry<String, byte[]> entry : exported.dirtyPngBlobs().entrySet()) {
-                CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, entry.getKey(), entry.getValue());
-                CustomClientAssetCache.markServerKnowsHash(entry.getKey());
+                if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, entry.getKey(), entry.getValue())) return;
             }
             OmniConfig result = exported.config();
             CustomClientAssetCache.setActiveBrushOmniConfig(result);

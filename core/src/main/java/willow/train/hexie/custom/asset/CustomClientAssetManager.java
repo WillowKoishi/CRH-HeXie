@@ -212,6 +212,37 @@ public final class CustomClientAssetManager {
     private final Map<String, DownloadAssembly> downloadStaging = new HashMap<>();
 
     private final AtomicLong generation = new AtomicLong(1L);
+    // Independent readers (world tick and train render) can observe the same publication.
+    // A missed history window, pack reload or disconnect requires a full refresh.
+    private final String[] publications = new String[2048];
+    private long historyFloor = 1;
+    private final AtomicLong pendingIndexChanges = new AtomicLong();
+
+    public record AssetChanges(long generation, boolean full, Set<String> hashes) {
+        public boolean affects(Collection<String> dependencies) {
+            return full || !Collections.disjoint(hashes, dependencies);
+        }
+    }
+
+    public AssetChanges changesSince(long previous) {
+        synchronized (publications) {
+            long current = generation.get();
+            if (previous < historyFloor) return new AssetChanges(current, true, Set.of());
+            Set<String> changed = new LinkedHashSet<>();
+            for (long i = previous + 1; i <= current; i++) {
+                changed.add(publications[(int) (i % publications.length)]);
+            }
+            return new AssetChanges(current, false, Set.copyOf(changed));
+        }
+    }
+
+    private void publish(String key) {
+        synchronized (publications) {
+            long version = generation.incrementAndGet();
+            publications[(int) (version % publications.length)] = key;
+            historyFloor = key == null ? version : Math.max(historyFloor, version - publications.length);
+        }
+    }
     private final AtomicLong presetRevision = new AtomicLong(1L);
     private volatile long serverManifestVersion = 0L;
 
@@ -387,7 +418,7 @@ public final class CustomClientAssetManager {
      */
     public void onResourceReload() {
         packDefault25GFront = null;
-        generation.incrementAndGet();
+        publish(null);
     }
 
     /**
@@ -420,7 +451,7 @@ public final class CustomClientAssetManager {
             savedPresets.clear();
         }
         presetRevision.incrementAndGet();
-        generation.incrementAndGet();
+        publish(null);
         notifyPresetListeners();
     }
 
@@ -447,7 +478,7 @@ public final class CustomClientAssetManager {
         negativeMeshHashes.clear();
         knownPresentDiskHashes.clear();
         knownMissingDiskHashes.clear();
-        generation.incrementAndGet();
+        publish(null);
     }
 
     // ---- Blob Storage, Verification & Append-Only Disk Cache ----
@@ -518,7 +549,7 @@ public final class CustomClientAssetManager {
         }
         negativeImageHashes.remove(key);
         negativeMeshHashes.remove(key);
-        if (changed) generation.incrementAndGet();
+        if (changed) publish(key);
         pendingRequests.remove(key);
         paintRequestQueue.onReceived(key);
         stickerRequestQueue.onReceived(key);
@@ -744,7 +775,7 @@ public final class CustomClientAssetManager {
                     missing = true;
                 } else if (image ? decodeAndCacheImageIfAbsent(key, bytes) != null
                                  : decodeAndCacheMeshIfAbsent(key, bytes) != null) {
-                    generation.incrementAndGet();
+                    publish(key);
                 }
             } finally {
                 loading.remove(key);
@@ -1062,7 +1093,7 @@ public final class CustomClientAssetManager {
      * Drains new paint requests. Only renewed render demand can retry them.
      */
     public List<String> drainPendingRequests(long nowMs, int maxPerTick) {
-        return paintRequestQueue.pollDue(nowMs, maxPerTick, this::hasCachedBlob);
+        return paintRequestQueue.pollDue(nowMs, paintRequestQueue.paintSlots(nowMs, maxPerTick), this::hasCachedBlob);
     }
 
     public void requestMissingSticker(String hash) {
@@ -1246,7 +1277,6 @@ public final class CustomClientAssetManager {
         // Presets first, then ordinary world and carriage paints, including unrendered cells.
         pendingPaintChecks.addAll(serverKnownHashes);
         presetRevision.incrementAndGet();
-        generation.incrementAndGet();
         notifyPresetListeners();
     }
 
@@ -1286,8 +1316,10 @@ public final class CustomClientAssetManager {
 
     private List<String> drainRenderPaints(int limit) {
         if (renderPaints.isEmpty()) return List.of();
-        List<String> due = new ArrayList<>(limit);
         long now = clockMs.getAsLong();
+        limit = paintRequestQueue.paintSlots(now, limit);
+        if (limit <= 0) return List.of();
+        List<String> due = new ArrayList<>(limit);
         for (String key : renderPaints) {
             if (loadingImages.contains(key) || incomingAssets.containsKey(key)) continue;
             renderPaints.remove(key);
@@ -1477,10 +1509,10 @@ public final class CustomClientAssetManager {
                 if (putBlob(AssetKind.PAINT_PNG, key, entry.getValue(), false)) {
                     if (paintDiskStore != null) changed |= persistPaintBlob(key, entry.getValue());
                 } else if (session == sessionId) {
-                    paintRequestQueue.markMissing(key);
+                    paintRequestQueue.interrupted(key, clockMs.getAsLong());
                 }
             }
-            if (changed) persistPaintIndexBestEffort(cachePaths.paintDir());
+            if (changed) scheduleIndexFlush();
             return null;
         }, ON_DEMAND_DISK_POOL);
     }
@@ -1514,7 +1546,7 @@ public final class CustomClientAssetManager {
                 for (var entry : writes.entrySet()) {
                     indexChanged |= persistPaintBlob(entry.getKey(), entry.getValue());
                 }
-                if (indexChanged) persistPaintIndexBestEffort(cachePaths.paintDir());
+                if (indexChanged) scheduleIndexFlush();
                 return null;
             }, ON_DEMAND_DISK_POOL);
         }
@@ -1522,7 +1554,14 @@ public final class CustomClientAssetManager {
     }
 
     public boolean paintWritesPending() {
-        return !paintWrites.isDone();
+        return !paintWrites.isDone() || pendingIndexChanges.get() != 0;
+    }
+
+    public void onDownloadInterrupted(String hash) {
+        String key = normalizeHash(hash);
+        if (key == null) return;
+        // Generic blobs already have a backoff timer. A sticker also needs to re-enter the ready set.
+        stickerRequestQueue.interrupted(key, clockMs.getAsLong());
     }
 
     public void onDownloadProgress(String hash) {
@@ -1556,7 +1595,7 @@ public final class CustomClientAssetManager {
                     stored = putBlob(sticker ? AssetKind.STICKER_PNG : inferKind(bytes), key, bytes, true);
                 }
             } finally {
-                if (incomingAssets.remove(key, bytes) && !stored && sticker) stickerRequestQueue.markMissing(key);
+                if (incomingAssets.remove(key, bytes) && !stored && sticker) onDownloadInterrupted(key);
             }
         });
     }
@@ -1711,7 +1750,7 @@ public final class CustomClientAssetManager {
 
     public void setDefault25GFront(RgbaImage img) {
         this.packDefault25GFront = img;
-        generation.incrementAndGet();
+        publish(null);
     }
 
     public boolean hasPackDefault25GFront() {
@@ -1835,7 +1874,25 @@ public final class CustomClientAssetManager {
         }
     }
 
-    private void persistPaintIndexBestEffort(Path paintDir) {
+    // A split response may deliver a series of small batches. Persist PNGs immediately,
+    // but share one index replacement across adjacent batches, even during long downloads.
+    private void scheduleIndexFlush() {
+        if (pendingIndexChanges.getAndIncrement() == 0) queueIndexFlush();
+    }
+
+    private void queueIndexFlush() {
+        CompletableFuture.delayedExecutor(500, java.util.concurrent.TimeUnit.MILLISECONDS, ON_DEMAND_DISK_POOL)
+                .execute(() -> {
+                    long changes = pendingIndexChanges.get();
+                    try {
+                        persistPaintIndexBestEffort(cachePaths.paintDir());
+                    } finally {
+                        if (pendingIndexChanges.addAndGet(-changes) != 0) queueIndexFlush();
+                    }
+                });
+    }
+
+    private synchronized void persistPaintIndexBestEffort(Path paintDir) {
         if (paintDir == null) {
             return;
         }
@@ -1894,7 +1951,7 @@ public final class CustomClientAssetManager {
     private void persistBlobAppendOnly(AssetKind kind, String key, byte[] bytes) {
         CachePaths paths = this.cachePaths;
         if (kind == AssetKind.PAINT_PNG) {
-            if (persistPaintBlob(key, bytes)) persistPaintIndexBestEffort(paths.paintDir());
+            if (persistPaintBlob(key, bytes)) scheduleIndexFlush();
             return;
         }
         if (kind == AssetKind.STICKER_PNG) {

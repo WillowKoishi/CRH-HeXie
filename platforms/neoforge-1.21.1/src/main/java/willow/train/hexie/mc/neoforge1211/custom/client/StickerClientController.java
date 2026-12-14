@@ -79,6 +79,10 @@ import willow.train.hexie.render.ProceduralMeshSpec;
 public final class StickerClientController {
     private static final StickerEditorController CORE =
             new StickerEditorController(StickerToolState.shared(), new StickerChunkIndex());
+    static void onDecalStored(String hash) {
+        CORE.state().markHashUploaded(hash);
+    }
+
     private static final Map<Long, Long> CHUNK_REVISIONS = new ConcurrentHashMap<>();
     private static volatile String activeDimensionId;
 
@@ -185,18 +189,17 @@ public final class StickerClientController {
                 yield true;
             }
             case InteractionOutcome.PlaceWindow pw -> {
-                applyOptimisticLocalEntry(pw.entry());
-                CustomNetworkHandlers.sendStickerUpsert(pw.entry());
+                if (CustomNetworkHandlers.sendStickerUpsert(pw.entry())) applyOptimisticLocalEntry(pw.entry());
                 yield true;
             }
             case InteractionOutcome.PlaceDecal pd -> {
                 CustomClientAssetCache.putLocalBlob(AssetKind.STICKER_PNG, pd.imageHash(), pd.pngBytes());
                 if (!pd.alreadyUploadedInSession() && mc.getConnection() != null) {
-                    CustomNetworkHandlers.sendAssetUpload(AssetKind.STICKER_PNG, pd.imageHash(), pd.pngBytes());
-                    CORE.state().markHashUploaded(pd.imageHash());
+                    if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.STICKER_PNG, pd.imageHash(), pd.pngBytes())) {
+                        yield true;
+                    }
                 }
-                applyOptimisticLocalEntry(pd.entry());
-                CustomNetworkHandlers.sendStickerUpsert(pd.entry());
+                if (CustomNetworkHandlers.sendStickerUpsert(pd.entry())) applyOptimisticLocalEntry(pd.entry());
                 yield true;
             }
             case InteractionOutcome.RequireLocalImage req -> {

@@ -392,5 +392,6 @@
   "gui.hexie.free_paint_omni.share_library": "本地萬象方塊庫 (%d 卷)",
   "gui.hexie.free_paint_omni.share_empty": "CRHpanel 目錄中尚無萬象方塊卷檔",
   "gui.hexie.free_paint_omni.share_code_copied": "已複製萬象方塊傳布碼（共 %d 字）",
+  "message.hexie.asset.transfer_failed": "資源未傳或待傳者已滿，請稍後再試。",
   "message.hexie.paint.missing_image": "圖畫缺失或存檔失敗，未施更改。請重行匯入圖畫後再試。"
 }

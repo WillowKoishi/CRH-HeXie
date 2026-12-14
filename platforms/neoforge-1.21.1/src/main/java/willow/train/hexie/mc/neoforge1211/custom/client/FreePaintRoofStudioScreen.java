@@ -311,8 +311,7 @@ public final class FreePaintRoofStudioScreen extends Screen {
                     CustomClientAssetCache::serverKnowsHash,
                     CustomClientAssetCache::putLocalBlob);
             for (Map.Entry<String, byte[]> entry : exported.dirtyPngBlobs().entrySet()) {
-                CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, entry.getKey(), entry.getValue());
-                CustomClientAssetCache.markServerKnowsHash(entry.getKey());
+                if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, entry.getKey(), entry.getValue())) return;
             }
             RoofConfig result = exported.config();
             CustomClientAssetCache.setActiveBrushRoofConfig(result);

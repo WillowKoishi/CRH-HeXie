@@ -9,7 +9,7 @@ import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
- * One ordered lane per play connection. A worker prepares a small window of frames.
+ * An ordered transfer lane for a play connection. A worker prepares a small window of frames.
  * Only drain() runs the callbacks that touch the game or the network.
  */
 public final class AssetTransferQueue implements AutoCloseable {
@@ -22,47 +22,78 @@ public final class AssetTransferQueue implements AutoCloseable {
         public static Frame action(Runnable action) { return new Frame(0, action); }
     }
 
-    private record Job(String key, int weight, Supplier<Stream<Frame>> prepare) {}
-    private record Ready(Frame frame, Job completed) {}
+    private record Job(String key, int weight, Supplier<Stream<Frame>> prepare, Runnable failed) {}
+    private record Ready(Frame frame, Job job, boolean last) {}
+    private final Set<Job> failed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
+    /** Share the admission limit across independent outbound lanes of one connection. */
+    public static final class Budget {
+        private int jobs;
+        private int buffered;
+
+        private synchronized boolean reserve(int weight) {
+            if (weight < 0 || weight > MAX_BUFFERED_BYTES - buffered || jobs >= MAX_JOBS) return false;
+            buffered += weight;
+            jobs++;
+            return true;
+        }
+
+        private synchronized void release(int weight) {
+            jobs--;
+            buffered -= weight;
+        }
+    }
+
+    private final Budget budget;
     private final Executor executor;
     private final ArrayDeque<Job> pending = new ArrayDeque<>();
     private final ArrayDeque<Ready> ready = new ArrayDeque<>();
     private final Set<String> keys = new HashSet<>();
-    private int buffered;
     private boolean running;
     private boolean closed;
     private Iterator<Frame> current;
 
     public AssetTransferQueue(Executor executor) {
+        this(executor, new Budget());
+    }
+
+    public AssetTransferQueue(Executor executor, Budget budget) {
+        this.budget = budget;
         this.executor = executor;
     }
 
     /** A key remains reserved until the final frame is dispatched, including while reading disk. */
     public synchronized boolean submit(String key, int weight, Supplier<Stream<Frame>> prepare) {
+        return submit(key, weight, prepare, () -> {});
+    }
+
+    public synchronized boolean submit(String key, int weight, Supplier<Stream<Frame>> prepare, Runnable onFailure) {
         if (closed) return false;
         if (key != null && keys.contains(key)) return true;
-        if (weight < 0 || weight > MAX_BUFFERED_BYTES - buffered || pending.size() >= MAX_JOBS) {
+        if (!budget.reserve(weight)) {
             LOG.log(System.Logger.Level.WARNING, "Asset transfer backlog full");
             return false;
         }
         if (key != null) keys.add(key);
-        buffered += weight;
-        pending.add(new Job(key, weight, prepare));
+        pending.add(new Job(key, weight, prepare, onFailure));
         start();
         return true;
     }
 
     /** Preserve ordering between an upload and the edit referencing that upload. */
-    public void afterPending(Runnable action) {
+    public boolean afterPending(Runnable action) {
+        return afterPending(0, action, () -> {});
+    }
+
+    public boolean afterPending(int weight, Runnable action, Runnable onFailure) {
         synchronized (this) {
-            if (closed) return;
+            if (closed) return false;
             if (!pending.isEmpty() || !ready.isEmpty()) {
-                submit(null, 0, () -> Stream.of(Frame.action(action)));
-                return;
+                return submit(null, weight, () -> Stream.of(Frame.action(action)), onFailure);
             }
         }
         action.run();
+        return true;
     }
 
     private void start() {
@@ -93,19 +124,21 @@ public final class AssetTransferQueue implements AutoCloseable {
                 }
             } catch (RuntimeException ex) {
                 LOG.log(System.Logger.Level.WARNING, "Cannot prepare asset transfer", ex);
+                frame = Frame.action(job.failed());
+                done = true;
             }
             synchronized (this) {
                 if (closed) return;
                 current = done ? null : frames;
                 if (done) pending.removeFirst();
-                if (frame != null) ready.add(new Ready(frame, done ? job : null));
+                if (frame != null) ready.add(new Ready(frame, job, done));
                 else release(job);
             }
         }
     }
 
     private void release(Job job) {
-        buffered -= job.weight();
+        budget.release(job.weight());
         if (job.key() != null) keys.remove(job.key());
     }
 
@@ -113,22 +146,35 @@ public final class AssetTransferQueue implements AutoCloseable {
     public int drain(int byteBudget, int frameBudget) {
         int sent = 0;
         for (int i = 0; i < frameBudget; i++) {
-            Frame frame;
-            synchronized (this) {
-                Ready head = ready.peek();
-                if (head == null || head.frame().bytes() > byteBudget - sent) break;
-                frame = ready.removeFirst().frame();
-                if (head.completed() != null) release(head.completed());
-                start();
-            }
-            sent += frame.bytes();
-            try {
-                frame.dispatch().run();
-            } catch (RuntimeException ex) {
-                LOG.log(System.Logger.Level.WARNING, "Cannot dispatch asset transfer", ex);
-            }
+            int bytes = drainOne(byteBudget - sent);
+            if (bytes < 0) break;
+            sent += bytes;
         }
         return sent;
+    }
+
+    /** Zero is a dispatched ordering callback. A negative result means no frame fit. */
+    public int drainOne(int remaining) {
+        Ready head;
+        synchronized (this) {
+            head = ready.peek();
+            if (head == null || head.frame().bytes() > remaining) return -1;
+            ready.removeFirst();
+            if (head.last()) release(head.job());
+            start();
+        }
+        if (failed.contains(head.job())) {
+            if (head.last()) failed.remove(head.job());
+            return 0;
+        }
+        try {
+            head.frame().dispatch().run();
+        } catch (RuntimeException ex) {
+            LOG.log(System.Logger.Level.WARNING, "Cannot dispatch asset transfer", ex);
+            if (!head.last()) failed.add(head.job());
+            head.job().failed().run();
+        }
+        return head.frame().bytes();
     }
 
     public synchronized boolean contains(String key) {
@@ -142,10 +188,12 @@ public final class AssetTransferQueue implements AutoCloseable {
     @Override
     public synchronized void close() {
         closed = true;
+        for (Job job : pending) release(job);
+        for (Ready queued : ready) if (queued.last()) release(queued.job());
+        failed.clear();
         pending.clear();
         ready.clear();
         keys.clear();
-        buffered = 0;
         current = null;
     }
 }

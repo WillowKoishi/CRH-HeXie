@@ -78,10 +78,10 @@ final class SablePlotRenderBridge {
         final long fpGroupId;
         final long childSalt;
         final WorldVisualEmitter emitter;
+        final Set<String> missingAssets = new HashSet<>();
         int originX, originY, originZ;
         RenderPose lastPose = RenderPose.IDENTITY;
         long lastScanTick = Long.MIN_VALUE;
-        long lastAssetGen = Long.MIN_VALUE;
         long lastContentSig = Long.MIN_VALUE;
         List<WorldCell> cells = List.of();
         List<NeoForgeWorldRenderBridge.WorldFpCell> fpCells = List.of();
@@ -90,20 +90,24 @@ final class SablePlotRenderBridge {
         RenderSubmission cachedAnimSub;
         boolean hasAnimatedBlocks;
 
-        ActivePlot(long stableId, long seq, WorldVisualEmitter emitter) {
+        ActivePlot(long stableId, long seq, NeoForgeWorldRenderBridge owner) {
             this.stableId = stableId;
             this.seq = seq;
             this.parentGroupId = GROUP_SABLE_PLOT_ROOT_PREFIX | (seq & 0x3FFF_FFFFL);
             this.shellGroupId = GROUP_SABLE_PLOT_SHELL_PREFIX | (seq & 0x3FFF_FFFFL);
             this.fpGroupId = GROUP_SABLE_PLOT_FP_PREFIX | (seq & 0x3FFF_FFFFL);
             this.childSalt = (seq * 0x9E3779B97F4A7C15L) ^ 0x5341424C_45504C54L;
-            this.emitter = emitter;
+            this.emitter = owner.createSubEmitter(
+                    "sable_plot_static_" + seq, "sable_plot_anim_" + seq, missingAssets);
         }
     }
 
     SablePlotRenderBridge(NeoForgeWorldRenderBridge owner) {
         this.owner = owner;
     }
+
+    // Paint models are batched across plots. Other assets belong to a single plot's emitter.
+    private final Set<String> missingPaints = new HashSet<>();
 
     boolean isManagedShellPos(BlockPos pos) {
         return pos != null && managedShellPositions.contains(pos);
@@ -115,6 +119,7 @@ final class SablePlotRenderBridge {
             p.lastContentSig = Long.MIN_VALUE;
             p.cachedStaticSub = null;
             p.cachedAnimSub = null;
+            p.missingAssets.clear();
             p.emitter.onResourceReload();
         }
         lastStaticSubmissionSig = Long.MIN_VALUE;
@@ -125,6 +130,7 @@ final class SablePlotRenderBridge {
             p.emitter.clear();
         }
         activePlots.clear();
+        missingPaints.clear();
         managedShellPositions.clear();
         SceneTxnQueue.clearSource(SOURCE_SABLE_PLOTS);
         if (staticSubmitted) {
@@ -139,8 +145,9 @@ final class SablePlotRenderBridge {
     }
 
     void onClientTick(ClientLevel level, HexieV3NeoForgeRenderConsumer renderConsumer,
-                      long tickCounter, long worldGameTime, long curAssetGen,
-                      boolean assetChanged, Set<Long> dirtyChunkKeys) {
+                      long tickCounter, long worldGameTime,
+                      willow.train.hexie.custom.asset.CustomClientAssetManager.AssetChanges changes,
+                      Set<Long> dirtyChunkKeys) {
         if (!SableCompatHooks.hasClientPlotProvider()) {
             if (!activePlots.isEmpty()) clearState();
             return;
@@ -152,6 +159,7 @@ final class SablePlotRenderBridge {
             return;
         }
 
+        boolean assetChanged = changes != null && changes.affects(missingPaints);
         Set<Long> seenIds = new HashSet<>(tickPlotsScratch.size() * 2);
         boolean anyPlotStructureChanged = false;
         NeoForgeModelMeshCompiler compiler = renderConsumer != null ? renderConsumer.compiler() : null;
@@ -162,10 +170,7 @@ final class SablePlotRenderBridge {
             ActivePlot plot = activePlots.get(snap.stableId());
             boolean isNew = false;
             if (plot == null) {
-                long seq = nextPlotSeq.getAndIncrement();
-                WorldVisualEmitter plotEmitter = owner.createSubEmitter(
-                        "sable_plot_static_" + seq, "sable_plot_anim_" + seq);
-                plot = new ActivePlot(snap.stableId(), seq, plotEmitter);
+                plot = new ActivePlot(snap.stableId(), nextPlotSeq.getAndIncrement(), owner);
                 plot.originX = snap.originX();
                 plot.originY = snap.originY();
                 plot.originZ = snap.originZ();
@@ -196,13 +201,18 @@ final class SablePlotRenderBridge {
                 }
             }
 
-            boolean periodicScan = (tickCounter - plot.lastScanTick) >= 20L;
-            boolean needScan = isNew || originShifted || assetChanged || plot.lastAssetGen != curAssetGen
-                    || dirtyChunkTouchesPlot || periodicScan;
+            // An image arriving changes the render output, not the contents of the chunks.
+            if (changes != null && changes.affects(plot.missingAssets)) {
+                if (changes.full()) plot.missingAssets.clear();
+                else plot.missingAssets.removeAll(changes.hashes());
+                plot.cachedStaticSub = null;
+                assetChanged = true;
+            }
+            boolean periodicScan = tickCounter - plot.lastScanTick >= 20L;
+            boolean needScan = isNew || originShifted || dirtyChunkTouchesPlot || periodicScan;
 
             if (needScan) {
                 plot.lastScanTick = tickCounter;
-                plot.lastAssetGen = curAssetGen;
                 if (scanPlotChunks(level, snap, plot, tickCounter, compiler)) {
                     anyPlotStructureChanged = true;
                 }
@@ -235,7 +245,8 @@ final class SablePlotRenderBridge {
         }
 
         if (anyPlotStructureChanged || !staticSubmitted || assetChanged) {
-            rebuildManagedShellSet();
+            if (anyPlotStructureChanged || !staticSubmitted) rebuildManagedShellSet();
+            if (assetChanged) lastStaticSubmissionSig = Long.MIN_VALUE;
             emitAllStaticPlots(worldGameTime, renderConsumer, compiler);
         }
 
@@ -334,9 +345,14 @@ final class SablePlotRenderBridge {
 
         RenderSubmission.Builder sb = RenderSubmission.builder(SOURCE_SABLE_PLOTS, worldGameTime, 1.0f);
         boolean needBase = false, needRoof = false, needOmni = false;
+        missingPaints.clear();
         Map<String, Boolean> paintReady = new LinkedHashMap<>();
         var paintBatch = owner.paintModels.new Batch(
-                hash -> paintReady.computeIfAbsent(hash, h -> CustomClientAssetCache.paintTexture(h) != null),
+                hash -> paintReady.computeIfAbsent(hash, h -> {
+                    boolean ready = CustomClientAssetCache.paintTexture(h) != null;
+                    if (!ready) missingPaints.add(h);
+                    return ready;
+                }),
                 id -> compiler.tryRestoreProceduralFromCache(id, 1L), sb::addProceduralMesh);
         long totalSig = 17L;
 

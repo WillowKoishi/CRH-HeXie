@@ -150,6 +150,26 @@ public final class ConsistVisualOrchestrator {
     private final RainProbe rain;
     private final HandleLookup handles;
     private final AssetAvailability assets;
+    private final Map<UUID, TrainAssets> trainAssets = new HashMap<>();
+
+    private final class TrainAssets {
+        final java.util.Set<String> missing = new java.util.HashSet<>();
+        long revision = assets.assetGeneration();
+        final AssetAvailability view = assets.trackMissing(hash -> {
+            if (hash != null) missing.add(hash);
+        }, () -> revision);
+    }
+
+    public void assetsPublished(long revision, boolean full, java.util.Set<String> hashes) {
+        if (full) markAllTrainsDirty();
+        trainAssets.forEach((train, state) -> {
+            if (full || state.missing.removeAll(hashes)) {
+                if (full) state.missing.clear();
+                state.revision = revision;
+                markTrainDirty(train);
+            }
+        });
+    }
     private final MountedDisplayLayoutLookup layouts;
     private final PartTriangleSource triangles;
     private long gameTick;
@@ -897,6 +917,7 @@ public final class ConsistVisualOrchestrator {
     private void emitConsistTick(TrainComposition train, Vec camera,
                                  RenderSubmission.Builder out, List<CarriageLightingEmitter.CarriageLightInput> lamps,
                                  Map<String, DynamicTextureSpec> textures) {
+        AssetAvailability assets = trainAssets.computeIfAbsent(train.trainId(), ignored -> new TrainAssets()).view;
         Map<UUID, RenderPose> interpolatedAllPoses = scratchInterpPoses;
         Map<UUID, RenderPose> prevBodyPoses = scratchPrevBodyPoses;
         Map<UUID, CarriagePoseInterpolation.Window<Motion>> windows = scratchWindows;
@@ -1233,6 +1254,7 @@ public final class ConsistVisualOrchestrator {
             Car c = cars.get(id);
             if (c != null && train.equals(c.train)) removeCarriage(id);
         }
+        trainAssets.remove(train);
         dirtyTrains.remove(train);
         if (trainStates.containsKey(train)) {
             pendingRemovedTrains.add(train);
@@ -1244,6 +1266,7 @@ public final class ConsistVisualOrchestrator {
         for (UUID id : List.copyOf(cars.keySet())) {
             if (train.equals(cars.get(id).train)) removeCarriage(id);
         }
+        trainAssets.remove(train);
         dirtyTrains.remove(train);
         pendingRemovedTrains.add(train);
     }
@@ -1255,6 +1278,7 @@ public final class ConsistVisualOrchestrator {
             }
         }
         trainStates.clear();
+        trainAssets.clear();
         dirtyTrains.clear();
         pendingRemovedTrains.clear();
         cars.clear();

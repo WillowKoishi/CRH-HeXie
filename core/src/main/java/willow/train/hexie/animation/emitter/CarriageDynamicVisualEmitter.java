@@ -198,6 +198,12 @@ public final class CarriageDynamicVisualEmitter {
 
         long assetGeneration();
 
+        /** A train may retain its cached geometry until one of its own missing assets arrives. */
+        default AssetAvailability trackMissing(java.util.function.Consumer<String> missing,
+                                               java.util.function.LongSupplier revision) {
+            return this;
+        }
+
         /**
          * Returns the Channel B {@link DynamicTextureSpec} for {@code (textureId, hash)}, or {@code null}
          * if the texture is not yet loaded. Implementations may inspect {@code textureId} prefixes

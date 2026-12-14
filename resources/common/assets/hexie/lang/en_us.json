@@ -424,5 +424,6 @@
   "gui.hexie.free_paint_omni.share_library": "Local Omni Library (%d)",
   "gui.hexie.free_paint_omni.share_empty": "No omni .crhpanel files in CRHpanel folder",
   "gui.hexie.free_paint_omni.share_code_copied": "Copied omni share code (%d chars)",
+  "message.hexie.asset.transfer_failed": "Asset transfer failed or the queue is full. Please try again shortly.",
   "message.hexie.paint.missing_image": "An image is missing or could not be saved. Reimport it and try again; changes were not applied."
 }

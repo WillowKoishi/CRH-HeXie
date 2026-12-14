@@ -188,7 +188,7 @@ public final class NeoForgeWorldRenderBridge {
     private final Map<Long, CachedWorldDecalChunk> worldDecalChunks = new HashMap<>();
     private final Map<Long, Set<Long>> decalChunksBySamplePos = new HashMap<>();
     private final Set<Long> dirtyDecalChunks = new HashSet<>();
-    private final Set<Long> waitingDecalChunks = new HashSet<>();
+    private final Map<Long, Set<String>> waitingDecalChunks = new HashMap<>();
     private final Set<Long> submittedDecalChunks = new HashSet<>();
     private long lastDecalListSig = Long.MIN_VALUE;
     private final Map<BlockPos, Long> shellSectionGroupIds = new HashMap<>();
@@ -232,8 +232,10 @@ public final class NeoForgeWorldRenderBridge {
     };
 
     // Client-thread only. Track unresolved dependencies during each static chunk submission.
-    private long missingAssetLookups;
-    private final AssetAvailability worldAssets = CustomClientAssetCache.renderAssets(() -> missingAssetLookups++);
+    private Set<String> collectingMissing;
+    private final AssetAvailability worldAssets = CustomClientAssetCache.renderAssets(hash -> {
+        if (collectingMissing != null && hash != null) collectingMissing.add(hash);
+    }, CustomClientAssetCache::generation);
 
     record CachedWorldChunk(
             long lastScanTick,
@@ -281,8 +283,7 @@ public final class NeoForgeWorldRenderBridge {
         final Set<BlockPos> workbenchPositions = new LinkedHashSet<>();
         final Set<BlockPos> shellSectionKeys = new LinkedHashSet<>();
         boolean staticSubmitted;
-        boolean waitingForAssets;
-        long lastAssetCheck;
+        final Set<String> missingAssets = new HashSet<>();
 
         boolean isCellsAndGizmosEmpty() {
             return cells.isEmpty() && benchGizmos.isEmpty();
@@ -322,7 +323,6 @@ public final class NeoForgeWorldRenderBridge {
     private WorldVisualEmitter worldEmitter;
     private BlockPos activeWorkbenchDraftPos;
     private long lastDraftMeshRev = Long.MIN_VALUE;
-    private long lastAssetGenForCutout = -1L;
     private long tickCounter = 0L;
     private long animFrameCounter = 0L;
     private boolean previewActive = false;
@@ -608,7 +608,7 @@ public final class NeoForgeWorldRenderBridge {
         fpChunkGroupIds.clear();
         activeWorkbenchDraftPos = null;
         lastDraftMeshRev = Long.MIN_VALUE;
-        lastAssetGenForCutout = -1L;
+        lastWorldScanAssetGen = Long.MIN_VALUE;
         previewActive = false;
         stopMediaPreview();
         worldShellWindowsDirty = false;
@@ -741,22 +741,19 @@ public final class NeoForgeWorldRenderBridge {
         tickCounter++;
         captureQueue.pumpOnMcThread();
 
-        long curAssetGen = CustomClientAssetCache.generation();
-        if (lastAssetGenForCutout >= 0L && curAssetGen != lastAssetGenForCutout
-                && StickerClientController.hasAnyWorldWindows()) {
+        var changes = CustomClientAssetCache.generation() == lastWorldScanAssetGen
+                ? null : CustomClientAssetCache.changesSince(lastWorldScanAssetGen);
+        if (changes != null && lastWorldScanAssetGen >= 0L && StickerClientController.hasAnyWorldWindows()
+                && (changes.full() || windowPaintChanged(level, changes.hashes()))) {
             StickerClientController.invalidateWorldCutouts();
         }
-        lastAssetGenForCutout = curAssetGen;
+        if (changes != null) lastWorldScanAssetGen = changes.generation();
 
         int radius = Math.max(2, mc.options.renderDistance().get());
         int cx0 = mc.player.chunkPosition().x;
         int cz0 = mc.player.chunkPosition().z;
 
         boolean firstScan = !initialSeedDone;
-        boolean assetChanged = curAssetGen != lastWorldScanAssetGen;
-        if (assetChanged) {
-            lastWorldScanAssetGen = curAssetGen;
-        }
         tickSableDirtyChunksScratch.clear();
 
         // 1. One-time initial seed of already-loaded chunks on world join / resource reload (NEVER re-run on camera movement!)
@@ -813,16 +810,21 @@ public final class NeoForgeWorldRenderBridge {
         }
 
         // 5. Asset download completion: refresh ONLY chunks that actually reference custom paint/workbench assets
-        if (assetChanged && !firstScan) {
-            dirtyDecalChunks.addAll(waitingDecalChunks);
+        if (changes != null && !firstScan) {
+            waitingDecalChunks.forEach((key, missing) -> {
+                if (changes.affects(missing)) dirtyDecalChunks.add(key);
+            });
             for (var e : activeFpChunks.entrySet()) {
                 CachedWorldFpChunk cached = e.getValue();
-                if (cached != null && cached.waitingForTextures) {
+                if (cached != null && cached.waitingForTextures && changes.affects(cached.paintHashes)) {
                     dirtyFpChunks.add(e.getKey());
                 }
             }
             for (var e : chunkBuckets.entrySet()) {
-                if (e.getValue().waitingForAssets && !e.getValue().cells.isEmpty()) {
+                var bucket = e.getValue();
+                if (!bucket.missingAssets.isEmpty() && !bucket.cells.isEmpty() && changes.affects(bucket.missingAssets)) {
+                    if (changes.full()) bucket.missingAssets.clear();
+                    else bucket.missingAssets.removeAll(changes.hashes());
                     dirtyCellsChunks.add(e.getKey());
                 }
             }
@@ -916,7 +918,7 @@ public final class NeoForgeWorldRenderBridge {
                 }
                 cit.remove();
                 if (!urgent) bulkEmitted++;
-                if (emitSingleStaticChunk(key, worldGameTime, curAssetGen, camera)) {
+                if (emitSingleStaticChunk(key, worldGameTime, camera)) {
                     anyStaticChunkEmitted = true;
                 }
             }
@@ -968,11 +970,25 @@ public final class NeoForgeWorldRenderBridge {
 
         // 13. Emit ONLY dirty world decal chunks ("world_decal:<chunkKey>") — O(1) skip when no decals changed!
         emitWorldSurfaceProjectedDecals(level, firstScan);
-        sablePlotBridge.onClientTick(level, renderConsumer, tickCounter, worldGameTime, curAssetGen, assetChanged, tickSableDirtyChunksScratch);
+        sablePlotBridge.onClientTick(level, renderConsumer, tickCounter, worldGameTime, changes, tickSableDirtyChunksScratch);
         emitWorldPlacementPreview(mc, level);
     }
 
-    private boolean emitSingleStaticChunk(long key, long worldGameTime, long curAssetGen, Vec camera) {
+    private boolean windowPaintChanged(ClientLevel level, Set<String> hashes) {
+        for (BlockPos pos : lastWindowAffectedPositions) {
+            if (!level.hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) continue;
+            var be = level.getBlockEntity(pos);
+            if (be instanceof FreePaintPanelBlockEntity panel
+                    && !java.util.Collections.disjoint(panel.config().allReferencedHashes(), hashes)) return true;
+            if (be instanceof FreePaintRoofBlockEntity roof
+                    && !java.util.Collections.disjoint(roof.config().allReferencedHashes(), hashes)) return true;
+            if (be instanceof FreePaintOmniBlockEntity omni
+                    && !java.util.Collections.disjoint(omni.config().allReferencedHashes(), hashes)) return true;
+        }
+        return false;
+    }
+
+    private boolean emitSingleStaticChunk(long key, long worldGameTime, Vec camera) {
         ChunkBucket b = chunkBuckets.get(key);
         if (b == null || b.isCellsAndGizmosEmpty()) {
             boolean emitted = false;
@@ -987,12 +1003,13 @@ public final class NeoForgeWorldRenderBridge {
             return emitted;
         }
         List<StickerEntry> chunkStickers = b.stickersByPos.isEmpty() ? List.of() : collectBucketStickers(b);
-        long missesBefore = missingAssetLookups;
-        HexieCore.renderer().submit(worldEmitter.emitStaticChunk(
-                key, worldGameTime, b.cells.values(), chunkStickers, b.benchGizmos.values(), camera));
-        b.waitingForAssets = missesBefore != missingAssetLookups
-                || (b.waitingForAssets && b.lastAssetCheck == curAssetGen);
-        b.lastAssetCheck = curAssetGen;
+        collectingMissing = b.missingAssets;
+        try {
+            HexieCore.renderer().submit(worldEmitter.emitStaticChunk(
+                    key, worldGameTime, b.cells.values(), chunkStickers, b.benchGizmos.values(), camera));
+        } finally {
+            collectingMissing = null;
+        }
         b.staticSubmitted = true;
         return true;
     }
@@ -1511,11 +1528,11 @@ public final class NeoForgeWorldRenderBridge {
     private static final CachedWorldChunk EMPTY_CACHED_CHUNK = new CachedWorldChunk(
             0L, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), null, Map.of());
 
-    WorldVisualEmitter createSubEmitter(String staticSourceId, String animSourceId) {
+    WorldVisualEmitter createSubEmitter(String staticSourceId, String animSourceId, Set<String> missing) {
         return new WorldVisualEmitter(
                 NeoForgeWorldRenderBridge::isRainingAt,
                 WORLD_HANDLE_LOOKUP,
-                worldAssets,
+                CustomClientAssetCache.renderAssets(missing::add, CustomClientAssetCache::generation),
                 renderConsumer != null ? renderConsumer.partTriangleSource() : null,
                 this::resolveMountedDisplayLayout,
                 staticSourceId, animSourceId, false);
@@ -1866,7 +1883,7 @@ public final class NeoForgeWorldRenderBridge {
                 urgentDirtyCellsChunks.remove(chunkKey);
                 long worldGameTime = level.getGameTime();
                 Vec camera = cameraVec(Minecraft.getInstance());
-                boolean emitted = emitSingleStaticChunk(chunkKey, worldGameTime, CustomClientAssetCache.generation(), camera);
+                boolean emitted = emitSingleStaticChunk(chunkKey, worldGameTime, camera);
                 worldEmitter.tickAnimatedWorldBlocks(worldGameTime);
                 worldEmitter.emitAnimatedWorldTick(++animFrameCounter, camera)
                         .ifPresent(HexieCore.renderer()::submit);
@@ -2272,7 +2289,7 @@ public final class NeoForgeWorldRenderBridge {
                 }
             }
         }
-        waitingDecalChunks.retainAll(byChunk.keySet());
+        waitingDecalChunks.keySet().retainAll(byChunk.keySet());
         if (byChunk.isEmpty()) {
             dirtyDecalChunks.clear();
             return;
@@ -2343,8 +2360,12 @@ public final class NeoForgeWorldRenderBridge {
                 decalSig = decalSig * 31L + d.revision();
                 decalSig = decalSig * 31L + (ready ? spec.revision() : 0L);
             }
-            if (!allImagesReady || hostTextures.containsValue(false)) waitingDecalChunks.add(chunkKey);
-            else waitingDecalChunks.remove(chunkKey);
+            if (!allImagesReady || hostTextures.containsValue(false)) {
+                Set<String> missing = new HashSet<>();
+                images.forEach((hash, image) -> { if (image == null) missing.add(hash); });
+                hostTextures.forEach((hash, ready) -> { if (!ready) missing.add(hash); });
+                waitingDecalChunks.put(chunkKey, missing);
+            } else waitingDecalChunks.remove(chunkKey);
             if (readyCount == 0) {
                 CachedWorldDecalChunk old = worldDecalChunks.remove(chunkKey);
                 if (old != null) unindexDecalChunkSamples(chunkKey, old.sampleBlocks());

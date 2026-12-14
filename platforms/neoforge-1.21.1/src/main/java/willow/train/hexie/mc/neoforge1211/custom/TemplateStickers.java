@@ -16,7 +16,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
 import net.minecraft.world.level.block.Mirror;
@@ -144,16 +143,9 @@ public final class TemplateStickers {
             return;
         }
         if (images != null && !images.isEmpty()) {
-            Set<String> pushed = new HashSet<>();
             for (byte[] bytes : images.values()) {
                 if (bytes != null && bytes.length > 0 && bytes.length <= StickerData.MAX_SINGLE_IMAGE_BYTES) {
-                    StickerServerStore.saveImage(bytes).ifPresent(hash -> {
-                        if (pushed.add(hash)) {
-                            for (ServerPlayer player : serverLevel.players()) {
-                                CustomNetworkHandlers.sendAssetResponse(player, hash, bytes);
-                            }
-                        }
-                    });
+                    StickerServerStore.saveImage(bytes).ifPresent(CustomNetworkHandlers::templateStickerStored);
                 }
             }
         }
