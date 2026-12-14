@@ -16,11 +16,16 @@ import willow.train.hexie.consist.ConsistStateCodec;
 
 /**
  * Thin MC 1.21.1 {@link SavedData} persistence shell for authoritative Z2 {@link ConsistManager} state
- * and Z1/Z3 per-consist track anchors, delegating binary v4 serialization to {@link ConsistStateCodec}.
+ * and Z1/Z3 per-consist track anchors, delegating binary serialization to {@link ConsistStateCodec}.
  */
 public final class ConsistSavedData extends SavedData {
     public static final String DATA_NAME = "hexie_consists_v3";
     private static final String KEY_BLOB = "ConsistBlob";
+    private static volatile Function<UUID, String> legacyNameResolver = id -> "";
+
+    public static void setLegacyNameResolver(Function<UUID, String> resolver) {
+        legacyNameResolver = Objects.requireNonNull(resolver);
+    }
 
     private byte[] pendingBytes = new byte[0];
     private ConsistManager boundManager;
@@ -50,7 +55,10 @@ public final class ConsistSavedData extends SavedData {
         this.restoredAnchors.clear();
         if (pendingBytes.length > 0) {
             try {
-                ConsistStateCodec.decodeInto(pendingBytes, manager, restoredAnchors);
+                ConsistStateCodec.decodeInto(pendingBytes, manager, restoredAnchors, id -> {
+                    setDirty();
+                    return legacyNameResolver.apply(id);
+                });
             } catch (IOException ex) {
                 // Never bind an empty manager after a failed read. Shutdown may still request a save.
                 throw new IllegalStateException("Cannot restore " + DATA_NAME + ".dat. Original train data retained.", ex);

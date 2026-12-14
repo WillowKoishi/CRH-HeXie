@@ -56,6 +56,11 @@ public interface AdapterMountableCoupler extends UniversalCouplerBlockEntity.Cou
         return Direction.NORTH;
     }
 
+    /** Integrated blocks restrict adapter operations to their coupler part. */
+    default boolean acceptsCouplerHit(BlockPos pos) {
+        return true;
+    }
+
     /** Optional exported coupler geometry; {@code null} for end-faces without standalone coupler JSON geometry. */
     default @Nullable CouplerGeometryLoader.CouplerShapeSet couplerGeometry() {
         return null;

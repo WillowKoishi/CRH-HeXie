@@ -7,8 +7,11 @@ import java.util.function.Supplier;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.saveddata.SavedData;
+import willow.train.hexie.consist.model.TrainName;
 
 /** World-owned Create metadata. No entities, carriages, graph edges or duplicate console items. */
 public final class ShadowTrainSavedData extends SavedData {
@@ -20,6 +23,41 @@ public final class ShadowTrainSavedData extends SavedData {
 
     static ShadowTrainSavedData get(MinecraftServer server) {
         return server.overworld().getDataStorage().computeIfAbsent(FACTORY, "hexie_create_train_states");
+    }
+
+    static Component displayName(String name) {
+        return name == null || name.isBlank() ? Component.translatable("create.train.unnamed") : Component.literal(name);
+    }
+
+    static boolean isUnnamed(Component name) {
+        return name != null && name.getContents() instanceof TranslatableContents key
+                && "create.train.unnamed".equals(key.getKey()) && name.getSiblings().isEmpty();
+    }
+
+    static String plainName(Component name) {
+        if (name == null || isUnnamed(name)) return "";
+        return TrainName.normalize(name.getString());
+    }
+
+    /** Create stores a JSON component. Some older snapshots used a plain TrainName instead. */
+    public static String readTrainName(CompoundTag raw, HolderLookup.Provider registries) {
+        if (raw == null) return "";
+        String value = raw.getString("Name");
+        if (value.isBlank()) return TrainName.normalize(raw.getString("TrainName"));
+        try {
+            return plainName(Component.Serializer.fromJson(value, registries));
+        } catch (RuntimeException malformed) {
+            return TrainName.normalize(value);
+        }
+    }
+
+    static String legacyName(MinecraftServer server, UUID id) {
+        if (server == null) return "";
+        var source = get(server).trains.get(id);
+        if (source == null) return "";
+        String name = readTrainName(source.get(), server.registryAccess());
+        // Old shadows generated this placeholder even for a train that had never been named.
+        return name.equals("HeXie-" + id.toString().substring(0, 8)) ? "" : name;
     }
 
     static ShadowTrainSavedData load(CompoundTag tag, HolderLookup.Provider registries) {

@@ -12,6 +12,7 @@ import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
 
 /** Classic Mac construction panel with a mechanical floppy drive. */
@@ -32,11 +33,13 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     private final MacClassicUi.FloppyDriveAnimator driveAnim = new MacClassicUi.FloppyDriveAnimator();
 
     private EditBox titleBox;
+    private EditBox trainNameBox;
     private Button ejectBtn;
     private Button clearConflictBtn;
     private Button axisBtn;
 
     private String draftTitle;
+    private String draftTrainName;
     private int floorHeight;
     private int widthX;
     private int heightY;
@@ -44,6 +47,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     private boolean xAxis;
 
     private String syncedTitle;
+    private String syncedTrainName;
     private int syncedFloorHeight;
     private int syncedWidthX;
     private int syncedHeightY;
@@ -70,12 +74,14 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         this.inventoryLabelX = AssemblyBenchMenu.INV_START_X;
         this.inventoryLabelY = MacClassicUi.INV_WIN_Y + 1;
         this.draftTitle = menu.initialTitle();
+        this.draftTrainName = menu.initialTrainName();
         this.floorHeight = menu.initialFloorHeight();
         this.widthX = menu.initialWidthX();
         this.heightY = menu.initialHeightY();
         this.lengthZ = menu.initialLengthZ();
         this.xAxis = menu.initialXAxis();
         this.syncedTitle = this.draftTitle;
+        this.syncedTrainName = this.draftTrainName;
         this.syncedFloorHeight = this.floorHeight;
         this.syncedWidthX = this.widthX;
         this.syncedHeightY = this.heightY;
@@ -92,8 +98,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         int y = topPos;
 
 
-        // Row 1 inside CRT Classic Window: Carriage Title + X/Z Axis toggle
-        titleBox = new EditBox(font, x + 74, y + 44, 134, 14,
+        int titleX = Math.min(74, 30 + font.width(Component.translatable("gui.hexie.assembly_bench.label_title")));
+        titleBox = new EditBox(font, x + titleX, y + 44, 143 - titleX, 14,
                 Component.translatable("gui.hexie.assembly_bench.carriage_title"));
         titleBox.setMaxLength(AssemblyBenchMenu.MAX_TITLE_LENGTH);
         titleBox.setFilter(value -> value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= AssemblyBenchMenu.MAX_TITLE_LENGTH);
@@ -101,8 +107,17 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         titleBox.setResponder(val -> draftTitle = val);
         addRenderableWidget(titleBox);
 
+        Component trainLabel = Component.translatable("gui.hexie.media.train_name");
+        int trainX = Math.min(206, 154 + font.width(trainLabel));
+        trainNameBox = new EditBox(font, x + trainX, y + 44, 270 - trainX, 14, trainLabel);
+        trainNameBox.setMaxLength(TrainName.MAX_LENGTH);
+        trainNameBox.setHint(Component.translatable("gui.hexie.media.untitled"));
+        trainNameBox.setValue(draftTrainName);
+        trainNameBox.setResponder(val -> draftTrainName = val);
+        addRenderableWidget(trainNameBox);
+
         axisBtn = addRenderableWidget(new MacClassicUi.MacButton(
-                x + 240, y + 44, 40, 14,
+                x + 275, y + 44, 45, 14,
                 axisButtonLabel(),
                 b -> {
                     xAxis = !xAxis;
@@ -174,7 +189,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
             @Override
             public void onBenchState(CarriageAssemblyBench.SlotState nextState, int nextConflicts,
                                      String nextTitle, int nextFloorH, int nextW, int nextH, int nextL,
-                                     boolean nextXAxis) {
+                                     boolean nextXAxis, String nextTrainName) {
                 slotState = nextState != null ? nextState : CarriageAssemblyBench.SlotState.EMPTY;
                 conflictCount = Math.max(0, nextConflicts);
                 floorHeight = Math.max(CarriageAssemblyBench.MIN_FLOOR_HEIGHT,
@@ -201,6 +216,11 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                         titleBox.setValue(nextTitle);
                     }
                 }
+                syncedTrainName = nextTrainName;
+                if (trainNameBox != null && !trainNameBox.isFocused()) {
+                    draftTrainName = nextTrainName;
+                    trainNameBox.setValue(nextTrainName);
+                }
                 refreshActionButtons();
             }
         };
@@ -208,27 +228,29 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     }
 
     private Component axisButtonLabel() {
-        return Component.translatable(xAxis
-                ? "gui.hexie.assembly_bench.axis_x"
-                : "gui.hexie.assembly_bench.axis_z");
+        return Component.literal(xAxis ? "X " : "Z ").append(Component.translatable(xAxis
+                ? "gui.hexie.assembly_bench.axis_ew" : "gui.hexie.assembly_bench.axis_ns"));
     }
 
     private void sendBenchConfigNow() {
         String currentTitle = titleBox != null ? titleBox.getValue() : (draftTitle == null ? "" : draftTitle);
         draftTitle = currentTitle;
         syncedTitle = currentTitle;
+        syncedTrainName = draftTrainName;
         syncedFloorHeight = floorHeight;
         syncedWidthX = widthX;
         syncedHeightY = heightY;
         syncedLengthZ = lengthZ;
         syncedXAxis = xAxis;
         BuilderNetworkHandlers.sendBenchConfig(
-                menu.containerId, menu.benchPos(), currentTitle, floorHeight, widthX, heightY, lengthZ, xAxis);
+                menu.containerId, menu.benchPos(), currentTitle, floorHeight, widthX, heightY, lengthZ, xAxis,
+                draftTrainName);
     }
 
     private void flushBenchConfigIfDirty() {
         String currentTitle = titleBox != null ? titleBox.getValue() : (draftTitle == null ? "" : draftTitle);
         boolean dirty = !currentTitle.equals(syncedTitle)
+                || !draftTrainName.equals(syncedTrainName)
                 || floorHeight != syncedFloorHeight
                 || widthX != syncedWidthX
                 || heightY != syncedHeightY
@@ -320,6 +342,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
         if ((titleBox == null || !titleBox.isFocused())
+                && (trainNameBox == null || !trainNameBox.isFocused())
                 && hoveredSlot != null && hoveredSlot.index == 0) {
             if (minecraft != null && minecraft.player != null) {
                 if (minecraft.options.keySwapOffhand.matches(keyCode, scanCode)) {
@@ -449,12 +472,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     protected void renderLabels(GuiGraphics gui, int mouseX, int mouseY) {
         gui.drawString(font, Component.translatable("gui.hexie.assembly_bench.label_title"),
                 25, 47, MacClassicUi.COL_INK, false);
-        gui.drawString(font, Component.translatable("gui.hexie.assembly_bench.label_axis"),
-                215, 47, MacClassicUi.COL_INK, false);
-        gui.drawString(font, Component.translatable(xAxis
-                        ? "gui.hexie.assembly_bench.axis_ew"
-                        : "gui.hexie.assembly_bench.axis_ns"),
-                284, 47, MacClassicUi.COL_MUTED_INK, false);
+        gui.drawString(font, Component.translatable("gui.hexie.media.train_name"),
+                149, 47, MacClassicUi.COL_INK, false);
 
         gui.drawString(font, Component.translatable("gui.hexie.assembly_bench.short_floor"),
                 25, 65, MacClassicUi.COL_INK, false);

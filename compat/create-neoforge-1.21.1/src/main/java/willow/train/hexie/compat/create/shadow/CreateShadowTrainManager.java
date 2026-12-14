@@ -79,6 +79,7 @@ import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.InteractMsg;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
+import willow.train.hexie.mc.neoforge1211.consist.ConsistSavedData;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAdapter;
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
@@ -193,7 +194,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         Schedule lastDisplaySchedule;
         int lastDisplayEntry = Integer.MIN_VALUE;
         String lastDisplayTitle = "";
-        String lastDisplayName = "";
 
         ShadowRecord(UUID trainId, HexieShadowTrain train, List<ShadowCarriageBinding> carriages,
                      int topologyHash, String dimensionId) {
@@ -202,7 +202,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             this.carriages = carriages;
             this.topologyHash = topologyHash;
             this.dimensionId = dimensionId;
-            this.lastSyncedTrainName = train.name != null ? train.name.getString() : "";
+            this.lastSyncedTrainName = ShadowTrainSavedData.plainName(train.name);
         }
 
         ShadowCarriageBinding findCarriage(UUID carriageId) {
@@ -231,6 +231,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             return;
         }
         NeoForgeHexieServerState.addMotionFeedbackSink(INSTANCE);
+        ConsistSavedData.setLegacyNameResolver(id ->
+                ShadowTrainSavedData.legacyName(ServerLifecycleHooks.getCurrentServer(), id));
         NeoForgeCarriageInteractionAdapter.addExternalHandler(CreateShadowTrainManager::handleCreateBlockInteraction);
         NeoForgeCabBridge.setExternalPassengerDisplaySource(INSTANCE::readPassengerDisplay);
         NeoForge.EVENT_BUS.addListener(EventPriority.NORMAL, CreateShadowTrainManager::onServerTickPost);
@@ -704,19 +706,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             persistRuntimeProgressToConsole(server, sim, rec);
         }
 
-        // Sync train renames (e.g. Steam 'n' Rails RenameTrainInstruction) immediately to clients & PIS.
-        String liveName = train.name != null ? train.name.getString() : "";
-        if (!liveName.equals(rec.lastSyncedTrainName)) {
-            rec.lastSyncedTrainName = liveName;
-            rec.savedData.setDirty();
-            try {
-                CatnipServices.NETWORK.sendToAllClients(new AddTrainPacket(train));
-            } catch (Throwable ignored) {
-            }
-            if (rec.boundConsoleKey != null) {
-                persistRuntimeProgressToConsole(server, sim, rec);
-            }
-        }
+        // Includes rename instructions run by a railway add-on during this tick.
+        syncTrainName(sim, rec, true);
 
         // Update waypoint transition grace window.
         if (train.navigation.destination != null) {
@@ -802,16 +793,39 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         train.resolvedMaxSpeedBpt = resolvedBpt > 0.05 ? (resolvedBpt / throttleDiv) : 0.0;
         Schedule curSch = train.runtime.getSchedule();
         String curTitle = train.runtime.currentTitle != null ? train.runtime.currentTitle : "";
-        String curName = train.name != null ? train.name.getString() : "";
         if (curSch != rec.lastDisplaySchedule
                 || train.runtime.currentEntry != rec.lastDisplayEntry
-                || !curTitle.equals(rec.lastDisplayTitle)
-                || !curName.equals(rec.lastDisplayName)) {
+                || !curTitle.equals(rec.lastDisplayTitle)) {
             rec.lastDisplaySchedule = curSch;
             rec.lastDisplayEntry = train.runtime.currentEntry;
             rec.lastDisplayTitle = curTitle;
-            rec.lastDisplayName = curName;
             updatePassengerDisplayCache(train);
+        }
+    }
+
+    /** Prefer a concurrent edit on the owning consist. Otherwise accept Create's edit, including a reset. */
+    private static void syncTrainName(TrainSimulationWorld sim, ShadowRecord rec, boolean broadcast) {
+        if (sim == null) return;
+        ConsistTopology topology = sim.consists().consist(rec.trainId).orElse(null);
+        if (topology == null) return;
+        String name = topology.trainName();
+        if (name.equals(rec.lastSyncedTrainName)) {
+            name = ShadowTrainSavedData.plainName(rec.train.name);
+            if (name.equals(rec.lastSyncedTrainName)
+                    && (!name.isEmpty() || ShadowTrainSavedData.isUnnamed(rec.train.name))) return;
+            sim.consists().renameTrain(rec.trainId, name);
+        }
+        rec.lastSyncedTrainName = name;
+        rec.train.name = ShadowTrainSavedData.displayName(name);
+        updatePassengerDisplayCache(rec.train);
+        if (rec.savedData == null) return;
+        rec.savedData.setDirty();
+        if (broadcast) {
+            try {
+                CatnipServices.NETWORK.sendToAllClients(new AddTrainPacket(rec.train));
+            } catch (RuntimeException ex) {
+                LOGGER.warn("Could not publish the new name of train {}", rec.trainId, ex);
+            }
         }
     }
 
@@ -1002,7 +1016,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         HexieShadowTrain train = rec.train;
         var tag = new CompoundTag();
         if (train.owner != null) tag.putUUID("Owner", train.owner);
-        if (train.name != null) tag.putString("Name", Component.Serializer.toJson(train.name, registries));
         tag.putBoolean("Backwards", train.currentlyBackwards);
         tag.putDouble("Throttle", train.throttle);
         if (train.currentStation != null) tag.putUUID("Station", train.currentStation);
@@ -1031,6 +1044,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static CompoundTag snapshotShadow(ShadowRecord rec, HolderLookup.Provider registries) {
         boolean temporary = rec.train.runtime.isAutoSchedule && rec.hadLoadedConsoleSchedule;
         var tag = writeExecution(rec, registries, !rec.hadLoadedConsoleSchedule || temporary);
+        if (rec.train.name != null) tag.putString("Name", Component.Serializer.toJson(rec.train.name, registries));
         if (temporary) tag.putBoolean("SuspendedConsole", true);
         if (rec.suspendedNative != null) tag.put("SuspendedNative", rec.suspendedNative.copy());
         return tag;
@@ -1040,12 +1054,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         HexieShadowTrain train = rec.train;
         if (tag.contains("SuspendedNative")) rec.suspendedNative = tag.getCompound("SuspendedNative").copy();
         if (train.owner == null && tag.hasUUID("Owner")) train.owner = tag.getUUID("Owner");
-        if (tag.contains("Name")) {
-            Component name = Component.Serializer.fromJson(tag.getString("Name"), registries);
-            if (name != null) train.name = name;
-        } else if (!tag.getString("TrainName").isEmpty()) {
-            train.name = Component.literal(tag.getString("TrainName"));
-        }
         if (tag.contains("Backwards")) train.currentlyBackwards = tag.getBoolean("Backwards");
         double throttle = tag.getDouble("Throttle");
         if (tag.contains("Throttle") && Double.isFinite(throttle)) train.throttle = throttle;
@@ -1248,7 +1256,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             CarriageBlockSpace space = sim != null
                     ? sim.consists().blockSpace(b.carriageId).orElse(null)
                     : null;
-            for (BlockPos doorPos : b.contraption.slidingDoorPositions()) {
+            for (BlockPos doorPos : b.contraption.slidingDoorPositions(open)) {
                 StructureBlockInfo info = b.contraption.getBlocks().get(doorPos);
                 if (info == null) continue;
                 BlockState st = info.state();
@@ -1840,8 +1848,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             }
         }
 
+        // Detaching a previous shadow can have just committed a final rename.
+        String trainName = sim.consists().consist(topo.trainId()).orElse(topo).trainName();
         HexieShadowTrain shadow = new HexieShadowTrain(
-                topo.trainId(), graph, createCarriages, spacings, carIds, null);
+                topo.trainId(), graph, createCarriages, spacings, carIds, ShadowTrainSavedData.displayName(trainName));
         shadow.speed = topo.speedMps() / 20.0;
         for (Carriage c : shadow.carriages) {
             c.setTrain(shadow);
@@ -1866,7 +1876,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         ShadowRecord rec = new ShadowRecord(topo.trainId(), shadow, bindings, computeTopologyHash(topo), dim);
         rec.savedData = ShadowTrainSavedData.get(server);
         restoreExecution(rec, rec.savedData.snapshot(topo.trainId()), server.registryAccess());
-        rec.lastSyncedTrainName = shadow.name.getString();
+        updatePassengerDisplayCache(shadow);
         rec.savedData.bind(topo.trainId(), () -> snapshotShadow(rec, server.registryAccess()));
 
         railways.addTrain(shadow);
@@ -1908,6 +1918,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             if (local != null && previous != null) CeeCompat.restore(previous.train, local.train);
         }
         if (local != null) {
+            syncTrainName(sim, local, false);
             local.train.speed = state.lastSpeedMps() / 20.0;
             syncShadowEntitiesAndCargo(sim, level, local);
         }
@@ -1916,6 +1927,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static void removeLocal(UUID trainId, boolean flushCargo) {
         ShadowRecord rec = LOCAL_ASSEMBLIES.remove(trainId);
         if (rec == null) return;
+        if (flushCargo) syncTrainName(NeoForgeHexieServerState.simulationWorld(), rec, false);
         closeAssembly(rec, flushCargo);
         rec.train.invalid = true;
     }
@@ -1937,6 +1949,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         ShadowRecord rec = SHADOWS.remove(trainId);
         if (rec == null) return;
         if (flushCargo) {
+            syncTrainName(NeoForgeHexieServerState.simulationWorld(), rec, false);
             persistRuntimeProgressToConsole(ServerLifecycleHooks.getCurrentServer(),
                     NeoForgeHexieServerState.simulationWorld(), rec);
             rec.savedData.detach(trainId);
@@ -2135,7 +2148,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         Schedule schedule = train.runtime.getSchedule();
         String trainName = train.name != null ? train.name.getString() : "";
         if (schedule == null || schedule.entries.isEmpty()) {
-            train.displayTrainTitle = "";
+            train.displayTrainTitle = trainName;
             train.displayOrigin = "";
             train.displayDestination = "";
             return;
@@ -2154,7 +2167,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
                 destination = stationName;
             }
         }
-        String title = train.runtime.currentTitle != null ? train.runtime.currentTitle.trim() : "";
+        String title = train.runtime.currentTitle != null ? train.runtime.currentTitle.strip() : "";
         train.displayTrainTitle = title.isEmpty() ? trainName : title;
         train.displayOrigin = origin;
         train.displayDestination = destination;

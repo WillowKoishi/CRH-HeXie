@@ -251,7 +251,7 @@ public final class DeployAndPickupService {
         CrhArchive.CarriageEntry entry = packSingleCarriage(def, spaceOpt.get(), false, participants, refs);
         Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = gatherEmbeddedAssets(refs, assetStore);
         CrhArchive archive = new CrhArchive(
-                CrhArchive.Kind.CARRIAGE, title, author, nowMs, modVersion,
+                CrhArchive.Kind.CARRIAGE, title, author, existing.get().trainName(), nowMs, modVersion,
                 entry.floorHeight(), List.of(entry), List.of(), embedded);
         byte[] encoded = CrhArchiveCodec.encode(archive);
         AssetHash hash = assetStore.put(AssetKind.CRH_ARCHIVE, encoded);
@@ -335,7 +335,7 @@ public final class DeployAndPickupService {
 
         Map<AssetHash, CrhArchive.EmbeddedAsset> embedded = gatherEmbeddedAssets(refs, assetStore);
         CrhArchive archive = new CrhArchive(
-                CrhArchive.Kind.CONSIST, title, author, nowMs, modVersion,
+                CrhArchive.Kind.CONSIST, title, author, topology.trainName(), nowMs, modVersion,
                 entries.get(0).floorHeight(), entries, couplings, embedded);
         byte[] encoded = CrhArchiveCodec.encode(archive);
         AssetHash hash = assetStore.put(AssetKind.CRH_ARCHIVE, encoded);
@@ -553,7 +553,7 @@ public final class DeployAndPickupService {
                 definitionsById,
                 spacesByCarriage,
                 connections,
-                VehicleKind.NATIVE);
+                VehicleKind.NATIVE, archive.trainName());
     }
 
     private static List<BogeyDefinition> buildCanonicalBogeys(

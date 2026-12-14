@@ -7,18 +7,25 @@ import com.simibubi.create.api.behaviour.interaction.MovingInteractionBehaviour;
 import com.simibubi.create.api.behaviour.movement.MovementBehaviour;
 import com.simibubi.create.api.contraption.storage.fluid.MountedFluidStorageType;
 import com.simibubi.create.api.contraption.storage.item.MountedItemStorageType;
+import com.simibubi.create.content.contraptions.actors.contraptionControls.ContraptionControlsMovement;
 import com.simibubi.create.content.contraptions.actors.psi.PortableStorageInterfaceBlock;
 import com.simibubi.create.content.contraptions.actors.seat.SeatBlock;
+import com.simibubi.create.content.contraptions.behaviour.DoorMovingInteraction;
+import com.simibubi.create.content.contraptions.behaviour.FenceGateMovingInteraction;
+import com.simibubi.create.content.contraptions.behaviour.LeverMovingInteraction;
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
+import com.simibubi.create.content.contraptions.behaviour.TrapdoorMovingInteraction;
 import com.simibubi.create.content.contraptions.minecart.TrainCargoManager;
 import com.simibubi.create.content.decoration.slidingDoor.SlidingDoorBlock;
+import com.simibubi.create.content.fluids.tank.FluidTankMovementBehavior;
+import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
+import com.simibubi.create.content.logistics.depot.MountedDepotInteractionBehaviour;
 import com.simibubi.create.content.processing.burner.BlazeBurnerBlock;
 import com.simibubi.create.content.trains.entity.CarriageContraption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -61,16 +68,15 @@ import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAda
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 
 /**
- * Selective Create {@link CarriageContraption} mirroring ONLY Create-ecosystem functional blocks
- * from a V3 {@link CarriageBlockSpace} (portable storage/fluid interfaces, mounted containers/tanks,
- * blaze burners/conductors, Create sliding doors, CEE/PAW pantographs, third-party Create actors
- * and interactors).
+ * Create carriage for railway equipment, passenger interactions and cargo. Work machines keep
+ * their model and their original cell data, without running their contraption behaviours.
  *
  * <p>All HeXie carbody, panel, window, glass, decal, signage, bogey, and coupler blocks are strictly
  * excluded so Create never duplicates V3 geometry or interferes with HeXie's own block rendering.</p>
  */
 public final class ShadowCarriageContraption extends CarriageContraption {
     private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-Create-Shadow");
+    private static final String DISABLED = "Disabled";
     private long sourceSpaceRevision = Long.MIN_VALUE;
     private int lastSyncedCargoVersion = Integer.MIN_VALUE;
     private final Set<BlockPos> changedBlocks = new LinkedHashSet<>();
@@ -85,57 +91,50 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         super(assemblyDirection == null ? Direction.NORTH : assemblyDirection);
     }
 
-    private static boolean mayMountItems(BlockState state) {
-        var type = MountedItemStorageType.REGISTRY.get(state.getBlock());
-        // Create registers a fallback for nearly every ordinary block.
-        return type != null && (type != AllMountedStorageTypes.FALLBACK.get() || state.hasBlockEntity());
+    /** Capture, revision hashing and client picking share the same rules. Visual-only blocks have no actor. */
+    private record Projection(boolean actor, MovingInteractionBehaviour interaction, boolean cargo) {
+        static Projection of(BlockState state, BlockId id) {
+            if (state == null || state.isAir() || id == null || id.isHexie()) return null;
+            Block block = state.getBlock();
+            MovementBehaviour movement = MovementBehaviour.REGISTRY.get(block);
+            MovingInteractionBehaviour interaction = MovingInteractionBehaviour.REGISTRY.get(block);
+            boolean equipment = AllBlocks.TRAIN_CONTROLS.has(state) || AllBlocks.CONTRAPTION_CONTROLS.has(state)
+                    || block instanceof SeatBlock || block instanceof SlidingDoorBlock
+                    || block instanceof BlazeBurnerBlock || block instanceof PortableStorageInterfaceBlock
+                    || movement instanceof FluidTankMovementBehavior
+                    || interaction instanceof ConductorBlockInteractionBehavior
+                    || PantographMounting.isPaw(id) || isNavigatorDisplay(id)
+                    || (movement != null && (RailwaysCompat.isTrainEquipment(movement)
+                            || CeeCompat.isMovingEquipment(state)));
+
+            // Explicit mounted storage is cargo. The generic fallback also matches machine inventories.
+            var items = MountedItemStorageType.REGISTRY.get(block);
+            boolean cargo = (items != null && items != AllMountedStorageTypes.FALLBACK.get())
+                    || MountedFluidStorageType.REGISTRY.get(block) != null;
+            if (!equipment && movement != null) {
+                // Dispensers and droppers can carry cargo without firing as the train moves.
+                cargo = items == AllMountedStorageTypes.DISPENSER.get();
+                interaction = null;
+            } else if (!equipment && !(interaction instanceof DoorMovingInteraction
+                    || interaction instanceof TrapdoorMovingInteraction || interaction instanceof FenceGateMovingInteraction
+                    || interaction instanceof LeverMovingInteraction || interaction instanceof MountedDepotInteractionBehaviour)) {
+                interaction = null;
+            }
+            if (!equipment && !cargo && interaction == null && !state.hasBlockEntity()
+                    && !isCreateDynamicRenderedBlock(state) && !AllBlocks.STEAM_WHISTLE_EXTENSION.has(state)
+                    && !CeeCompat.isCeeManagedBlock(state)) return null;
+            return new Projection(equipment && movement != null, interaction, cargo);
+        }
+
+        // CRN's display settings require a movement context even on a stationary train.
+        private static boolean isNavigatorDisplay(BlockId id) {
+            return "createrailwaysnavigator".equals(id.namespace())
+                    && ("advanced_display".equals(id.path()) || id.path().startsWith("advanced_display_"));
+        }
     }
 
     public static boolean isCreateManagedBlock(BlockState state, BlockId blockId) {
-        if (state == null || state.isAir() || blockId == null || blockId.isHexie()) {
-            return false;
-        }
-        Block block = state.getBlock();
-        if (MovementBehaviour.REGISTRY.get(block) != null) {
-            return true;
-        }
-        if (MovingInteractionBehaviour.REGISTRY.get(block) != null) {
-            return true;
-        }
-        if (mayMountItems(state) || isCreateDynamicRenderedBlock(state)) {
-            return true;
-        }
-        if (MountedFluidStorageType.REGISTRY.get(block) != null) {
-            return true;
-        }
-        if (block instanceof SlidingDoorBlock
-                || block instanceof BlazeBurnerBlock
-                || block instanceof SeatBlock
-                || block instanceof PortableStorageInterfaceBlock
-                || AllBlocks.TRAIN_CONTROLS.has(state)) {
-            return true;
-        }
-        if (CeeCompat.isCeeManagedBlock(state)) {
-            return true;
-        }
-        // Include Create & Create-addon BlockEntities (Display Boards, Nixie Tubes, Kinetic blocks,
-        // Steam Whistles, etc.) so Create's BlockEntityRenderHelper & ContraptionVisual render them!
-        String ns = blockId.namespace().toLowerCase(Locale.ROOT);
-        if (block instanceof EntityBlock
-                && ("create".equals(ns) || "railways".equals(ns) || "electroenergetics".equals(ns)
-                        || "railx".equals(ns) || "createrailwaysnavigator".equals(ns)
-                        || "copycats".equals(ns) || "steam_rails".equals(ns))) {
-            return true;
-        }
-        // Catch third-party addon blocks (e.g. CEE / PAW pantographs, Steam 'n' Rails conductors/whistles)
-        // that scan contraption blocks by class/registry name rather than registering a MovementBehaviour.
-        String path = blockId.path().toLowerCase(Locale.ROOT);
-        String cls = block.getClass().getName().toLowerCase(Locale.ROOT);
-        return path.contains("pantograph")
-                || path.contains("conductor")
-                || path.contains("whistle")
-                || cls.contains("pantograph")
-                || cls.contains("electroenergetics");
+        return Projection.of(state, blockId) != null;
     }
 
     /**
@@ -149,7 +148,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
      * seats, tanks, vaults, displays) MUST stay in V3's static carbody mesh so they never disappear!
      * Meanwhile {@link #transformStaticCarbodyState} sets {@code SlidingDoorBlock.VISIBLE = false} so
      * Create's {@code SlidingDoorMovementBehaviour} renders only the moving door leaves, and Create's
-     * {@code ActorVisual} / {@code BlockEntityRenderer} renders all moving sub-parts on top.</p>
+     * block entity renderers supply stationary parts for machines without an actor.</p>
      */
     public static boolean isCreateDynamicRenderedBlock(BlockState state) {
         if (state == null || state.isAir()) {
@@ -175,17 +174,10 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         if (data == null || data.isAir() || data.blockId().isHexie()) {
             return false;
         }
-        ResourceLocation rl = ResourceLocation.tryParse(data.blockId().toString());
-        if (rl == null || !BuiltInRegistries.BLOCK.containsKey(rl)) {
-            return false;
-        }
-        Block block = BuiltInRegistries.BLOCK.get(rl);
-        return MovingInteractionBehaviour.REGISTRY.get(block) != null
-                || mayMountItems(BlockEntityEditMenu.resolveBlockState(data))
-                || MountedFluidStorageType.REGISTRY.get(block) != null
-                || block instanceof SlidingDoorBlock
-                || block instanceof BlazeBurnerBlock
-                || block instanceof SeatBlock;
+        BlockState state = BlockEntityEditMenu.resolveBlockState(data);
+        Projection projection = Projection.of(state, data.blockId());
+        return projection != null && (projection.interaction() != null || projection.cargo()
+                || state.getBlock() instanceof SeatBlock);
     }
 
     @Override
@@ -283,9 +275,25 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         changedBlocks.add(pos.immutable());
     }
 
-    // PAW changes actor NBT directly. Persist the switch, never transient animation or mounting data.
-    void capturePantographSwitch(BlockPos pos) {
+    // Create normally writes Disabled on disassembly. A shadow may be saved or rebuilt while moving.
+    void captureSwitches(BlockPos pos) {
         var info = blocks.get(pos);
+        if (info != null && AllBlocks.CONTRAPTION_CONTROLS.has(info.state())) {
+            // An unfiltered switch can affect all the other switches on this carriage.
+            for (var actor : actors) {
+                var ctx = actor.getRight();
+                if (ctx == null || !AllBlocks.CONTRAPTION_CONTROLS.has(ctx.state)) continue;
+                var filter = ContraptionControlsMovement.getFilter(ctx);
+                if (filter == null) continue;
+                boolean disabled = isActorTypeDisabled(filter) || isActorTypeDisabled(ItemStack.EMPTY);
+                if (ctx.blockEntityData.getBoolean(DISABLED) == disabled) continue;
+                ctx.blockEntityData.putBoolean(DISABLED, disabled);
+                updateTags.computeIfAbsent(ctx.localPos, ignored -> new CompoundTag()).putBoolean(DISABLED, disabled);
+                changedBlocks.add(ctx.localPos);
+            }
+            return;
+        }
+        // PAW changes actor NBT directly. Persist the switch, never transient animation or mounting data.
         if (info == null || info.nbt() == null || !info.nbt().contains(PantographMounting.EXPANDABLE)) return;
         var id = BuiltInRegistries.BLOCK.getKey(info.state().getBlock());
         if (!"pantographsandwires".equals(id.getNamespace()) || !"pantograph".equals(id.getPath())) return;
@@ -305,16 +313,23 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                 if (info == null || current.isAir() || current.blockId().isHexie()) continue;
                 BlockState original = BlockEntityEditMenu.resolveBlockState(current);
                 if (!original.is(info.state().getBlock())) continue;
-                BlockStateData next = CarriageLocalLevel.mergeState(current, info.state());
-                if (info.state().getBlock() instanceof SlidingDoorBlock) {
+                boolean controls = AllBlocks.CONTRAPTION_CONTROLS.has(original);
+                BlockStateData next;
+                if (controls) {
+                    next = current;
+                } else if (info.state().getBlock() instanceof SlidingDoorBlock) {
                     // VISIBLE=false belongs to the moving model only.
                     next = current.withProperty("open", Boolean.toString(info.state().getValue(SlidingDoorBlock.OPEN)));
+                } else {
+                    next = CarriageLocalLevel.mergeState(current, info.state());
                 }
-                if (PantographMounting.isPaw(current.blockId()) && info.nbt() != null) {
+                String switchKey = controls ? DISABLED
+                        : PantographMounting.isPaw(current.blockId()) ? PantographMounting.EXPANDABLE : null;
+                if (switchKey != null && info.nbt() != null && info.nbt().contains(switchKey)) {
                     CompoundTag tag = current.payload().map(payload -> BlockEntityPayloadCodec.toCompoundTag(
                             current.blockId(), payload, original, pos)).orElseGet(CompoundTag::new);
                     if (!tag.contains("id")) tag.putString("id", info.nbt().getString("id"));
-                    tag.putBoolean(PantographMounting.EXPANDABLE, info.nbt().getBoolean(PantographMounting.EXPANDABLE));
+                    tag.putBoolean(switchKey, info.nbt().getBoolean(switchKey));
                     var payload = BlockEntityPayloadCodec.fromCompoundTag(current.blockId(), tag, original, pos);
                     if (payload.isPresent()) next = next.withPayload(payload.get());
                 }
@@ -374,6 +389,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         this.mountedStorageCells.clear();
 
         TrainCargoManager freshCargo = new TrainCargoManager();
+        List<StructureBlockInfo> cargoBlocks = new ArrayList<>();
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
 
@@ -383,9 +399,8 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                 continue;
             }
             BlockState mcState = BlockEntityEditMenu.resolveBlockState(data);
-            if (!isCreateManagedBlock(mcState, data.blockId())) {
-                continue;
-            }
+            Projection projection = Projection.of(mcState, data.blockId());
+            if (projection == null) continue;
             Cell cell = entry.getKey();
             BlockPos localPos = new BlockPos(cell.x(), cell.y(), cell.z());
             Block block = mcState.getBlock();
@@ -435,6 +450,8 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             StructureBlockInfo info = new StructureBlockInfo(localPos, capturedState, beTag);
             this.blocks.put(localPos, info);
             if (tempBe != null) {
+                // The client applies this tag after clearing kinetic speed. Keep the saved cell intact.
+                if (!projection.actor() && tempBe instanceof KineticBlockEntity kinetic) kinetic.setSpeed(0);
                 // Even an empty update tag selects the normal client BE path instead of legacy full NBT.
                 CompoundTag update = tempBe.getUpdateTag(level.registryAccess());
                 if (beTag != null && PantographMounting.isSupported(data.blockId())) {
@@ -453,23 +470,21 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             maxY = Math.max(maxY, localPos.getY() + 1.0);
             maxZ = Math.max(maxZ, localPos.getZ() + 1.0);
 
-            MovementBehaviour mb = MovementBehaviour.REGISTRY.get(block);
-            if (mb != null) {
+            if (projection.actor()) {
                 // Create.startMoving initializes the context once the entity and cargo are bound.
                 this.actors.add(MutablePair.of(info, null));
             }
 
-            MovingInteractionBehaviour interactor = MovingInteractionBehaviour.REGISTRY.get(block);
-            if (interactor != null) interactors.put(localPos, interactor);
+            if (projection.interaction() != null) interactors.put(localPos, projection.interaction());
+            if (projection.cargo()) cargoBlocks.add(info);
             if (block instanceof SeatBlock) seats.add(localPos);
         }
         indexConductorPositions();
 
         // All cells must be present before querying capabilities (e.g. adjacent containers).
-        for (StructureBlockInfo info : blocks.values()) {
+        for (StructureBlockInfo info : cargoBlocks) {
             BlockPos pos = info.pos();
             BlockState state = info.state();
-            if (!mayMountItems(state) && MountedFluidStorageType.REGISTRY.get(state.getBlock()) == null) continue;
             BlockEntity be = local.getBlockEntity(pos);
             if ((state.hasBlockEntity() && be == null) || !allowMount(info)) continue;
             try {
@@ -592,13 +607,17 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         }
     }
 
-    /** Returns all local positions containing Create sliding doors in this shadow contraption. */
     public List<BlockPos> slidingDoorPositions() {
+        return slidingDoorPositions(false);
+    }
+
+    /** A disabled door skips automatic opening. Departure still closes any open leaves. */
+    List<BlockPos> slidingDoorPositions(boolean opening) {
         List<BlockPos> out = new ArrayList<>();
-        for (Map.Entry<BlockPos, StructureBlockInfo> e : blocks.entrySet()) {
-            if (e.getValue().state().getBlock() instanceof SlidingDoorBlock) {
-                out.add(e.getKey());
-            }
+        for (var actor : actors) {
+            if (!(actor.left.state().getBlock() instanceof SlidingDoorBlock)) continue;
+            if (opening && actor.right != null && actor.right.disabled) continue;
+            out.add(actor.left.pos());
         }
         return out;
     }

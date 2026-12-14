@@ -320,7 +320,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             StorageMediaRef packed = res.floppyRef();
             if (packed.isEmpty()) {
                 StorageMediaRef previous = NeoForgeMediaItemCodec.read(insertedStack, StorageMediaRef.MediaKind.FLOPPY);
-                packed = StorageMediaRef.draft(previous.mediaKind(), bench.carriageTitle(), previous.author());
+                packed = StorageMediaRef.draft(previous.mediaKind(), bench.carriageTitle(), previous.author(), bench.trainName());
             }
             NeoForgeMediaItemCodec.write(out, packed);
             insertedStack = ItemStack.EMPTY;
@@ -351,6 +351,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             rebuilt.setFloorHeight(this.bench.floorHeight());
             rebuilt.setCaptureBounds(this.bench.widthX(), this.bench.heightY(), this.bench.lengthZ());
             rebuilt.setCarriageTitle(this.bench.carriageTitle());
+            rebuilt.setTrainName(this.bench.trainName());
             rebuilt.restoreSlotState(this.bench.insertedFloppy().orElse(null), this.bench.slotState());
             if (!this.bench.lastConflicts().isEmpty()) {
                 rebuilt.restoreConflictState(this.bench.lastConflicts());
@@ -367,6 +368,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         tag.putInt("HeightY", bench.heightY());
         tag.putInt("LengthZ", bench.lengthZ());
         tag.putString("CarriageTitle", bench.carriageTitle());
+        tag.putString("TrainName", bench.trainName());
         tag.putString("SlotState", bench.slotState().name());
         bench.insertedFloppy().ifPresent(ref -> tag.put("InsertedFloppy", NeoForgeMediaItemCodec.writeTag(ref)));
         if (!insertedStack.isEmpty()) tag.put("FloppyShell", shellOf(insertedStack).save(registries));
@@ -404,6 +406,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         if (tag.contains("CarriageTitle", Tag.TAG_STRING)) {
             restored.setCarriageTitle(tag.getString("CarriageTitle"));
         }
+        restored.setTrainName(tag.getString("TrainName"));
         CarriageAssemblyBench.SlotState parsedState = CarriageAssemblyBench.SlotState.EMPTY;
         if (tag.contains("SlotState", Tag.TAG_STRING)) {
             try {
@@ -416,6 +419,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             StorageMediaRef ref = NeoForgeMediaItemCodec.readTag(
                     tag.getCompound("InsertedFloppy"), StorageMediaRef.MediaKind.FLOPPY);
             restored.restoreSlotState(ref, parsedState);
+            if (!tag.contains("TrainName", Tag.TAG_STRING)) restored.setTrainName(ref.trainName());
             if (ref.isLoaded() && restored.carriageTitle().isBlank()) {
                 restored.setCarriageTitle(ref.title());
             }

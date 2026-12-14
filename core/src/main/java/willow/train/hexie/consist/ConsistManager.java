@@ -34,6 +34,7 @@ import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.CouplingRules;
 import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.model.TrainCommand;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.consist.model.VehicleKind;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.consist.sync.SyncMessage;
@@ -70,6 +71,7 @@ public final class ConsistManager {
     public interface LifecycleListener {
         default void onConsistCreated(ConsistTopology topology) {}
         default void onConsistChanged(ConsistTopology topology) {}
+        default void onTrainNameChanged(UUID trainId, String trainName) {}
         default void onConsistSplit(UUID originalTrainId, ConsistTopology head, ConsistTopology tail) {}
         default void onConsistRemoved(UUID trainId) {}
     }
@@ -146,6 +148,7 @@ public final class ConsistManager {
         final List<Boolean> reversed;
         final List<CouplingConnection> connections;
         final VehicleKind kind;
+        String trainName = "";
         DerailState derailState;
         double speedMps;
         double brakingMultiplier;
@@ -260,6 +263,17 @@ public final class ConsistManager {
                                          Map<UUID, CarriageBlockSpace> carriageSpaces,
                                          List<CouplingConnection> connections,
                                          VehicleKind kind) {
+        return createConsist(trainId, dimensionId, orderedCarriages, reversed, carriageDefinitions,
+                carriageSpaces, connections, kind, "");
+    }
+
+    public ConsistTopology createConsist(UUID trainId, String dimensionId,
+                                         List<UUID> orderedCarriages,
+                                         List<Boolean> reversed,
+                                         Map<UUID, CarriageDefinition> carriageDefinitions,
+                                         Map<UUID, CarriageBlockSpace> carriageSpaces,
+                                         List<CouplingConnection> connections,
+                                         VehicleKind kind, String trainName) {
         Objects.requireNonNull(trainId, "trainId");
         String normDim = normalizeDimensionId(dimensionId);
         Objects.requireNonNull(orderedCarriages, "orderedCarriages");
@@ -329,6 +343,7 @@ public final class ConsistManager {
             carriageToTrain.put(cid, trainId);
         }
         Entry entry = new Entry(trainId, normDim, orderedCarriages, cleanReversed, cleanConnections, kind);
+        entry.trainName = TrainName.normalize(trainName);
         consists.put(trainId, entry);
         publishComposition(List.of(toTrainRecord(entry)), List.of());
         ConsistTopology topology = snapshot(entry);
@@ -341,6 +356,20 @@ public final class ConsistManager {
     public Optional<ConsistTopology> consist(UUID trainId) {
         Entry entry = trainId == null ? null : consists.get(trainId);
         return entry == null ? Optional.empty() : Optional.of(snapshot(entry));
+    }
+
+    /** Renames do not change the physical topology or require rebuilding a running consist. */
+    public boolean renameTrain(UUID trainId, String trainName) {
+        Entry entry = consists.get(trainId);
+        if (entry == null) return false;
+        String normalized = TrainName.normalize(trainName);
+        if (entry.trainName.equals(normalized)) return false;
+        entry.trainName = normalized;
+        entry.cachedSnapshot = null;
+        for (LifecycleListener listener : List.copyOf(listeners)) {
+            listener.onTrainNameChanged(trainId, normalized);
+        }
+        return true;
     }
 
     public Optional<ConsistTopology> consistOfCarriage(UUID carriageId) {
@@ -917,6 +946,7 @@ public final class ConsistManager {
         a.connections.addAll(b.connections);
         a.connections.add(Objects.requireNonNull(link, "link"));
         a.speedMps = mergedSpeed;
+        if (a.trainName.isEmpty()) a.trainName = b.trainName;
         for (UUID carId : b.orderedCarriages) {
             carriageToTrain.put(carId, a.trainId);
         }
@@ -982,6 +1012,7 @@ public final class ConsistManager {
         a.cachedSnapshot = null;
 
         Entry b = new Entry(newTrainId, a.dimensionId, tailCars, tailRev, tailConns, a.kind);
+        b.trainName = a.trainName;
         b.derailState = tailDerail;
         b.speedMps = a.speedMps;
         b.brakingMultiplier = a.brakingMultiplier;
@@ -1119,6 +1150,7 @@ public final class ConsistManager {
         entry.cachedSnapshot = null;
 
         Entry tailEntry = new Entry(newTrainId, entry.dimensionId, tailCars, tailRev, tailConns, entry.kind);
+        tailEntry.trainName = entry.trainName;
         tailEntry.derailState = tailDerail;
         tailEntry.speedMps = entry.speedMps;
         tailEntry.brakingMultiplier = entry.brakingMultiplier;
@@ -1514,7 +1546,8 @@ public final class ConsistManager {
         ConsistReadings readings = new ConsistReadings(entry.speedMps, caps.massKg(), caps.maximumBrakeForceN(),
                 traction, brake, entry.brakingMultiplier, caps);
         ConsistTopology snap = new ConsistTopology(entry.trainId, entry.dimensionId, entry.orderedCarriages, entry.reversed, defs,
-                entry.connections, entry.derailState, entry.speedMps, caps, readings, entry.revision, entry.kind);
+                entry.connections, entry.derailState, entry.speedMps, caps, readings, entry.revision, entry.kind,
+                entry.trainName);
         entry.cachedSnapshot = snap;
         return snap;
     }

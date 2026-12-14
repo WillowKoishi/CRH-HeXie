@@ -35,8 +35,6 @@ import willow.train.hexie.base.text.TextSpec;
 import willow.train.hexie.carbody.CarbodyPartSwitches;
 import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.carbody.PartCellLayoutCatalog;
-import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
-import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.consist.ConsistManager;
 import willow.train.hexie.consist.ConsistPickTarget;
 import willow.train.hexie.consist.model.CarriageDefinition;
@@ -84,10 +82,8 @@ import willow.train.hexie.signage.SignageToolService.SignageTool;
  * contraption handlers into one typed, server-authoritative pure-Java engine with zero MC/renderer
  * imports:
  * <ul>
- *   <li>Strict security validation: finite hit/eye coordinates, spectator rejection, O(1) dimension
- *       matching via {@link ConsistTopology#isInDimension(String)}, {@value #MAX_INTERACT_REACH_M}m
- *       world reach check, and {@code mayBuild} gating on all state-mutating actions while allowing
- *       seating even when {@code !mayBuild}.</li>
+ *   <li>The client resolves the hit in the displayed pose. The server applies interaction rules
+ *       without projecting the ray into a later pose.</li>
  *   <li>All 5 Carriage25G moving interactions ({@code carriage25g_folding_door},
  *       {@code carriage25g_endface_dc600}, {@code carriage25g_foldingdoor_ladder},
  *       {@code carriage25g_carport_mid/side}, {@code carriage25g_floor_dc600}).</li>
@@ -119,11 +115,8 @@ import willow.train.hexie.signage.SignageToolService.SignageTool;
  */
 public final class CarriageInteractionEngine {
 
-    /** Maximum authoritative world reach in metres for moving-carriage interactions. */
+    /** Range for standalone sticker removal requests. */
     public static final double MAX_INTERACT_REACH_M = 7.5;
-
-    /** Additional reach tolerance in metres for fast-moving (300+ km/h) trains & protruding couplers. */
-    public static final double MOVING_REACH_TOLERANCE_M = 4.0;
 
     /** Maximum Euclidean distance between coupled endpoints in metres (verbatim {@code SnapshotCouplerInteraction}). */
     public static final double MAX_COUPLING_DISTANCE_M = 8.0;
@@ -180,6 +173,7 @@ public final class CarriageInteractionEngine {
     private static final BlockId BLOCK_CRH2A_DRIVER_SEAT = BlockId.hexie("crh2a_driver_seat");
     private static final BlockId BLOCK_CRH2A_CAB_SEAT = BlockId.hexie("crh2a_cab_seat");
 
+    private static final BlockId BLOCK_UNIVERSAL_COUPLER = BlockId.hexie("universal_coupler");
     private static final BlockId BLOCK_GENERAL_JANNEY = Series25Pack.GENERAL_JANNEY_COUPLER_ID;
     private static final BlockId BLOCK_ISOLATION_DOOR_25BG = Series25Pack.ISOLATION_DOOR_25BG_ID;
     private static final BlockId BLOCK_SEAT_YZ = BlockId.hexie("seat_yz");
@@ -602,14 +596,9 @@ public final class CarriageInteractionEngine {
 
     public InteractOutcome interact(InteractRequest req,
             BiPredicate<CarriageBlockSpace, BlockStateData> platformHandler) {
-        // 1. Strict request, spectator, dimension, membership, reach, and cell guards
         if (req == null || req.msg() == null || req.playerId() == null
-                || req.playerDimensionId() == null || req.playerDimensionId().isBlank()
-                || !isFiniteVec(req.playerEyeWorld())) {
+                || req.playerDimensionId() == null || req.playerDimensionId().isBlank()) {
             return InteractOutcome.NoOp.rejected("invalid_request");
-        }
-        if (req.playerLookDirWorld() != null && normalizeFinite(req.playerLookDirWorld()) == null) {
-            return InteractOutcome.NoOp.rejected("invalid_look_direction");
         }
         if (req.spectator()) {
             return InteractOutcome.NoOp.rejected("spectator");
@@ -630,35 +619,10 @@ public final class CarriageInteractionEngine {
             return InteractOutcome.NoOp.rejected("missing_carriage_state");
         }
 
-        double maxAllowedReach = MAX_INTERACT_REACH_M + MOVING_REACH_TOLERANCE_M;
-        double reach = ConsistPickTarget.distanceToLocalHit(
-                space.worldPose(), msg.localHitPoint(), req.playerEyeWorld());
-        if (!Double.isFinite(reach) || reach > maxAllowedReach) {
-            return InteractOutcome.NoOp.rejected("out_of_reach");
-        }
-
         Cell localCell = msg.localCell();
         BlockStateData state = space.getBlock(localCell);
         if (state == null || state.isAir()) {
             return InteractOutcome.NoOp.rejected("empty_cell");
-        }
-
-        // Multi-block ModelWorkbench assemblies (doors/couplers) can protrude many cells away from their anchor cell;
-        // enforce eye-to-hitPoint reach above plus bounded anchor-to-hitPoint span instead of single-cell center reach.
-        if (BLOCK_MODEL_WORKBENCH.equals(state.blockId())) {
-            Vec hitPt = msg.localHitPoint();
-            double dx = hitPt.x() - (localCell.x() + 0.5);
-            double dy = hitPt.y() - (localCell.y() + 0.5);
-            double dz = hitPt.z() - (localCell.z() + 0.5);
-            if (!Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)
-                    || (dx * dx + dy * dy + dz * dz) > 24.0 * 24.0) {
-                return InteractOutcome.NoOp.rejected("out_of_reach");
-            }
-        } else {
-            double cellReach = distanceToCell(space.worldPose(), localCell, req.playerEyeWorld());
-            if (!Double.isFinite(cellReach) || cellReach > maxAllowedReach) {
-                return InteractOutcome.NoOp.rejected("out_of_reach");
-            }
         }
 
         BlockId activeItem = activeHandItem(req);
@@ -675,7 +639,7 @@ public final class CarriageInteractionEngine {
             }
             return removeCarriageSticker(
                     msg.trainId(), msg.carriageId(), decalOpt.get().attachmentId(),
-                    req.playerId(), req.playerDimensionId(), req.playerEyeWorld(),
+                    req.playerId(), req.playerDimensionId(),
                     req.spectator(), req.mayBuild());
         }
 
@@ -1146,12 +1110,11 @@ public final class CarriageInteractionEngine {
                     req.msg().carriageId(), List.of(localCell), null, 1.0f, 1.0f, true, msg);
         }
 
-        // 3. Dispatch on client-supplied PickSubPart (door vs coupler/adapter), falling back to PackHeadGeometryCatalog only for DEFAULT
         PickSubPart subPart = req.msg().subPart();
         boolean holdingAdapter = resolveAdapter(activeHandItem(req)).isPresent();
         boolean doorOpen = state.booleanProperty("open", false);
 
-        if (subPart == PickSubPart.COUPLER_HEAD || subPart == PickSubPart.COUPLER_ADAPTER) {
+        if (subPart.isCouplerTarget()) {
             return handleCouplerInteraction(req, topology, space, def, localCell, state);
         }
 
@@ -1171,43 +1134,7 @@ public final class CarriageInteractionEngine {
             return InteractOutcome.NoOp.PASS;
         }
 
-        CouplingEndpoint ep = findEndpointAtCell(def, localCell);
-        boolean hasAdapter = ep != null && ep.adapter() != null;
-        Face facing = horizontalFacingOrDefault(state, Face.NORTH);
-
-        LocalSegment seg = blockLocalSegment(space.worldPose(), req, localCell);
-        Optional<PackHeadGeometryCatalog.RayHit> pickOpt =
-                PackHeadGeometryCatalog.pickCarriage25gEndFace(facing, doorOpen, hasAdapter, seg.from(), seg.to());
-
-        boolean doorHit;
-        boolean wallHit;
-        if (pickOpt.isPresent()) {
-            String tag = pickOpt.get().partTag();
-            doorHit = PackHeadGeometryCatalog.TAG_DOOR.equals(tag);
-            wallHit = PackHeadGeometryCatalog.TAG_WALL.equals(tag);
-        } else {
-            doorHit = !holdingAdapter && (seg.hit().y() >= 0.98);
-            wallHit = false;
-        }
-
-        if (!holdingAdapter && !req.msg().offhand() && !req.msg().sneaking() && doorHit) {
-            if (!req.mayBuild()) {
-                return InteractOutcome.NoOp.rejected("no_build_permission");
-            }
-            boolean nextOpen = !doorOpen;
-            space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-            return new InteractOutcome.BlockStateUpdated(
-                    req.msg().carriageId(),
-                    List.of(localCell),
-                    nextOpen ? SOUND_IRON_DOOR_OPEN : SOUND_IRON_DOOR_CLOSE,
-                    true);
-        }
-
-        if (wallHit && !holdingAdapter) {
-            return InteractOutcome.NoOp.PASS;
-        }
-
-        return handleCouplerInteraction(req, topology, space, def, localCell, state);
+        return InteractOutcome.NoOp.PASS;
     }
 
     private InteractOutcome handleCarriage25gLadder(
@@ -1430,27 +1357,11 @@ public final class CarriageInteractionEngine {
             CarriageDefinition def,
             Cell localCell,
             BlockStateData state) {
-        Face facing = horizontalFacingOrDefault(state, Face.NORTH);
-        HeadCellData.Ss7dHead headData = state.payloadAs(HeadCellData.Ss7dHead.class)
-                .orElse(HeadCellData.Ss7dHead.DEFAULT);
-        LocalSegment seg = blockLocalSegment(space.worldPose(), req, localCell);
-        CouplingEndpoint endpoint = findEndpointAtCell(def, localCell);
-        boolean knuckleOpen = state.booleanProperty("open", true)
-                && (endpoint == null || !consists.isEndpointConnected(topology.trainId(), endpoint.id()));
-        // The cab and hook share a cell. Only a hit on the hook or knuckle can operate the coupler.
-        Optional<PackHeadGeometryCatalog.RayHit> pickOpt = PackHeadGeometryCatalog.pickSs7dHead(
-                facing, headData.hasSidePlates(), knuckleOpen ? 1.0f : 0.0f, seg.from(), seg.to());
-        if (pickOpt.isPresent()) {
-            String tag = pickOpt.get().partTag();
-            if (PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(tag)) {
-                return handleCouplerInteraction(req, topology, space, def, localCell, state);
-            }
-            if (!PackHeadGeometryCatalog.TAG_NUMBER_PLATE.equals(tag)) {
-                return InteractOutcome.NoOp.PASS;
-            }
+        PickSubPart part = req.msg().subPart();
+        if (part.isCouplerTarget()) {
+            return handleCouplerInteraction(req, topology, space, def, localCell, state);
         }
-
-        // Keep the direct-cell fallback exclusive to the number plate brush.
+        if (part != PickSubPart.SIGNAGE_SURFACE) return InteractOutcome.NoOp.PASS;
         SignageTool activeTool = SignageTool.fromItemId(activeHandItem(req));
         SignageTool otherTool = SignageTool.fromItemId(otherHandItem(req));
         if (SignageToolService.canOpenEditor(SignageEditorKind.SS7D_NUMBER, activeTool, otherTool,
@@ -1497,13 +1408,6 @@ public final class CarriageInteractionEngine {
         }
         Face facing = horizontalFacingOrDefault(state, Face.NORTH);
         Face hitFace = req.msg().hitFace();
-        if (req.playerLookDirWorld() != null) {
-            LocalSegment seg = blockLocalSegment(space.worldPose(), req, localCell);
-            hitFace = raycastBoxesHitFace(seg.from(), seg.to(), PackShapeCatalog.jsonPartShape("crh1a_floor", facing));
-            if (hitFace == null) {
-                return InteractOutcome.NoOp.PASS;
-            }
-        }
         String key;
         if (hitFace == rotateCcw(facing)) {
             key = "bogey_skirt";
@@ -1518,34 +1422,6 @@ public final class CarriageInteractionEngine {
                 req.msg().carriageId(), List.of(localCell), null, true);
     }
 
-    private static Face raycastBoxesHitFace(Vec from, Vec to, List<AABB> boxes) {
-        double dx = to.x() - from.x(), dy = to.y() - from.y(), dz = to.z() - from.z();
-        double bestT = Double.POSITIVE_INFINITY;
-        Face bestFace = null;
-        for (AABB b : boxes) {
-            double tMin = 0.0, tMax = 1.0;
-            Face enter = null;
-            for (int axis = 0; axis < 3; axis++) {
-                double f = axis == 0 ? from.x() : (axis == 1 ? from.y() : from.z());
-                double d = axis == 0 ? dx : (axis == 1 ? dy : dz);
-                double lo = axis == 0 ? b.minX() : (axis == 1 ? b.minY() : b.minZ());
-                double hi = axis == 0 ? b.maxX() : (axis == 1 ? b.maxY() : b.maxZ());
-                if (Math.abs(d) < 1e-12) {
-                    if (f < lo || f > hi) { tMin = 2.0; break; }
-                } else {
-                    double inv = 1.0 / d;
-                    double t0 = (d > 0 ? lo - f : hi - f) * inv, t1 = (d > 0 ? hi - f : lo - f) * inv;
-                    Face f0 = axis == 0 ? (d > 0 ? Face.WEST : Face.EAST) : (axis == 1 ? (d > 0 ? Face.DOWN : Face.UP) : (d > 0 ? Face.NORTH : Face.SOUTH));
-                    if (t0 > tMin || (enter == null && t0 >= -1e-9)) { tMin = Math.max(0.0, t0); enter = f0; }
-                    if (t1 < tMax) tMax = t1;
-                    if (tMin > tMax) break;
-                }
-            }
-            if (tMin <= tMax && enter != null && tMin < bestT) { bestT = tMin; bestFace = enter; }
-        }
-        return bestFace;
-    }
-
     private InteractOutcome handleCrh1aHead(
             InteractRequest req,
             ConsistTopology topology,
@@ -1554,41 +1430,14 @@ public final class CarriageInteractionEngine {
             Cell localCell,
             BlockStateData state) {
         PickSubPart subPart = req.msg().subPart();
-        Face facing = horizontalFacingOrDefault(state, Face.NORTH);
         boolean open = state.booleanProperty("open", false);
         HeadCellData.Crh1Head crh1 = state.payloadAs(HeadCellData.Crh1Head.class)
                 .orElse(HeadCellData.Crh1Head.DEFAULT);
 
-        boolean hitCoupler;
-        if (subPart == PickSubPart.COUPLER_HEAD || subPart == PickSubPart.COUPLER_ADAPTER) {
-            hitCoupler = true;
-        } else if (subPart == PickSubPart.COUPLER_COVER) {
-            hitCoupler = false;
-        } else {
-            float progress = crh1.progress(open, req.serverGameTick());
-            LocalSegment seg = blockLocalSegment(space.worldPose(), req, localCell);
-            Optional<PackHeadGeometryCatalog.RayHit> pickOpt =
-                    PackHeadGeometryCatalog.pickCrh1aHead(facing, progress, seg.from(), seg.to());
-
-            if (pickOpt.isPresent()) {
-                String tag = pickOpt.get().partTag();
-                if (PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(tag)) {
-                    hitCoupler = true;
-                } else if (PackHeadGeometryCatalog.TAG_COVER.equals(tag)) {
-                    hitCoupler = false;
-                } else {
-                    return InteractOutcome.NoOp.PASS;
-                }
-            } else {
-                // Headless / direct-cell fallback when JSON geometry is absent or click hits root cell:
-                // closed cover always toggles cover; extended coupler routes to coupler when hit in lower nose band.
-                hitCoupler = open && !req.msg().sneaking() && seg.hit().y() < 0.95;
-            }
-        }
-
-        if (hitCoupler) {
+        if (subPart.isCouplerTarget()) {
             return handleCouplerInteraction(req, topology, space, def, localCell, state);
         }
+        if (subPart != PickSubPart.COUPLER_COVER) return InteractOutcome.NoOp.PASS;
 
         // Nose cover toggle (requires mayBuild; closing an open nose MUST release active coupling first!)
         if (!req.mayBuild()) {
@@ -1731,23 +1580,14 @@ public final class CarriageInteractionEngine {
             CarriageDefinition def,
             Cell localCell,
             BlockStateData state) {
-        Cell anchorCell = resolveWorkbenchAnchor(space, localCell, state);
-        if (anchorCell != null) {
-            BlockStateData anchorState = space.getBlock(anchorCell);
-            if (BLOCK_MODEL_WORKBENCH.equals(anchorState.blockId())) {
-                ModelWorkbenchCellData wbData = anchorState.payloadAs(ModelWorkbenchCellData.class).orElse(null);
-                if (wbData != null && wbData.hasCouplerRoots()) {
-                    PickSubPart subPart = req.msg().subPart();
-                    if (subPart == PickSubPart.COUPLER_HEAD
-                            || subPart == PickSubPart.COUPLER_ADAPTER
-                            || (subPart == PickSubPart.DEFAULT
-                                    && !wbData.hasDoorRoots()
-                                    && wbData.pureStaticCollisionBoxes().isEmpty()
-                                    && findBestEndpointAtCell(def, anchorCell, req.msg().localHitPoint()) != null)) {
-                        return handleCouplerInteraction(req, topology, space, def, anchorCell, anchorState);
-                    }
-                }
+        if (req.msg().subPart().isCouplerTarget()) {
+            Cell anchor = resolveWorkbenchAnchor(space, localCell, state);
+            if (anchor == null) return InteractOutcome.NoOp.PASS;
+            BlockStateData root = space.getBlock(anchor);
+            if (!root.payloadAs(ModelWorkbenchCellData.class).map(ModelWorkbenchCellData::hasCouplerRoots).orElse(false)) {
+                return InteractOutcome.NoOp.PASS;
             }
+            return handleCouplerInteraction(req, topology, space, def, anchor, root);
         }
         return handleModelWorkbenchDoor(req, space, localCell, state);
     }
@@ -1928,45 +1768,29 @@ public final class CarriageInteractionEngine {
         UUID carriageId = req.msg().carriageId();
         BlockId blockId = state.blockId();
 
+        PickSubPart subPart = req.msg().subPart();
+        BlockId activeItem = activeHandItem(req);
+        boolean hasCovers = hasCouplerCovers(blockId);
+        if (subPart == PickSubPart.COUPLER_COVER) {
+            if (!hasCovers || isHarmonyWrench(activeItem)) return InteractOutcome.NoOp.PASS;
+            boolean nextOpen = !state.booleanProperty("open", false);
+            space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
+            return new InteractOutcome.BlockStateUpdated(carriageId, List.of(localCell), null, true);
+        }
+
+        // Integrated end faces include their installation floor among the explicit coupler targets.
+        // External blocks may have a single whole-block interaction instead.
+        if (!subPart.isCouplerTarget() && (BLOCK_CRH1A_ENDFACE.equals(blockId)
+                || BLOCK_CRH2A_ENDFACE.equals(blockId)
+                || hasCovers || hasMovableKnuckle(blockId) || BLOCK_SCHARFENBERG_COUPLER.equals(blockId))) {
+            return InteractOutcome.NoOp.PASS;
+        }
         CouplingEndpoint ep = findBestEndpointAtCell(def, localCell, req.msg().localHitPoint());
         if (ep == null) {
             return InteractOutcome.NoOp.rejected("missing_coupler_endpoint");
         }
-
-        // 1. Exact cover-vs-head dispatch verbatim to SnapshotCouplerInteraction:
-        //    - Covered couplers (CRH2A auto): hitting non-head (!head -> COUPLER_COVER) toggles OPEN without uncoupling.
-        //    - Uncovered geometry-backed couplers (Janney / Scharfenberg): hitting base/shaft (DEFAULT) is a no-op.
-        //    - Direct head/adapter hits never fail on a fabricated "cover closed" gate.
-        boolean hasCovers = hasCouplerCovers(blockId);
         boolean hasKnuckle = hasMovableKnuckle(blockId);
-        boolean coverOpen = !hasCovers || state.booleanProperty("open", false);
-        BlockId activeItem = activeHandItem(req);
         Optional<CouplerAdapter> heldAdapterOpt = resolveAdapter(activeItem);
-        PickSubPart subPart = req.msg().subPart();
-
-        if (!isHarmonyWrench(activeItem)) {
-            if (subPart == PickSubPart.COUPLER_COVER) {
-                if (!hasCovers) {
-                    return InteractOutcome.NoOp.PASS;
-                }
-                boolean nextOpen = !coverOpen;
-                space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-                return new InteractOutcome.BlockStateUpdated(
-                        carriageId, List.of(localCell),
-                        null, true);
-            }
-            if (subPart == PickSubPart.DEFAULT
-                    && CouplerAdapterRules.surfaceMeshForBlockPath(blockId.path()) != null) {
-                if (hasCovers) {
-                    boolean nextOpen = !coverOpen;
-                    space.setBlock(localCell, state.withProperty("open", Boolean.toString(nextOpen)));
-                    return new InteractOutcome.BlockStateUpdated(
-                            carriageId, List.of(localCell),
-                            null, true);
-                }
-                return InteractOutcome.NoOp.PASS;
-            }
-        }
 
         // 2. Ready-state enforcement (CRH1A telescoping Scharfenberg nose coupler)
         if (!isCouplerReady(space, localCell, req.serverGameTick())) {
@@ -2317,8 +2141,7 @@ public final class CarriageInteractionEngine {
         SignageTool otherTool = SignageTool.fromItemId(otherItem);
 
         // 1. Electronic carriage number display (Harmony Wrench -> ELECTRONIC_CARRIAGE_NUMBER editor)
-        PanelDisplayLayout displayMount = PanelDisplayLayout.fromName(
-                rootState.properties().get(PanelConversionCatalog.PROP_DISPLAY_MOUNT));
+        PanelDisplayLayout displayMount = PanelConversionCatalog.displayLayout(rootState);
         if (wrenchHand.isPresent() && displayMount.hasNumber()) {
             if (!req.mayBuild()) {
                 return InteractOutcome.NoOp.rejected("no_build_permission");
@@ -2537,7 +2360,7 @@ public final class CarriageInteractionEngine {
     private boolean isRegisteredCouplerBlock(BlockStateData state) {
         BlockId id = state.blockId();
         if (BLOCK_CRH2A_AUTO_COUPLER.equals(id)
-                || BLOCK_GENERAL_JANNEY.equals(id)
+                || hasMovableKnuckle(id)
                 || BLOCK_SCHARFENBERG_COUPLER.equals(id)
                 || BLOCK_CRH1A_ENDFACE.equals(id)
                 || BLOCK_C25G_ENDFACE.equals(id)
@@ -2565,7 +2388,7 @@ public final class CarriageInteractionEngine {
         if (BLOCK_CRH2A_AUTO_COUPLER.equals(id)) return Crh2aPack.AUTO_COUPLER_POLICY.allowsAdapters();
         if (BLOCK_CRH2A_ENDFACE.equals(id)) return Crh2aPack.ENDFACE_COUPLER_POLICY.allowsAdapters();
         if (BLOCK_CRH1A_ENDFACE.equals(id)) return Crh1aPack.ENDFACE_COUPLER_POLICY.allowsAdapters();
-        if (BLOCK_GENERAL_JANNEY.equals(id)) return Series25Pack.JANNEY_ALLOWS_ADAPTERS;
+        if (hasMovableKnuckle(id)) return Series25Pack.JANNEY_ALLOWS_ADAPTERS;
         return true;
     }
 
@@ -2574,7 +2397,7 @@ public final class CarriageInteractionEngine {
     }
 
     private static boolean hasMovableKnuckle(BlockId id) {
-        return BLOCK_GENERAL_JANNEY.equals(id);
+        return BLOCK_GENERAL_JANNEY.equals(id) || BLOCK_UNIVERSAL_COUPLER.equals(id);
     }
 
     public static boolean isCouplerReady(CarriageBlockSpace space, CouplingEndpoint endpoint, long serverGameTick) {
@@ -2856,7 +2679,6 @@ public final class CarriageInteractionEngine {
 
     private record DoorPair(Cell lowerCell, BlockStateData lowerState, Cell upperCell, BlockStateData upperState) {}
 
-    private record LocalSegment(Vec from, Vec to, Vec hit) {}
 
     private static DoorPair resolveMatchingDoorPair(
             CarriageBlockSpace space, Cell pos, BlockStateData state, boolean requireAllPropsMatch) {
@@ -2943,43 +2765,10 @@ public final class CarriageInteractionEngine {
         return null;
     }
 
-    private static LocalSegment blockLocalSegment(Pose worldPose, InteractRequest req, Cell localCell) {
-        Vec blockOrigin = new Vec(localCell.x(), localCell.y(), localCell.z());
-        Vec localEye = inverseTransformPoint(worldPose, req.playerEyeWorld());
-        Vec localHit = req.msg().localHitPoint();
-
-        Vec relFrom = localEye.subtract(blockOrigin);
-        Vec relHit = localHit.subtract(blockOrigin);
-        Vec relTo;
-        if (req.playerLookDirWorld() != null) {
-            Vec unitWorldDir = normalizeFinite(req.playerLookDirWorld());
-            Vec localDir = inverseRotateVec(worldPose, unitWorldDir);
-            relTo = relFrom.add(localDir.scale(MAX_INTERACT_REACH_M));
-        } else {
-            Vec delta = relHit.subtract(relFrom);
-            double len = delta.length();
-            if (len > 1e-6 && Double.isFinite(len)) {
-                relTo = relHit.add(delta.scale(0.5 / len));
-            } else {
-                Face f = req.msg().hitFace();
-                Vec probe = new Vec(f.dx() * 0.05, f.dy() * 0.05, f.dz() * 0.05);
-                relFrom = relHit.add(probe);
-                relTo = relHit.subtract(probe);
-            }
-        }
-        return new LocalSegment(relFrom, relTo, relHit);
-    }
-
     private static Vec inverseTransformPoint(Pose pose, Vec worldPoint) {
         Quat q = pose.rotation();
         Quat inv = new Quat(-q.x(), -q.y(), -q.z(), q.w());
         return inv.rotate(worldPoint.subtract(pose.position()));
-    }
-
-    private static Vec inverseRotateVec(Pose pose, Vec worldVec) {
-        Quat q = pose.rotation();
-        Quat inv = new Quat(-q.x(), -q.y(), -q.z(), q.w());
-        return inv.rotate(worldVec);
     }
 
     private static BlockId activeHandItem(InteractRequest req) {
@@ -3126,11 +2915,5 @@ public final class CarriageInteractionEngine {
         return v != null && Double.isFinite(v.x()) && Double.isFinite(v.y()) && Double.isFinite(v.z());
     }
 
-    private static Vec normalizeFinite(Vec v) {
-        if (!isFiniteVec(v)) return null;
-        double len = v.length();
-        if (!(len > 1e-12) || !Double.isFinite(len)) return null;
-        Vec unit = v.scale(1.0 / len);
-        return isFiniteVec(unit) ? unit : null;
-    }
+
 }

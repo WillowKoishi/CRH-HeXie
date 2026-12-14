@@ -41,6 +41,7 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 
 /**
@@ -268,6 +269,13 @@ public class UniversalCouplerBlock extends HorizontalDirectionalBlock
         Vec3 hitLoc = hit.getLocation();
         Vec localHit = new Vec(hitLoc.x - pos.getX(), hitLoc.y - pos.getY(), hitLoc.z - pos.getZ());
         Face hitFace = NeoForgeLevelBlockSpace.toFace(hit.getDirection());
+
+        var clientPick = NeoForgeRayPickBridge.currentPick(pos);
+        if (clientPick != null) {
+            var part = clientPick.surface();
+            return part == null ? null : new CouplerAdapterRules.HitClassification(
+                    localHit, hitFace, part.isHeadSurface(), part, clientPick.adapterIndex());
+        }
 
         // 1. Exact native-surface probe (±1e-4 along hitFace normal, <= 1e-8 match) verbatim to CouplerInteraction.classifyHit.
         CouplerAdapterRules.HitClassification exact = CouplerAdapterRules.classifyHit(

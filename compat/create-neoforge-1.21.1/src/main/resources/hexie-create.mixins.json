@@ -42,6 +42,7 @@
     "MixinRailxTrackVisual",
     "MixinCurveRailRenderer",
     "MixinCurveRailVisual",
+    "MixinShadowClientContraption",
     "MixinShadowContraptionVisual",
     "MixinShadowContraptionRenderer"
   ],

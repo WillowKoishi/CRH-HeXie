@@ -30,9 +30,14 @@ public final class CeeCompat {
         return ModList.get() != null && ModList.get().isLoaded(MOD_ID);
     }
 
-    /** Returns {@code true} if {@code state} is a CEE pantograph, motor, accumulator, creative source, or sound modifier. */
+    /** CEE collectors, gauges, traction power and sound equipment. */
     public static boolean isCeeManagedBlock(BlockState state) {
         return state != null && isLoaded() && CeeShadowTrainBridge.isCeeManagedBlock(state);
+    }
+
+    /** A train sound or power tag alone must never opt a block into world interactions. */
+    public static boolean isMovingEquipment(BlockState state) {
+        return state != null && isLoaded() && CeeShadowTrainBridge.isMovingEquipment(state);
     }
 
     /** Mirrors CEE equipment and sound-modifier blocks from a shadow/client contraption onto the carriage &amp; train. */

@@ -1,8 +1,11 @@
 package willow.train.hexie.compat.create.shadow;
 
 import com.railwayteam.railways.config.CRConfigs;
+import com.railwayteam.railways.content.animated_flywheel.FlywheelMovementBehaviour;
 import com.railwayteam.railways.content.buffer.TrackBuffer;
 import com.railwayteam.railways.content.conductor.IConductorHoldingFakePlayer;
+import com.railwayteam.railways.content.fuel.tank.FuelTankMovementBehavior;
+import com.railwayteam.railways.content.smokestack.SmokeStackMovementBehaviour;
 import com.railwayteam.railways.content.switches.TrackSwitchBlock.SwitchState;
 import com.railwayteam.railways.mixin_interfaces.IGenerallySearchableNavigation;
 import com.railwayteam.railways.mixin_interfaces.ISwitchDisabledEdge;
@@ -12,6 +15,7 @@ import com.railwayteam.railways.registry.CRTrackMaterials.CRTrackType;
 import com.railwayteam.railways.util.MixinVariables;
 import com.railwayteam.railways.util.packet.SwitchDataUpdatePacket;
 import com.simibubi.create.AllBlocks;
+import com.simibubi.create.api.behaviour.movement.MovementBehaviour;
 import com.simibubi.create.content.trains.bogey.AbstractBogeyBlock;
 import com.simibubi.create.content.trains.entity.Train;
 import com.simibubi.create.content.trains.entity.TravellingPoint;
@@ -34,6 +38,10 @@ public final class RailwaysCompat {
 
     public static boolean buffer(TrackEdgePoint point) {
         return installed() && Native.buffer(point);
+    }
+
+    static boolean isTrainEquipment(MovementBehaviour movement) {
+        return installed() && Native.isTrainEquipment(movement);
     }
 
     static AbstractBogeyBlock<?> bogey(TravellingPoint point) {
@@ -61,6 +69,12 @@ public final class RailwaysCompat {
     }
 
     private static final class Native {
+        static boolean isTrainEquipment(MovementBehaviour movement) {
+            return movement instanceof SmokeStackMovementBehaviour
+                    || movement instanceof FlywheelMovementBehaviour
+                    || movement instanceof FuelTankMovementBehavior;
+        }
+
         static boolean buffer(TrackEdgePoint point) { return point instanceof TrackBuffer; }
 
         static AbstractBogeyBlock<?> bogey(TrackEdge edge) {

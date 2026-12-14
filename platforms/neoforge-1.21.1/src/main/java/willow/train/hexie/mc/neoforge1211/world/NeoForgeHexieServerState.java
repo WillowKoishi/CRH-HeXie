@@ -255,6 +255,7 @@ public final class NeoForgeHexieServerState {
             sim.consists().addLifecycleListener(new ConsistManager.LifecycleListener() {
                 @Override public void onConsistCreated(ConsistTopology t) { markSavedDirty(); }
                 @Override public void onConsistChanged(ConsistTopology t) { markSavedDirty(); }
+                @Override public void onTrainNameChanged(UUID trainId, String trainName) { markSavedDirty(); }
                 @Override public void onConsistSplit(UUID originalTrainId, ConsistTopology head, ConsistTopology tail) {
                     markSavedDirty();
                 }

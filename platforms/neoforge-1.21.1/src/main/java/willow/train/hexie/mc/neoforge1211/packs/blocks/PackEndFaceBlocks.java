@@ -43,11 +43,13 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.carbody.CouplerAdapterRules;
-import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog.HeadShellKind;
+import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem;
 import willow.train.hexie.mc.neoforge1211.packs.PackUiNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackCollisionShapes;
@@ -83,6 +85,12 @@ public final class PackEndFaceBlocks {
     public abstract static class EndFaceCouplerBlockBase extends HorizontalDirectionalBlock
             implements EntityBlock, AdapterMountableCoupler, StaticPlayerShellBlock {
         public static final BooleanProperty ASSEMBLED = UniversalCouplerBlock.ASSEMBLED;
+
+        @Override
+        public boolean acceptsCouplerHit(BlockPos pos) {
+            var picked = NeoForgeRayPickBridge.currentPick(pos);
+            return picked != null && picked.part().isCouplerTarget();
+        }
 
         protected EndFaceCouplerBlockBase(BlockBehaviour.Properties properties) {
             super(properties.dynamicShape());
@@ -193,6 +201,7 @@ public final class PackEndFaceBlocks {
         @Override
         protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                    Player player, BlockHitResult hit) {
+            if (!acceptsCouplerHit(pos)) return InteractionResult.PASS;
             InteractionResult res = AdapterMountableCoupler.tryUnmountOuterAdapter(this, state, level, pos, player);
             if (res.consumesAction()) {
                 return res;
@@ -599,7 +608,9 @@ public final class PackEndFaceBlocks {
             if (holdingAdapter) return false;
             Optional<PackHeadGeometryCatalog.RayHit> hit = PackHeadCollisionGeometry.pickCarriage25gEndFace(
                     pos, state.getValue(FACING), coverProgress, hasAdapter, localFrom, localTo);
-            return hit.isEmpty() || !PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(hit.get().partTag());
+            return hit.isEmpty() || !(PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(hit.get().partTag())
+                    || PackHeadGeometryCatalog.TAG_COUPLER_FLOOR.equals(hit.get().partTag())
+                    || PackHeadGeometryCatalog.TAG_COUPLER_ADAPTER.equals(hit.get().partTag()));
         }
 
         /** Harmony Wrench non-sneak click cycles AC/non-AC roof shroud instead of rotating facing. */
@@ -670,7 +681,8 @@ public final class PackEndFaceBlocks {
             if (player.isShiftKeyDown()) {
                 return super.useItemOn(stack, state, level, pos, player, hand, hit);
             }
-            if (hit.getLocation().y - pos.getY() >= 0.98) {
+            var picked = NeoForgeRayPickBridge.currentPick(pos);
+            if (picked != null ? picked.part() == PickSubPart.ENDFACE_DOOR : hit.getLocation().y - pos.getY() >= 0.98) {
                 if (!canEdit(player, level, pos, hit.getDirection(), stack)) {
                     return ItemInteractionResult.FAIL;
                 }
@@ -683,7 +695,9 @@ public final class PackEndFaceBlocks {
         @Override
         protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
                                                    Player player, BlockHitResult hit) {
-            if (player.isShiftKeyDown()
+            var picked = NeoForgeRayPickBridge.currentPick(pos);
+            if ((picked != null && picked.part() != PickSubPart.ENDFACE_DOOR)
+                    || player.isShiftKeyDown()
                     || player.getMainHandItem().getItem() instanceof RescueCouplerItem
                     || player.getOffhandItem().getItem() instanceof RescueCouplerItem
                     || HexieWrenchable.isHarmonyWrench(player.getOffhandItem())

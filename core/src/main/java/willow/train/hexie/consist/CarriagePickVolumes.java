@@ -239,9 +239,26 @@ public final class CarriagePickVolumes {
             if (cell == null || state == null || state.isAir()) {
                 continue;
             }
-            appendCellVolumes(cells, cell, state, doorProgressByCell, out);
+            appendCellVolumes(cells, cell, state, doorProgressByCell, false, out);
         }
         return List.copyOf(out);
+    }
+
+    /** Resolve the original interaction ranges only for an owner reached by the ray. */
+    public static List<CarriagePickVolume> forOwner(Map<Cell, BlockStateData> cells, Cell cell, BlockStateData state) {
+        return forOwner(cells, cell, state, null);
+    }
+
+    public static List<CarriagePickVolume> forOwner(Map<Cell, BlockStateData> cells, Cell cell, BlockStateData state,
+                                                   Float doorProgress) {
+        return forOwner(cells, cell, state, doorProgress, false);
+    }
+
+    public static List<CarriagePickVolume> forOwner(Map<Cell, BlockStateData> cells, Cell cell, BlockStateData state,
+                                                   Float doorProgress, boolean liveCoupler) {
+        List<CarriagePickVolume> result = new ArrayList<>(4);
+        appendCellVolumes(cells, cell, state, doorProgress == null ? Map.of() : Map.of(cell, doorProgress), liveCoupler, result);
+        return result;
     }
 
     private static void appendCellVolumes(
@@ -249,6 +266,7 @@ public final class CarriagePickVolumes {
             Cell cell,
             BlockStateData state,
             Map<Cell, Float> doorProgressByCell,
+            boolean liveCoupler,
             List<CarriagePickVolume> out) {
         BlockId id = state.blockId();
         boolean hexie = id.isHexie();
@@ -289,9 +307,11 @@ public final class CarriagePickVolumes {
 
             // 2. End-faces
             if ("carriage25g_endface_dc600".equals(path)) {
-                addRotated(out, cell, PickSubPart.COUPLER_HEAD, ENDFACE_25G_COUPLER_HEAD_NORTH, facing, true);
-                if (adapter) {
-                    addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, ENDFACE_25G_COUPLER_ADAPTER_NORTH, facing, true);
+                if (!liveCoupler) {
+                    addRotated(out, cell, PickSubPart.COUPLER_HEAD, ENDFACE_25G_COUPLER_HEAD_NORTH, facing, true);
+                    if (adapter) {
+                        addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, ENDFACE_25G_COUPLER_ADAPTER_NORTH, facing, true);
+                    }
                 }
                 addRotated(out, cell, PickSubPart.ENDFACE_DOOR,
                         open ? ENDFACE_25G_DOOR_OPEN_NORTH : PackHeadGeometryCatalog.CARRIAGE25G_DOOR_LEAF_NORTH,
@@ -299,13 +319,17 @@ public final class CarriagePickVolumes {
                 addRotated(out, cell, PickSubPart.DEFAULT, PackHeadGeometryCatalog.CARRIAGE25G_WALL_LEFT_NORTH, facing, true);
                 addRotated(out, cell, PickSubPart.DEFAULT, PackHeadGeometryCatalog.CARRIAGE25G_WALL_RIGHT_NORTH, facing, true);
                 addRotated(out, cell, PickSubPart.DEFAULT, ENDFACE_25G_TOP_HEADER_NORTH, facing, true);
-                addRotated(out, cell, PickSubPart.DEFAULT, PackHeadGeometryCatalog.CARRIAGE25G_FLOOR_BOX_NORTH, facing, true);
+                addRotated(out, cell, PickSubPart.COUPLER_FLOOR, PackHeadGeometryCatalog.CARRIAGE25G_FLOOR_BOX_NORTH, facing, true);
                 return;
             }
             if ("crh2a_endface".equals(path) || "crh1a_endface".equals(path)) {
-                addRotated(out, cell, PickSubPart.COUPLER_HEAD, EMU_ENDFACE_COUPLER_HEAD_NORTH, facing, true);
-                if (adapter) {
-                    addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, EMU_ENDFACE_COUPLER_ADAPTER_NORTH, facing, true);
+                // Both EMU end faces expose the entire central installation block as the coupler floor.
+                addTranslated(out, cell, PickSubPart.COUPLER_FLOOR, UNIT_CUBE, true);
+                if (!liveCoupler) {
+                    addRotated(out, cell, PickSubPart.COUPLER_HEAD, EMU_ENDFACE_COUPLER_HEAD_NORTH, facing, true);
+                    if (adapter) {
+                        addRotated(out, cell, PickSubPart.COUPLER_ADAPTER, EMU_ENDFACE_COUPLER_ADAPTER_NORTH, facing, true);
+                    }
                 }
                 addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_FLANK_LEFT_NORTH, facing, true);
                 addRotated(out, cell, PickSubPart.DEFAULT, EMU_ENDFACE_FLANK_RIGHT_NORTH, facing, true);
@@ -523,7 +547,8 @@ public final class CarriagePickVolumes {
                                     for (var cb : cbs) {
                                         addTranslated(out, cell, PickSubPart.COUPLER_HEAD, cb.toAabb(), true);
                                     }
-                                } else {
+                                } else if (!liveCoupler) {
+                                    // Keep authored interaction boxes. Only synthesize the arm range before the mesh is ready.
                                     var cs = r.couplerSpec() != null
                                             ? r.couplerSpec()
                                             : willow.train.hexie.base.space.payload.ModelWorkbenchCellData.CouplerSpec.DEFAULT;

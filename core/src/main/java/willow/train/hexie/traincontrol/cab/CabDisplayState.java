@@ -25,9 +25,19 @@ public record CabDisplayState(double speedKmh, Map<String, Lamp> lamps, DmiState
     /** Keep shared train readings, but show the local desk's own driving mode. */
     public CabDisplayState forDesk(double speed, boolean automatic) {
         var mode = automatic ? DmiState.Mode.AUTOMATIC : DmiState.Mode.MANUAL;
-        var local = dmi.mode() == mode ? dmi : new DmiState(mode, dmi.target(), dmi.lineLimitKmh(),
+        return withReadings(speed, mode, dmi.trainNumber());
+    }
+
+    public CabDisplayState withTrainNumber(String trainNumber) {
+        if (Objects.equals(dmi.trainNumber(), trainNumber)) return this;
+        return withReadings(speedKmh, dmi.mode(), trainNumber);
+    }
+
+    private CabDisplayState withReadings(double speed, DmiState.Mode mode, String trainNumber) {
+        var local = dmi.mode() == mode && Objects.equals(dmi.trainNumber(), trainNumber)
+                ? dmi : new DmiState(mode, dmi.target(), dmi.lineLimitKmh(),
                 dmi.serviceDeceleration(), dmi.traction(), dmi.brake(), dmi.compatibilityStatus(),
-                dmi.stationName(), dmi.trainNumber(), dmi.time(), dmi.kilometerMarker(),
+                dmi.stationName(), trainNumber, dmi.time(), dmi.kilometerMarker(),
                 dmi.ctcs(), dmi.speedReadings(), dmi.limits());
         return new CabDisplayState(speed, lamps, local);
     }

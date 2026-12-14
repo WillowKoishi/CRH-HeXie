@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.host;
 
+import willow.train.hexie.mc.neoforge1211.running.RescueCouplerItem;
 import java.nio.ByteBuffer;
 import java.util.Optional;
 import java.util.UUID;
@@ -28,10 +29,12 @@ import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.picking.ControlState;
+import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.custom.sticker.StickerData;
 import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
 import willow.train.hexie.mc.neoforge1211.custom.FreePlaceBlockType;
@@ -61,6 +64,15 @@ public final class NeoForgeRayPickBridge {
     private static volatile boolean networkRegistered;
 
     private NeoForgeRayPickBridge() {}
+
+    /** Item use can recreate BlockHitResult. Retain part identity only during this dispatch. */
+    public record WorldPick(BlockPos pos, PickSubPart part, CouplerAdapterRules.SurfacePart surface, int adapterIndex) {}
+    private static final ThreadLocal<WorldPick> DISPATCH = new ThreadLocal<>();
+
+    public static WorldPick currentPick(BlockPos pos) {
+        WorldPick pick = DISPATCH.get();
+        return pick != null && pick.pos().equals(pos) ? pick : null;
+    }
 
     public static synchronized void registerNetwork() {
         if (networkRegistered) return;
@@ -93,14 +105,39 @@ public final class NeoForgeRayPickBridge {
             InteractionHand hand = handOrd == 1 ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
             ItemStack stack = player.getItemInHand(hand);
             BlockHitResult hit = new BlockHitResult(new Vec3(hx, hy, hz), face, pos, false);
-            player.gameMode.useItemOn(player, level, stack, hand, hit);
+            if (!buf.hasRemaining()) {
+                player.gameMode.useItemOn(player, level, stack, hand, hit);
+                return;
+            }
+            if (buf.remaining() != 6) return;
+            int part = buf.get() & 0xff;
+            int surface = buf.get();
+            int adapter = buf.getInt();
+            if (part >= PickSubPart.values().length || surface < -1 || surface >= CouplerAdapterRules.SurfacePart.values().length) return;
+            WorldPick previous = DISPATCH.get();
+            DISPATCH.set(new WorldPick(pos, PickSubPart.values()[part],
+                    surface < 0 ? null : CouplerAdapterRules.SurfacePart.values()[surface], adapter));
+            try {
+                player.gameMode.useItemOn(player, level, stack, hand, hit);
+            } finally {
+                if (previous == null) DISPATCH.remove();
+                else DISPATCH.set(previous);
+            }
         });
     }
 
-    public static void sendWorldPickInteract(BlockPos pos, Direction face, Vec3 hitLocation, InteractionHand hand) {
+    /** An empty main hand must not consume a request to mount an adapter from the off hand. */
+    public static InteractionHand couplerHand(Player player, InteractionHand hand, PickSubPart part) {
+        return hand == InteractionHand.MAIN_HAND && part.isCouplerTarget() && !player.isShiftKeyDown()
+                && player.getMainHandItem().isEmpty() && player.getOffhandItem().getItem() instanceof RescueCouplerItem
+                ? InteractionHand.OFF_HAND : hand;
+    }
+
+    public static void sendWorldPickInteract(BlockPos pos, Direction face, Vec3 hitLocation, InteractionHand hand,
+                                             PickSubPart part, CouplerAdapterRules.SurfacePart surface, int adapterIndex) {
         if (pos == null || hitLocation == null) return;
         Direction safeFace = face != null ? face : Direction.UP;
-        ByteBuffer buf = ByteBuffer.allocate(38);
+        ByteBuffer buf = ByteBuffer.allocate(44);
         buf.putInt(pos.getX());
         buf.putInt(pos.getY());
         buf.putInt(pos.getZ());
@@ -109,6 +146,9 @@ public final class NeoForgeRayPickBridge {
         buf.putDouble(hitLocation.x);
         buf.putDouble(hitLocation.y);
         buf.putDouble(hitLocation.z);
+        buf.put((byte) part.ordinal());
+        buf.put((byte) (surface == null ? -1 : surface.ordinal()));
+        buf.putInt(adapterIndex);
         HexieCore.network().sendToServer(WORLD_PICK_INTERACT_C2S, buf.array());
     }
 

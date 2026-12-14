@@ -10,7 +10,6 @@ import java.util.Set;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.SignageCellData;
-import willow.train.hexie.signage.SignagePanelEnums.PanelDisplayMountKind;
 import willow.train.hexie.signage.SignagePanelEnums.PanelTypes;
 import willow.train.hexie.signage.SignagePanelEnums.SlabTypes;
 import willow.train.hexie.signage.SignagePanelEnums.UpperPanelTypes;
@@ -303,11 +302,15 @@ public final class PanelConversionCatalog {
     // Conversion & Reversion Planning (1:1 to PanelConversion & PanelAttachmentRemoval)
     // =========================================================================
 
-    /** True when {@code state} currently hosts an electronic destination sign or carriage-number display. */
+    /** Runtime block states use "displays", while conversion data can use "display_mount". */
+    public static PanelDisplayLayout displayLayout(BlockStateData state) {
+        if (state == null || state.isAir()) return PanelDisplayLayout.NONE;
+        return PanelDisplayLayout.fromName(state.properties().getOrDefault("displays",
+                state.properties().get(PROP_DISPLAY_MOUNT)));
+    }
+
     public static boolean hasMountedPassengerDisplay(BlockStateData state) {
-        if (state == null || state.isAir()) return false;
-        String raw = state.properties().get(PROP_DISPLAY_MOUNT);
-        return raw != null && PanelDisplayMountKind.fromName(raw) != PanelDisplayMountKind.NONE;
+        return displayLayout(state) != PanelDisplayLayout.NONE;
     }
 
     /**
