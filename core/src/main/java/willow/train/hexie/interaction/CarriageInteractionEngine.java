@@ -1430,44 +1430,33 @@ public final class CarriageInteractionEngine {
             CarriageDefinition def,
             Cell localCell,
             BlockStateData state) {
-        PickSubPart subPart = req.msg().subPart();
-        if (subPart == PickSubPart.COUPLER_HEAD || subPart == PickSubPart.COUPLER_ADAPTER) {
-            return handleCouplerInteraction(req, topology, space, def, localCell, state);
-        }
         Face facing = horizontalFacingOrDefault(state, Face.NORTH);
         HeadCellData.Ss7dHead headData = state.payloadAs(HeadCellData.Ss7dHead.class)
                 .orElse(HeadCellData.Ss7dHead.DEFAULT);
         LocalSegment seg = blockLocalSegment(space.worldPose(), req, localCell);
-        Optional<PackHeadGeometryCatalog.RayHit> pickOpt =
-                PackHeadGeometryCatalog.pickSs7dHead(facing, headData.hasSidePlates(), seg.from(), seg.to());
-
-        SignageTool activeTool = SignageTool.fromItemId(activeHandItem(req));
-        SignageTool otherTool = SignageTool.fromItemId(otherHandItem(req));
-
+        CouplingEndpoint endpoint = findEndpointAtCell(def, localCell);
+        boolean knuckleOpen = state.booleanProperty("open", true)
+                && (endpoint == null || !consists.isEndpointConnected(topology.trainId(), endpoint.id()));
+        // The cab and hook share a cell. Only a hit on the hook or knuckle can operate the coupler.
+        Optional<PackHeadGeometryCatalog.RayHit> pickOpt = PackHeadGeometryCatalog.pickSs7dHead(
+                facing, headData.hasSidePlates(), knuckleOpen ? 1.0f : 0.0f, seg.from(), seg.to());
         if (pickOpt.isPresent()) {
             String tag = pickOpt.get().partTag();
-            if (PackHeadGeometryCatalog.TAG_NUMBER_PLATE.equals(tag)) {
-                if (SignageToolService.canOpenEditor(SignageEditorKind.SS7D_NUMBER, activeTool, otherTool,
-                        req.msg().sneaking(), true, req.mayBuild(), req.spectator(), false)) {
-                    return new InteractOutcome.OpenEditor(
-                            SignageEditorKind.SS7D_NUMBER, req.msg().carriageId(), localCell, localCell, 0, true);
-                }
-                return InteractOutcome.NoOp.PASS;
-            }
             if (PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(tag)) {
                 return handleCouplerInteraction(req, topology, space, def, localCell, state);
             }
-            return InteractOutcome.NoOp.PASS;
+            if (!PackHeadGeometryCatalog.TAG_NUMBER_PLATE.equals(tag)) {
+                return InteractOutcome.NoOp.PASS;
+            }
         }
 
-        // Direct-cell fallback when ray misses narrow sub-meshes (still enforces ColoredBrush-only for plate)
+        // Keep the direct-cell fallback exclusive to the number plate brush.
+        SignageTool activeTool = SignageTool.fromItemId(activeHandItem(req));
+        SignageTool otherTool = SignageTool.fromItemId(otherHandItem(req));
         if (SignageToolService.canOpenEditor(SignageEditorKind.SS7D_NUMBER, activeTool, otherTool,
                 req.msg().sneaking(), true, req.mayBuild(), req.spectator(), false)) {
             return new InteractOutcome.OpenEditor(
                     SignageEditorKind.SS7D_NUMBER, req.msg().carriageId(), localCell, localCell, 0, true);
-        }
-        if (findEndpointAtCell(def, localCell) != null) {
-            return handleCouplerInteraction(req, topology, space, def, localCell, state);
         }
         return InteractOutcome.NoOp.PASS;
     }

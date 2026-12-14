@@ -20,10 +20,12 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
+import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.space.payload.AttachmentPayload;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.CellPayloadBinaryCodec;
@@ -1044,6 +1046,20 @@ public final class CustomBinaryCodec {
     public static PaintPresetDeleteMsg decodePaintPresetDelete(byte[] data) {
         return decodeWith(data, in -> new PaintPresetDeleteMsg(
                 readUtf(in, UTF_SHORT_TEXT_BYTES, CustomNetOps.MAX_PRESET_ID_LENGTH, "presetId")));
+    }
+
+    /** A full hash list can exceed the 1 MiB frame limit. Send presets once, then hash-only deltas. */
+    public static void encodePaintManifestPages(long version, List<String> hashes, List<PaintPresetEntry> presets,
+                                                BiConsumer<PacketId, byte[]> sink) {
+        int page = CustomNetOps.MAX_DELTA_HASHES;
+        int first = Math.min(hashes.size(), page);
+        sink.accept(CustomNetOps.PAINT_MANIFEST_S2C, encodePaintManifest(new PaintManifestMsg(
+                version, Set.copyOf(hashes.subList(0, first)), presets)));
+        for (int i = first; i < hashes.size(); i += page) {
+            var delta = new PaintManifestDeltaMsg(version, hashes.subList(i, Math.min(i + page, hashes.size())),
+                    List.of(), List.of(), List.of());
+            sink.accept(CustomNetOps.PAINT_MANIFEST_DELTA_S2C, encodePaintManifestDelta(delta));
+        }
     }
 
     public static byte[] encodePaintManifest(PaintManifestMsg msg) {

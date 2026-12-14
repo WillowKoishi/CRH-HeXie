@@ -23,6 +23,7 @@ import willow.train.hexie.compat.create.shadow.ShadowCarriageEntityInit;
 import willow.train.hexie.compat.create.signal.CreateOccupancyBridge;
 import willow.train.hexie.compat.create.signal.CreateSignalDispatchBridge;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
+import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.mc.neoforge1211.packs.NeoForgeCreativeTabs;
 
 /**
@@ -84,6 +85,8 @@ public final class HexieCreateCompatBootstrap {
         event.enqueueWork(() -> {
             CreateTrackGraphBridge.register();
             CreateShadowTrainManager.register();
+            NeoForgeITrainsBridge.setTrainNameResolver(id -> CreateShadowTrainManager.shadowTrain(id)
+                    .map(train -> train.name == null ? "" : train.name.getString()).orElse(""));
             CreateConsoleTimetableBridge.register();
             CreateSignalDispatchBridge.register();
             CreateOccupancyBridge.register();

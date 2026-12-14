@@ -51,6 +51,7 @@ import net.neoforged.neoforge.client.model.data.ModelData;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.coupler.CouplerRenderEmitter;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
@@ -174,17 +175,18 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     }
 
     private static boolean isPersistableProceduralGeomId(String gid) {
-        return gid != null && !gid.endsWith("~pending") && (gid.startsWith("hexie:fp_car:")
-                || gid.startsWith("hexie:fpp_cfg:")
+        return gid != null && !gid.contains("~pending") && (gid.startsWith("hexie:fpp_cfg:")
                 || gid.startsWith("hexie:fpr_cfg:")
                 || gid.startsWith("hexie:fpo_cfg:")
                 || gid.startsWith("hexie:wb_cfg:")
                 || gid.startsWith("hexie:wb_st:")
-                || gid.startsWith("hexie:wb_dr:"));
+                || gid.startsWith("hexie:wb_dr:")
+                || gid.startsWith("hexie:wb_cp:")
+                || gid.equals("hexie:electric_fence_door_leaf_model"));
     }
 
     /**
-     * Checks in-memory explicit meshes and the persistent {@link MeshDiskCache} ({@code .hxcm}) for a
+     * Checks in-memory explicit meshes and the persistent {@link MeshDiskCache} for a
      * content-addressed procedural mesh (FreePaint sections/batches/cells, ModelWorkbench scenes).
      * When found, restores the already-canonicalized {@link CompiledMesh} directly into memory so
      * {@code :core} can skip rebuilding {@link ProceduralMeshSpec} triangles completely.
@@ -202,6 +204,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         long[] key = MeshDiskCache.compiledKeyHash(geometryId, revision);
         CompiledMesh restored = MeshDiskCache.loadCompiled(key[0], key[1]);
         if (restored == null || restored.isEmpty()) return false;
+        IndexedLodMesh.prewarmAsync(restored);
         explicitMeshes.put(geometryId, restored);
         explicitMeshRevisions.put(geometryId, revision);
         resolvedModelCache.remove(geometryId);
@@ -214,41 +217,40 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
      * (FreePaint panels/roofs/omni/section/carriage batches, ModelWorkbench, world decals, electric fence doors):
      * skips recompilation and preserves {@link CompiledMesh} identity (keeping {@code SHARED_GPU_MESHES}
      * and {@link IndexedLodMesh} / {@code MeshDiskCache} 100% warm) whenever {@code revision()} is unchanged,
-     * and persists content-addressed custom meshes to {@code .minecraft/hexie_cache/models/compiled/*.hxcm}.
+     * and persists content-addressed custom meshes in the shared model cache.
      */
     public CompiledMesh registerProceduralMesh(ProceduralMeshSpec spec) {
         if (spec == null || spec.geometryId() == null || spec.geometryId().isBlank()) return CompiledMesh.EMPTY;
         String gid = spec.geometryId();
+        boolean cacheable = canCacheIndexedGeometry(spec);
         long rev = spec.revision();
         Long prevRev = explicitMeshRevisions.get(gid);
         if (prevRev != null && prevRev.longValue() == rev) {
             CompiledMesh existing = explicitMeshes.get(gid);
-            if (existing != null) {
+            if (existing != null && existing.diskCacheable() == cacheable) {
                 return existing;
             }
         }
-        boolean persistable = isPersistableProceduralGeomId(gid);
+        boolean persistable = cacheable && isPersistableProceduralGeomId(gid);
         long[] diskKey = persistable ? MeshDiskCache.compiledKeyHash(gid, rev) : null;
         CompiledMesh mesh = diskKey != null ? MeshDiskCache.loadCompiled(diskKey[0], diskKey[1]) : null;
         boolean restoredFromDisk = mesh != null && !mesh.isEmpty();
         if (!restoredFromDisk) {
             mesh = fromProceduralMesh(spec);
-            if (!persistable && !mesh.isEmpty()) {
-                mesh = mesh.withoutDiskCache();
-                sessionProceduralIds.add(gid);
-            }
         }
+        if (persistable) sessionProceduralIds.remove(gid);
+        else if (!mesh.isEmpty()) sessionProceduralIds.add(gid);
         if (mesh == null || mesh.isEmpty()) {
             explicitMeshes.remove(gid);
             explicitMeshRevisions.remove(gid);
             mesh = CompiledMesh.EMPTY;
         } else {
+            if (diskKey != null && !restoredFromDisk) {
+                mesh = MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
+            }
             explicitMeshes.put(gid, mesh);
             explicitMeshRevisions.put(gid, rev);
-            if (diskKey != null && !restoredFromDisk) {
-                MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
-            }
-            if (!restoredFromDisk) IndexedLodMesh.prewarmAsync(mesh);
+            IndexedLodMesh.prewarmAsync(mesh);
         }
         resolvedModelCache.remove(gid);
         for (String suffix : MODEL_LAYERS) partTriangleCache.remove(gid + suffix);
@@ -437,9 +439,16 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         String existingKey = canonicalModelKeyByMesh.get(mesh);
         if (existingKey != null) return mesh;
         MeshDiskCache.MeshKey ck = compiledMeshContentKey(mesh);
-        CompiledMesh canonical = canonicalMeshByContent.putIfAbsent(ck, mesh);
-        if (canonical != null) {
-            return canonical;
+        // IDs and hash codes are candidate selectors only. Preserve exact material, UV, pose and
+        // face metadata on collisions (including String.hashCode collisions in resource names).
+        for (int salt = 1; ; salt++) {
+            CompiledMesh canonical = canonicalMeshByContent.putIfAbsent(ck, mesh);
+            if (canonical == null) break;
+            if (canonical == mesh || (canonical.triangles().equals(mesh.triangles())
+                    && canonical.seamVertices().equals(mesh.seamVertices())
+                    && canonical.submeshes().equals(mesh.submeshes())
+                    && canonical.diskCacheable() == mesh.diskCacheable())) return canonical;
+            ck = new MeshDiskCache.MeshKey(mixHash64(ck.h1() + salt), mixHash64(ck.h2() - salt));
         }
         String key = "hxm:" + Long.toUnsignedString(ck.h1(), 16) + "_" + Long.toUnsignedString(ck.h2(), 16);
         canonicalModelKeyByMesh.put(mesh, key);
@@ -475,17 +484,14 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
 
     private static long mixVertexHash(long h, CompiledMesh.Vertex v) {
         Vec p = v.pos(), n = v.normal();
-        long px = Math.round(p.x() * 10000.0);
-        long py = Math.round(p.y() * 10000.0);
-        long pz = Math.round(p.z() * 10000.0);
-        long nx = Math.round(n.x() * 1000.0);
-        long ny = Math.round(n.y() * 1000.0);
-        long nz = Math.round(n.z() * 1000.0);
-        long u = Math.round(v.u() * 10000.0);
-        long vv = Math.round(v.v() * 10000.0);
-        h = mixFp(h, (px * 73856093L) ^ (py * 19349663L) ^ (pz * 83492791L));
-        h = mixFp(h, (nx * 31L + ny) * 31L + nz);
-        return mixFp(h, (u << 32) ^ (vv & 0xFFFFFFFFL));
+        h = mixFp(h, Double.doubleToLongBits(p.x()));
+        h = mixFp(h, Double.doubleToLongBits(p.y()));
+        h = mixFp(h, Double.doubleToLongBits(p.z()));
+        h = mixFp(h, Double.doubleToLongBits(n.x()));
+        h = mixFp(h, Double.doubleToLongBits(n.y()));
+        h = mixFp(h, Double.doubleToLongBits(n.z()));
+        h = mixFp(h, Double.doubleToLongBits(v.u()));
+        return mixFp(h, Double.doubleToLongBits(v.v()));
     }
 
     /** Compiles (and caches) a specific {@link BlockState} into a {@link CompiledMesh} for Channel D previews. */
@@ -546,7 +552,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             } else {
                 mesh = internCompiledMesh(compileStandaloneModel(model, null));
                 if (!mesh.isEmpty()) {
-                    MeshDiskCache.saveCompiledAsync(baseDiskKey[0], baseDiskKey[1], mesh);
+                    mesh = MeshDiskCache.saveCompiledAsync(baseDiskKey[0], baseDiskKey[1], mesh);
                 }
             }
             if (!mesh.isEmpty()) {
@@ -564,7 +570,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     } else {
                         layerMesh = internCompiledMesh(compileStandaloneModel(model, hint));
                         if (!layerMesh.isEmpty()) {
-                            MeshDiskCache.saveCompiledAsync(layerDiskKey[0], layerDiskKey[1], layerMesh);
+                            layerMesh = MeshDiskCache.saveCompiledAsync(layerDiskKey[0], layerDiskKey[1], layerMesh);
                         }
                     }
                     CompiledMesh effective = layerMesh.isEmpty() ? mesh : layerMesh;
@@ -606,8 +612,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                     if (mesh != null) {
                         blockStateTintIndicesCache.putIfAbsent(state, collectBlockTintIndices(model, state, ModelData.EMPTY));
                     } else {
-                        // Disk cache keyed by geometry+sprite fingerprint ONLY (never by state name!),
-                        // so identical states/blocks share ONE .hxcm file and NEVER resubmit duplicates.
+                        // States with the same geometry and sprites share a single compiled cache entry.
                         long[] diskKey = MeshDiskCache.compiledKeyHash("blkfp:" + Long.toUnsignedString(fp, 16), fp);
                         mesh = MeshDiskCache.loadCompiled(diskKey[0], diskKey[1]);
                         if (mesh != null) {
@@ -617,7 +622,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                         } else {
                             mesh = internCompiledMesh(compileBlockStateModel(model, state, ModelData.EMPTY));
                             if (!mesh.isEmpty()) {
-                                MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
+                                mesh = MeshDiskCache.saveCompiledAsync(diskKey[0], diskKey[1], mesh);
                             }
                         }
                         if (!mesh.isEmpty()) {
@@ -657,7 +662,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                         } else {
                             bolsterMesh = compileBlockStateModel(model, state, bolsterData);
                             if (!bolsterMesh.isEmpty()) {
-                                MeshDiskCache.saveCompiledAsync(bKey[0], bKey[1], bolsterMesh);
+                                bolsterMesh = MeshDiskCache.saveCompiledAsync(bKey[0], bKey[1], bolsterMesh);
                             }
                         }
                         if (!bolsterMesh.isEmpty()) {
@@ -677,7 +682,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
                         } else {
                             floorMesh = compileBlockStateModel(model, state, floorData);
                             if (!floorMesh.isEmpty()) {
-                                MeshDiskCache.saveCompiledAsync(fKey[0], fKey[1], floorMesh);
+                                floorMesh = MeshDiskCache.saveCompiledAsync(fKey[0], fKey[1], floorMesh);
                             }
                         }
                         if (!floorMesh.isEmpty()) {
@@ -695,7 +700,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         }
 
         HexieNeoForgeMod.LOGGER.info(
-                "Pre-warmed HeXie canonical model caches at game load: {} standalone, {} unique block models ({} states), {} disk .hxcm hits + GPU residency queued",
+                "HeXie prewarmed {} standalone models and {} unique block models ({} states), with {} compiled cache hits",
                 warmedStandalone, uniqueBlockModels, warmedBlockStates, diskHits);
     }
 
@@ -927,6 +932,13 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         return prop.getName(state.getValue(prop));
     }
 
+    // Session-local names cannot authenticate a compiled model on restart. The indexed cache
+    // uses the actual vertex content, so stable geometry from any producer is safe to share.
+    private static boolean canCacheIndexedGeometry(ProceduralMeshSpec spec) {
+        String gid = spec.geometryId();
+        return spec.diskCacheable() && !gid.contains("~pending") && !gid.startsWith("hexie:ghost_");
+    }
+
     /** Converts a pure-Java API-6 {@link ProceduralMeshSpec} into a standalone renderer {@link CompiledMesh}. */
     public static CompiledMesh fromProceduralMesh(ProceduralMeshSpec spec) {
         if (spec == null || spec.isEmpty()) return CompiledMesh.EMPTY;
@@ -937,7 +949,8 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             var vc = new CompiledMesh.Vertex(new Vec(t.cx(), t.cy(), t.cz()), new Vec(t.cnx(), t.cny(), t.cnz()), t.cu(), t.cv());
             tris.add(new CompiledMesh.Tri(t.faceId(), va, vb, vc, t.materialId(), t.argb(), t.translucent()));
         }
-        return CompiledMesh.of(tris).canonicalize();
+        CompiledMesh mesh = CompiledMesh.of(tris).canonicalize();
+        return canCacheIndexedGeometry(spec) ? mesh : mesh.withoutDiskCache();
     }
 
     private CompiledMesh compileByGeometryId(String geometryId, String materialHint) {
@@ -1317,21 +1330,36 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         if (level != null) {
             for (int i = 0, n = specialCells.size(); i < n; i++) {
                 SpecialCarriageCell sc = specialCells.get(i);
-                if (!sc.raw().blockId().isHexie()
-                        && sc.raw().payload().isPresent()
-                        && sc.state().getBlock() instanceof EntityBlock eb) {
-                    try {
-                        BlockEntity be = eb.newBlockEntity(sc.pos(), sc.state());
-                        if (be != null) {
-                            CompoundTag tag = BlockEntityPayloadCodec.toCompoundTag(
-                                    sc.raw().blockId(), sc.raw().payload().get(), sc.state(), sc.pos());
+                if (sc.raw().blockId().isHexie() || !(sc.state().getBlock() instanceof EntityBlock eb)) continue;
+                boolean panel = CopycatPanels.supports(sc.raw().blockId());
+                // Even an unfilled panel needs its default material slots to emit geometry.
+                if (!panel && sc.raw().payload().isEmpty()) continue;
+                try {
+                    BlockEntity be = eb.newBlockEntity(sc.pos(), sc.state());
+                    if (be == null) continue;
+                    if (sc.raw().payload().isPresent()) {
+                        CompoundTag tag = BlockEntityPayloadCodec.toCompoundTag(
+                                sc.raw().blockId(), sc.raw().payload().get(), sc.state(), sc.pos());
+                        if (panel) {
+                            // Create's disk-load path validates the consumed item and can clear a valid
+                            // material from a visual snapshot. Read as client data while still detached.
+                            try {
+                                be.handleUpdateTag(tag, level.registryAccess());
+                            } catch (RuntimeException ex) {
+                                HexieNeoForgeMod.LOGGER.warn("Using default panel material for {} at {}",
+                                        sc.raw().blockId(), sc.pos(), ex);
+                                be = eb.newBlockEntity(sc.pos(), sc.state());
+                                if (be == null) continue;
+                            }
+                        } else {
                             be.loadWithComponents(tag, level.registryAccess());
-                            be.setLevel(level);
-                            virtualBEs.put(sc.pos(), be);
                         }
-                    } catch (Throwable ignored) {
-                        // Isolate quirky third-party BE deserialization so carriage meshing stays resilient.
                     }
+                    be.setLevel(level);
+                    virtualBEs.put(sc.pos(), be);
+                } catch (Throwable ex) {
+                    HexieNeoForgeMod.LOGGER.debug("Could not restore carriage block entity {} at {}",
+                            sc.raw().blockId(), sc.pos(), ex);
                 }
             }
         }

@@ -22,6 +22,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
@@ -249,6 +250,18 @@ public final class StickerClientController {
     }
 
     /**
+     * Animated blocks such as the 25Z door draw their own parts. Their unused blockstate model
+     * can put a door edge in front of the entire decal. FreePaint supplies its own static mesh.
+     */
+    public static boolean isWorldStickerSurface(BlockState state) {
+        return !state.isAir() && (state.getRenderShape() == RenderShape.MODEL || isFreePaintBlock(state.getBlock()));
+    }
+
+    private static boolean isFreePaintBlock(Block block) {
+        return block instanceof FreePaintPanelBlock || block instanceof FreePaintRoofBlock || block instanceof FreePaintOmniBlock;
+    }
+
+    /**
      * Collects frontmost outward-facing {@link SurfaceQuad}s of affected blocks (including multi-block OBJ
      * roots and FreePaint surfaces) for {@code :core} {@link willow.train.hexie.custom.sticker.StickerWindowPreviewClipper}.
      */
@@ -300,7 +313,7 @@ public final class StickerClientController {
         for (BlockPos bp : sampleBlocks) {
             if (!level.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) continue;
             BlockState state = level.getBlockState(bp);
-            if (state.isAir()) continue;
+            if (!isWorldStickerSurface(state)) continue;
             List<SurfaceQuad> blockOutward = consumer.collectBlockOutwardSurfaceQuads(level, bp, state, outN, planeOrigin);
             if (!blockOutward.isEmpty()) {
                 result.addAll(blockOutward);
@@ -487,7 +500,7 @@ public final class StickerClientController {
                 probe.set(cell.x(), cell.y(), cell.z());
                 if (!level.hasChunk(cell.x() >> 4, cell.z() >> 4)) continue;
                 Block b = level.getBlockState(probe).getBlock();
-                if (b instanceof FreePaintPanelBlock || b instanceof FreePaintRoofBlock || b instanceof FreePaintOmniBlock) {
+                if (isFreePaintBlock(b)) {
                     if (out == null) out = new java.util.HashSet<>();
                     out.add(cell);
                 }

@@ -3,12 +3,15 @@ package willow.train.hexie.mc.neoforge1211.flow;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import java.util.List;
+import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
@@ -24,13 +27,16 @@ import org.joml.Matrix4f;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.bogey.QjRunningGearKinematics;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.carbody.geometry.HeadLayoutMath;
+import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlockEntity;
@@ -38,7 +44,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
-/** Real bogey and preview track rendering for CarriageFlow previews via {@link BogeyRenderEmitter}. */
+/** Standalone model parts, bogeys and tracks shared by the native carriage previews. */
 final class CarriageFlowModels {
     private static final String BOGEY_ASSEMBLY_DIRECTION_KEY = "AssemblyDirection";
 
@@ -49,6 +55,31 @@ final class CarriageFlowModels {
 
     static void register(ModelEvent.RegisterAdditional event) {
         event.register(STANDARD_TRACK);
+    }
+
+    static @Nullable BlockStateData animatedState(CarriageFlowAssets.Cell cell) {
+        ResourceLocation id = BuiltInRegistries.BLOCK.getKey(cell.state().getBlock());
+        if (!HexieCore.MOD_ID.equals(id.getNamespace()) || !WorldVisualEmitter.hasAnimatedModelParts(id.getPath())) {
+            return null;
+        }
+        return CarriageFlowAssetsAdapter.toBlockStateData(cell.state(),
+                BlockEntityPayloadCodec.read(cell.state(), cell.data(), cell.pos()));
+    }
+
+    static void renderAnimatedParts(Map<Cell, BlockStateData> cells, long gameTick,
+                                    PoseStack pose, MultiBufferSource buffers) {
+        var mc = Minecraft.getInstance();
+        for (var part : WorldVisualEmitter.previewModelParts(cells, gameTick)) {
+            var id = ModelResourceLocation.standalone(ResourceLocation.parse(part.geometryId()));
+            var model = mc.getModelManager().getModel(id);
+            var layer = "translucent".equals(part.materialId()) ? RenderType.translucent() : RenderType.cutoutMipped();
+            var buffer = buffers.getBuffer(RenderTypeHelper.getEntityRenderType(layer, false));
+            pose.pushPose();
+            pose.mulPose(toJoml(part.localPose().toMat4()));
+            mc.getBlockRenderer().getModelRenderer().renderModel(pose.last(), buffer, null, model,
+                    1, 1, 1, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, ModelData.EMPTY, null);
+            pose.popPose();
+        }
     }
 
     static boolean isRealBogey(BlockState state, @Nullable BlockEntity entity) {

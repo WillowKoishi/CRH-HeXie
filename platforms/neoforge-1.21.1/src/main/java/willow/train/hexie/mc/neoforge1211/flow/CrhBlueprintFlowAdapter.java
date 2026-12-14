@@ -984,7 +984,7 @@ public final class CrhBlueprintFlowAdapter {
      * and {@link willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer} can
      * immediately bake and render custom models without missing-asset flashes.
      */
-    static void seedEmbeddedAssets(@Nullable CrhArchive archive) {
+    public static void seedEmbeddedAssets(@Nullable CrhArchive archive) {
         if (archive == null || archive.embeddedAssets().isEmpty()) {
             return;
         }

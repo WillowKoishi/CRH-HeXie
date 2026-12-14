@@ -62,6 +62,7 @@ public final class CustomNetOps {
     public static final byte OP_PAINT_PRESET_SAVE_OMNI  = 0x0C;
     public static final byte OP_PAINT_MISSING           = 0x0D;
     public static final byte OP_PAINT_RESTORE           = 0x0E;
+    public static final byte OP_PAINT_MANIFEST_REQUEST  = 0x0F;
 
     // Group 2: FreeSticker world & image sync (8 ops)
     public static final byte OP_STICKER_UPSERT          = 0x11;
@@ -116,6 +117,7 @@ public final class CustomNetOps {
     public static final PacketId PAINT_PRESET_SAVE_ROOF_C2S     = PacketId.hexie("custom/paint_preset_save_roof");
     public static final PacketId PAINT_PRESET_SAVE_OMNI_C2S     = PacketId.hexie("custom/paint_preset_save_omni");
     public static final PacketId PAINT_PRESET_DELETE_C2S        = PacketId.hexie("custom/paint_preset_delete");
+    public static final PacketId PAINT_MANIFEST_REQUEST_C2S     = PacketId.hexie("custom/paint_manifest_req");
     public static final PacketId PAINT_MANIFEST_S2C             = PacketId.hexie("custom/paint_manifest");
     public static final PacketId PAINT_MANIFEST_DELTA_S2C       = PacketId.hexie("custom/paint_manifest_delta");
     public static final PacketId PAINT_SYNC_ACK_C2S             = PacketId.hexie("custom/paint_sync_ack");
@@ -315,6 +317,8 @@ public final class CustomNetOps {
                 PAINT_MISSING_S2C, PacketDirection.S2C, false, Double.POSITIVE_INFINITY);
         registerSpec(byOp, byId, OP_PAINT_RESTORE, "OP_PAINT_RESTORE",
                 PAINT_RESTORE_C2S, PacketDirection.C2S, false, Double.POSITIVE_INFINITY);
+        registerSpec(byOp, byId, OP_PAINT_MANIFEST_REQUEST, "OP_PAINT_MANIFEST_REQUEST",
+                PAINT_MANIFEST_REQUEST_C2S, PacketDirection.C2S, false, Double.POSITIVE_INFINITY);
 
         registerSpec(byOp, byId, OP_STICKER_UPSERT, "OP_STICKER_UPSERT",
                 STICKER_UPSERT_C2S, PacketDirection.C2S, true, REACH_STICKER_EDIT_SQ);

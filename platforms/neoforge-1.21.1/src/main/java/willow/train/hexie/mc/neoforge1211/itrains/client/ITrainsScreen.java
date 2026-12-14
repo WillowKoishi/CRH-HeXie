@@ -30,6 +30,7 @@ import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsService;
 import willow.train.hexie.itrains.ITrainsSnapshot;
 import willow.train.hexie.itrains.ITrainsTemplateModel;
+import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaButton;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaCheckbox;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaColorPicker;
@@ -206,6 +207,13 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
             int appliedMask,
             ITrainsService.ApplyResult result) {
         if (result == null) return;
+        if (action != ITrainsService.Action.SAVE_TEMPLATE) {
+            overviewPane.onApplied();
+        }
+        // Keep the per-carriage toast shown on Apply. The server already reports the count in the HUD.
+        if (action == ITrainsService.Action.APPLY_SINGLE && result.success() && !result.isBogeyOffsetFailed()) {
+            return;
+        }
         Component msg = NeoForgeITrainsBridge.formatApplyResultMessage(result, carriageIndex, carriageStates.length);
         int color;
         long duration;
@@ -224,8 +232,14 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         if (!msg.getString().isEmpty()) {
             showStatusFeedback(msg, color, duration);
         }
-        if (action != ITrainsService.Action.SAVE_TEMPLATE) {
-            overviewPane.onApplied();
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (sessionId != 0 && NeoForgeITrainsBridge.activeClientSessionId() != sessionId) {
+            sessionClosedSent = true;
+            finishClosingNow();
         }
     }
 
@@ -269,6 +283,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         if (this.minecraft != null && !this.minecraft.mouseHandler.isMouseGrabbed()) {
             this.minecraft.mouseHandler.handleAccumulatedMovement();
         }
+        TextInputScreen.armPostCloseCameraGuard();
         super.removed();
     }
 
@@ -441,7 +456,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         if (consist.supportsConsistEdit()) {
             int flipX = saveX - btnW - btnGap;
             this.headerActionsLeftX = flipX;
-            int displayCarNo = consist.windowStart() + activeCarriageIndex + 1;
+            int displayCarNo = activeCarriageIndex + 1;
             Component flipError = consistBar.validateFlip180(activeCarriageIndex);
             Component flipTip = flipError != null
                     ? Component.translatable("gui.hexie.itrains.flip_tooltip_blocked", flipError)
@@ -573,7 +588,7 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
                     if (multiCarTrain) {
                         showStatusFeedback(
                                 Component.translatable("gui.hexie.itrains.applied_toast",
-                                        consist.windowStart() + activeCarriageIndex + 1),
+                                        activeCarriageIndex + 1),
                                 AquaTheme.AQUA_GREEN, 2500L);
                         rebuildAllWidgets();
                     } else {
@@ -913,14 +928,12 @@ public final class ITrainsScreen extends Screen implements ITrainsPaneContext, I
         if (struct.running()) {
             modeBadge = carriageStates.length > 1
                     ? Component.translatable("gui.hexie.itrains.mode_contraption_consist",
-                            consist.windowStart() + activeCarriageIndex + 1, consist.totalConsistSize(),
+                            activeCarriageIndex + 1, carriageStates.length,
                             struct.scannedBlocks(), counts.totalEditableTargets())
                     : Component.translatable("gui.hexie.itrains.mode_contraption",
                             struct.scannedBlocks(), counts.totalEditableTargets());
         } else {
-            modeBadge = Component.translatable(struct.usedSuperGlue()
-                            ? "gui.hexie.itrains.mode_static_glue"
-                            : "gui.hexie.itrains.mode_static_bfs",
+            modeBadge = Component.translatable("gui.hexie.itrains.mode_static_bench",
                     struct.scannedBlocks(), counts.totalEditableTargets());
         }
         AquaTheme.drawText(gui, font, AquaTheme.trimText(font, modeBadge.getString(), lcdTextMaxW),

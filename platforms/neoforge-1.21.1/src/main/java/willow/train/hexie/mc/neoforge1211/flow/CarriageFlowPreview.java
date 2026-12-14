@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.*;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -12,10 +13,13 @@ import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
@@ -24,7 +28,9 @@ import org.jetbrains.annotations.Nullable;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import willow.train.hexie.HexieCore;
+import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
+import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.asset.CustomClientAssetManager;
@@ -89,7 +95,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
         try { exterior = bake(true); }
         catch (RuntimeException e) { if (interior != null) interior.close(); throw e; }
         shell = exterior;
-        try { rails = bakeRails(); }
+        try { rails = bakeTrackLayer(model.track(), model.trackModel()); }
         catch (RuntimeException e) {
             if (shell != null) shell.close();
             if (interior != null) interior.close();
@@ -97,25 +103,21 @@ public final class CarriageFlowPreview implements AutoCloseable {
         }
     }
 
-    private CarriageFlowRenderLayer bakeRails() {
+    private static CarriageFlowRenderLayer bakeTrackLayer(BlockState track, @Nullable ModelResourceLocation trackModel) {
         return CarriageFlowRenderLayer.capture(buffers -> {
             PoseStack pose = new PoseStack();
             for (int z = -64; z < 64; z++) {
                 pose.pushPose();
                 pose.translate(-.5, 0, z);
-                renderTrack(pose, buffers);
+                if (trackModel != null) {
+                    CarriageFlowModels.draw(trackModel, track, pose, buffers);
+                } else {
+                    Minecraft.getInstance().getBlockRenderer().renderSingleBlock(track, pose, buffers,
+                            LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
+                }
                 pose.popPose();
             }
         });
-    }
-
-    private void renderTrack(PoseStack pose, MultiBufferSource buffers) {
-        if (model.trackModel() != null) {
-            CarriageFlowModels.draw(model.trackModel(), model.track(), pose, buffers);
-        } else {
-            Minecraft.getInstance().getBlockRenderer().renderSingleBlock(model.track(), pose, buffers,
-                    LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
-        }
     }
 
     public void renderRails(Matrix4f trackOrigin, int copies) {
@@ -126,10 +128,26 @@ public final class CarriageFlowPreview implements AutoCloseable {
     }
 
     private CarriageFlowRenderLayer bake(boolean exterior) {
+        return bakeBodyLayer(world, model.cells(), exterior ? List.of() : CrhBlueprintFlowAdapter.attachedBogeysFor(model.id()),
+                exterior, model.track(), meshPickTargets);
+    }
+
+    /** The supplied cells and bogey anchors use the same coordinates as the populated preview world. */
+    public static CarriageFlowRenderLayer bakeBodyLayer(
+            CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
+            List<BogeyAttachmentPayload> attachedBogeys, boolean exterior) {
+        return bakeBodyLayer(world, cells, attachedBogeys, exterior, Blocks.RAIL.defaultBlockState(), null);
+    }
+
+    private static CarriageFlowRenderLayer bakeBodyLayer(
+            CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
+            List<BogeyAttachmentPayload> attachedBogeys, boolean exterior,
+            BlockState fallbackTrack, @Nullable List<MeshPickTarget> pickTargets) {
         Minecraft mc = Minecraft.getInstance();
         return CarriageFlowRenderLayer.capture(buffers -> {
             PoseStack pose = new PoseStack();
-            for (var cell : model.cells()) {
+            Map<Cell, BlockStateData> animated = new LinkedHashMap<>();
+            for (var cell : cells) {
                 if (cell.shell() != exterior) continue;
                 pose.pushPose();
                 pose.translate(cell.pos().getX(), cell.pos().getY(), cell.pos().getZ());
@@ -150,8 +168,12 @@ public final class CarriageFlowPreview implements AutoCloseable {
                     mc.getBlockRenderer().renderLiquid(cell.pos(), world,
                             new FluidOffset(fluid, cell.pos()), cell.state(), cell.state().getFluidState());
                 }
-                if (realBogey) CarriageFlowModels.renderRealBogey(cell, entity, pose, buffers);
-                else if (entity != null && renderCustomProceduralBlockEntity(cell, entity, pose, buffers)) {
+                var animatedState = CarriageFlowModels.animatedState(cell);
+                if (animatedState != null) {
+                    // HeXie supplies these parts outside the vanilla block entity dispatcher.
+                    animated.put(NeoForgeLevelBlockSpace.toCell(cell.pos()), animatedState);
+                } else if (realBogey) CarriageFlowModels.renderRealBogey(cell, entity, pose, buffers);
+                else if (entity != null && renderCustomProceduralBlockEntity(cell, entity, pose, buffers, pickTargets)) {
                     // Rendered via HeXie procedural mesh pipeline (ModelWorkbench / FreePaint)
                 } else if (entity != null) renderEntity(entity, pose, buffers);
                 else if (cell.state().getRenderShape() == net.minecraft.world.level.block.RenderShape.ENTITYBLOCK_ANIMATED)
@@ -159,25 +181,26 @@ public final class CarriageFlowPreview implements AutoCloseable {
                             LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY);
                 pose.popPose();
             }
+            CarriageFlowModels.renderAnimatedParts(animated, world.getGameTime(), pose, buffers);
             if (!exterior) {
-                for (BogeyAttachmentPayload bp : CrhBlueprintFlowAdapter.attachedBogeysFor(model.id())) {
+                for (BogeyAttachmentPayload bp : attachedBogeys) {
                     BlockPos anchorPos = new BlockPos(bp.anchorCell().x(), bp.anchorCell().y(), bp.anchorCell().z());
-                    CarriageFlowAssets.Cell anchorCell = cellByPos.get(anchorPos);
-                    if (anchorCell != null && CarriageFlowModels.isRealBogey(anchorCell.state(), world.getBlockEntity(anchorPos))) {
+                    BlockState anchor = world.getBlockState(anchorPos);
+                    if (CarriageFlowModels.isRealBogey(anchor, world.getBlockEntity(anchorPos))) {
                         continue;
                     }
                     pose.pushPose();
                     pose.translate(anchorPos.getX(), anchorPos.getY(), anchorPos.getZ());
-                    CarriageFlowModels.renderAttachedBogey(
-                            bp, anchorCell != null ? anchorCell.state() : model.track(), pose, buffers);
+                    CarriageFlowModels.renderAttachedBogey(bp, anchor.isAir() ? fallbackTrack : anchor, pose, buffers);
                     pose.popPose();
                 }
             }
         });
     }
 
-    private boolean renderCustomProceduralBlockEntity(
-            CarriageFlowAssets.Cell cell, BlockEntity entity, PoseStack pose, MultiBufferSource buffers) {
+    private static boolean renderCustomProceduralBlockEntity(
+            CarriageFlowAssets.Cell cell, BlockEntity entity, PoseStack pose, MultiBufferSource buffers,
+            @Nullable List<MeshPickTarget> pickTargets) {
         if (entity instanceof ModelWorkbenchBlockEntity wb) {
             CustomClientAssetManager assets = CustomClientAssetCache.manager();
             ProceduralMeshSpec mesh = CustomSceneEmitter.buildWorkbenchMesh(
@@ -189,7 +212,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
                     h -> assets.rgbaForHash(h) != null);
             if (!mesh.isEmpty()) {
                 emitProceduralMesh(mesh, pose, buffers);
-                recordMeshPickTarget(cell, mesh);
+                if (pickTargets != null) recordMeshPickTarget(pickTargets, cell, mesh);
             }
             return true;
         }
@@ -244,7 +267,8 @@ public final class CarriageFlowPreview implements AutoCloseable {
         return false;
     }
 
-    private void recordMeshPickTarget(CarriageFlowAssets.Cell cell, ProceduralMeshSpec mesh) {
+    private static void recordMeshPickTarget(
+            List<MeshPickTarget> meshPickTargets, CarriageFlowAssets.Cell cell, ProceduralMeshSpec mesh) {
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
         for (ProceduralMeshSpec.Tri tri : mesh.triangles()) {
@@ -421,7 +445,24 @@ public final class CarriageFlowPreview implements AutoCloseable {
         }
     }
 
-    private static ResourceLocation registerRgbaTexture(String cacheKey, int width, int height, byte[] rgbaTopDown) {
+    /** Decals share unmodified RGBA textures with the paint cache. A cold lookup starts an asynchronous load. */
+    public static @Nullable ResourceLocation stickerTexture(String hash) {
+        if (hash == null || hash.isBlank()) return null;
+        String cacheKey = "p_" + hash.toLowerCase(Locale.ROOT);
+        ResourceLocation cached = DYNAMIC_TEXTURES.get(cacheKey);
+        if (cached != null) return cached;
+        var image = CustomClientAssetCache.rgbaForHash(hash);
+        if (image == null) {
+            CustomClientAssetCache.requestMissingStickerHash(hash);
+            return null;
+        }
+        ResourceLocation texture = registerRgbaTexture(cacheKey, image.width(), image.height(), image.rgbaTopDown());
+        DYNAMIC_TEXTURES.put(cacheKey, texture);
+        return texture;
+    }
+
+    /** Registers a texture without caching it. The caller owns its lifetime. */
+    public static ResourceLocation registerRgbaTexture(String cacheKey, int width, int height, byte[] rgbaTopDown) {
         NativeImage image = new NativeImage(width, height, false);
         int idx = 0;
         for (int y = 0; y < height; y++) {
@@ -441,7 +482,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
         return loc;
     }
 
-    private static ResourceLocation ensureWhiteTexture() {
+    public static ResourceLocation ensureWhiteTexture() {
         if (!whiteTextureRegistered) {
             NativeImage white = new NativeImage(1, 1, false);
             white.setPixelRGBA(0, 0, 0xFFFFFFFF);

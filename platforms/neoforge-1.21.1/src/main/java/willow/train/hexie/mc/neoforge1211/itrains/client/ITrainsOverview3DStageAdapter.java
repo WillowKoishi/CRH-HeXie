@@ -20,30 +20,25 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.sounds.SoundEvents;
-import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
-import willow.train.hexie.HexieCore;
-import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.collision.CarriageCollisionVolume;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
-import willow.train.hexie.base.space.payload.CellPayload;
-import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
-import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
-import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
-import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -52,14 +47,7 @@ import willow.train.hexie.carbody.PartCatalog;
 import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg;
 import willow.train.hexie.consist.sync.TrainComposition;
-import willow.train.hexie.custom.CustomSceneEmitter;
-import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
-import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
-import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
-import willow.train.hexie.custom.sticker.StickerData.StickerMode;
-import willow.train.hexie.custom.workbench.WorkbenchMeshData;
-import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrains3DStageState.DragCommit;
 import willow.train.hexie.itrains.ITrains3DStageState.PickResult;
 import willow.train.hexie.itrains.ITrains3DStageState.Ray;
@@ -69,40 +57,34 @@ import willow.train.hexie.itrains.ITrains3DStageState.StageScene;
 import willow.train.hexie.itrains.ITrains3DStageState.StageSticker;
 import willow.train.hexie.itrains.ITrains3DStageState.TooltipSpec;
 import willow.train.hexie.itrains.ITrains3DStageState.VehicleMarkingGeometry;
+import willow.train.hexie.itrains.ITrains3DStageState;
 import willow.train.hexie.itrains.ITrainsCategory;
 import willow.train.hexie.itrains.ITrainsDraftState;
 import willow.train.hexie.itrains.ITrainsSnapshot;
+import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.base.client.AquaTheme;
 import willow.train.hexie.mc.neoforge1211.carbody.PanelExtensionBridge;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
+import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
-import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
 import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
+import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowAssets;
+import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowClient;
+import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPreview;
+import willow.train.hexie.mc.neoforge1211.flow.CarriagePreviewWorld;
 import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.mc.neoforge1211.itrains.StaticCarriageDiscovery;
 import willow.train.hexie.mc.neoforge1211.itrains.client.pane.ITrainsPaneContext;
 import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
-import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel.PassengerDisplayHost;
+import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
 import willow.train.hexie.mc.neoforge1211.signage.VehicleMarkingSurface;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
-import willow.train.hexie.render.DynamicTextureSpec;
-import willow.train.hexie.render.RenderSubmission;
 
-/**
- * Thin NeoForge 1.21.1 GUI adapter for the interactive 3D Overview stage inside {@code iTrains}.
- *
- * <p>Delegates 100% of camera orbit/pan/zoom, cutaway shell lift/fade, dual-carriage track slide,
- * exact-shape ray picking, planar Sticker ({@code WINDOW} + {@code DECAL}) &amp; FreePlace dragging,
- * decorative procedural rail-bed generation, and Channel D/E/B/C render emission to pure
- * {@code :core} {@link ITrains3DStageState}. Supports BOTH running carriages (via
- * {@link NeoForgeConsistClientBridge}) and static world carriages (via {@link StaticCarriageDiscovery},
- * {@link NeoForgeLevelBlockSpace}, and {@link StickerClientController#allEntries()}).
- */
+/** Connects the iTrains editing state to the native, layered CarriageFlow preview. */
 public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     private static final int MAX_PREVIEW_BLOCKS = 32_768;
     private static final int CTRL_SIZE = 16;
     private static final int CTRL_GAP = 3;
-    private static final String TEX_SOURCE_ID = "itrains_stage_textures";
 
     private static final String[] ICON_SHELL_HIDE = {
             "...#...", "..###..", ".#####.", "#######", ".......", ".......", ".#####."};
@@ -115,11 +97,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             Cell cell,
             BlockStateData data,
             BlockState mcState,
-            Cell rootCell,
-            boolean markingSurface,
-            boolean passengerDisplay,
-            @Nullable VehicleMarkingGeometry markingGeo,
-            List<AABB> shapeBoxes
+            @Nullable VehicleMarkingGeometry markingGeo
     ) {}
 
     private final ITrains3DStageState stageState = new ITrains3DStageState();
@@ -128,8 +106,9 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     private int loadedCarriageIndex = -1;
     private long loadedFingerprint = 0L;
     private long lastPollMs = 0L;
-    private long lastUploadedAssetGen = Long.MIN_VALUE;
-    private long texSubmissionFrameId = 0L;
+    private int loadedResourceGen = -1;
+    private ITrainsCarriagePreview preview;
+    private ITrainsCarriagePreview exitingPreview;
     private boolean forceReload = false;
 
     private Map<Cell, BlockId> rootBlockByCell = Map.of();
@@ -146,10 +125,6 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     private boolean visibleThisFrame = false;
     private @Nullable ITrainsCarriageFlowEditPopup activePopup;
 
-    public ITrainsOverview3DStageAdapter() {
-        installAssetResolvers();
-    }
-
     public ITrains3DStageState stageState() {
         return stageState;
     }
@@ -159,7 +134,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
      * synchronized with live cell/sticker/asset revisions.
      */
     public boolean ensureLoaded(ITrainsPaneContext ctx) {
-        if (ctx == null) {
+        if (ctx == null || Minecraft.getInstance().level == null || CarriageFlowPreview.shader == null) {
             unload();
             return false;
         }
@@ -173,8 +148,9 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
 
         boolean keyChanged = !Objects.equals(sceneKey, loadedSceneKey);
-        boolean shouldRebuild = keyChanged || stageState.currentScene() == null
-                || (forceReload && !stageState.isDragging());
+        boolean shouldRebuild = keyChanged || preview == null
+                || loadedResourceGen != CarriageFlowClient.resourceGeneration
+                || (!stageState.isDragging() && forceReload);
 
         long nowMs = System.currentTimeMillis();
         if (!shouldRebuild && !stageState.isDragging()
@@ -185,7 +161,8 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                 unload();
                 return false;
             }
-            if (fp != loadedFingerprint) {
+            if (fp != loadedFingerprint || (activePopup == null && !stageState.isSwitching()
+                    && preview.checkDownloads())) {
                 shouldRebuild = true;
             }
         }
@@ -194,23 +171,32 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             forceReload = false;
             lastPollMs = nowMs;
             int carriageIdx = ctx.activeCarriageIndex();
-            CapturedScene captured = captureScene(ctx, snap);
-            if (captured == null || captured.scene().isEmpty()) {
+            boolean switching = keyChanged && preview != null && loadedCarriageIndex >= 0 && carriageIdx != loadedCarriageIndex;
+            int switchDir = switching ? Integer.compare(carriageIdx, loadedCarriageIndex) : 0;
+            CapturedScene captured;
+            ITrainsCarriagePreview next;
+            try {
+                captured = captureScene(ctx, snap);
+                if (captured == null) {
+                    unload();
+                    return false;
+                }
+                try {
+                    stageState.setScene(captured.scene(), switchDir, nowSeconds());
+                    next = new ITrainsCarriagePreview(captured.origin(), captured.world(), captured.cells(),
+                            captured.bogeys(), stageState);
+                } finally {
+                    captured.world().clear();
+                }
+            } catch (RuntimeException ex) {
+                HexieNeoForgeMod.LOGGER.warn("Could not bake iTrains carriage preview {}", sceneKey, ex);
                 unload();
                 return false;
             }
-
-            boolean isCarriageSwitch = keyChanged
-                    && stageState.currentScene() != null
-                    && loadedCarriageIndex >= 0
-                    && carriageIdx != loadedCarriageIndex;
-            int switchDir = isCarriageSwitch ? Integer.compare(carriageIdx, loadedCarriageIndex) : 0;
-            if (isCarriageSwitch && switchDir == 0) {
-                switchDir = 1;
-            }
-
-            uploadDynamicTextures(captured.scene());
-            stageState.setScene(captured.scene(), switchDir, nowSeconds());
+            closeExitingPreview();
+            if (switching) exitingPreview = preview;
+            else if (preview != null) preview.close();
+            preview = next;
             stageState.setVisibleCategoryMask(ctx.draft().visibleCategoryMask);
 
             this.rootBlockByCell = captured.rootBlockByCell();
@@ -220,14 +206,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             this.loadedFingerprint = captured.fingerprint();
             this.activePopup = null;
             this.dragMovedPastSlop = false;
-            this.lastUploadedAssetGen = CustomClientAssetCache.generation();
-        } else if (stageState.currentScene() != null) {
-            long assetGen = CustomClientAssetCache.generation();
-            if (assetGen != lastUploadedAssetGen) {
-                uploadDynamicTextures(stageState.currentScene());
-                installAssetResolvers();
-                this.lastUploadedAssetGen = assetGen;
-            }
+            this.loadedResourceGen = CarriageFlowClient.resourceGeneration;
         }
 
         return stageState.currentScene() != null && !stageState.currentScene().isEmpty();
@@ -294,14 +273,15 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             }
         }
 
-        StageFrame frame = stageState.buildFrame(nowSeconds(), innerW, innerH, null);
+        StageFrame frame = stageState.buildFrame(nowSeconds(), innerW, innerH);
+        if (frame.exiting() == null) closeExitingPreview();
 
         gui.fill(x + 1, y + 1, x + w + 1, y + h + 1, 0x22000000);
         gui.fillGradient(x, y, x + w, y + h, 0xFF1C2736, 0xFF2B3D54);
         gui.fillGradient(x + 1, y + (h * 2) / 3, x + w - 1, y + h - 1, 0x00121C29, 0x44101925);
         gui.flush();
 
-        HexieCore.renderer().renderGuiViewport(frame.viewportRequest(), innerX, innerY, innerW, innerH);
+        preview.render(gui, innerX, innerY, innerW, innerH, stageState, frame, exitingPreview);
 
         gui.renderOutline(x, y, w, h, 0xFF6B819E);
         gui.hLine(x + 1, x + w - 2, y + 1, 0x33FFFFFF);
@@ -522,7 +502,11 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             StageScene scene,
             long fingerprint,
             Map<Cell, BlockId> rootBlockByCell,
-            Map<Cell, String> rootNameByCell
+            Map<Cell, String> rootNameByCell,
+            Cell origin,
+            CarriagePreviewWorld world,
+            List<CarriageFlowAssets.Cell> cells,
+            List<BogeyAttachmentPayload> bogeys
     ) {}
 
     private static @Nullable Object resolveSceneKey(ITrainsSnapshot.CarriageSnapshot snap) {
@@ -580,15 +564,13 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
 
         Level level = Minecraft.getInstance().level;
         if (level == null || snap.staticOrigin() == null) return 0L;
-        BlockPos origin = NeoForgeLevelBlockSpace.toBlockPos(snap.staticOrigin());
-        if (!level.isLoaded(origin)) return 0L;
-        StaticCarriageDiscovery.Result discovered = StaticCarriageDiscovery.discover(level, origin);
-        if (discovered.isEmpty()) return 0L;
+        StaticCarriageDiscovery area = NeoForgeITrainsBridge.benchArea(ctx.menuContainerId());
+        if (area == null) return 0L;
 
         NeoForgeLevelBlockSpace space = new NeoForgeLevelBlockSpace(level);
-        long h = discovered.blocks().size() * 31L;
-        for (BlockPos pos : discovered.blocks()) {
-            if (!level.isLoaded(pos)) continue;
+        long h = area.hashCode();
+        for (BlockPos pos : area.positions()) {
+            if (!level.isLoaded(pos) || level.isEmptyBlock(pos)) continue;
             BlockStateData data = space.getBlock(NeoForgeLevelBlockSpace.toCell(pos));
             if (data == null || data.isAir()) continue;
             long itemHash = pos.hashCode() * 31L + data.hashCode();
@@ -601,7 +583,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
     }
 
     private @Nullable CapturedScene captureScene(ITrainsPaneContext ctx, ITrainsSnapshot.CarriageSnapshot snap) {
-        return snap.running() ? captureRunningScene(ctx, snap) : captureStaticScene(snap);
+        return snap.running() ? captureRunningScene(ctx, snap) : captureStaticScene(ctx, snap);
     }
 
     private @Nullable CapturedScene captureRunningScene(ITrainsPaneContext ctx, ITrainsSnapshot.CarriageSnapshot snap) {
@@ -619,12 +601,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             BlockStateData data = e.getValue();
             if (cell == null || data == null || data.isAir()) continue;
             BlockState mcState = reconstructBlockState(data);
-            Cell rootCell = resolveRootCellFromProperties(cell, data.properties());
-            boolean markingSurface = mcState.getBlock() instanceof VehicleMarkingSurface;
-            boolean passengerDisplay = markingSurface || "passenger_panel".equals(data.blockId().path());
-            VehicleMarkingGeometry markingGeo = extractMarkingGeometry(mcState);
-            List<AABB> shapeBoxes = extractShapeBoxes(mcState, null, null);
-            raws.add(new RawCell(cell, data, mcState, rootCell, markingSurface, passengerDisplay, markingGeo, shapeBoxes));
+            raws.add(new RawCell(cell, data, mcState, extractMarkingGeometry(mcState)));
         }
         if (raws.isEmpty()) return null;
 
@@ -657,54 +634,37 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         return finalizeScene(snap, raws, stickers, attachedBogeys, displayReversed, fp == 0L ? 1L : fp);
     }
 
-    private @Nullable CapturedScene captureStaticScene(ITrainsSnapshot.CarriageSnapshot snap) {
+    private @Nullable CapturedScene captureStaticScene(ITrainsPaneContext ctx, ITrainsSnapshot.CarriageSnapshot snap) {
         Level level = Minecraft.getInstance().level;
         if (level == null || snap.staticOrigin() == null) return null;
-        BlockPos origin = NeoForgeLevelBlockSpace.toBlockPos(snap.staticOrigin());
-        if (!level.isLoaded(origin)) return null;
-        StaticCarriageDiscovery.Result discovered = StaticCarriageDiscovery.discover(level, origin);
-        if (discovered.isEmpty() || discovered.blocks().size() > MAX_PREVIEW_BLOCKS) return null;
+        StaticCarriageDiscovery area = NeoForgeITrainsBridge.benchArea(ctx.menuContainerId());
+        if (area == null) return null;
 
         NeoForgeLevelBlockSpace space = new NeoForgeLevelBlockSpace(level);
-        List<RawCell> raws = new ArrayList<>(discovered.blocks().size());
-        Set<Cell> cellSet = new LinkedHashSet<>(discovered.blocks().size() * 2);
-        long fp = discovered.blocks().size() * 31L;
+        List<RawCell> raws = new ArrayList<>();
+        long fp = area.hashCode();
 
         List<BogeyAttachmentPayload> attachedBogeys = new ArrayList<>();
-        for (BlockPos pos : discovered.blocks()) {
+        for (BlockPos pos : area.positions()) {
             if (!level.isLoaded(pos)) continue;
+            BogeyAttachmentStore.find(level, pos).ifPresent(attachedBogeys::add);
+            if (level.isEmptyBlock(pos)) continue;
             Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
             BlockStateData data = space.getBlock(cell);
             if (data == null || data.isAir()) continue;
             BlockState mcState = level.getBlockState(pos);
-            Cell rootCell = resolveStaticRootCell(level, pos, mcState, cell, data.properties());
-            boolean markingSurface = mcState.getBlock() instanceof VehicleMarkingSurface;
-            boolean passengerDisplay = level.getBlockEntity(pos) instanceof PassengerDisplayHost;
-            VehicleMarkingGeometry markingGeo = extractMarkingGeometry(mcState);
-            List<AABB> shapeBoxes = extractShapeBoxes(mcState, level, pos);
-            raws.add(new RawCell(cell, data, mcState, rootCell, markingSurface, passengerDisplay, markingGeo, shapeBoxes));
-            cellSet.add(cell);
-            BogeyAttachmentStore.find(level, pos).ifPresent(attachedBogeys::add);
+            raws.add(new RawCell(cell, data, mcState, extractMarkingGeometry(mcState)));
             long itemHash = pos.hashCode() * 31L + data.hashCode();
             fp ^= Long.rotateLeft(itemHash, pos.hashCode() & 63);
         }
         if (raws.isEmpty()) return null;
 
-        // Collect BOTH WINDOW and DECAL static stickers via StickerClientController.allEntries()
+        // Match the server's anchor-only selection for both windows and decals.
         List<StageSticker> stickers = new ArrayList<>();
         Set<UUID> seenStickers = new LinkedHashSet<>();
         for (StickerEntry entry : StickerClientController.allEntries()) {
-            if (entry == null || !seenStickers.add(entry.id())) continue;
-            boolean touches = cellSet.contains(entry.anchorCell());
-            if (!touches) {
-                for (Cell affected : entry.affectedCells()) {
-                    if (cellSet.contains(affected)) {
-                        touches = true;
-                        break;
-                    }
-                }
-            }
-            if (touches) {
+            if (entry != null && area.contains(NeoForgeLevelBlockSpace.toBlockPos(entry.anchorCell()))
+                    && seenStickers.add(entry.id())) {
                 stickers.add(new StageSticker(entry, false));
             }
         }
@@ -740,33 +700,65 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         int spanY = Math.max(1, maxY - minY + 1);
         int spanZ = Math.max(1, maxZ - minZ + 1);
 
+        // Install every block before loading its entity. Shapes and baked models must see the same neighbours.
+        Cell origin = new Cell(minX, minY, minZ);
+        CarriagePreviewWorld world = new CarriagePreviewWorld(Minecraft.getInstance().level, spanY);
+        for (RawCell rc : raws) {
+            world.setBlock(relativePos(rc.cell(), origin), rc.mcState(), 0);
+        }
+        Map<Cell, CompoundTag> tags = new HashMap<>();
+        for (RawCell rc : raws) {
+            if (!(rc.mcState().getBlock() instanceof EntityBlock factory)) continue;
+            BlockPos pos = relativePos(rc.cell(), origin);
+            BlockEntity entity = factory.newBlockEntity(pos, rc.mcState());
+            if (entity == null) continue;
+            entity.setLevel(world);
+            rc.data().payload().ifPresent(payload -> {
+                CompoundTag tag = BlockEntityPayloadCodec.toCompoundTag(rc.data().blockId(), payload, rc.mcState(), pos);
+                if (!tag.isEmpty()) {
+                    tags.put(rc.cell(), tag);
+                    entity.loadWithComponents(tag, world.registryAccess());
+                }
+            });
+            world.setBlockEntity(entity);
+        }
+
         // Pass 1: resolve root editable categories & construct preliminary StageCells for :core estimateFloorY
+        Set<Cell> mounts = new LinkedHashSet<>();
+        for (BogeyAttachmentPayload bogey : attachedBogeys) mounts.add(bogey.anchorCell());
         Map<Cell, List<ITrainsCategory>> rootCategories = new HashMap<>();
         List<StageCell> preliminary = new ArrayList<>(raws.size());
         for (RawCell rc : raws) {
-            RawCell root = byCell.getOrDefault(rc.rootCell(), rc);
+            BlockPos pos = relativePos(rc.cell(), origin);
+            PartStructures.Root part = PartStructures.resolve(world, pos, rc.mcState());
+            Cell owner = part == null ? resolveRootCellFromProperties(rc.cell(), rc.data().properties())
+                    : new Cell(part.pos().getX() + minX, part.pos().getY() + minY, part.pos().getZ() + minZ);
+            RawCell root = byCell.getOrDefault(owner, rc);
             List<ITrainsCategory> rootCats = rootCategories.computeIfAbsent(root.cell(), k -> {
-                int slots = root.markingGeo() != null ? root.markingGeo().slots() : 2;
+                BlockPos rootPos = relativePos(k, origin);
+                Block block = root.mcState().getBlock();
+                boolean markingRoot = block instanceof VehicleMarkingSurface surface
+                        && rootPos.equals(surface.markingRoot(world, rootPos, root.mcState()));
                 return ITrains3DStageState.resolveEditableCategories(
                         root.data().blockId(), root.data().properties(), root.data().payload().orElse(null),
-                        root.markingSurface(), root.passengerDisplay(), slots);
+                        markingRoot, PassengerDisplayPanel.supports(block),
+                        root.markingGeo() != null ? root.markingGeo().slots() : 0);
             });
-            List<ITrainsCategory> ownCats = root == rc
-                    ? rootCats
-                    : combineCategories(rootCats, ITrains3DStageState.resolveEditableCategories(
-                            rc.data().blockId(), rc.data().properties(), rc.data().payload().orElse(null),
-                            rc.markingSurface(), rc.passengerDisplay(),
-                            rc.markingGeo() != null ? rc.markingGeo().slots() : 2));
+            List<ITrainsCategory> ownCats = root == rc ? rootCats : memberCategories(rootCats, rc);
+            if ((mounts.contains(root.cell()) || mounts.contains(rc.cell())) && !ownCats.contains(ITrainsCategory.BOGEY)) {
+                EnumSet<ITrainsCategory> withBogey = EnumSet.of(ITrainsCategory.BOGEY);
+                withBogey.addAll(ownCats);
+                ownCats = List.copyOf(withBogey);
+            }
             String displayName = root.mcState().getBlock().getName().getString();
-            String geomId = ITrains3DStageState.blockStateGeometryId(rc.data().blockId(), rc.data().properties());
             preliminary.add(new StageCell(
-                    rc.cell(), rc.data().blockId(), rc.data().properties(), geomId,
-                    rc.data().payload().orElse(null), false, rc.shapeBoxes(), ownCats, displayName, rc.markingGeo()));
+                    rc.cell(), rc.data().blockId(), rc.data().properties(), root.cell(),
+                    rc.data().payload().orElse(null), false,
+                    extractShapeBoxes(rc.mcState(), world, pos), ownCats, displayName, rc.markingGeo()));
         }
 
-        StageScene prelimScene = StageScene.of(snap, preliminary, stickers);
-        boolean alongX = prelimScene.alongX();
-        int floorY = ITrains3DStageState.estimateFloorY(preliminary);
+        int floorY = ITrains3DStageState.estimateFloorY(preliminary, cell ->
+                PanelExtensionBridge.definitionOf(byCell.get(cell.localCell()).mcState()).extension() == PartCatalog.Extension.FLOOR);
 
         // Pass 2: classify shell per root cell via :core ITrains3DStageState.classifyShell & finalize
         Map<Cell, StageCell> prelimByCell = new HashMap<>(preliminary.size() * 2);
@@ -775,6 +767,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
         Map<Cell, Boolean> rootShell = new HashMap<>();
         List<StageCell> finalCells = new ArrayList<>(raws.size());
+        List<CarriageFlowAssets.Cell> bodyCells = new ArrayList<>(raws.size());
         Map<Cell, BlockId> rootBlockByCell = new HashMap<>(raws.size() * 2);
         Map<Cell, String> rootNameByCell = new HashMap<>(raws.size() * 2);
 
@@ -782,7 +775,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         for (int i = 0; i < raws.size(); i++) {
             RawCell rc = raws.get(i);
             StageCell pre = preliminary.get(i);
-            RawCell root = byCell.getOrDefault(rc.rootCell(), rc);
+            RawCell root = byCell.get(pre.rootCell());
             StageCell rootPre = prelimByCell.getOrDefault(root.cell(), pre);
 
             boolean shell = rootShell.computeIfAbsent(root.cell(), k -> {
@@ -790,177 +783,42 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                 return ITrains3DStageState.classifyShell(
                         root.data().blockId(), root.cell(),
                         originX, originY, originZ, spanX, spanY, spanZ,
-                        floorY, alongX, rootPre.isBogey(), rootPre.isFreePlace(), ext);
+                        floorY, spanX > spanZ, rootPre.isBogey() || mounts.contains(k), rootPre.isFreePlace(), ext);
             });
             finalCells.add(new StageCell(
-                    pre.localCell(), pre.blockId(), pre.properties(), pre.geometryId(),
+                    pre.localCell(), pre.blockId(), pre.properties(), pre.rootCell(),
                     pre.payload(), shell, pre.localShapeBoxes(), pre.editableCategories(),
                     pre.displayName(), pre.markingGeo()));
+            if (!pre.isFreePlace()) {
+                bodyCells.add(new CarriageFlowAssets.Cell(relativePos(rc.cell(), origin), rc.mcState(), tags.get(rc.cell()), shell));
+            }
             rootBlockByCell.put(rc.cell(), root.data().blockId());
             rootNameByCell.put(rc.cell(), root.mcState().getBlock().getName().getString());
         }
 
-        StageScene finalScene = StageScene.of(snap, finalCells, stickers, alongX, displayReversed, attachedBogeys);
-        return new CapturedScene(finalScene, fingerprint, Map.copyOf(rootBlockByCell), Map.copyOf(rootNameByCell));
+        StageScene finalScene = StageScene.of(snap, finalCells, stickers, null, displayReversed, attachedBogeys);
+        List<BogeyAttachmentPayload> previewBogeys = attachedBogeys.stream()
+                .map(bp -> bp.withAnchorCell(NeoForgeLevelBlockSpace.toCell(relativePos(bp.anchorCell(), origin))))
+                .toList();
+        return new CapturedScene(finalScene, fingerprint, Map.copyOf(rootBlockByCell), Map.copyOf(rootNameByCell),
+                origin, world, bodyCells, previewBogeys);
     }
 
-    private static List<ITrainsCategory> combineCategories(
-            List<ITrainsCategory> rootCats, List<ITrainsCategory> ownCats) {
-        if (rootCats.isEmpty()) return ownCats;
-        if (ownCats.isEmpty()) return rootCats;
+    private static BlockPos relativePos(Cell cell, Cell origin) {
+        return new BlockPos(cell.x() - origin.x(), cell.y() - origin.y(), cell.z() - origin.z());
+    }
+
+    // As in 1.1.3, members inherit the part's editors, plus their own appearance and bogey controls.
+    private static List<ITrainsCategory> memberCategories(List<ITrainsCategory> rootCats, RawCell member) {
+        List<ITrainsCategory> own = ITrains3DStageState.resolveEditableCategories(
+                member.data().blockId(), member.data().properties(), member.data().payload().orElse(null),
+                false, false, 0);
+        if (own.isEmpty()) return rootCats;
         EnumSet<ITrainsCategory> merged = EnumSet.noneOf(ITrainsCategory.class);
         merged.addAll(rootCats);
-        merged.addAll(ownCats);
+        if (own.contains(ITrainsCategory.APPEARANCE)) merged.add(ITrainsCategory.APPEARANCE);
+        if (own.contains(ITrainsCategory.BOGEY)) merged.add(ITrainsCategory.BOGEY);
         return List.copyOf(merged);
-    }
-
-    // =========================================================================
-    // Dynamic Texture Upload (Channel B: FreePaint, ModelWorkbench, Decal)
-    // =========================================================================
-
-    private void installAssetResolvers() {
-        stageState.setAssetResolvers(
-                hash -> hash != null && !hash.isBlank() && CustomClientAssetCache.rgbaForHash(hash) != null,
-                CustomClientAssetCache::meshForHash);
-    }
-
-    private void uploadDynamicTextures(StageScene scene) {
-        if (scene == null || scene.isEmpty()) return;
-
-        boolean hasFreePaintPanel = false;
-        boolean hasFreePaintRoof = false;
-        boolean hasFreePaintOmni = false;
-        Set<String> paintHashes = new LinkedHashSet<>();
-        Set<String> workbenchTexHashes = new LinkedHashSet<>();
-        Set<String> decalHashes = new LinkedHashSet<>();
-
-        for (StageCell cell : scene.cells()) {
-            CellPayload payload = cell.payload();
-            if (payload instanceof FreePaintPanelCellData fp) {
-                hasFreePaintPanel = true;
-                for (AssetHash ah : fp.referencedAssets()) {
-                    paintHashes.add(ah.hex());
-                }
-            } else if (payload instanceof FreePaintRoofCellData fr) {
-                hasFreePaintRoof = true;
-                for (AssetHash ah : fr.referencedAssets()) {
-                    paintHashes.add(ah.hex());
-                }
-            } else if (payload instanceof FreePaintOmniCellData fo) {
-                hasFreePaintOmni = true;
-                for (AssetHash ah : fo.referencedAssets()) {
-                    paintHashes.add(ah.hex());
-                }
-            } else if (payload instanceof ModelWorkbenchCellData wb) {
-                for (ModelWorkbenchCellData.WorkbenchNode root : wb.roots()) {
-                    collectWorkbenchTextures(root, workbenchTexHashes, 0);
-                }
-            }
-        }
-        for (StageSticker st : scene.stickers()) {
-            StickerEntry e = st.entry();
-            if (e.mode() == StickerMode.DECAL) {
-                DecalParams d = e.decal();
-                if (d.hasImage()) {
-                    decalHashes.add(d.imageHash());
-                }
-            }
-        }
-
-        if (!hasFreePaintPanel && !hasFreePaintRoof && !hasFreePaintOmni
-                && paintHashes.isEmpty() && workbenchTexHashes.isEmpty() && decalHashes.isEmpty()) {
-            return;
-        }
-
-        RenderSubmission.Builder sub = RenderSubmission.builder(TEX_SOURCE_ID, ++texSubmissionFrameId, 0.0f);
-        boolean added = false;
-
-        if (hasFreePaintPanel) {
-            CustomClientAssetCache.DecodedRgba front = CustomClientAssetCache.default25GFrontRgba();
-            if (front != null) {
-                sub.addDynamicTexture(CustomClientAssetCache.toTextureSpec(CustomSceneEmitter.DEFAULT_FP_FRONT_TEX_ID, front));
-                added = true;
-            }
-            CustomClientAssetCache.DecodedRgba back = CustomClientAssetCache.default25GBackRgba();
-            if (back != null) {
-                sub.addDynamicTexture(CustomClientAssetCache.toTextureSpec(CustomSceneEmitter.DEFAULT_FP_BACK_TEX_ID, back));
-                added = true;
-            }
-        }
-        if (hasFreePaintRoof) {
-            for (RoofPaintSlot slot : RoofPaintSlot.values()) {
-                CustomClientAssetCache.DecodedRgba img = CustomClientAssetCache.defaultRoofSlotRgba(slot);
-                if (img != null) {
-                    sub.addDynamicTexture(CustomClientAssetCache.toTextureSpec(
-                            CustomSceneEmitter.defaultRoofSlotTexId(slot), img));
-                    added = true;
-                }
-            }
-        }
-        if (hasFreePaintOmni) {
-            for (PaintFace pf : PaintFace.values()) {
-                CustomClientAssetCache.DecodedRgba img = CustomClientAssetCache.defaultOmniFaceRgba(pf);
-                if (img != null) {
-                    sub.addDynamicTexture(CustomClientAssetCache.toTextureSpec(
-                            CustomSceneEmitter.defaultOmniFaceTexId(pf), img));
-                    added = true;
-                }
-            }
-        }
-        for (String hash : paintHashes) {
-            CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
-            if (rgba != null) {
-                sub.addDynamicTexture(CustomClientAssetCache.toTextureSpec("paint:" + hash, rgba));
-                added = true;
-            }
-        }
-        for (String hash : workbenchTexHashes) {
-            CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
-            if (rgba != null) {
-                DynamicTextureSpec opaque = CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
-                        hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), false);
-                DynamicTextureSpec trans = CustomSceneEmitter.buildWorkbenchSmoothTextureSpec(
-                        hash, rgba.revision(), rgba.width(), rgba.height(), rgba.rgbaTopDown(), true);
-                sub.addDynamicTexture(opaque);
-                sub.addDynamicTexture(trans);
-                added = true;
-            }
-        }
-        for (String hash : decalHashes) {
-            CustomClientAssetCache.DecodedRgba rgba = CustomClientAssetCache.rgbaForHash(hash);
-            if (rgba != null) {
-                sub.addDynamicTexture(CustomClientAssetCache.toTextureSpec("decal:" + hash, rgba));
-                added = true;
-            }
-        }
-
-        if (added) {
-            HexieCore.renderer().submit(sub.build());
-        }
-    }
-
-    private static void collectWorkbenchTextures(
-            ModelWorkbenchCellData.WorkbenchNode node, Set<String> out, int depth) {
-        if (node == null || !node.visible() || depth > ModelWorkbenchCellData.WorkbenchNode.MAX_DEPTH) {
-            return;
-        }
-        if (!node.textureHash().isEmpty()) {
-            out.add(node.textureHash());
-        }
-        if (!node.group() && !node.meshHash().isEmpty()
-                && !ModelWorkbenchCellData.WorkbenchNode.BUILTIN_CUBE_HASH.equals(node.meshHash())) {
-            WorkbenchMeshData mesh = CustomClientAssetCache.meshForHash(node.meshHash());
-            if (mesh != null && !mesh.isEmpty()) {
-                for (WorkbenchMeshData.MaterialGroup mg : mesh.materials()) {
-                    if (mg != null && mg.textureHash() != null && !mg.textureHash().isEmpty()) {
-                        out.add(mg.textureHash());
-                    }
-                }
-            }
-        }
-        for (ModelWorkbenchCellData.WorkbenchNode child : node.children()) {
-            collectWorkbenchTextures(child, out, depth + 1);
-        }
     }
 
     // =========================================================================
@@ -996,9 +854,7 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
             hudBg = 0xCC102A24;
             hudTextColor = 0xFF8CFFB8;
         } else {
-            hudStr = (frame.hudArgs().length == 0
-                    ? Component.translatable(frame.hudKey())
-                    : Component.translatable(frame.hudKey(), frame.hudArgs())).getString();
+            hudStr = Component.translatable(frame.hudKey()).getString();
             hudBg = 0x80101A28;
             hudTextColor = 0xD8DCEBFF;
         }
@@ -1103,15 +959,6 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         }
     }
 
-    private static Cell resolveStaticRootCell(
-            Level level, BlockPos pos, BlockState state, Cell cell, Map<String, String> properties) {
-        PartStructures.Root root = PartStructures.resolve(level, pos, state);
-        if (root != null) {
-            return NeoForgeLevelBlockSpace.toCell(root.pos());
-        }
-        return resolveRootCellFromProperties(cell, properties);
-    }
-
     private static @Nullable VehicleMarkingGeometry extractMarkingGeometry(BlockState state) {
         if (!(state.getBlock() instanceof VehicleMarkingSurface vms)) {
             return null;
@@ -1131,16 +978,8 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
         return new VehicleMarkingGeometry(coreBounds, slots, depth, harmonyOffY, facing);
     }
 
-    private static List<AABB> extractShapeBoxes(BlockState state, @Nullable Level level, @Nullable BlockPos pos) {
-        if (state == null || state.isAir()) return List.of();
-        VoxelShape shape;
-        try {
-            shape = (level != null && pos != null)
-                    ? state.getShape(level, pos)
-                    : state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-        } catch (RuntimeException ignored) {
-            shape = state.getShape(EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
-        }
+    private static List<AABB> extractShapeBoxes(BlockState state, Level level, BlockPos pos) {
+        VoxelShape shape = state.getShape(level, pos);
         if (shape == null || shape.isEmpty()) return List.of();
         List<net.minecraft.world.phys.AABB> mcBoxes = shape.toAabbs();
         if (mcBoxes.isEmpty()) return List.of();
@@ -1207,13 +1046,21 @@ public final class ITrainsOverview3DStageAdapter implements AutoCloseable {
                 SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0f));
     }
 
+    private void closeExitingPreview() {
+        if (exitingPreview != null) exitingPreview.close();
+        exitingPreview = null;
+    }
+
     private void unload() {
+        closeExitingPreview();
+        if (preview != null) preview.close();
+        preview = null;
         stageState.clear();
         loadedSceneKey = null;
         loadedCarriageIndex = -1;
         loadedFingerprint = 0L;
         lastPollMs = 0L;
-        lastUploadedAssetGen = Long.MIN_VALUE;
+        loadedResourceGen = -1;
         rootBlockByCell = Map.of();
         rootNameByCell = Map.of();
         activePopup = null;

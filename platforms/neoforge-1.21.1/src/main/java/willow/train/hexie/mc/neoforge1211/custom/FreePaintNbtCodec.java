@@ -32,6 +32,12 @@ public final class FreePaintNbtCodec {
 
     private FreePaintNbtCodec() {}
 
+    private static PaintResolution readResolution(CompoundTag tag) {
+        // Older Omni blocks and presets stored the full key. Current saves use Res.
+        return PaintResolution.fromSize(tag.contains("Res", Tag.TAG_ANY_NUMERIC)
+                ? tag.getInt("Res") : tag.getInt("Resolution"));
+    }
+
     public static CompoundTag writePanel(PanelConfig cfg) {
         PanelConfig c = cfg != null ? cfg : PanelConfig.DEFAULT;
         CompoundTag tag = new CompoundTag();
@@ -59,7 +65,7 @@ public final class FreePaintNbtCodec {
         return new PanelConfig(
                 src.getString("FrontHash"),
                 src.getString("BackHash"),
-                PaintResolution.fromSize(src.contains("Res") ? src.getInt("Res") : 16),
+                readResolution(src),
                 PaintBackMode.byName(src.getString("BackMode")),
                 PaintSideMode.byName(src.getString("SideMode")),
                 src.getString("TopHash"),
@@ -156,7 +162,7 @@ public final class FreePaintNbtCodec {
         }
         return new RoofConfig(
                 map,
-                PaintResolution.fromSize(src.contains("Res") ? src.getInt("Res") : 16),
+                readResolution(src),
                 src.contains("WallHeight") ? src.getFloat("WallHeight") : RoofConfig.DEFAULT_WALL_HEIGHT,
                 src.contains("VerticalOffset") ? src.getFloat("VerticalOffset") : RoofConfig.DEFAULT_VERTICAL_OFFSET,
                 !src.contains("GutterEnabled") || src.getBoolean("GutterEnabled"),
@@ -259,7 +265,7 @@ public final class FreePaintNbtCodec {
                 src.getString("BottomHash"),
                 src.getString("LeftHash"),
                 src.getString("RightHash"),
-                PaintResolution.fromSize(src.contains("Res") ? src.getInt("Res") : 16),
+                readResolution(src),
                 src.contains("SizeX") ? src.getFloat("SizeX") : OmniConfig.DEFAULT_SIZE,
                 src.contains("SizeY") ? src.getFloat("SizeY") : OmniConfig.DEFAULT_SIZE,
                 src.contains("SizeZ") ? src.getFloat("SizeZ") : OmniConfig.DEFAULT_SIZE,

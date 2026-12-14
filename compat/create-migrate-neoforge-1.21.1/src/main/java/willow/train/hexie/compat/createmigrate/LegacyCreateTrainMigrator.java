@@ -61,6 +61,7 @@ import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
+import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.OpaqueNbtFallback;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
@@ -100,7 +101,10 @@ import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.model.VehicleKind;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.custom.CustomArchiveParticipant;
 import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
+import willow.train.hexie.mc.neoforge1211.custom.LegacyWorldAssets;
+import willow.train.hexie.mc.neoforge1211.custom.PaintRegistrySavedData;
 import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
 import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlockEntity;
@@ -194,15 +198,24 @@ public final class LegacyCreateTrainMigrator {
         return ((LegacyTrainInbox.Holder) (Object) data).hexie$inbox();
     }
 
-    /** The only source of candidates is the tagged subset separated during Create's own load. */
+    /** An explicit retry also picks up old files supplied since the world was opened. */
     public static MigrationResult migrateServer(MinecraftServer server) {
+        return migrateServer(server, PaintRegistrySavedData.get(server).importLegacyAssets(server));
+    }
+
+    static MigrationResult migrateServer(MinecraftServer server, LegacyWorldAssets.Result assets) {
+        LegacyMigrationSavedData.getOrCreate(server).recordAssets(assets.imported(), assets.complete());
+        return new MigrationResult(migrateTrains(server), assets.imported());
+    }
+
+    /** The only source of train candidates is the tagged subset separated during Create's own load. */
+    static int migrateTrains(MinecraftServer server) {
         RailwaySavedData data = RailwaySavedData.load(server);
         LegacyTrainInbox inbox = inbox(data);
         TrainSimulationWorld sim = NeoForgeHexieServerState.simulationWorld();
-        if (inbox == null || inbox.isEmpty() || sim == null) return new MigrationResult(0, 0);
+        if (inbox == null || inbox.isEmpty() || sim == null) return 0;
 
         LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(server);
-        LegacyAssetMigrator assets = new LegacyAssetMigrator(server);
         Map<UUID, SnapshotCarriage> snapshots = new HashMap<>();
         Map<UUID, SnapshotAssembly> assemblies = new HashMap<>();
         for (DimensionSnapshots dim : LegacySnapshotReader.readManagedSnapshots(server, inbox).values()) {
@@ -216,7 +229,7 @@ public final class LegacyCreateTrainMigrator {
             UUID owner = group.getKey();
             try {
                 migrateGroup(server, sim, state, data, inbox, owner, group.getValue(),
-                        snapshots, assemblies, assets);
+                        snapshots, assemblies);
                 replacements.put(owner, group.getValue());
                 migrated += group.getValue().size();
             } catch (Exception ex) {
@@ -253,8 +266,7 @@ public final class LegacyCreateTrainMigrator {
             }
         }
         LOGGER.info("[HeXie Create Migrate] Migrated {} managed train(s), {} pending.", migrated, inbox.pending());
-        state.recordAssets(assets.imported(), inbox.isEmpty());
-        return new MigrationResult(migrated, assets.imported());
+        return migrated;
     }
 
     private static void persist(MinecraftServer server, String name, SavedData data) {
@@ -275,7 +287,7 @@ public final class LegacyCreateTrainMigrator {
     private static void migrateGroup(
             MinecraftServer server, TrainSimulationWorld sim, LegacyMigrationSavedData state,
             RailwaySavedData data, LegacyTrainInbox inbox, UUID ownerId, List<CompoundTag> tags,
-            Map<UUID, SnapshotCarriage> snapshots, Map<UUID, SnapshotAssembly> assemblies, LegacyAssetMigrator assets) throws IOException {
+            Map<UUID, SnapshotCarriage> snapshots, Map<UUID, SnapshotAssembly> assemblies) throws IOException {
         var links = new LinkedHashMap<UUID, CreateTrainLegacyLink>();
         var cars = new LinkedHashMap<UUID, LinkedCreateCarriage>();
         var sourceIds = new ArrayList<List<UUID>>();
@@ -416,10 +428,10 @@ public final class LegacyCreateTrainMigrator {
         // External asset storage cannot revoke an installed train. The carriage keeps its references.
         for (UUID cid : cars.keySet()) {
             try {
-                var references = assets.prepare(sim.consists().blockSpace(cid).orElseThrow());
+                var references = carriageAssets(sim.consists().blockSpace(cid).orElseThrow());
                 if (!references.isEmpty()) FreePaintServerStore.upsertCarriageHashes(cid, references);
             } catch (RuntimeException failure) {
-                LOGGER.warn("[HeXie Create Migrate] Could not import assets for carriage {}", cid, failure);
+                LOGGER.warn("[HeXie Create Migrate] Could not register asset references for carriage {}", cid, failure);
             }
             if (snapshots.containsKey(cid)) state.markSnapshotMigrated(cid);
         }
@@ -427,6 +439,19 @@ public final class LegacyCreateTrainMigrator {
             state.markCreateTrainMigrated(link.createTrainId());
             state.markAssemblyMigrated(link.assemblyId());
         }
+    }
+
+    private static Set<String> carriageAssets(CarriageBlockSpace space) {
+        Set<String> hashes = new HashSet<>();
+        space.referencedAssets().forEach(hash -> hashes.add(hash.hex()));
+        for (var state : space.cells().values()) {
+            var model = state.payloadAs(ModelWorkbenchCellData.class).orElse(null);
+            if (model == null) continue;
+            CustomArchiveParticipant.collectTransitiveWorkbenchTextures(
+                    model, key -> FreePaintServerStore.getAsset(key.hex()))
+                    .forEach(hash -> hashes.add(hash.hex()));
+        }
+        return hashes;
     }
 
     public static int convertWorldStandaloneBogeys(ServerLevel level, BlockPos center, int radius) {
@@ -1384,7 +1409,7 @@ public final class LegacyCreateTrainMigrator {
         Map<String, String> effectiveProps = new LinkedHashMap<>(raw.properties());
         CompoundTag effectiveBeTag = raw.blockEntityTag() != null ? raw.blockEntityTag().copy() : null;
 
-        // Remap retired legacy Simurail physical head/bogey block IDs directly to native equivalents.
+        // Convert Simurail physical heads and bogeys to their native train equivalents.
         if ("hexie:crh2a_physical_head".equals(effectiveName)) {
             effectiveName = "hexie:crh2a_head";
         } else if ("hexie:crh2a_physical_head_bogey".equals(effectiveName)) {
@@ -1402,7 +1427,7 @@ public final class LegacyCreateTrainMigrator {
             throw new IllegalArgumentException("Invalid legacy block " + effectiveName, ex);
         }
         BlockId resolved = MissingBlockMigration.remapLegacyBlockId(blockId).orElse(blockId);
-        if (!isKnownBlockId(resolved) && !MissingBlockMigration.isRetiredToAir(blockId)) {
+        if (!isKnownBlockId(resolved)) {
             // Keep the original block and BE data when an optional add-on is absent.
             Optional<CellPayload> rawPayload = effectiveBeTag == null || effectiveBeTag.isEmpty() ? Optional.empty()
                     : Optional.of(new OpaqueNbtFallback(effectiveBeTag.getString("id"),

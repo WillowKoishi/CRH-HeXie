@@ -9,6 +9,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import willow.train.hexie.mc.neoforge1211.custom.FreePaintServerStore;
+import willow.train.hexie.mc.neoforge1211.custom.PaintRegistrySavedData;
 
 /**
  * Operator command {@code /hexie_migrate} for inspecting and manually triggering legacy Create
@@ -35,26 +37,32 @@ public final class MigrateCommand {
     private static int showStatus(CommandSourceStack source) {
         MinecraftServer server = source.getServer();
         LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(server);
+        var assets = PaintRegistrySavedData.get(server).lastLegacyImport();
+        int missing = FreePaintServerStore.lifecycle()
+                .map(store -> store.missingRegisteredPaints(store.activePaintHashes()).size())
+                .orElse(assets.missingPaints());
         int liveCreateTrains = (Create.RAILWAYS != null && Create.RAILWAYS.trains != null)
                 ? Create.RAILWAYS.trains.size()
                 : 0;
         source.sendSuccess(() -> Component.translatable(
                 "hexie_create_migrate.cmd.status",
-                state.assetsMigrated(),
+                state.totalAssetsMigrated(),
                 state.migratedCreateTrains().size(),
                 state.migratedAssemblies().size(),
                 state.migratedEntities().size(),
-                liveCreateTrains, LegacyCreateTrainMigrator.pending(server)), false);
+                liveCreateTrains, LegacyCreateTrainMigrator.pending(server), missing, assets.failed()), false);
         return 1;
     }
 
     private static int runMigration(CommandSourceStack source) {
         LegacyCreateTrainMigrator.MigrationResult result =
                 LegacyCreateTrainMigrator.migrateServer(source.getServer());
+        var assets = PaintRegistrySavedData.get(source.getServer()).lastLegacyImport();
         source.sendSuccess(() -> Component.translatable(
                 "hexie_create_migrate.cmd.run",
                 result.trainsMigrated(),
-                result.assetsMigrated(), LegacyCreateTrainMigrator.pending(source.getServer())), true);
+                result.assetsMigrated(), LegacyCreateTrainMigrator.pending(source.getServer()),
+                assets.missingPaints(), assets.failed()), true);
         return Math.max(1, result.trainsMigrated() + result.assetsMigrated());
     }
 

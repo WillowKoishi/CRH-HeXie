@@ -11,30 +11,19 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.TreeMap;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
-import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
-import willow.train.hexie.animation.graph.CarriageRenderEmitter;
 import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.MathClamp;
-import willow.train.hexie.base.math.Point3;
-import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.base.space.BlockId;
-import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.CouplerCellData;
-import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
-import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
-import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
-import willow.train.hexie.base.space.payload.ModelWorkbenchCellData;
 import willow.train.hexie.base.space.payload.SignageCellData;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
 import willow.train.hexie.base.spatial.model.AABB;
@@ -43,28 +32,15 @@ import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.PartCatalog;
 import willow.train.hexie.carbody.geometry.HeadLayoutMath;
-import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
-import willow.train.hexie.custom.freeplace.FreePlaceModel;
-import willow.train.hexie.custom.paint.FreePaintConfigs;
 import willow.train.hexie.custom.sticker.StickerChunkIndex;
 import willow.train.hexie.custom.sticker.StickerData;
-import willow.train.hexie.custom.sticker.StickerData.DecalParams;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
-import willow.train.hexie.custom.workbench.WorkbenchMeshData;
-import willow.train.hexie.custom.workbench.WorkbenchModels;
-import willow.train.hexie.render.ActionGroupFrame;
-import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.GizmoOverlaySubmission.GizmoPrimitive;
-import willow.train.hexie.render.InstanceParams;
-import willow.train.hexie.render.ModelPartRef;
-import willow.train.hexie.render.ProceduralMeshSpec;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.VectorTextSurface;
-import willow.train.hexie.render.Viewport3DRequest;
-import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.signage.HeadPlateSurfaceEmitter;
 import willow.train.hexie.signage.PanelDisplayGeometry;
@@ -75,26 +51,7 @@ import willow.train.hexie.signage.SignDataModels;
 import willow.train.hexie.signage.SignagePanelEnums;
 import willow.train.hexie.signage.SignageSurfaceEmitter;
 
-/**
- * Pure-Java 3D Overview Stage engine for iTrains ({@code Z9A-C08}), migrating all camera,
- * cutaway, dual-carriage track slide, exact-shape ray picking, planar Sticker/FreePlace drag,
- * live rebake, and API-6 Channel D/E/B/C emission logic from original {@code iTrainsCarriageFlowViewport},
- * {@code iTrainsCarriageFlowPreview}, and {@code LiveCarriageFlowSnapshot} into {@code :core}.
- *
- * <p>Key V3 invariants enforced here:
- * <ul>
- *   <li>Unified {@code (centerX, centerY, centerZ)} centering for BOTH running and static carriages;</li>
- *   <li>Pure procedural decorative standard-gauge rail bed aligned strictly to {@code alongX}
- *       (ZERO unauthorized track blocks);</li>
- *   <li>Simultaneous {@code exitingScene} + incoming carriage along-track slide over {@code 0.52s};</li>
- *   <li>Exact {@code localShapeBoxes} ray picking (with occlusion by non-editable solids) and strict
- *       non-blank {@link SignageCellData.VehicleMarkingPanel} filtering;</li>
- *   <li>Full support for BOTH {@link StickerMode#WINDOW} and {@link StickerMode#DECAL} stickers
- *       (static world via {@link StickerChunkIndex} and running carriage attachments);</li>
- *   <li>Live FreePlace &amp; Sticker dragging without flicker or unmoved static ghosts;</li>
- *   <li>Authentic localization HUD/tooltip keys ONLY (zero hardcoded UI strings).</li>
- * </ul>
- */
+/** Camera, picking, editing and layer placement for the iTrains carriage preview. */
 public final class ITrains3DStageState {
 
     // Exact animation, camera, drag, and outline constants verbatim from iTrainsCarriageFlowViewport
@@ -129,11 +86,6 @@ public final class ITrains3DStageState {
     public static final double AXIS_GIZMO_ARM = 1.6;
     public static final int MAX_ROOT_OUTLINE_SIBLINGS = 24;
 
-    public static final String REQUEST_ID = "itrains_overview_3d_stage";
-    public static final String PROCEDURAL_RAIL_MESH_ID = "hexie:procedural/itrains_stage_rail_bed";
-    public static final String GIZMO_CHANNEL_ID = "itrains_stage_gizmo";
-
-    // Authentic H:\hexie localization keys (ZERO hardcoded UI strings)
     public static final String HUD_HINT = "gui.hexie.itrains.overview.carriage_flow.hint";
     public static final String HUD_HINT_DRAG = "gui.hexie.itrains.overview.carriage_flow.hint_drag";
     public static final String HUD_STEP_COARSE = "gui.hexie.itrains.overview.carriage_flow.step_coarse";
@@ -146,16 +98,10 @@ public final class ITrains3DStageState {
     public static final String HINT_RESET_VIEW = "gui.hexie.itrains.overview.carriage_flow.reset_view";
     public static final String HINT_EDITABLE_PART = "gui.hexie.itrains.overview.carriage_flow.part_hint";
 
-    private static final long GROUP_RAIL = 0x69545233_00000001L;
     private static final long GROUP_CUR_INTERIOR = 0x69545233_00000010L;
     private static final long GROUP_CUR_SHELL = 0x69545233_00000011L;
-    private static final long GROUP_EXIT_INTERIOR = 0x69545233_00000020L;
-    private static final long GROUP_EXIT_SHELL = 0x69545233_00000021L;
-
-    private static final double HALF_GAUGE = 1.435 * 0.5;
     private static final double RAIL_DEPTH_BELOW_BOGEY_CELL = 0.25;
     private static final double RAY_NEAR_OFFSET = 200.0;
-    private static final float RAIL_OPACITY = 0.92f;
     private static final float GIZMO_LINE_WIDTH = 2.0f;
 
     // ---- Public Contract Records ----
@@ -189,7 +135,7 @@ public final class ITrains3DStageState {
             Cell localCell,
             BlockId blockId,
             Map<String, String> properties,
-            String geometryId,
+            Cell rootCell,
             CellPayload payload,
             boolean shell,
             List<AABB> localShapeBoxes,
@@ -201,7 +147,7 @@ public final class ITrains3DStageState {
             Objects.requireNonNull(localCell, "localCell");
             Objects.requireNonNull(blockId, "blockId");
             properties = copyProperties(properties);
-            geometryId = geometryId == null ? "" : geometryId.trim();
+            rootCell = rootCell == null ? localCell : rootCell;
             localShapeBoxes = copyBoxes(localShapeBoxes);
             editableCategories = filterEditableCategories(editableCategories, payload, markingGeo);
             displayName = displayName == null ? blockId.toString() : displayName;
@@ -218,42 +164,12 @@ public final class ITrains3DStageState {
         public boolean isBogey() {
             if (payload instanceof BogeyCellData) return true;
             if (payload instanceof HeadCellData.Crh2Head crh2 && crh2.bogeyEnabled()) return true;
-            return editableCategories.contains(ITrainsCategory.BOGEY) || isStandaloneBogeyPath(blockId.path());
-        }
-
-        /** Resolves multi-part root cell from {@code PartMemberBlock} biased {@code owner_x/y/z} properties. */
-        public Cell rootCell() {
-            String oxRaw = properties.get("owner_x");
-            String oyRaw = properties.get("owner_y");
-            String ozRaw = properties.get("owner_z");
-            if (oxRaw == null || oyRaw == null || ozRaw == null) {
-                return localCell;
-            }
-            try {
-                int ox = Integer.parseInt(oxRaw);
-                int oy = Integer.parseInt(oyRaw);
-                int oz = Integer.parseInt(ozRaw);
-                int max = BlockStateData.MAX_OWNER_PROPERTY_VALUE;
-                if (ox < 0 || ox > max || oy < 0 || oy > max || oz < 0 || oz > max) {
-                    return localCell;
-                }
-                int bias = BlockStateData.OWNER_OFFSET_BIAS;
-                return new Cell(
-                        localCell.x() + (ox - bias),
-                        localCell.y() + (oy - bias),
-                        localCell.z() + (oz - bias));
-            } catch (NumberFormatException ignored) {
-                return localCell;
-            }
-        }
-
-        public String effectiveGeometryId() {
-            if (!geometryId.isEmpty()) return geometryId;
-            return blockStateGeometryId(blockId, properties);
+            // A member can inherit a bogey editor without being another physical mount.
+            return isStandaloneBogeyPath(blockId.path());
         }
 
         public StageCell withPayload(CellPayload nextPayload) {
-            return new StageCell(localCell, blockId, properties, geometryId, nextPayload,
+            return new StageCell(localCell, blockId, properties, rootCell, nextPayload,
                     shell, localShapeBoxes, editableCategories, displayName, markingGeo);
         }
     }
@@ -369,7 +285,7 @@ public final class ITrains3DStageState {
             List<BogeyAttachmentPayload> safeAttached = attachedBogeys == null || attachedBogeys.isEmpty()
                     ? List.of() : List.copyOf(attachedBogeys);
             double[] center = computeUnifiedCenter(safeCells);
-            boolean axisX = explicitAlongX != null ? explicitAlongX : inferAlongX(safeCells, safeSnap);
+            boolean axisX = explicitAlongX != null ? explicitAlongX : inferAlongX(safeCells, safeAttached, safeSnap);
             return new StageScene(safeSnap, center[0], center[1], center[2], axisX, reversed, safeCells, safeStickers, safeAttached);
         }
 
@@ -424,8 +340,7 @@ public final class ITrains3DStageState {
             Vec axisV,
             Vec currentCenter,
             StickerEntry sticker,
-            FreePlaceConfig freePlace,
-            String geometryId
+            FreePlaceConfig freePlace
     ) {
         public DragTarget {
             Objects.requireNonNull(cell, "cell");
@@ -435,7 +350,6 @@ public final class ITrains3DStageState {
             Objects.requireNonNull(axisU, "axisU");
             Objects.requireNonNull(axisV, "axisV");
             Objects.requireNonNull(currentCenter, "currentCenter");
-            geometryId = geometryId == null ? "" : geometryId;
         }
 
         public boolean isWindowSticker() {
@@ -491,24 +405,13 @@ public final class ITrains3DStageState {
         }
     }
 
-    /** Per-frame pure-Java API-6 render bundle and localized HUD state. */
+    /** Poses take carriage coordinates into the centered space used for picking. */
+    public record CarriagePose(RenderPose transform, float opacity, float shellVisibility) {}
+
     public record StageFrame(
-            Viewport3DRequest viewportRequest,
-            String hudKey,
-            Object[] hudArgs,
-            boolean dragging,
-            float deltaU,
-            float deltaV,
-            boolean fineMode,
-            PickResult hover
-    ) {
-        public StageFrame {
-            Objects.requireNonNull(viewportRequest, "viewportRequest");
-            Objects.requireNonNull(hudKey, "hudKey");
-            hudArgs = hudArgs == null ? new Object[0] : hudArgs.clone();
-            hover = hover == null ? PickResult.NONE : hover;
-        }
-    }
+            double scale, Vec lookAt, CarriagePose current, CarriagePose exiting,
+            List<GizmoPrimitive> guides, String hudKey, boolean dragging, float deltaU, float deltaV
+    ) {}
 
     // ---- Internal Precomputed Scene Metrics & Active Drag State ----
 
@@ -644,21 +547,7 @@ public final class ITrains3DStageState {
     private int lastVpW = 320;
     private int lastVpH = 180;
 
-    // Optional pure-Java asset resolvers (overridden by platform shell for live async textures/meshes)
-    private Predicate<String> textureResolver = hash -> hash != null && !hash.isBlank();
-    private Function<String, WorkbenchMeshData> workbenchMeshResolver = hash -> null;
-
     // ---- Configuration & Lifecycle ----
-
-    /** Installs optional client texture-availability and workbench-mesh resolvers for FreePaint, ModelWorkbench, and Decal rendering. */
-    public void setAssetResolvers(
-            Predicate<String> textureResolver,
-            Function<String, WorkbenchMeshData> workbenchMeshResolver) {
-        this.textureResolver = textureResolver != null ? textureResolver : (h -> h != null && !h.isBlank());
-        this.workbenchMeshResolver = workbenchMeshResolver != null ? workbenchMeshResolver : (h -> null);
-        this.dynamicRevision++;
-    }
-
     /** Updates the active category bitmask used to filter editable block picking. */
     public void setVisibleCategoryMask(int mask) {
         this.visibleCategoryMask = mask;
@@ -823,13 +712,7 @@ public final class ITrains3DStageState {
         this.zoom = MathClamp.clamp(this.zoom * factor, MIN_ZOOM, MAX_ZOOM);
     }
 
-    // ---- Screen-to-Ray Projection (Exact Orthographic Parity with Viewport3DRenderer) ----
-
-    /**
-     * Converts viewport-local pointer coordinates {@code (localMouseX, localMouseY)} inside
-     * {@code [0..vpW, 0..vpH]} into a pick {@link Ray} in centered viewport world coordinates,
-     * matching {@link Viewport3DRequest}'s orthographic view/projection matrices pixel-for-pixel.
-     */
+    /** Inverts the orthographic transform used by the native carriage preview. */
     public Ray screenToRay(double localMouseX, double localMouseY, int vpW, int vpH) {
         int safeW = Math.max(1, vpW);
         int safeH = Math.max(1, vpH);
@@ -1040,22 +923,8 @@ public final class ITrains3DStageState {
         return true;
     }
 
-    // ---- API-6 Frame Builder ----
-
-    /**
-     * Advances animations to {@code nowSec} and emits a complete pure-Java API-6 {@link StageFrame}
-     * containing:
-     * <ol>
-     *   <li>Decorative rail bed aligned to {@code alongX} (pure procedural standard-gauge mesh when
-     *       {@code trackGeometryId} is null/blank — zero unauthorized track block);</li>
-     *   <li>Simultaneous {@code exitingScene} and incoming {@code currentScene} interior + lifted/faded
-     *       shell {@link ActionGroupFrame}s (blocks, bogeys, FreePlace, FreePaint, ModelWorkbench,
-     *       BOTH {@code WINDOW} and {@code DECAL} stickers, and all live signage {@link VectorTextSurface}s);</li>
-     *   <li>Channel E {@link GizmoOverlaySubmission} (hover highlight or active green drag frame &amp; U/V axes);</li>
-     *   <li>Authentic localization HUD key + drag deltas.</li>
-     * </ol>
-     */
-    public StageFrame buildFrame(double nowSec, int vpW, int vpH, String trackGeometryId) {
+    /** Advances the camera and carriage transitions without rebuilding any model geometry. */
+    public StageFrame buildFrame(double nowSec, int vpW, int vpH) {
         int safeW = Math.max(1, vpW);
         int safeH = Math.max(1, vpH);
         this.lastVpW = safeW;
@@ -1064,14 +933,7 @@ public final class ITrains3DStageState {
             animate(nowSec);
         }
 
-        if (currentScene == null || currentScene.isEmpty()) {
-            Viewport3DRequest emptyReq = new Viewport3DRequest(
-                    REQUEST_ID, Viewport3DRequest.Target.GUI_VIEWPORT,
-                    safeW, safeH, 24.0, yaw, pitch, 40.0, Vec.ZERO,
-                    Viewport3DRequest.LightingPreset.STUDIO,
-                    List.of(), List.of(), List.of(), List.of(), List.of(), 4.0);
-            return new StageFrame(emptyReq, HUD_HINT, new Object[0], false, 0.0f, 0.0f, false, PickResult.NONE);
-        }
+        if (currentScene == null) throw new IllegalStateException("No carriage preview loaded");
 
         float targetBaseScale = computeBaseScale(currentScene, currentMetrics, safeW, safeH);
         boolean switching = isSwitching();
@@ -1081,19 +943,8 @@ public final class ITrains3DStageState {
         this.lastComputedBaseScale = effectiveBaseScale;
 
         double scale = Math.max(0.5, effectiveBaseScale * zoom);
-        double orthoHalfH = safeH / (2.0 * scale);
-        double diagHoriz = Math.hypot(currentMetrics.spanX(), currentMetrics.spanZ());
-        double camDist = Math.max(24.0, Math.hypot(diagHoriz, currentMetrics.spanY()) * 2.0 + 16.0);
-        Vec lookAt = currentLookAt();
-
-        List<ActionGroupFrame> groups = new ArrayList<>(6);
-        List<ProceduralMeshSpec> inlineMeshes = new ArrayList<>();
-        List<VectorTextSurface> inlineSurfaces = new ArrayList<>();
-
-        // 1. Decorative rail bed aligned strictly to currentScene.alongX() (ZERO unauthorized track block!)
-        appendDecorativeRailBed(groups, inlineMeshes, trackGeometryId);
-
-        // 2. Incoming and exiting carriage scenes (interior + lifted/faded shell + custom visuals + signage)
+        CarriagePose current;
+        CarriagePose exiting = null;
         if (switching && exitingScene != null) {
             Vec trackVec = currentScene.alongX() ? new Vec(1.0, 0.0, 0.0) : new Vec(0.0, 0.0, 1.0);
             Vec rotTrack = cameraViewRotation().transformDirection(trackVec);
@@ -1104,60 +955,17 @@ public final class ITrains3DStageState {
             float newOpacity = MathClamp.clamp((float) (switchProgress * 1.5), 0.0f, 1.0f);
             float oldOpacity = MathClamp.clamp((float) ((1.0 - switchProgress) * 1.4), 0.0f, 1.0f);
 
-            RenderPose exitBasePose = buildExitingAlignedPose(oldOffset);
-            emitSceneLayers("exit", exitingScene, exitingMetrics, false,
-                    GROUP_EXIT_INTERIOR, GROUP_EXIT_SHELL,
-                    exitBasePose, oldOpacity, exitingShellVisibility,
-                    groups, inlineMeshes, inlineSurfaces);
-
-            RenderPose enterBasePose = buildCurrentBasePose(newOffset);
-            emitSceneLayers("cur", currentScene, currentMetrics, true,
-                    GROUP_CUR_INTERIOR, GROUP_CUR_SHELL,
-                    enterBasePose, newOpacity, shellVisibility,
-                    groups, inlineMeshes, inlineSurfaces);
+            exiting = new CarriagePose(buildExitingAlignedPose(oldOffset), oldOpacity, exitingShellVisibility);
+            current = new CarriagePose(buildCurrentBasePose(newOffset), newOpacity, shellVisibility);
         } else {
-            RenderPose curBasePose = buildCurrentBasePose(0.0);
-            emitSceneLayers("cur", currentScene, currentMetrics, true,
-                    GROUP_CUR_INTERIOR, GROUP_CUR_SHELL,
-                    curBasePose, 1.0f, shellVisibility,
-                    groups, inlineMeshes, inlineSurfaces);
+            current = new CarriagePose(buildCurrentBasePose(0.0), 1.0f, shellVisibility);
         }
 
-        // 3. Channel E gizmos (hover wireframes, sticker outline loops, active green drag frame & U/V axes)
-        List<GizmoOverlaySubmission> gizmos = buildGizmos(switching);
-
-        Viewport3DRequest request = new Viewport3DRequest(
-                REQUEST_ID,
-                Viewport3DRequest.Target.GUI_VIEWPORT,
-                safeW, safeH,
-                camDist,
-                yaw, pitch, 40.0,
-                lookAt,
-                Viewport3DRequest.LightingPreset.STUDIO,
-                groups,
-                List.of(),
-                inlineMeshes,
-                inlineSurfaces,
-                gizmos,
-                orthoHalfH);
-
-        // 4. Authentic localized HUD key & drag deltas (ZERO hardcoded "ESC取消" or CJK!)
         boolean dragging = activeDrag != null;
-        String hudKey;
-        float du = 0.0f;
-        float dv = 0.0f;
-        boolean fine = false;
-        if (dragging) {
-            fine = activeDrag.fineMode;
-            hudKey = fine ? HUD_STEP_FINE : HUD_STEP_COARSE;
-            du = activeDrag.lastDeltaU;
-            dv = activeDrag.lastDeltaV;
-        } else {
-            hudKey = hasDraggableItems() ? HUD_HINT_DRAG : HUD_HINT;
-        }
-
-        return new StageFrame(request, hudKey, new Object[0], dragging, du, dv, fine,
-                dragging ? PickResult.NONE : hoveredPick);
+        String hudKey = dragging ? (activeDrag.fineMode ? HUD_STEP_FINE : HUD_STEP_COARSE)
+                : (hasDraggableItems() ? HUD_HINT_DRAG : HUD_HINT);
+        return new StageFrame(scale, currentLookAt(), current, exiting, buildGizmos(switching),
+                hudKey, dragging, dragging ? activeDrag.lastDeltaU : 0f, dragging ? activeDrag.lastDeltaV : 0f);
     }
 
     /** Computes the localized tooltip descriptor for the currently hovered pick target, if any. */
@@ -1266,12 +1074,11 @@ public final class ITrains3DStageState {
             }
         } else if (payload instanceof HeadCellData.Ss7dHead) {
             cats.add(ITrainsCategory.HEAD_NUMBER);
-        } else if (payload instanceof SignageCellData.VehicleMarkingPanel vmp) {
-            // Strict non-blank marking filter (P1-1.5): blank VehicleMarkingPanel is NEVER pickable
+        } else if (markingSurface && payload instanceof SignageCellData.VehicleMarkingPanel vmp) {
             if (vmp.hasAnyMarkingText()) {
                 cats.add(ITrainsCategory.MODERN_MARKING);
             }
-            int slots = Math.max(1, Math.min(2, markingSlots <= 0 ? 2 : markingSlots));
+            int slots = Math.min(2, markingSlots);
             for (int s = 0; s < slots; s++) {
                 if (!vmp.label(s).text().isBlank()) {
                     cats.add(ITrainsCategory.PANEL_TEXT);
@@ -1288,12 +1095,11 @@ public final class ITrains3DStageState {
         }
 
         PanelDisplayLayout mount = resolveDisplayMount(props);
-        if ((passengerDisplay && mount.hasNumber())
-                || (payload instanceof SignageCellData.PassengerPanel && (mount == PanelDisplayLayout.NONE || mount.hasNumber()))) {
+        if (passengerDisplay && mount.hasNumber()) {
             cats.add(ITrainsCategory.ELECTRONIC_NUMBER);
         }
 
-        if (isAppearanceBlockPath(blockId.path())) {
+        if (ITrainsCarriageFacets.isAppearanceBlock(blockId)) {
             cats.add(ITrainsCategory.APPEARANCE);
         }
 
@@ -1305,7 +1111,7 @@ public final class ITrains3DStageState {
     }
 
     /** Estimates carriage floor Y coordinate (relative to {@code minY}) matching {@code CreateiTrainsCarriageFlowExtractor}. */
-    public static int estimateFloorY(Collection<StageCell> cells) {
+    public static int estimateFloorY(Collection<StageCell> cells, Predicate<StageCell> floorPanel) {
         if (cells == null || cells.isEmpty()) return 0;
         int minY = Integer.MAX_VALUE;
         int maxY = Integer.MIN_VALUE;
@@ -1326,7 +1132,7 @@ public final class ITrains3DStageState {
                 continue;
             }
             String path = c.blockId().path().toLowerCase(Locale.ROOT);
-            if (path.contains("floor") || path.contains("slab_")) {
+            if (floorPanel.test(c) || path.contains("floor") || path.contains("slab_")) {
                 floorVotes.merge(ny, 1, Integer::sum);
             }
         }
@@ -1436,24 +1242,6 @@ public final class ITrains3DStageState {
         return Face.UP;
     }
 
-    /** Canonical property-preserving blockstate geometry key matching {@code CarriageRenderEmitter.blockStateGeometryId}. */
-    public static String blockStateGeometryId(BlockId blockId, Map<String, String> properties) {
-        if (blockId == null || blockId.isAir()) return "";
-        if (properties == null || properties.isEmpty()) {
-            return "block:" + blockId;
-        }
-        TreeMap<String, String> sorted = new TreeMap<>(properties);
-        StringBuilder sb = new StringBuilder("blockstate:").append(blockId).append('[');
-        boolean first = true;
-        for (Map.Entry<String, String> e : sorted.entrySet()) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append(e.getKey()).append('=').append(e.getValue());
-        }
-        sb.append(']');
-        return sb.toString();
-    }
-
     /** Quintic smoothstep ease ({@code 6t^5 - 15t^4 + 10t^3}) verbatim to {@code CarriageFlowLayout.ease}. */
     public static double ease(double t) {
         double c = MathClamp.clamp(t, 0.0, 1.0);
@@ -1463,6 +1251,21 @@ public final class ITrains3DStageState {
     // ---- State Accessors ----
 
     public StageScene currentScene() { return currentScene; }
+    public long dynamicRevision() { return dynamicRevision; }
+    public boolean isStickerShell(UUID id) { return currentMetrics.stickerShellById().getOrDefault(id, false); }
+    public double stickerSurfaceOut(UUID id) {
+        return currentMetrics.stickerSurfaceOutById().getOrDefault(id, STICKER_DEFAULT_OUTWARD);
+    }
+
+    public Vec railCenter() {
+        double x = currentMetrics.railCenterX() - currentScene.centerX();
+        double z = currentMetrics.railCenterZ() - currentScene.centerZ();
+        double y = currentMetrics.railTopYInSceneSpace() - currentScene.centerY();
+        return currentScene.reversed() ? new Vec(-x, y, -z) : new Vec(x, y, z);
+    }
+
+    public boolean hasBogeys() { return currentMetrics.hasBogeys(); }
+    public int trackSpan() { return currentMetrics.longSpan(currentScene.alongX()); }
     public StageScene exitingScene() { return exitingScene; }
     public List<DragTarget> dragTargets() { return dragTargets; }
     public PickResult hoveredPick() { return hoveredPick; }
@@ -1560,7 +1363,7 @@ public final class ITrains3DStageState {
         double lx = currentScene.alongX() ? -panTrack : 0.0;
         double lz = currentScene.alongX() ? 0.0 : -panTrack;
         // Visually balances carriage + decorative rail bed slightly downward (matching iTrainsCarriageFlowViewport:459-461)
-        double ly = -0.25;
+        double ly = hasBogeys() ? -0.25 : 0.0;
         return new Vec(lx, ly, lz);
     }
 
@@ -1571,7 +1374,7 @@ public final class ITrains3DStageState {
     private static float computeBaseScale(StageScene scene, SceneMetrics m, int w, int h) {
         float diagHoriz = (float) Math.hypot(m.spanX(), m.spanZ());
         float fitW = (w - 18.0f) / Math.max(4.0f, diagHoriz * 0.88f);
-        float fitH = (h - 18.0f) / Math.max(3.5f, (m.spanY() + 0.8f) * 1.12f + diagHoriz * 0.36f);
+        float fitH = (h - 18.0f) / Math.max(3.5f, (m.spanY() + (m.hasBogeys() ? 0.8f : 0.0f)) * 1.12f + diagHoriz * 0.36f);
         return MathClamp.clamp(Math.min(fitW, fitH), 3.0f, 18.0f);
     }
 
@@ -1597,7 +1400,9 @@ public final class ITrains3DStageState {
         boolean exitAlongX = exitingScene.alongX();
 
         double curRailYCentered = currentMetrics.railTopYInSceneSpace() - currentScene.centerY();
-        double exitOffsetY = curRailYCentered - exitingMetrics.railTopYInSceneSpace();
+        double exitOffsetY = currentMetrics.hasBogeys() && exitingMetrics.hasBogeys()
+                ? curRailYCentered - exitingMetrics.railTopYInSceneSpace()
+                : -exitingScene.centerY() + (exitingMetrics.hasBogeys() ? 0.25 : 0.0) + currentLookAt().y();
 
         double rawRefLat = refAlongX
                 ? (currentMetrics.railCenterZ() - currentScene.centerZ())
@@ -1618,521 +1423,42 @@ public final class ITrains3DStageState {
         return RenderPose.fromMat4(m);
     }
 
-    // ---- Decorative Rail Bed (Pure Procedural Standard Gauge — Zero Unauthorized Track Block) ----
-
-    private void appendDecorativeRailBed(
-            List<ActionGroupFrame> groups,
-            List<ProceduralMeshSpec> inlineMeshes,
-            String trackGeometryId) {
-        boolean alongX = currentScene.alongX();
-        int longSpan = currentMetrics.longSpan(alongX);
-        int span = longSpan + 56;
-        int half = span / 2 + 1;
-
-        double railTopY = currentMetrics.railTopYInSceneSpace() - currentScene.centerY();
-        double rawLatOffset = alongX
-                ? (currentMetrics.railCenterZ() - currentScene.centerZ())
-                : (currentMetrics.railCenterX() - currentScene.centerX());
-        double latOffset = currentScene.reversed() ? -rawLatOffset : rawLatOffset;
-        int railAlpha = (Math.round(RAIL_OPACITY * 255.0f) << 24) | 0xFFFFFF;
-        InstanceParams railParams = InstanceParams.DEFAULT.withTint(railAlpha);
-
-        if (trackGeometryId != null && !trackGeometryId.isBlank() && !isForbiddenTrackBlockId(trackGeometryId)) {
-            List<ModelPartRef> railParts = new ArrayList<>(half * 2 + 1);
-            double tileY = railTopY - 0.75;
-            Quat rot90 = Quat.rotationY(Math.PI * 0.5);
-            for (int i = -half; i <= half; i++) {
-                RenderPose pose = alongX
-                        ? RenderPose.fromMat4(
-                                Mat4.translation(i, tileY, latOffset)
-                                        .mul(Mat4.fromQuat(rot90))
-                                        .mul(Mat4.translation(-0.5, 0.0, -0.5)))
-                        : RenderPose.translated(latOffset - 0.5, tileY, i - 0.5);
-                railParts.add(new ModelPartRef(trackGeometryId, "cutout", pose, InstanceParams.DEFAULT));
+    /** Sign artwork is baked once into each native layer alongside the block models. */
+    public List<VectorTextSurface> signageSurfaces(boolean shell) {
+        List<VectorTextSurface> surfaces = new ArrayList<>();
+        for (StageCell cell : currentScene.cells()) {
+            if (cell.shell() == shell) {
+                emitCellSignageSurfaces(cell, shell ? GROUP_CUR_SHELL : GROUP_CUR_INTERIOR, sceneRevision, surfaces);
             }
-            groups.add(new ActionGroupFrame(
-                    GROUP_RAIL, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                    sceneRevision, RenderPose.IDENTITY, Optional.empty(), railParts, railParams));
-            return;
         }
-
-        ProceduralMeshSpec railMesh = buildDecorativeRailMesh(
-                alongX, half, railTopY, latOffset, Math.max(1L, sceneRevision));
-        inlineMeshes.add(railMesh);
-        groups.add(new ActionGroupFrame(
-                GROUP_RAIL, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                sceneRevision, RenderPose.IDENTITY, Optional.empty(),
-                List.of(new ModelPartRef(PROCEDURAL_RAIL_MESH_ID, "solid", RenderPose.IDENTITY, InstanceParams.DEFAULT)),
-                railParams));
+        return surfaces;
     }
 
-    private static ProceduralMeshSpec buildDecorativeRailMesh(
-            boolean alongX, int halfSpan, double railTopY, double latCenter, long rev) {
-        List<ProceduralMeshSpec.Tri> tris = new ArrayList<>(Math.max(128, (halfSpan * 2 + 4) * 12));
-        int faceId = 0;
-        double railBotY = railTopY - 0.14;
-        double railHalfW = 0.038;
-        double endSpan = halfSpan + 0.5;
-        int steelTop = 0xFF9EA6B0;
-        int steelSide = 0xFF6B7178;
-        int sleeperTop = 0xFF8C877E;
-        int sleeperSide = 0xFF68645C;
-        double sleeperTopY = railBotY + 0.01;
-        double sleeperBotY = sleeperTopY - 0.14;
-
-        // Two continuous standard-gauge (1.435m) steel rails
-        for (double side : new double[]{-1.0, 1.0}) {
-            double lat = latCenter + side * HALF_GAUGE;
-            if (alongX) {
-                faceId = appendColoredBox(tris, faceId,
-                        -endSpan, railBotY, lat - railHalfW,
-                        endSpan, railTopY, lat + railHalfW,
-                        steelTop, steelSide);
-            } else {
-                faceId = appendColoredBox(tris, faceId,
-                        lat - railHalfW, railBotY, -endSpan,
-                        lat + railHalfW, railTopY, endSpan,
-                        steelTop, steelSide);
-            }
-        }
-
-        // Concrete sleepers every 1.0m along the track axis
-        for (int i = -halfSpan; i <= halfSpan; i++) {
-            if (alongX) {
-                faceId = appendColoredBox(tris, faceId,
-                        i - 0.13, sleeperBotY, latCenter - 1.25,
-                        i + 0.13, sleeperTopY, latCenter + 1.25,
-                        sleeperTop, sleeperSide);
-            } else {
-                faceId = appendColoredBox(tris, faceId,
-                        latCenter - 1.25, sleeperBotY, i - 0.13,
-                        latCenter + 1.25, sleeperTopY, i + 0.13,
-                        sleeperTop, sleeperSide);
-            }
-        }
-
-        // Crushed stone ballast bed beneath sleepers
-        if (alongX) {
-            appendColoredBox(tris, faceId,
-                    -endSpan, sleeperBotY - 0.10, latCenter - 1.65,
-                    endSpan, sleeperBotY, latCenter + 1.65,
-                    0xFF56534E, 0xFF43403C);
-        } else {
-            appendColoredBox(tris, faceId,
-                    latCenter - 1.65, sleeperBotY - 0.10, -endSpan,
-                    latCenter + 1.65, sleeperBotY, endSpan,
-                    0xFF56534E, 0xFF43403C);
-        }
-
-        return new ProceduralMeshSpec(PROCEDURAL_RAIL_MESH_ID, rev, tris);
-    }
-
-    // ---- Scene Layer Emission (Blocks, Bogeys, FreePlace, FreePaint, Workbench, Stickers, Signage) ----
-
-    private void emitSceneLayers(
-            String prefix,
-            StageScene scene,
-            SceneMetrics metrics,
-            boolean applyLiveOverrides,
-            long interiorGroupId,
-            long shellGroupId,
-            RenderPose basePose,
-            float opacity,
-            float shellVis,
-            List<ActionGroupFrame> outGroups,
-            List<ProceduralMeshSpec> outMeshes,
-            List<VectorTextSurface> outSurfaces) {
-        if (opacity <= 0.001f) return;
-
-        boolean emitShell = metrics.hasShell() && (opacity * shellVis) > 0.001f;
-        RenderPose shellPose = RenderPose.translated(0.0, (1.0 - shellVis) * SHELL_LIFT_HEIGHT, 0.0)
-                .compose(basePose);
-
-        List<ModelPartRef> interiorParts = new ArrayList<>();
-        List<ModelPartRef> shellParts = emitShell ? new ArrayList<>() : null;
-
-        long rev = Math.max(1L, sceneRevision * 31L + dynamicRevision);
-
-        for (StageCell cell : scene.cells()) {
-            boolean isShell = cell.shell();
-            if (isShell && !emitShell) continue;
-            List<ModelPartRef> targetParts = isShell ? shellParts : interiorParts;
-            RenderPose layerPose = isShell ? shellPose : basePose;
-            long ownerGroupId = isShell ? shellGroupId : interiorGroupId;
-
-            emitStageCell(prefix, cell, ownerGroupId, rev, layerPose, applyLiveOverrides,
-                    targetParts, outMeshes, outSurfaces);
-        }
-
-        // Attached bogeys (BogeyAttachmentPayload bound to arbitrary floor blocks)
-        for (BogeyAttachmentPayload bp : scene.attachedBogeys()) {
-            if (bp != null) {
-                emitAttachedBogeyParts(bp, interiorParts);
-            }
-        }
-
-        // Stickers: BOTH WINDOW and DECAL
-        for (StageSticker st : scene.stickers()) {
-            StickerEntry entry = st.entry();
-            boolean isShell = metrics.stickerShellById().getOrDefault(entry.id(), Boolean.FALSE);
-            if (isShell && !emitShell) continue;
-            List<ModelPartRef> targetParts = isShell ? shellParts : interiorParts;
-            double surfOut = metrics.stickerSurfaceOutById().getOrDefault(entry.id(), STICKER_DEFAULT_OUTWARD);
-            emitStageSticker(prefix, entry, surfOut, rev, applyLiveOverrides, targetParts, outMeshes);
-        }
-
-        if (!interiorParts.isEmpty()) {
-            outGroups.add(new ActionGroupFrame(
-                    interiorGroupId, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                    rev, basePose, Optional.empty(), interiorParts, tintParams(opacity)));
-        }
-        if (emitShell && shellParts != null && !shellParts.isEmpty()) {
-            outGroups.add(new ActionGroupFrame(
-                    shellGroupId, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                    rev, shellPose, Optional.empty(), shellParts, tintParams(opacity * shellVis)));
-        }
-    }
-
-    private void emitStageCell(
-            String prefix,
-            StageCell cell,
-            long ownerGroupId,
-            long rev,
-            RenderPose layerPose,
-            boolean applyLiveOverrides,
-            List<ModelPartRef> outParts,
-            List<ProceduralMeshSpec> outMeshes,
-            List<VectorTextSurface> outSurfaces) {
-        Cell pos = cell.localCell();
-        CellPayload payload = cell.payload();
-
-        // 1. FreePlace: ALWAYS rendered via posed FreePlace transform (NEVER emits unmoved static block!)
-        if (payload instanceof FreePlaceCellData fpData) {
-            FreePlaceConfig baseCfg = FreePlaceConfig.fromCellData(fpData);
-            float[] off = applyLiveOverrides
-                    ? effectiveFreePlaceOffset(pos, baseCfg)
-                    : new float[]{baseCfg.offsetX(), baseCfg.offsetY(), baseCfg.offsetZ()};
-            FreePlaceConfig liveCfg = baseCfg.withOffset(off[0], off[1], off[2]);
-            Quat rot = liveCfg.rotationQuat();
-            Vec rotCenter = rot.rotate(new Vec(-0.5, -0.5, -0.5));
-            Vec t = new Vec(
-                    pos.x() + 0.5 + off[0] + rotCenter.x(),
-                    pos.y() + 0.5 + off[1] + rotCenter.y(),
-                    pos.z() + 0.5 + off[2] + rotCenter.z());
-            String fpGeomId = resolveFreePlaceGeometryId(cell, liveCfg);
-            outParts.add(new ModelPartRef(fpGeomId, "cutout", RenderPose.rigid(t, rot), InstanceParams.DEFAULT));
-            return;
-        }
-
-        // 2. FreePaint 6-face panel via CustomSceneEmitter
-        if (payload instanceof FreePaintPanelCellData fpPanel) {
-            Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
-            FreePaintConfigs.PanelConfig cfg = FreePaintConfigs.PanelConfig.fromCellData(fpPanel);
-            String meshId = "itrains_" + prefix + "_fpp_" + pos.x() + "_" + pos.y() + "_" + pos.z();
-            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintPanelMesh(
-                    meshId, rev, pos.x(), pos.y(), pos.z(), facing, cfg, textureResolver);
-            if (!mesh.isEmpty()) {
-                outMeshes.add(mesh);
-                outParts.add(ModelPartRef.of(meshId, "cutout"));
-            }
-            return;
-        }
-
-        // 3. FreePaint 9-slot roof via CustomSceneEmitter
-        if (payload instanceof FreePaintRoofCellData fpRoof) {
-            Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
-            boolean acOpen = "true".equals(cell.properties().get("open"));
-            FreePaintConfigs.RoofConfig cfg = FreePaintConfigs.RoofConfig.fromCellData(fpRoof);
-            String meshId = "itrains_" + prefix + "_fpr_" + pos.x() + "_" + pos.y() + "_" + pos.z();
-            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintRoofMesh(
-                    meshId, rev, facing, cfg, acOpen, textureResolver);
-            if (!mesh.isEmpty()) {
-                outMeshes.add(mesh);
-                outParts.add(ModelPartRef.of(meshId, "cutout", RenderPose.translated(pos.x(), pos.y(), pos.z())));
-            }
-            return;
-        }
-
-        // 3b. FreePaint 6-face omni block via CustomSceneEmitter
-        if (payload instanceof FreePaintOmniCellData fpOmni) {
-            Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
-            FreePaintConfigs.OmniConfig cfg = FreePaintConfigs.OmniConfig.fromCellData(fpOmni);
-            String meshId = "itrains_" + prefix + "_fpo_" + pos.x() + "_" + pos.y() + "_" + pos.z();
-            ProceduralMeshSpec mesh = CustomSceneEmitter.buildFreePaintOmniMesh(
-                    meshId, rev, facing, cfg, textureResolver);
-            if (!mesh.isEmpty()) {
-                outMeshes.add(mesh);
-                outParts.add(ModelPartRef.of(meshId, "cutout", RenderPose.translated(pos.x(), pos.y(), pos.z())));
-            }
-            return;
-        }
-
-        // 4. ModelWorkbench hierarchical scene via CustomSceneEmitter
-        if (payload instanceof ModelWorkbenchCellData wbData) {
-            WorkbenchModels.SceneConfig sceneCfg = WorkbenchModels.fromCellData(wbData);
-            float doorProg = wbData.doorOpen() ? 1.0f : 0.0f;
-            String meshId = "itrains_" + prefix + "_wb_" + pos.x() + "_" + pos.y() + "_" + pos.z();
-            ProceduralMeshSpec mesh = CustomSceneEmitter.buildWorkbenchMesh(
-                    meshId, rev, sceneCfg, doorProg, workbenchMeshResolver, textureResolver);
-            if (!mesh.isEmpty()) {
-                outMeshes.add(mesh);
-                outParts.add(ModelPartRef.of(meshId, "cutout", RenderPose.translated(pos.x(), pos.y(), pos.z())));
-            }
-            return;
-        }
-
-        // 5. Standalone Bogey: emit authentic BogeyRenderEmitter parts + bolster top blockstate
-        if (payload instanceof BogeyCellData bogey) {
-            emitBogeyParts(cell, bogey, false, outParts);
-            return;
-        }
-
-        // 6. Standard blockstate geometry (including CRH2A/SS7D heads, panels, signs, couplers, seats, etc.)
-        String geomId = cell.effectiveGeometryId();
-        if (!geomId.isEmpty() && !cell.blockId().isAir()) {
-            outParts.add(new ModelPartRef(geomId, "cutout", RenderPose.translated(pos.x(), pos.y(), pos.z()),
-                    InstanceParams.DEFAULT));
-        }
-
-        // 6b. Integrated CRH2A head bogey when enabled
-        if (payload instanceof HeadCellData.Crh2Head crh2 && crh2.bogeyEnabled()) {
-            emitBogeyParts(cell, crh2.bogey(), true, outParts);
-        }
-
-        // 7. Dynamic Signage VectorTextSurfaces (all 8 signage categories)
-        emitCellSignageSurfaces(prefix, cell, ownerGroupId, rev, layerPose, outSurfaces);
-    }
-
-    private void emitBogeyParts(
-            StageCell cell,
-            BogeyCellData bogey,
-            boolean headIntegrated,
-            List<ModelPartRef> outParts) {
-        Cell pos = cell.localCell();
-        int mountX = pos.x();
-        int mountY = pos.y();
-        int mountZ = pos.z();
-        String bogeyId = !bogey.bogeyTypeId().isBlank() ? bogey.bogeyTypeId() : cell.blockId().toString();
-        boolean xAxis;
-        boolean isSouthOrEast;
-        if (headIntegrated) {
-            Face headFacing = parseFacing(cell.properties().get("facing"), Face.NORTH);
-            Cell off = HeadLayoutMath.offset45(HeadLayoutMath.CRH2A_BOGEY_PART, headFacing);
-            mountX += off.x();
-            mountY += off.y();
-            mountZ += off.z();
-            xAxis = headFacing == Face.EAST || headFacing == Face.WEST;
-            isSouthOrEast = headFacing == Face.SOUTH || headFacing == Face.EAST;
-        } else {
-            xAxis = "x".equals(cell.properties().get("axis"));
-            String facing = cell.properties().getOrDefault("facing", "north");
-            isSouthOrEast = "south".equals(facing) || "east".equals(facing);
-        }
-
-        Point3 disp = BogeyTuning.longitudinalDisplacement(xAxis, bogey.longitudinal());
-        double floorOffset = bogey.floorHeightOffset();
-        Mat4 bogeyBase = Mat4.translation(
-                mountX + 0.5 + disp.x(),
-                mountY + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
-                mountZ + 0.5 + disp.z());
-        if (xAxis) {
-            bogeyBase = bogeyBase.mul(Mat4.rotationY(Math.PI * 0.5));
-        }
-        RenderPose bogeyBasePose = RenderPose.fromMat4(bogeyBase);
-        List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(
-                bogeyId, 0.0, bogey.reversed(), Mat4.IDENTITY, false, 0.0, 28.0, null, isSouthOrEast);
-        for (ModelPartRef part : parts) {
-            outParts.add(new ModelPartRef(
-                    part.geometryId(),
-                    part.materialId(),
-                    bogeyBasePose.compose(part.localPose()),
-                    part.params()));
-        }
-
-        // Emit separate bolster and EMU floor parts (unshifted base models via #bogey_bolster / #bogey_floor)
-        if (!headIntegrated) {
-            String topGeom = cell.effectiveGeometryId();
-            if (!topGeom.isEmpty()) {
-                BogeyRenderEmitter.BogeyTopPlacement tp = BogeyRenderEmitter.computeTopPlacement(
-                        bogeyId, bogey.floorHeight(), bogey.longitudinal(), bogey.headMounted(),
-                        xAxis, true, bogey.reversed());
-                Vec bo = tp.bolsterOffset();
-                RenderPose bolsterPose;
-                if (tp.mirrorAlongAxis()) {
-                    bolsterPose = xAxis
-                            ? RenderPose.mirrored(new Vec(pos.x() + 1.0 + bo.x(), pos.y() + bo.y(), pos.z() + bo.z()),
-                                    Quat.IDENTITY, true, false, false)
-                            : RenderPose.mirrored(new Vec(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + 1.0 + bo.z()),
-                                    Quat.IDENTITY, false, false, true);
-                } else {
-                    bolsterPose = RenderPose.translated(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + bo.z());
-                }
-                outParts.add(ModelPartRef.of(
-                        topGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose));
-                if (tp.showFloor()) {
-                    Vec fo = tp.floorOffset();
-                    outParts.add(ModelPartRef.of(
-                            topGeom + CarriageDynamicVisualEmitter.BOGEY_FLOOR_SUFFIX, "cutout",
-                            RenderPose.translated(pos.x() + fo.x(), pos.y() + fo.y(), pos.z() + fo.z())));
-                }
-            }
-        }
-    }
-
-    private void emitAttachedBogeyParts(BogeyAttachmentPayload bp, List<ModelPartRef> outParts) {
-        Cell pos = bp.anchorCell();
-        BogeyCellData bogey = bp.bogey();
-        String bogeyId = bogey.bogeyTypeId().isBlank() ? "hexie:cw2" : bogey.bogeyTypeId();
-        boolean xAxis = bp.xAxis();
-        BogeyRenderEmitter.BogeyTopPlacement tp = BogeyRenderEmitter.computeTopPlacement(
-                bogeyId, bogey.floorHeight(), bogey.longitudinal(), false, xAxis, true, bogey.reversed());
-        Vec bo = tp.bolsterOffset();
-        double floorOffset = bogey.floorHeightOffset();
-        Mat4 bogeyBase = Mat4.translation(
-                pos.x() + 0.5 + bo.x(),
-                pos.y() + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
-                pos.z() + 0.5 + bo.z());
-        if (xAxis) {
-            bogeyBase = bogeyBase.mul(Mat4.rotationY(Math.PI * 0.5));
-        }
-        RenderPose bogeyBasePose = RenderPose.fromMat4(bogeyBase);
-        List<ModelPartRef> parts = BogeyRenderEmitter.emitParts(
-                bogeyId, 0.0, bogey.reversed(), Mat4.IDENTITY, false, 0.0, 28.0, null, false);
-        for (ModelPartRef part : parts) {
-            outParts.add(new ModelPartRef(
-                    part.geometryId(),
-                    part.materialId(),
-                    bogeyBasePose.compose(part.localPose()),
-                    part.params()));
-        }
-
-        BlockStateData synthetic = BogeySupportResolver.effectiveAttachedBogeyState(bogey, xAxis, null);
-        String baseGeom = CarriageRenderEmitter.blockStateGeometryId(synthetic);
-        RenderPose bolsterPose;
-        if (tp.mirrorAlongAxis()) {
-            bolsterPose = xAxis
-                    ? RenderPose.mirrored(new Vec(pos.x() + 1.0 + bo.x(), pos.y() + bo.y(), pos.z() + bo.z()),
-                            Quat.IDENTITY, true, false, false)
-                    : RenderPose.mirrored(new Vec(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + 1.0 + bo.z()),
-                            Quat.IDENTITY, false, false, true);
-        } else {
-            bolsterPose = RenderPose.translated(pos.x() + bo.x(), pos.y() + bo.y(), pos.z() + bo.z());
-        }
-        outParts.add(ModelPartRef.of(
-                baseGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose));
-    }
-
-    private void emitStageSticker(
-            String prefix,
-            StickerEntry entry,
-            double surfOut,
-            long rev,
-            boolean applyLiveOverrides,
-            List<ModelPartRef> outParts,
-            List<ProceduralMeshSpec> outMeshes) {
-        float[] off = applyLiveOverrides
-                ? effectiveStickerOffset(entry)
-                : (entry.mode() == StickerMode.WINDOW
-                        ? new float[]{entry.window().offsetU(), entry.window().offsetV()}
-                        : new float[]{entry.decal().offsetU(), entry.decal().offsetV()});
-
-        String meshId = "itrains_" + prefix + "_stk_" + entry.id() + "_" + rev;
-
-        if (entry.mode() == StickerMode.WINDOW) {
-            StickerEntry effective = entry.withWindow(entry.window().withOffset(off[0], off[1]));
-            ProceduralMeshSpec windowMesh = CustomSceneEmitter.buildWindowPreviewMesh(meshId, rev, effective, surfOut);
-            if (!windowMesh.isEmpty()) {
-                outMeshes.add(windowMesh);
-                outParts.add(ModelPartRef.of(meshId, "translucent"));
-            }
-            return;
-        }
-
-        // DECAL mode: emit textured decal mesh via CustomSceneEmitter when texture is loaded,
-        // or authentic translucent cyan placeholder quad (0xAA4FA9F5) while awaiting async download.
-        DecalParams d = entry.decal().withOffset(off[0], off[1]);
-        StickerEntry effective = entry.withDecal(d);
-        if (d.hasImage() && textureResolver.test(d.imageHash())) {
-            ProceduralMeshSpec decalMesh = CustomSceneEmitter.buildWorldDecalsMesh(
-                    meshId, rev, List.of(effective), textureResolver);
-            if (!decalMesh.isEmpty()) {
-                outMeshes.add(decalMesh);
-                Vec n = StickerPlaneMath.outward(entry.facing());
-                double extraOut = surfOut - 0.004;
-                outParts.add(ModelPartRef.of(meshId, "translucent",
-                        RenderPose.translated(n.x() * extraOut, n.y() * extraOut, n.z() * extraOut)));
-                return;
-            }
-        }
-        ProceduralMeshSpec fallbackDecal = buildFallbackDecalQuad(meshId, rev, effective, surfOut);
-        if (!fallbackDecal.isEmpty()) {
-            outMeshes.add(fallbackDecal);
-            outParts.add(ModelPartRef.of(meshId, "translucent"));
-        }
-    }
-
-    private static ProceduralMeshSpec buildFallbackDecalQuad(
-            String geometryId, long rev, StickerEntry entry, double surfOut) {
-        DecalParams d = entry.decal();
-        Face facing = entry.facing();
-        Vec n = StickerPlaneMath.outward(facing);
-        double hw = d.width() * 0.5;
-        double hh = d.height() * 0.5;
-        double rad = Math.toRadians(d.rotationDegrees());
-        double cs = Math.cos(rad);
-        double sn = Math.sin(rad);
-        double[][] local = {{-hw, hh}, {-hw, -hh}, {hw, -hh}, {hw, hh}};
-        Vec[] pts = new Vec[4];
-        for (int i = 0; i < 4; i++) {
-            double ru = local[i][0] * cs - local[i][1] * sn + d.offsetU();
-            double rv = local[i][0] * sn + local[i][1] * cs + d.offsetV();
-            pts[i] = StickerPlaneMath.unproject(entry.anchorCell(), facing, ru, rv, surfOut);
-        }
-        int tint = 0xAA4FA9F5;
-        List<ProceduralMeshSpec.Tri> tris = List.of(
-                new ProceduralMeshSpec.Tri(0,
-                        pts[0].x(), pts[0].y(), pts[0].z(), n.x(), n.y(), n.z(), 0.0, 0.0,
-                        pts[1].x(), pts[1].y(), pts[1].z(), n.x(), n.y(), n.z(), 0.0, 1.0,
-                        pts[2].x(), pts[2].y(), pts[2].z(), n.x(), n.y(), n.z(), 1.0, 1.0,
-                        "solid", tint, true),
-                new ProceduralMeshSpec.Tri(1,
-                        pts[0].x(), pts[0].y(), pts[0].z(), n.x(), n.y(), n.z(), 0.0, 0.0,
-                        pts[2].x(), pts[2].y(), pts[2].z(), n.x(), n.y(), n.z(), 1.0, 1.0,
-                        pts[3].x(), pts[3].y(), pts[3].z(), n.x(), n.y(), n.z(), 1.0, 0.0,
-                        "solid", tint, true));
-        return new ProceduralMeshSpec(geometryId, rev, tris);
-    }
-
-    private void emitCellSignageSurfaces(
-            String prefix,
-            StageCell cell,
-            long ownerGroupId,
-            long rev,
-            RenderPose layerPose,
-            List<VectorTextSurface> outSurfaces) {
+    private static void emitCellSignageSurfaces(
+            StageCell cell, long ownerGroupId, long rev, List<VectorTextSurface> outSurfaces) {
         Cell pos = cell.localCell();
         CellPayload payload = cell.payload();
         Face facing = parseFacing(cell.properties().get("facing"), Face.NORTH);
-        String idBase = "itrains_" + prefix + "_" + pos.x() + "_" + pos.y() + "_" + pos.z();
+        String idBase = "itrains_" + pos.x() + "_" + pos.y() + "_" + pos.z();
 
         if (payload instanceof SignageCellData.CarriageTypeSign ct) {
             boolean reversed = "true".equals(cell.properties().get("open"));
-            addTransformedSurface(outSurfaces, layerPose,
+            addSurface(outSurfaces,
                     SignageSurfaceEmitter.buildCarriageTypeSignSurface(
                             idBase + "_ct", ownerGroupId, rev, pos, facing, reversed, ct));
         } else if (payload instanceof SignageCellData.LacqueredBoard lb) {
-            addTransformedSurface(outSurfaces, layerPose,
+            addSurface(outSurfaces,
                     SignageSurfaceEmitter.buildLacqueredBoardSurface(
                             idBase + "_lb", ownerGroupId, rev, pos, facing, lb));
         } else if (payload instanceof SignageCellData.CarriageNoSign cn) {
             // Authoritative BE leftSide boolean (NEVER blockstate "open"!)
-            addTransformedSurface(outSurfaces, layerPose,
+            addSurface(outSurfaces,
                     SignageSurfaceEmitter.buildCarriageNoSignSurface(
                             idBase + "_cn", ownerGroupId, rev, pos, facing, cn));
         } else if (payload instanceof SignageCellData.TrainSpeedSign ts) {
             String slabRaw = cell.properties().getOrDefault("slab_type", cell.properties().get("type"));
             SignagePanelEnums.SlabTypes slabType = SignagePanelEnums.SlabTypes.fromName(slabRaw, SignagePanelEnums.SlabTypes.S25B);
-            addTransformedSurface(outSurfaces, layerPose,
+            addSurface(outSurfaces,
                     SignageSurfaceEmitter.buildTrainSpeedSignSurface(
                             idBase + "_ts", ownerGroupId, rev, pos, facing, slabType.usesUpperSpeedSignHeight(), ts));
         } else if (payload instanceof SignageCellData.VehicleMarkingPanel vmp) {
@@ -2159,7 +1485,7 @@ public final class ITrains3DStageState {
                             vmp.markingStyle() == SignageCellData.MarkingStyle.SERIES_25
                                     ? PanelMarkingStyle.SERIES_25
                                     : PanelMarkingStyle.EMU_3;
-                    addTransformedSurface(outSurfaces, layerPose,
+                    addSurface(outSurfaces,
                             SignageSurfaceEmitter.buildVehicleMarkingSurface(
                                     idBase + "_vm", ownerGroupId, rev, panelRootPose,
                                     bounds, slots, geo.depth(), geo.harmonyOffsetY(),
@@ -2168,7 +1494,7 @@ public final class ITrains3DStageState {
                                     vmp.fields().toArray(new String[0]),
                                     vmp.series25Fields().toArray(new String[0])));
                 } else {
-                    addTransformedSurface(outSurfaces, layerPose,
+                    addSurface(outSurfaces,
                             SignageSurfaceEmitter.buildVehicleMarkingSurface(
                                     idBase + "_vm", ownerGroupId, rev, panelRootPose,
                                     bounds, slots, profile, vmp));
@@ -2180,25 +1506,24 @@ public final class ITrains3DStageState {
                     emitElectronicNumberSurface(
                             idBase + "_en", ownerGroupId, rev, pos, geoFacing, bounds,
                             geo != null ? geo.depth() : (1.0 / 16.0),
-                            mount, cell.properties(), vmp.carriageNumber(), layerPose, outSurfaces);
+                            mount, cell.properties(), vmp.carriageNumber(), outSurfaces);
                 }
             }
         } else if (payload instanceof SignageCellData.PassengerPanel pp) {
-            if (!pp.carriageNumber().isBlank()) {
-                PanelDisplayLayout mount = resolveDisplayMount(cell.properties());
+            PanelDisplayLayout mount = resolveDisplayMount(cell.properties());
+            if (mount.hasNumber() && !pp.carriageNumber().isBlank()) {
                 VehicleMarkingGeometry geo = cell.markingGeo();
                 AABB bounds = geo != null ? geo.bounds() : VehicleMarkingGeometry.DEFAULT_BOUNDS;
                 double depth = geo != null ? geo.depth() : (1.0 / 16.0);
                 emitElectronicNumberSurface(
                         idBase + "_en", ownerGroupId, rev, pos, facing, bounds, depth,
-                        mount == PanelDisplayLayout.NONE ? PanelDisplayLayout.NUMBER_LEFT : mount,
-                        cell.properties(), pp.carriageNumber(), layerPose, outSurfaces);
+                        mount, cell.properties(), pp.carriageNumber(), outSurfaces);
             }
         } else if (payload instanceof HeadCellData.Crh2Head crh2) {
             if (!crh2.number().isBlank()) {
                 for (VectorTextSurface s : HeadPlateSurfaceEmitter.buildCrh2aHeadNumberSurfaces(
                         idBase + "_crh2", ownerGroupId, rev, pos, facing, crh2.number())) {
-                    addTransformedSurface(outSurfaces, layerPose, s);
+                    addSurface(outSurfaces, s);
                 }
             }
         } else if (payload instanceof HeadCellData.Ss7dHead ss7d) {
@@ -2206,7 +1531,7 @@ public final class ITrains3DStageState {
                     idBase + "_ss7d", ownerGroupId, rev, pos, facing,
                     ss7d.digits(), ss7d.depotLabel(), ss7d.endLabel(),
                     ss7d.depotVisible(), ss7d.hasSidePlates())) {
-                addTransformedSurface(outSurfaces, layerPose, s);
+                addSurface(outSurfaces, s);
             }
         } else if (payload instanceof CouplerCellData coupler && coupler.endFace25g().isPresent()) {
             CouplerCellData.EndFace25gMarkingsData m = coupler.endFace25g().get();
@@ -2216,12 +1541,12 @@ public final class ITrains3DStageState {
                     m.repairDates(), m.repairUnits(), m.emblemColor());
             for (VectorTextSurface s : HeadPlateSurfaceEmitter.buildCarriage25gEndFaceSurfaces(
                     idBase + "_ef25g", ownerGroupId, rev, pos, facing, converted)) {
-                addTransformedSurface(outSurfaces, layerPose, s);
+                addSurface(outSurfaces, s);
             }
         } else if (ITrainsPresets.ENDFACE_25G_ID.equals(cell.blockId())) {
             for (VectorTextSurface s : HeadPlateSurfaceEmitter.buildCarriage25gEndFaceSurfaces(
                     idBase + "_ef25g", ownerGroupId, rev, pos, facing, SignDataModels.EndFace25gMarkings.DEFAULT)) {
-                addTransformedSurface(outSurfaces, layerPose, s);
+                addSurface(outSurfaces, s);
             }
         }
     }
@@ -2237,7 +1562,6 @@ public final class ITrains3DStageState {
             PanelDisplayLayout mount,
             Map<String, String> properties,
             String carriageNumber,
-            RenderPose layerPose,
             List<VectorTextSurface> outSurfaces) {
         SignagePanelEnums.PanelDisplayColumnKind col =
                 SignagePanelEnums.PanelDisplayColumnKind.fromName(properties.get("display_column"));
@@ -2249,22 +1573,16 @@ public final class ITrains3DStageState {
                 .compose(RenderPose.translated(localX, localY, localZ));
         SignDataModels.PassengerDisplayInfo info =
                 new SignDataModels.PassengerDisplayInfo("", "", "", "", carriageNumber);
-        addTransformedSurface(outSurfaces, layerPose,
+        addSurface(outSurfaces,
                 SignageSurfaceEmitter.buildPassengerDisplaySurface(
                         surfaceId, ownerGroupId, rev, surfPose, info, true, 0.0));
     }
 
-    private static void addTransformedSurface(
-            List<VectorTextSurface> out, RenderPose layerPose, VectorTextSurface surface) {
-        if (surface == null) return;
-        // Surface already binds to ownerGroupId (GROUP_CUR_INTERIOR / GROUP_CUR_SHELL / exiting group);
-        // Viewport3D composes parent group pose + opacity style once. Never double-compose layerPose here.
-        out.add(surface);
+    private static void addSurface(List<VectorTextSurface> out, VectorTextSurface surface) {
+        if (surface != null) out.add(surface);
     }
 
-    // ---- Channel E Gizmo Emission ----
-
-    private List<GizmoOverlaySubmission> buildGizmos(boolean switching) {
+    private List<GizmoPrimitive> buildGizmos(boolean switching) {
         if (currentScene == null || switching) {
             return List.of();
         }
@@ -2320,10 +1638,7 @@ public final class ITrains3DStageState {
             }
         }
 
-        if (prims.isEmpty()) {
-            return List.of();
-        }
-        return List.of(new GizmoOverlaySubmission(GIZMO_CHANNEL_ID, GROUP_CUR_INTERIOR, RenderPose.IDENTITY, prims));
+        return prims;
     }
 
     private void appendRootOutlineBoxes(
@@ -2528,7 +1843,7 @@ public final class ITrains3DStageState {
             targets.add(new DragTarget(
                     true, entry.id(), entry.anchorCell(), labelKey,
                     planeOrigin, normal, axisU, axisV, currentCenter,
-                    entry, null, ""));
+                    entry, null));
             shells.add(currentMetrics.stickerShellById().getOrDefault(entry.id(), Boolean.FALSE));
             surfOuts.add(surfOut);
         }
@@ -2546,12 +1861,10 @@ public final class ITrains3DStageState {
                     cell.localCell().x() + 0.5 + off[0],
                     cell.localCell().y() + 0.5 + off[1],
                     cell.localCell().z() + 0.5 + off[2]));
-            String geomId = resolveFreePlaceGeometryId(cell, cfg);
-
             targets.add(new DragTarget(
                     false, null, cell.localCell(), cell.displayName(),
                     center, normal, axisU, axisV, center,
-                    null, cfg, geomId));
+                    null, cfg));
             shells.add(cell.shell());
             surfOuts.add(0.0);
         }
@@ -2699,9 +2012,14 @@ public final class ITrains3DStageState {
         };
     }
 
-    private static boolean inferAlongX(List<StageCell> cells, ITrainsSnapshot.CarriageSnapshot snapshot) {
+    private static boolean inferAlongX(List<StageCell> cells, List<BogeyAttachmentPayload> attached,
+                                       ITrainsSnapshot.CarriageSnapshot snapshot) {
         int bogeyX = 0;
         int bogeyZ = 0;
+        for (BogeyAttachmentPayload bogey : attached) {
+            if (bogey.xAxis()) bogeyX++;
+            else bogeyZ++;
+        }
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
         int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
         for (StageCell c : cells) {
@@ -2798,7 +2116,7 @@ public final class ITrains3DStageState {
         return shiftBoxToCentered(localBox, cell);
     }
 
-    private float[] effectiveStickerOffset(StickerEntry entry) {
+    public float[] effectiveStickerOffset(StickerEntry entry) {
         float[] ov = stickerOverrides.get(entry.id());
         if (ov != null) return new float[]{ov[0], ov[1]};
         if (entry.mode() == StickerMode.WINDOW) {
@@ -2807,7 +2125,7 @@ public final class ITrains3DStageState {
         return new float[]{entry.decal().offsetU(), entry.decal().offsetV()};
     }
 
-    private float[] effectiveFreePlaceOffset(Cell cell, FreePlaceConfig cfg) {
+    public float[] effectiveFreePlaceOffset(Cell cell, FreePlaceConfig cfg) {
         float[] ov = freePlaceOverrides.get(cell);
         if (ov != null) return new float[]{ov[0], ov[1], ov[2]};
         return new float[]{cfg.offsetX(), cfg.offsetY(), cfg.offsetZ()};
@@ -2867,40 +2185,6 @@ public final class ITrains3DStageState {
         return tMax >= 0.0 ? Math.max(0.0, tMin) : -1.0;
     }
 
-    private static int appendColoredBox(
-            List<ProceduralMeshSpec.Tri> out, int faceId,
-            double x0, double y0, double z0,
-            double x1, double y1, double z1,
-            int topArgb, int sideArgb) {
-        appendQuad(out, faceId++, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0, 0, 1, 0, topArgb);
-        appendQuad(out, faceId++, x0, y0, z1, x0, y0, z0, x1, y0, z0, x1, y0, z1, 0, -1, 0, sideArgb);
-        appendQuad(out, faceId++, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1, 1, 0, 0, sideArgb);
-        appendQuad(out, faceId++, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0, -1, 0, 0, sideArgb);
-        appendQuad(out, faceId++, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1, 0, 0, 1, sideArgb);
-        appendQuad(out, faceId++, x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0, 0, 0, -1, sideArgb);
-        return faceId;
-    }
-
-    private static void appendQuad(
-            List<ProceduralMeshSpec.Tri> out, int faceId,
-            double ax, double ay, double az,
-            double bx, double by, double bz,
-            double cx, double cy, double cz,
-            double dx, double dy, double dz,
-            double nx, double ny, double nz,
-            int argb) {
-        out.add(new ProceduralMeshSpec.Tri(faceId,
-                ax, ay, az, nx, ny, nz, 0.0, 0.0,
-                bx, by, bz, nx, ny, nz, 1.0, 0.0,
-                cx, cy, cz, nx, ny, nz, 1.0, 1.0,
-                "solid", argb, false));
-        out.add(new ProceduralMeshSpec.Tri(faceId,
-                ax, ay, az, nx, ny, nz, 0.0, 0.0,
-                cx, cy, cz, nx, ny, nz, 1.0, 1.0,
-                dx, dy, dz, nx, ny, nz, 0.0, 1.0,
-                "solid", argb, false));
-    }
-
     // ---- Validation, Filtering & Misc Utilities ----
 
     private static List<ITrainsCategory> filterEditableCategories(
@@ -2942,40 +2226,10 @@ public final class ITrains3DStageState {
         return false;
     }
 
-    private static String resolveFreePlaceGeometryId(StageCell cell, FreePlaceConfig cfg) {
-        FreePlaceModel model = cfg.model();
-        if (model != null) {
-            return "block:" + model.blockId();
-        }
-        String raw = cell.geometryId();
-        if (!raw.isEmpty() && !isFreePlaceHostGeometry(raw)) {
-            return raw;
-        }
-        return "block:hexie:free_place";
-    }
-
-    private static boolean isFreePlaceHostGeometry(String geomId) {
-        String lower = geomId.toLowerCase(Locale.ROOT);
-        return lower.equals("block:hexie:free_place")
-                || lower.startsWith("block:hexie:free_place_")
-                || lower.startsWith("blockstate:hexie:free_place[")
-                || lower.startsWith("blockstate:hexie:free_place_")
-                || lower.equals("hexie:free_place")
-                || lower.startsWith("hexie:free_place_");
-    }
-
     private static boolean isFreePlaceBlockPath(String path) {
         if (path == null) return false;
         String lower = path.toLowerCase(Locale.ROOT);
         return lower.equals("free_place") || lower.startsWith("free_place_");
-    }
-
-    private static boolean isAppearanceBlockPath(String path) {
-        if (path == null) return false;
-        String lower = path.toLowerCase(Locale.ROOT);
-        return lower.equals("panel25z_original_mid")
-                || lower.equals("window25z_level")
-                || lower.equals("ss7d_side_carport");
     }
 
     private static boolean isStandaloneBogeyPath(String path) {
@@ -2984,18 +2238,10 @@ public final class ITrains3DStageState {
         return lower.endsWith("_bogey") || lower.contains("bogey");
     }
 
-    private static boolean isForbiddenTrackBlockId(String geometryId) {
-        String lower = geometryId.toLowerCase(Locale.ROOT);
-        return lower.contains("create_ballastless_track")
-                || lower.contains("create_standard_track")
-                || lower.equals("minecraft:rail")
-                || lower.startsWith("block:minecraft:rail")
-                || lower.startsWith("blockstate:minecraft:rail");
-    }
-
     private static PanelDisplayLayout resolveDisplayMount(Map<String, String> props) {
         if (props == null || props.isEmpty()) return PanelDisplayLayout.NONE;
-        String raw = props.get("display_mount");
+        String raw = props.get("displays");
+        if (raw == null) raw = props.get("display_mount");
         if (raw == null) raw = props.get("mount");
         return PanelDisplayLayout.fromName(raw);
     }
@@ -3043,11 +2289,6 @@ public final class ITrains3DStageState {
             case "down" -> Face.DOWN;
             default -> fallback;
         };
-    }
-
-    private static InstanceParams tintParams(float alpha) {
-        int a = MathClamp.clamp(Math.round(alpha * 255.0f), 0, 255);
-        return a >= 255 ? InstanceParams.DEFAULT : InstanceParams.DEFAULT.withTint((a << 24) | 0xFFFFFF);
     }
 
     private static Map<String, String> copyProperties(Map<String, String> raw) {

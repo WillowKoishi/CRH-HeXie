@@ -5,8 +5,29 @@ import dev.hexie.renderer.parse.CompiledMesh;
 import java.util.*;
 
 public interface RendererBackend {
+    static String bakedPaintPath(String id) {
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') continue;
+            return "baked_paint/" + id.replaceAll("[^a-z0-9_.-]", "_");
+        }
+        return "baked_paint/" + id;
+    }
+
+    /** Shared by world, carriage, held-item and GUI submissions, including legacy compiled models. */
+    static String drawMaterial(String material) {
+        if (material == null || !material.startsWith("paint:")) return material;
+        int suffix = material.indexOf(':', 6);
+        String id = material.substring(6, suffix < 0 ? material.length() : suffix);
+        return "tex:hexie:" + bakedPaintPath(id) + (material.endsWith(":cutout") ? ":cutout" : "");
+    }
+
     record Submesh(String material, int start, int end, int argb, boolean translucent, InstanceStyle style) {
         public Submesh {
+            // Normalize once at submission, including meshes restored from old compiled caches.
+            String address = drawMaterial(material);
+            if (address != material) translucent |= material.endsWith(":translucent");
+            material = address;
             style = style == null ? InstanceStyle.DEFAULT : style;
         }
         public Submesh(String material, int start, int end) {

@@ -50,10 +50,8 @@ import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.Mounted
 import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldBogey;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldCell;
-import willow.train.hexie.animation.graph.CarriageRenderEmitter;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.math.Quat;
-import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
@@ -63,16 +61,13 @@ import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
-import willow.train.hexie.builder.archive.CrhArchive;
-import willow.train.hexie.builder.archive.CrhArchiveCodec;
-import willow.train.hexie.builder.carrier.DeployAndPickupService;
-import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.custom.CustomSceneEmitter;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.freeplace.FreePlaceModel;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
+import willow.train.hexie.custom.paint.PaintModelCache;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
 import willow.train.hexie.custom.sticker.StickerData;
@@ -105,7 +100,6 @@ import willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache;
 import willow.train.hexie.mc.neoforge1211.custom.client.FreePlaceClientController;
 import willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchScreen;
 import willow.train.hexie.mc.neoforge1211.custom.client.StickerClientController;
-import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
 import willow.train.hexie.mc.neoforge1211.flow.DiscHandMotion;
 import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
 import willow.train.hexie.mc.neoforge1211.render.HexieV3NeoForgeRenderConsumer;
@@ -115,7 +109,6 @@ import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
 import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelGlassOverlay;
 import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
-import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.packs.crh2a.Crh2aPack;
 import willow.train.hexie.render.ActionGroupFrame;
@@ -128,10 +121,6 @@ import willow.train.hexie.render.ProceduralMeshSpec;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.RenderSubmission;
 import willow.train.hexie.running.bogey.BogeyTuning;
-import willow.train.hexie.track.engine.DirectedEdge;
-import willow.train.hexie.track.graph.TrackGeometry;
-import willow.train.hexie.track.graph.TrackNetwork;
-import willow.train.hexie.track.graph.TrackRoute;
 import willow.train.hexie.traincontrol.cab.CabCaptureController;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
@@ -147,7 +136,6 @@ import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleSta
  */
 public final class NeoForgeWorldRenderBridge {
     private static final long GROUP_GHOST_PREVIEW = 0x57500000_00000001L;
-    private static final long GROUP_MEDIA_PREVIEW_BASE = 0x57500000_00000100L;
     private static final long GROUP_WORLD_DECAL_PREFIX = 0x48584400_00000000L;
     private static final long GROUP_WORLD_SHELL_PREFIX = 0x48585300_00000000L; // Native StaticShell prefix
     private static final long GROUP_WORLD_FP_PREFIX = 0x48584650_00000000L;    // Per-chunk WorldFreePaint prefix
@@ -156,7 +144,6 @@ public final class NeoForgeWorldRenderBridge {
     private static final String SOURCE_WORLD_FP_PREFIX = "world_fp:";
     private static final String SOURCE_WORLD_BOGEYS = "world_bogeys";
     private static final String GIZMO_FREEPLACE_GRID = "hexie:freeplace_grid";
-    private static final String GIZMO_MEDIA_DEPLOY = "hexie:media_deploy_preview";
 
     private record CachedWorldDecalChunk(
             long groupId,
@@ -222,20 +209,7 @@ public final class NeoForgeWorldRenderBridge {
     private boolean worldBogeysSubmitted = false;
     private long lastStickerPreviewSig = Long.MIN_VALUE;
     private long lastFreePaintPreviewSig = Long.MIN_VALUE;
-    private long lastMediaDeployPreviewSig = Long.MIN_VALUE;
-
-    private record CachedDeployPreviewCar(
-            double halfLengthFront,
-            double halfLengthRear,
-            double minX, double maxX,
-            double minY, double maxY,
-            double floorOffset,
-            boolean reversedInConsist,
-            List<ModelPartRef> ghostParts) {}
-
-    private record CachedDeployPreview(String key, List<CachedDeployPreviewCar> cars) {}
-    private volatile CachedDeployPreview cachedMediaPreview;
-    private int activeMediaPreviewCarCount = 0;
+    private MediaDeployPreview mediaPreview;
 
     private static final HandleLookup WORLD_HANDLE_LOOKUP = (trainId, carriageId, cell, stateData) -> {
         if (cell != null) {
@@ -561,7 +535,6 @@ public final class NeoForgeWorldRenderBridge {
         worldShellWindowsDirty = true;
         lastStickerPreviewSig = Long.MIN_VALUE;
         lastFreePaintPreviewSig = Long.MIN_VALUE;
-        lastMediaDeployPreviewSig = Long.MIN_VALUE;
         if (worldEmitter != null) {
             worldEmitter.onResourceReload();
         }
@@ -637,12 +610,10 @@ public final class NeoForgeWorldRenderBridge {
         lastDraftMeshRev = Long.MIN_VALUE;
         lastAssetGenForCutout = -1L;
         previewActive = false;
-        cachedMediaPreview = null;
-        activeMediaPreviewCarCount = 0;
+        stopMediaPreview();
         worldShellWindowsDirty = false;
         lastStickerPreviewSig = Long.MIN_VALUE;
         lastFreePaintPreviewSig = Long.MIN_VALUE;
-        lastMediaDeployPreviewSig = Long.MIN_VALUE;
         initialSeedDone = false;
         PassengerPanelGlassOverlay.clear();
         HexieCore.renderer().clearAll();
@@ -1814,9 +1785,11 @@ public final class NeoForgeWorldRenderBridge {
         float pt = Float.isFinite(partialTick) ? Math.max(0.0f, Math.min(1.0f, partialTick)) : 0.0f;
         sablePlotBridge.onRenderFrame(mc.level, frameId, pt);
         if (activeWorkbenchDraftPos != null) {
+            stopMediaPreview();
             emitLiveWorkbenchDraftPreview(activeWorkbenchDraftPos);
         } else if (mc.player != null && mc.player.mayBuild() && mc.screen == null
                 && StickerClientController.isHoldingCustomSticker(mc.player)) {
+            stopMediaPreview();
             emitStickerPlacementPreview(mc.level, false);
         }
     }
@@ -1970,6 +1943,7 @@ public final class NeoForgeWorldRenderBridge {
 
     private void emitWorldPlacementPreview(Minecraft mc, ClientLevel level) {
         if (activeWorkbenchDraftPos != null) {
+            stopMediaPreview();
             emitLiveWorkbenchDraftPreview(activeWorkbenchDraftPos);
             return;
         }
@@ -1983,10 +1957,16 @@ public final class NeoForgeWorldRenderBridge {
             clearPreviewIfNeeded();
             return;
         }
-        if (held.getItem() instanceof HarmonyMediaItem) {
-            emitMediaDeployPreview(level, player, held);
+        if (held.getItem() instanceof HarmonyMediaItem media) {
+            var key = MediaDeployPreview.Key.of(media, held, held == player.getOffhandItem());
+            if (mediaPreview == null || !mediaPreview.key.equals(key)) {
+                clearPreviewIfNeeded();
+                mediaPreview = new MediaDeployPreview(key, renderConsumer, worldAssets, this::resolveMountedDisplayLayout);
+            }
+            mediaPreview.tick(player, tickCounter, HarmonyMediaItem.isDeployReversed(held));
             return;
         }
+        stopMediaPreview();
         if (held.getItem() instanceof CustomStickerItem) {
             emitStickerPlacementPreview(level, false);
             return;
@@ -2027,266 +2007,15 @@ public final class NeoForgeWorldRenderBridge {
                 || PanelExtensionBridge.isExtensible(stack);
     }
 
-    private void emitMediaDeployPreview(ClientLevel level, Player player, ItemStack held) {
-        Optional<PickableTarget.Hit> railOpt = NeoForgeRayPickBridge.pickFloatingRail(
-                player, DeployAndPickupService.MAX_FLOATING_RAIL_RAYCAST_METERS);
-        if (railOpt.isEmpty() || !(railOpt.get().payload() instanceof DeployAndPickupService.RailHit railHit)) {
-            clearPreviewIfNeeded();
-            return;
-        }
-        String dimId = level.dimension().location().toString();
-        TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dimId);
-        if (network == null || railHit.edge() == null || !network.hasEdge(railHit.edge().edgeId())) {
-            clearPreviewIfNeeded();
-            return;
-        }
-
-        boolean deployReversed = HarmonyMediaItem.isDeployReversed(held);
-        DirectedEdge origEdge = railHit.edge();
-        DirectedEdge effectiveEdge = origEdge;
-        double effectiveArc = railHit.arcOffsetMeters();
-        if (deployReversed) {
-            var flippedDir = origEdge.direction() == willow.train.hexie.track.engine.Direction.FORWARD
-                    ? willow.train.hexie.track.engine.Direction.BACKWARD
-                    : willow.train.hexie.track.engine.Direction.FORWARD;
-            double edgeLen = network.arcLength(origEdge.edgeId()).length();
-            effectiveArc = Math.max(0.0, Math.min(edgeLen, edgeLen - effectiveArc));
-            effectiveEdge = new DirectedEdge(origEdge.edgeId(), flippedDir);
-        }
-
-        CachedDeployPreview previewData = resolveDeployPreviewData(held);
-        List<CachedDeployPreviewCar> cars = previewData.cars();
-        if (cars.isEmpty()) {
-            clearPreviewIfNeeded();
-            return;
-        }
-        long mediaSig = Objects.hash(
-                effectiveEdge.edgeId(), effectiveEdge.direction(),
-                Math.round(effectiveArc * 20.0), deployReversed, previewData.key());
-        if (previewActive && mediaSig == lastMediaDeployPreviewSig) {
-            return;
-        }
-        lastMediaDeployPreviewSig = mediaSig;
-
-        TrackNetwork.ConnectedRoute connected = network.buildConnectedRoute(effectiveEdge, effectiveArc, 160.0, 160.0);
-        TrackRoute route = connected.route();
-        double anchorDist = connected.anchorRouteDistanceM();
-        double minD = route.minimumDistance();
-        double maxD = route.maximumDistance();
-
-        // Compute carriage center distances along the route matching TrainSimulationWorld.buildRuntimeOnPath
-        double[] spacings = new double[cars.size()];
-        double totalTrail = cars.get(0).halfLengthRear() + 0.1;
-        double leadFront = cars.get(0).halfLengthFront() + 0.1;
-        for (int i = 1; i < cars.size(); i++) {
-            spacings[i] = cars.get(i - 1).halfLengthRear() + cars.get(i).halfLengthFront();
-            totalTrail += spacings[i];
-        }
-        double cursor = anchorDist;
-        double span = maxD - minD;
-        boolean fitsTrack = span >= leadFront + totalTrail;
-        if (fitsTrack) {
-            cursor = Math.max(minD + totalTrail, Math.min(maxD - leadFront, anchorDist));
-        } else {
-            cursor = Math.max(minD + 0.05, Math.min(maxD - 0.05, anchorDist));
-        }
-
-        RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
-        List<GizmoOverlaySubmission.GizmoPrimitive> gizmos = new ArrayList<>(cars.size() * 6 + 10);
-        int ghostTint = fitsTrack ? 0x80B4ECFF : 0x80FF9E8A;
-        int boxColor = fitsTrack ? (deployReversed ? 0xE6FFD166 : 0xE666F2A8) : 0xE6FF5555;
-        int arrowColor = deployReversed ? 0xFFFFB703 : 0xFF34D399;
-
-        // Rail snap ring marker at the aimed point on track
-        Point3 hp = railHit.hitPoint();
-        Vec railPt = new Vec(hp.x(), hp.y() + 0.08, hp.z());
-        gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(
-                railPt.add(new Vec(-0.55, 0, 0)), railPt.add(new Vec(0.55, 0, 0)), 0xFFFFFFFF, 2.5f, false));
-        gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(
-                railPt.add(new Vec(0, 0, -0.55)), railPt.add(new Vec(0, 0, 0.55)), 0xFFFFFFFF, 2.5f, false));
-
-        int prevCount = activeMediaPreviewCarCount;
-        int emittedCars = 0;
-        for (int i = 0; i < cars.size(); i++) {
-            CachedDeployPreviewCar car = cars.get(i);
-            double dist = cursor;
-            if (i > 0) {
-                dist = cursor - spacings[i];
-                cursor = dist;
-            }
-            double safeDist = Math.max(minD, Math.min(maxD, dist));
-            TrackGeometry.Sample sample = route.sample(safeDist);
-            TrackGeometry.Vector sp = sample.position();
-            TrackGeometry.Vector tan = sample.tangent();
-            double horiz = Math.hypot(tan.x(), tan.z());
-            double yawRad = horiz > 1e-6 ? Math.atan2(-tan.x(), -tan.z()) : 0.0;
-            double pitchRad = Math.asin(Math.max(-1.0, Math.min(1.0, tan.y())));
-            if (car.reversedInConsist()) {
-                yawRad += Math.PI;
-                pitchRad = -pitchRad;
-            }
-            double bodyY = sp.y() + (1.5 - BogeyTuning.RAIL_SURFACE_HEIGHT) + car.floorOffset();
-            RenderPose carPose = RenderPose.rigid(
-                    new Vec(sp.x(), bodyY, sp.z()),
-                    Quat.fromEulerYXZ(yawRad, pitchRad, 0.0));
-
-            // 1. Real translucent ghost carriage blocks (when archive is available)
-            if (!car.ghostParts().isEmpty()) {
-                long gid = GROUP_MEDIA_PREVIEW_BASE + i;
-                long rev = Math.max(1L, ((long) previewData.key().hashCode() * 31L) ^ i ^ ghostTint);
-                // Put translucent tint on ModelPartRef (not GroupPose.style()) so FullInstancedGeometry
-                // GPU compute culling + MDI remains enabled for the entire scene!
-                List<ModelPartRef> tintedParts = tintModelParts(car.ghostParts(), InstanceParams.DEFAULT.withTint(ghostTint));
-                pb.addGroup(new ActionGroupFrame(
-                        gid, ActionGroupFrame.ROOT_PARENT, ActionGroupFrame.GroupKind.STATIC_WORLD,
-                        rev, carPose, Optional.empty(), tintedParts,
-                        InstanceParams.DEFAULT));
-                emittedCars = i + 1;
-            }
-
-            // 2. Crisp 3D carriage outline wireframe transformed along the track
-            double lx0 = car.minX(), lx1 = car.maxX();
-            double ly0 = car.minY(), ly1 = car.maxY();
-            double lz0 = -car.halfLengthFront(), lz1 = car.halfLengthRear();
-            if (car.reversedInConsist()) {
-                double tmp = -lz1; lz1 = -lz0; lz0 = tmp;
-            }
-            addOrientedWireBox(gizmos, carPose, lx0, ly0, lz0, lx1, ly1, lz1, boxColor);
-
-            // 3. Prominent directional FRONT ARROW at the front end of the lead carriage
-            if (i == 0) {
-                double fwdLen = Math.max(1.8, Math.min(3.5, car.halfLengthFront() * 0.4));
-                double arrowZ0 = -car.halfLengthFront() - 0.35;
-                double arrowZ1 = arrowZ0 - fwdLen;
-                double arrowY = (ly0 + ly1) * 0.5;
-                RenderPose leadPose = RenderPose.rigid(
-                        new Vec(sp.x(), bodyY, sp.z()),
-                        Quat.fromEulerYXZ(horiz > 1e-6 ? Math.atan2(-tan.x(), -tan.z()) : 0.0,
-                                Math.asin(Math.max(-1.0, Math.min(1.0, tan.y()))), 0.0));
-                Vec aStart = leadPose.transformPoint(new Vec(0.0, arrowY, arrowZ0));
-                Vec aTip = leadPose.transformPoint(new Vec(0.0, arrowY, arrowZ1));
-                Vec aWingL = leadPose.transformPoint(new Vec(-0.95, arrowY, arrowZ1 + 0.95));
-                Vec aWingR = leadPose.transformPoint(new Vec(0.95, arrowY, arrowZ1 + 0.95));
-                gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(aStart, aTip, arrowColor, 3.5f, false));
-                gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(aTip, aWingL, arrowColor, 3.5f, false));
-                gizmos.add(GizmoOverlaySubmission.GizmoPrimitive.line(aTip, aWingR, arrowColor, 3.5f, false));
-            }
-        }
-        for (int i = emittedCars; i < prevCount; i++) {
-            pb.removeGroup(GROUP_MEDIA_PREVIEW_BASE + i);
-        }
-        activeMediaPreviewCarCount = emittedCars;
-        pb.removeGroup(GROUP_GHOST_PREVIEW);
-        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
-        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_MEDIA_DEPLOY, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, gizmos));
-        HexieCore.renderer().submit(pb.build());
-        previewActive = true;
+    public static void receiveDeploymentRoute(byte[] packet) {
+        NeoForgeWorldRenderBridge active = activeInstance;
+        if (active != null && active.mediaPreview != null) active.mediaPreview.receive(packet);
     }
 
-    private CachedDeployPreview resolveDeployPreviewData(ItemStack held) {
-        HarmonyMediaItem media = (HarmonyMediaItem) held.getItem();
-        StorageMediaRef ref = media.readRef(held);
-        String cacheKey;
-        if (ref.isLoaded()) {
-            cacheKey = "hash:" + ref.archiveHash().hex();
-        } else if (HarmonyMediaItem.hasPrefabSchematic(held)) {
-            cacheKey = "prefab:" + HarmonyMediaItem.readPrefabTitle(held);
-        } else {
-            return new CachedDeployPreview("empty", List.of());
-        }
-        CachedDeployPreview existing = cachedMediaPreview;
-        if (existing != null && cacheKey.equals(existing.key())) {
-            return existing;
-        }
-        List<CachedDeployPreviewCar> cars = new ArrayList<>();
-        try {
-            var storeOpt = NeoForgeHexieServerState.assetStore();
-            if (storeOpt.isPresent()) {
-                StorageMediaRef resolvedRef = ref;
-                if (resolvedRef.isEmpty() && HarmonyMediaItem.hasPrefabSchematic(held)) {
-                    resolvedRef = CarriageFlowPrefabBridge.resolveIfPrefab(
-                            held, storeOpt.get(), HexieCore.bogeys(), HexieCore.couplers()).orElse(resolvedRef);
-                }
-                if (resolvedRef.isLoaded()) {
-                    Optional<byte[]> raw = storeOpt.get().get(resolvedRef.archiveHash());
-                    if (raw.isPresent()) {
-                        CrhArchive archive = CrhArchiveCodec.decode(raw.get());
-                        for (CrhArchive.CarriageEntry car : archive.carriages()) {
-                            double minX = Double.POSITIVE_INFINITY, maxX = Double.NEGATIVE_INFINITY;
-                            double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
-                            List<ModelPartRef> parts = new ArrayList<>(Math.min(car.blocks().size(), 1024));
-                            for (var entry : car.blocks().entrySet()) {
-                                Cell c = entry.getKey();
-                                BlockStateData b = entry.getValue();
-                                if (b == null || b.isAir()) continue;
-                                if (c.x() < minX) minX = c.x();
-                                if (c.x() + 1 > maxX) maxX = c.x() + 1;
-                                if (c.y() < minY) minY = c.y();
-                                if (c.y() + 1 > maxY) maxY = c.y() + 1;
-                                if (!CarriageDynamicVisualEmitter.isDynamicallyReplacedInBody(b)) {
-                                    parts.add(ModelPartRef.of(
-                                            CarriageRenderEmitter.blockStateGeometryId(b), "solid",
-                                            RenderPose.translated(c.x(), c.y(), c.z())));
-                                }
-                            }
-                            if (!Double.isFinite(minX)) { minX = -1.6; maxX = 1.6; minY = 0.0; maxY = 3.8; }
-                            cars.add(new CachedDeployPreviewCar(
-                                    Math.max(1.5, car.halfLengthFront()),
-                                    Math.max(1.5, car.halfLengthRear()),
-                                    minX, maxX, minY, maxY,
-                                    BogeyTuning.heightOffset(car.floorHeight()),
-                                    car.reversedInConsist(),
-                                    List.copyOf(parts)));
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-            // Fall back to summary wireframe box below
-        }
-        if (cars.isEmpty()) {
-            int count = Math.max(1, ref.carriageCount());
-            double perLen = ref.totalLengthMeters() > 1.0 ? (ref.totalLengthMeters() / count) : 22.0;
-            double half = Math.max(2.0, perLen * 0.5);
-            double fOff = BogeyTuning.heightOffset(ref.floorHeight());
-            for (int i = 0; i < count; i++) {
-                cars.add(new CachedDeployPreviewCar(half, half, -1.6, 1.6, 0.0, 3.8, fOff, false, List.of()));
-            }
-        }
-        CachedDeployPreview built = new CachedDeployPreview(cacheKey, List.copyOf(cars));
-        cachedMediaPreview = built;
-        return built;
-    }
-
-    private static void addOrientedWireBox(
-            List<GizmoOverlaySubmission.GizmoPrimitive> out,
-            RenderPose pose,
-            double x0, double y0, double z0,
-            double x1, double y1, double z1,
-            int argb) {
-        Vec c000 = pose.transformPoint(new Vec(x0, y0, z0));
-        Vec c100 = pose.transformPoint(new Vec(x1, y0, z0));
-        Vec c101 = pose.transformPoint(new Vec(x1, y0, z1));
-        Vec c001 = pose.transformPoint(new Vec(x0, y0, z1));
-        Vec c010 = pose.transformPoint(new Vec(x0, y1, z0));
-        Vec c110 = pose.transformPoint(new Vec(x1, y1, z0));
-        Vec c111 = pose.transformPoint(new Vec(x1, y1, z1));
-        Vec c011 = pose.transformPoint(new Vec(x0, y1, z1));
-        // Bottom loop
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c000, c100, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c100, c101, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c101, c001, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c001, c000, argb, 2.0f, true));
-        // Top loop
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c010, c110, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c110, c111, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c111, c011, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c011, c010, argb, 2.0f, true));
-        // 4 vertical edges
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c000, c010, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c100, c110, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c101, c111, argb, 2.0f, true));
-        out.add(GizmoOverlaySubmission.GizmoPrimitive.line(c001, c011, argb, 2.0f, true));
+    private void stopMediaPreview() {
+        if (mediaPreview == null) return;
+        mediaPreview.close(tickCounter);
+        mediaPreview = null;
     }
 
     private void emitNormalPanelExtensionPreview(ClientLevel level, Player player, ItemStack held, BlockHitResult hit) {
@@ -2573,7 +2302,7 @@ public final class NeoForgeWorldRenderBridge {
                     continue;
                 }
                 BlockState st = level.getBlockState(bp);
-                if (st.isAir()) continue;
+                if (!StickerClientController.isWorldStickerSurface(st)) continue;
                 hostSig = hostSig * 31L + bp.asLong();
                 hostSig = hostSig * 31L + Block.getId(st);
                 BlockEntity be = level.getBlockEntity(bp);
@@ -2869,7 +2598,7 @@ public final class NeoForgeWorldRenderBridge {
         for (BlockPos bp : sampleBlocks) {
             if (!level.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) continue;
             BlockState st = level.getBlockState(bp);
-            if (st.isAir()) continue;
+            if (!StickerClientController.isWorldStickerSurface(st)) continue;
             sig = sig * 31L + bp.asLong();
             sig = sig * 31L + Block.getId(st);
             BlockEntity be = level.getBlockEntity(bp);
@@ -2901,7 +2630,7 @@ public final class NeoForgeWorldRenderBridge {
         for (BlockPos bp : sampleBlocks) {
             if (!level.hasChunk(bp.getX() >> 4, bp.getZ() >> 4)) continue;
             BlockState st = level.getBlockState(bp);
-            if (st.isAir()) continue;
+            if (!StickerClientController.isWorldStickerSurface(st)) continue;
             BlockEntity be = level.getBlockEntity(bp);
             double x = bp.getX() - origin.x(), y = bp.getY() - origin.y(), z = bp.getZ() - origin.z();
             PaintModelCache.Key model;
@@ -2944,17 +2673,12 @@ public final class NeoForgeWorldRenderBridge {
         lastDraftMeshRev = Long.MIN_VALUE;
         lastStickerPreviewSig = Long.MIN_VALUE;
         lastFreePaintPreviewSig = Long.MIN_VALUE;
-        lastMediaDeployPreviewSig = Long.MIN_VALUE;
-        if (!previewActive && activeMediaPreviewCarCount == 0) return;
+        stopMediaPreview();
+        if (!previewActive) return;
         previewActive = false;
         RenderSubmission.Builder pb = RenderSubmission.builder(RenderSubmission.SOURCE_PREVIEW, tickCounter, 0.0f);
         pb.removeGroup(GROUP_GHOST_PREVIEW);
-        for (int i = 0; i < activeMediaPreviewCarCount; i++) {
-            pb.removeGroup(GROUP_MEDIA_PREVIEW_BASE + i);
-        }
-        activeMediaPreviewCarCount = 0;
         pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_FREEPLACE_GRID, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
-        pb.addGizmoOverlay(new GizmoOverlaySubmission(GIZMO_MEDIA_DEPLOY, ActionGroupFrame.ROOT_PARENT, RenderPose.IDENTITY, List.of()));
         HexieCore.renderer().submit(pb.build());
     }
 

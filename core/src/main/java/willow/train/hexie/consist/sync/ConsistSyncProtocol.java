@@ -527,7 +527,7 @@ public final class ConsistSyncProtocol {
         return edges;
     }
 
-    private static void writeEdgeGeometry(DataOutputStream out, EdgeGeometry edge) throws IOException {
+    public static void writeEdgeGeometry(DataOutputStream out, EdgeGeometry edge) throws IOException {
         out.writeLong(edge.edgeId());
         out.writeLong(edge.fromNode());
         out.writeLong(edge.toNode());
@@ -548,7 +548,7 @@ public final class ConsistSyncProtocol {
         }
     }
 
-    private static EdgeGeometry readEdgeGeometry(DataInputStream in) throws IOException {
+    public static EdgeGeometry readEdgeGeometry(DataInputStream in) throws IOException {
         long edgeId = in.readLong();
         long fromNode = in.readLong();
         long toNode = in.readLong();

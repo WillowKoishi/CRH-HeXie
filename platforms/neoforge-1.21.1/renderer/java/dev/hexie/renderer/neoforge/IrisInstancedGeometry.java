@@ -618,50 +618,6 @@ final class IrisInstancedGeometry {
             }
         }
 
-        private CompiledGroup(Long boxedGroupId, boolean fixedWorld, CompiledMesh[] compiled, RendererBackend.Submesh[] submeshes,
-                              Pose[] localPoses, InstanceStyle[] partStyles, boolean[] localLinearNonIdentity,
-                              float[] localTx, float[] localTy, float[] localTz) {
-            this.groupId = boxedGroupId.longValue();
-            this.boxedGroupId = boxedGroupId;
-            this.fixedWorld = fixedWorld;
-            this.count = compiled.length;
-            this.compiled = compiled;
-            this.submeshes = submeshes;
-            this.localPoses = localPoses;
-            this.partStyles = partStyles;
-            this.localLinearNonIdentity = localLinearNonIdentity;
-            this.localTx = localTx;
-            this.localTy = localTy;
-            this.localTz = localTz;
-        }
-
-        static CompiledGroup merge(CompiledGroup a, CompiledGroup b) {
-            int n = a.count + b.count;
-            CompiledMesh[] c = new CompiledMesh[n];
-            RendererBackend.Submesh[] s = new RendererBackend.Submesh[n];
-            Pose[] lp = new Pose[n];
-            InstanceStyle[] ps = new InstanceStyle[n];
-            boolean[] lin = new boolean[n];
-            float[] lx = new float[n], ly = new float[n], lz = new float[n];
-            System.arraycopy(a.compiled, 0, c, 0, a.count);
-            System.arraycopy(b.compiled, 0, c, a.count, b.count);
-            System.arraycopy(a.submeshes, 0, s, 0, a.count);
-            System.arraycopy(b.submeshes, 0, s, a.count, b.count);
-            System.arraycopy(a.localPoses, 0, lp, 0, a.count);
-            System.arraycopy(b.localPoses, 0, lp, a.count, b.count);
-            System.arraycopy(a.partStyles, 0, ps, 0, a.count);
-            System.arraycopy(b.partStyles, 0, ps, a.count, b.count);
-            System.arraycopy(a.localLinearNonIdentity, 0, lin, 0, a.count);
-            System.arraycopy(b.localLinearNonIdentity, 0, lin, a.count, b.count);
-            System.arraycopy(a.localTx, 0, lx, 0, a.count);
-            System.arraycopy(b.localTx, 0, lx, a.count, b.count);
-            System.arraycopy(a.localTy, 0, ly, 0, a.count);
-            System.arraycopy(b.localTy, 0, ly, a.count, b.count);
-            System.arraycopy(a.localTz, 0, lz, 0, a.count);
-            System.arraycopy(b.localTz, 0, lz, a.count, b.count);
-            return new CompiledGroup(a.boxedGroupId, a.fixedWorld && b.fixedWorld, c, s, lp, ps, lin, lx, ly, lz);
-        }
-
         void ensureResolved(IrisArena arena) {
             if (resolvedArena == arena && slots != null) return;
             SharedSlot[] arr = new SharedSlot[count];
@@ -1213,25 +1169,19 @@ final class IrisInstancedGeometry {
         final int entryCount;
         final boolean hasEntityLight;
         final boolean hasDecal;
-        final boolean hasPaint;
         final boolean includesTranslucentTintOpaque;
-        boolean hasUnstyledBucket;
 
         GroupContribution(RendererBackend.Section section,
                           Map<BucketKey, CompiledGroup> byBucket,
                           int entryCount,
                           boolean hasEntityLight,
                           boolean hasDecal,
-                          boolean hasPaint,
-                          boolean hasUnstyledBucket,
                           boolean includesTranslucentTintOpaque) {
             this.section = section;
             this.byBucket = byBucket;
             this.entryCount = entryCount;
             this.hasEntityLight = hasEntityLight;
             this.hasDecal = hasDecal;
-            this.hasPaint = hasPaint;
-            this.hasUnstyledBucket = hasUnstyledBucket;
             this.includesTranslucentTintOpaque = includesTranslucentTintOpaque;
         }
     }
@@ -1241,15 +1191,11 @@ final class IrisInstancedGeometry {
         long changeSeq = -1L;
         long clearGen = Long.MIN_VALUE;
         long dynamicTexRev = Long.MIN_VALUE;
-        long paintTexRev = Long.MIN_VALUE;
-        long paintChangeSeq = -1L;
-        long paintClearGen = Long.MIN_VALUE;
+        final MaterialChanges materials = new MaterialChanges();
         String[] dynamicDecalMaterials = new String[0];
-        boolean eligible = true;
         int entityLightGroupCount;
         int totalEntries;
         final Map<Long, GroupContribution> liveGroups = new HashMap<>();
-        final Set<Long> translucentTintGroups = new HashSet<>();
         final Map<BucketKey, RenderTypeBucket> bucketMap = new LinkedHashMap<>();
         RenderTypeBucket[] buckets = new RenderTypeBucket[0];
         boolean bucketsArrayDirty;
@@ -1258,14 +1204,12 @@ final class IrisInstancedGeometry {
             for (var b : bucketMap.values()) b.disposeGpu();
             bucketMap.clear();
             liveGroups.clear();
-            translucentTintGroups.clear();
+            materials.clear();
             buckets = new RenderTypeBucket[0];
             dynamicDecalMaterials = new String[0];
             entityLightGroupCount = 0;
             totalEntries = 0;
             bucketsArrayDirty = false;
-            paintChangeSeq = -1L;
-            paintClearGen = Long.MIN_VALUE;
         }
     }
 
@@ -1597,8 +1541,7 @@ final class IrisInstancedGeometry {
 
     private static GroupContribution addContribution(CompiledPassCache cache, int layerIdx, Pass basePass,
                                                      StandardGeometry.GroupBucketCache gbc,
-                                                     Map<Long, InstanceStyle> groupStyles,
-                                                     Set<String> decalMatsOut) {
+                                                     Map<Long, InstanceStyle> groupStyles) {
         InstanceStyle gStyle = groupStyles.isEmpty() ? null : groupStyles.get(gbc.boxedGroupId);
         boolean includeOpaque = layerIdx == 2 && gStyle != null && gStyle.isTranslucentTint()
                 && (gbc.entriesForLayer(0).length > 0 || gbc.entriesForLayer(1).length > 0);
@@ -1620,8 +1563,6 @@ final class IrisInstancedGeometry {
         Map<BucketKey, List<InstanceStyle>> stylesByBucket = null;
         boolean hasEntityLight = false;
         boolean hasDecal = false;
-        boolean hasPaint = false;
-        boolean hasUnstyled = false;
         int validEntries = 0;
 
         boolean isStaticWorld = gbc.section.revision().host() instanceof dev.hexie.renderer.StructureRevision.SurfaceHostId.World;
@@ -1637,20 +1578,16 @@ final class IrisInstancedGeometry {
                 String mat = pe.mesh().material();
                 if (mat.startsWith("decal:")) {
                     hasDecal = true;
-                    if (decalMatsOut != null) decalMatsOut.add(mat);
-                } else if (BakedPaintTextureCache.isPaintMaterial(mat)) {
-                    hasPaint = true;
                 }
                 ResourceLocation texLoc = StandardGeometry.resolveTexture(mat, basePass);
                 boolean useBlockFormat = InventoryMenu.BLOCK_ATLAS.equals(texLoc);
                 if (!useBlockFormat && layerIdx != 2) hasEntityLight = true;
-                RenderType rt = StandardGeometry.renderTypeFor(basePass, texLoc, useBlockFormat);
+                RenderType rt = StandardGeometry.renderTypeFor(basePass, texLoc, useBlockFormat, mat);
 
                 Pose lp = pe.localPose();
                 boolean localMirrored = lp != Pose.IDENTITY && lp.flipsWinding();
                 InstanceStyle partStyle = resolvePartStyle(pe);
                 boolean partStyled = groupHasStyle || !partStyle.isDefault();
-                if (!partStyled) hasUnstyled = true;
                 BucketKey bk = new BucketKey(rt, localMirrored, partStyled, fixedWorld);
 
                 if (byBucket == null) {
@@ -1681,63 +1618,7 @@ final class IrisInstancedGeometry {
         }
         cache.totalEntries += validEntries;
         if (hasEntityLight) cache.entityLightGroupCount++;
-        return new GroupContribution(gbc.section, groupByBucket, validEntries, hasEntityLight, hasDecal, hasPaint,
-                hasUnstyled, includeOpaque);
-    }
-
-    /**
-     * Promotes ONLY groups with a dynamic non-default {@link InstanceStyle} in {@code groupStyles}
-     * from unstyled buckets to matching styled buckets, keeping unstyled buckets free of style overhead.
-     */
-    private static void promoteDynamicStyledGroups(CompiledPassCache cache, Map<Long, InstanceStyle> groupStyles) {
-        if (groupStyles.isEmpty()) return;
-        boolean promotedAny = false;
-        for (var e : groupStyles.entrySet()) {
-            InstanceStyle st = e.getValue();
-            if (st == null || st.isDefault()) continue;
-            GroupContribution gc = cache.liveGroups.get(e.getKey());
-            if (gc == null || !gc.hasUnstyledBucket) continue;
-
-            List<BucketKey> toPromote = null;
-            for (BucketKey bk : gc.byBucket.keySet()) {
-                if (!bk.styled()) {
-                    if (toPromote == null) toPromote = new ArrayList<>(2);
-                    toPromote.add(bk);
-                }
-            }
-            if (toPromote != null) {
-                for (int i = 0; i < toPromote.size(); i++) {
-                    BucketKey oldKey = toPromote.get(i);
-                    CompiledGroup cg = gc.byBucket.remove(oldKey);
-                    if (cg == null) continue;
-                    RenderTypeBucket oldBucket = cache.bucketMap.get(oldKey);
-                    if (oldBucket != null) oldBucket.removeGroup(cg);
-
-                    BucketKey newKey = new BucketKey(oldKey.type(), oldKey.mirrored(), true, oldKey.fixedBucket());
-                    RenderTypeBucket newBucket = cache.bucketMap.get(newKey);
-                    if (newBucket == null) {
-                        newBucket = new RenderTypeBucket(newKey.type(), newKey.mirrored(), true, newKey.fixedBucket());
-                        cache.bucketMap.put(newKey, newBucket);
-                        cache.bucketsArrayDirty = true;
-                    }
-                    CompiledGroup existingStyled = gc.byBucket.get(newKey);
-                    if (existingStyled != null) {
-                        newBucket.removeGroup(existingStyled);
-                        CompiledGroup merged = CompiledGroup.merge(existingStyled, cg);
-                        newBucket.addGroup(merged);
-                        gc.byBucket.put(newKey, merged);
-                    } else {
-                        newBucket.addGroup(cg);
-                        gc.byBucket.put(newKey, cg);
-                    }
-                    promotedAny = true;
-                }
-            }
-            gc.hasUnstyledBucket = false;
-        }
-        if (promotedAny) {
-            pruneEmptyBucketsAndRefresh(cache);
-        }
+        return new GroupContribution(gbc.section, groupByBucket, validEntries, hasEntityLight, hasDecal, includeOpaque);
     }
 
     private static void pruneEmptyBucketsAndRefresh(CompiledPassCache cache) {
@@ -1756,13 +1637,12 @@ final class IrisInstancedGeometry {
             RenderTypeBucket[] arr = cache.bucketMap.values().toArray(RenderTypeBucket[]::new);
             if (arr.length > 1) {
                 // Group identical RenderTypes adjacent so Phase 2 shares ONE setupRenderState()/shader.apply()
-                // across fixed/dynamic/mirrored/styled sub-buckets; on layer 2 keep RenderType.translucent() strictly LAST!
+                // across sub-buckets. Draw translucent text, then block glass, then display covers.
                 final boolean transLayer = cache == LAYER_CACHES[2];
-                final RenderType blockTranslucent = transLayer ? RenderType.translucent() : null;
                 Arrays.sort(arr, (a, b) -> {
                     if (transLayer) {
-                        int ka = a.type == blockTranslucent ? 1 : 0;
-                        int kb = b.type == blockTranslucent ? 1 : 0;
+                        int ka = PanelGlassRenderType.translucentOrder(a.type);
+                        int kb = PanelGlassRenderType.translucentOrder(b.type);
                         if (ka != kb) return Integer.compare(ka, kb);
                     }
                     int cmp = Integer.compare(System.identityHashCode(a.type), System.identityHashCode(b.type));
@@ -1792,83 +1672,6 @@ final class IrisInstancedGeometry {
         }
     }
 
-    /**
-     * Routes groups with a dynamic translucent-alpha {@link InstanceStyle} into the translucent layer cache
-     * (with their SOLID/CUTOUT entries compiled as translucent) and restores them when they become opaque again.
-     */
-    private static void syncTranslucentTintGroups(CompiledPassCache cache,
-                                                  Map<Long, StandardGeometry.GroupBucketCache> groupBuckets,
-                                                  Map<Long, InstanceStyle> groupStyles) {
-        if (groupStyles.isEmpty() && cache.translucentTintGroups.isEmpty()) return;
-        boolean changed = false;
-        Set<String> newDecals = null;
-
-        if (!cache.translucentTintGroups.isEmpty()) {
-            var it = cache.translucentTintGroups.iterator();
-            while (it.hasNext()) {
-                Long boxedId = it.next();
-                InstanceStyle st = groupStyles.isEmpty() ? null : groupStyles.get(boxedId);
-                if (st != null && st.isTranslucentTint()) continue;
-                it.remove();
-                GroupContribution gc = cache.liveGroups.remove(boxedId);
-                if (gc != null) {
-                    removeContribution(cache, gc);
-                    changed = true;
-                }
-                StandardGeometry.GroupBucketCache gbc = groupBuckets.get(boxedId);
-                if (gbc != null && gbc.entriesForLayer(2).length > 0) {
-                    if (newDecals == null) newDecals = new LinkedHashSet<>();
-                    GroupContribution next = addContribution(cache, 2, Pass.TRANSLUCENT, gbc, groupStyles, newDecals);
-                    if (next != null) {
-                        cache.liveGroups.put(boxedId, next);
-                    }
-                    changed = true;
-                }
-            }
-        }
-
-        if (!groupStyles.isEmpty()) {
-            for (var e : groupStyles.entrySet()) {
-                InstanceStyle st = e.getValue();
-                if (st == null || !st.isTranslucentTint()) continue;
-                Long boxedId = e.getKey();
-                if (cache.translucentTintGroups.contains(boxedId)) continue;
-                StandardGeometry.GroupBucketCache gbc = groupBuckets.get(boxedId);
-                if (gbc == null || (gbc.entriesForLayer(0).length == 0 && gbc.entriesForLayer(1).length == 0)) continue;
-
-                GroupContribution prev = cache.liveGroups.remove(boxedId);
-                if (prev != null) {
-                    removeContribution(cache, prev);
-                }
-                if (newDecals == null) newDecals = new LinkedHashSet<>();
-                GroupContribution next = addContribution(cache, 2, Pass.TRANSLUCENT, gbc, groupStyles, newDecals);
-                if (next != null) {
-                    cache.liveGroups.put(boxedId, next);
-                    if (next.includesTranslucentTintOpaque) {
-                        cache.translucentTintGroups.add(boxedId);
-                    }
-                }
-                if (prev != null || next != null) {
-                    changed = true;
-                }
-            }
-        }
-
-        if (changed) {
-            pruneEmptyBucketsAndRefresh(cache);
-            if ((newDecals != null && !newDecals.isEmpty()) || cache.dynamicDecalMaterials.length > 0) {
-                Set<String> allDecals = new LinkedHashSet<>();
-                for (var e : cache.liveGroups.entrySet()) {
-                    if (!e.getValue().hasDecal) continue;
-                    var gbc = groupBuckets.get(e.getKey());
-                    if (gbc == null) continue;
-                    collectDecals(gbc, 2, e.getValue().includesTranslucentTintOpaque, allDecals);
-                }
-                cache.dynamicDecalMaterials = allDecals.isEmpty() ? new String[0] : allDecals.toArray(String[]::new);
-            }
-        }
-    }
-
     private static final it.unimi.dsi.fastutil.longs.LongOpenHashSet irisChangedScratch =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet(64);
 
@@ -1879,18 +1682,6 @@ final class IrisInstancedGeometry {
      * - Removed groups are tombstoned in O(1) with 0 bytes uploaded until tombstone ratio > 33%.
      * - Added groups append ONLY their delta PartRecords to the tail of partSsbo!
      */
-    private static boolean irisMatchesAnyPaintId(StandardGeometry.PassEntry[] entries, Set<String> changedPaintIds) {
-        if (entries == null || changedPaintIds == null || changedPaintIds.isEmpty()) return false;
-        for (int i = 0; i < entries.length; i++) {
-            String mat = entries[i].mesh().material();
-            if (BakedPaintTextureCache.isPaintMaterial(mat)
-                    && changedPaintIds.contains(BakedPaintTextureCache.extractPaintId(mat))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private static CompiledPassCache ensurePassCache(Pass pass,
                                                      Map<Long, StandardGeometry.GroupBucketCache> groupBuckets,
                                                      Map<Long, InstanceStyle> groupStyles) {
@@ -1899,17 +1690,14 @@ final class IrisInstancedGeometry {
         CompiledPassCache cache = LAYER_CACHES[layerIdx];
         var eng = engine();
         long ver = eng.sectionsVersion();
-        long paintRev = BakedPaintTextureCache.revision();
-        boolean paintRefreshed = cache.paintTexRev != paintRev;
+        cache.materials.update(groupStyles, layerIdx == 2);
         boolean decalRefreshed = cache.dynamicDecalMaterials.length > 0
                 && (StandardGeometry.refreshDynamicDecals(cache.dynamicDecalMaterials, basePass)
                 || cache.dynamicTexRev != StandardGeometry.dynamicTextureRevision());
-        if (cache.sectionsVersion == ver && !decalRefreshed && !paintRefreshed) {
+        if (cache.sectionsVersion == ver && !decalRefreshed && cache.materials.changed.isEmpty()) {
             return cache;
         }
         cache.sectionsVersion = ver;
-        cache.paintTexRev = paintRev;
-        cache.eligible = true;
 
         if (groupBuckets.isEmpty()) {
             if (!cache.liveGroups.isEmpty() || !cache.bucketMap.isEmpty()) {
@@ -1921,40 +1709,16 @@ final class IrisInstancedGeometry {
             return cache;
         }
 
-        Set<String> newDecals = null;
+        boolean decalsChanged = decalRefreshed;
         long curClearGen = eng.clearGeneration();
-        boolean fullPaintRebuild = false;
-        Set<String> changedPaintIds = null;
-        if (paintRefreshed) {
-            changedPaintIds = new HashSet<>(8);
-            long nextPaintSeq = BakedPaintTextureCache.copyChangedPaintIdsSince(
-                    cache.paintChangeSeq, cache.paintClearGen, changedPaintIds);
-            if (nextPaintSeq >= 0L) {
-                cache.paintChangeSeq = nextPaintSeq;
-            } else {
-                cache.paintClearGen = BakedPaintTextureCache.clearGeneration();
-                cache.paintChangeSeq = BakedPaintTextureCache.currentChangeLogSeq();
-                fullPaintRebuild = true;
-            }
-        }
         irisChangedScratch.clear();
-        long nextSeq = (!decalRefreshed && !fullPaintRebuild)
+        long nextSeq = !decalRefreshed
                 ? eng.copyChangedGroupsSince(cache.changeSeq, cache.clearGen, irisChangedScratch)
                 : -1L;
 
         if (nextSeq >= 0L) {
             cache.changeSeq = nextSeq;
-            if (changedPaintIds != null && !changedPaintIds.isEmpty() && !cache.liveGroups.isEmpty()) {
-                for (var e : cache.liveGroups.entrySet()) {
-                    if (!e.getValue().hasPaint) continue;
-                    Long boxedId = e.getKey();
-                    if (irisChangedScratch.contains(boxedId.longValue())) continue;
-                    StandardGeometry.GroupBucketCache gbc = groupBuckets.get(boxedId);
-                    if (gbc != null && irisMatchesAnyPaintId(gbc.entriesForLayer(layerIdx), changedPaintIds)) {
-                        irisChangedScratch.add(boxedId.longValue());
-                    }
-                }
-            }
+            irisChangedScratch.addAll(cache.materials.changed);
             var it = irisChangedScratch.iterator();
             while (it.hasNext()) {
                 Long boxedId = Long.valueOf(it.nextLong());
@@ -1964,26 +1728,22 @@ final class IrisInstancedGeometry {
                 boolean wantTranslucentOpaque = gStyle != null && gStyle.isTranslucentTint()
                         && gbc != null && (gbc.entriesForLayer(0).length > 0 || gbc.entriesForLayer(1).length > 0);
                 boolean hasLayerEntries = gbc != null && (gbc.entriesForLayer(layerIdx).length > 0 || wantTranslucentOpaque);
-                boolean paintHit = changedPaintIds != null && !changedPaintIds.isEmpty()
-                        && gbc != null && irisMatchesAnyPaintId(gbc.entriesForLayer(layerIdx), changedPaintIds);
 
                 if (prev != null) {
-                    if (gbc != null && gbc.section == prev.section && hasLayerEntries && !paintHit
+                    if (gbc != null && gbc.section == prev.section && hasLayerEntries
+                            && !cache.materials.changed.contains(boxedId.longValue())
                             && prev.includesTranslucentTintOpaque == wantTranslucentOpaque) {
                         continue;
                     }
                     removeContribution(cache, prev);
-                    if (prev.includesTranslucentTintOpaque) cache.translucentTintGroups.remove(boxedId);
+                    decalsChanged |= prev.hasDecal;
                     cache.liveGroups.remove(boxedId);
                 }
                 if (!hasLayerEntries) continue;
-                if (newDecals == null) newDecals = new LinkedHashSet<>();
-                GroupContribution gc = addContribution(cache, layerIdx, basePass, gbc, groupStyles, newDecals);
+                GroupContribution gc = addContribution(cache, layerIdx, basePass, gbc, groupStyles);
                 if (gc != null) {
                     cache.liveGroups.put(boxedId, gc);
-                    if (gc.includesTranslucentTintOpaque) {
-                        cache.translucentTintGroups.add(boxedId);
-                    }
+                    decalsChanged |= gc.hasDecal;
                 }
             }
         } else {
@@ -2003,9 +1763,9 @@ final class IrisInstancedGeometry {
                     if (gbc == null || gbc.section != gc.section || !hasLayerEntries
                             || gc.includesTranslucentTintOpaque != wantTranslucentOpaque
                             || (decalRefreshed && gc.hasDecal)
-                            || (paintRefreshed && gc.hasPaint)) {
+                            || cache.materials.changed.contains(e.getKey().longValue())) {
                         removeContribution(cache, gc);
-                        if (gc.includesTranslucentTintOpaque) cache.translucentTintGroups.remove(e.getKey());
+                        decalsChanged |= gc.hasDecal;
                         it.remove();
                     }
                 }
@@ -2020,13 +1780,10 @@ final class IrisInstancedGeometry {
                 boolean wantTranslucentOpaque = gStyle != null && gStyle.isTranslucentTint()
                         && (gbc.entriesForLayer(0).length > 0 || gbc.entriesForLayer(1).length > 0);
                 if (gbc.entriesForLayer(layerIdx).length == 0 && !wantTranslucentOpaque) continue;
-                if (newDecals == null) newDecals = new LinkedHashSet<>();
-                GroupContribution gc = addContribution(cache, layerIdx, basePass, gbc, groupStyles, newDecals);
+                GroupContribution gc = addContribution(cache, layerIdx, basePass, gbc, groupStyles);
                 if (gc != null) {
                     cache.liveGroups.put(boxedId, gc);
-                    if (gc.includesTranslucentTintOpaque) {
-                        cache.translucentTintGroups.add(boxedId);
-                    }
+                    decalsChanged |= gc.hasDecal;
                 }
             }
         }
@@ -2035,7 +1792,7 @@ final class IrisInstancedGeometry {
         pruneEmptyBucketsAndRefresh(cache);
 
         // 4. Maintain dynamic decal material list only when decal groups changed
-        if (decalRefreshed || (newDecals != null && !newDecals.isEmpty())) {
+        if (decalsChanged) {
             Set<String> allDecals = new LinkedHashSet<>();
             for (var e : cache.liveGroups.entrySet()) {
                 if (!e.getValue().hasDecal) continue;
@@ -2067,11 +1824,6 @@ final class IrisInstancedGeometry {
         boolean opaquePass = !shadow && layerIndex(pass) != 2;
         Map<Long, InstanceStyle> groupStyles = scene.groupStyles();
         CompiledPassCache cache = ensurePassCache(pass, groupBuckets, groupStyles);
-        if (pass == Pass.TRANSLUCENT) {
-            syncTranslucentTintGroups(cache, groupBuckets, groupStyles);
-        }
-        promoteDynamicStyledGroups(cache, groupStyles);
-        if (!cache.eligible) return false;
         if (cache.buckets.length == 0) return true;
 
         var deformed = scene.deformed();
@@ -2083,8 +1835,9 @@ final class IrisInstancedGeometry {
         VertexFormat format = null;
         for (RenderTypeBucket bucket : cache.buckets) {
             if (bucket.livePartCount <= 0) continue;
-            if (bucket.type != checkedType) {
-                checkedType = bucket.type;
+            RenderType type = PanelGlassRenderType.forPass(bucket.type, shadow);
+            if (type != checkedType) {
+                checkedType = type;
                 checkedType.setupRenderState();
                 try {
                     ShaderInstance shader = RenderSystem.getShader();
@@ -2530,11 +2283,18 @@ final class IrisInstancedGeometry {
                 int ai = 0;
                 while (ai < activeCount) {
                     RenderTypeBucket firstBucket = activeBucketsScratch[ai];
-                    RenderType groupType = firstBucket.type;
+                    RenderType groupType = PanelGlassRenderType.forPass(firstBucket.type, shadow);
 
                     int groupEnd = ai + 1;
-                    while (groupEnd < activeCount && activeBucketsScratch[groupEnd].type == groupType) {
+                    while (groupEnd < activeCount && activeBucketsScratch[groupEnd].type == firstBucket.type) {
                         groupEnd++;
+                    }
+
+                    // The CPU fallback runs after MDI. Defer covers with any pending text draws.
+                    if (groupType == PanelGlassRenderType.COVER && !outDeformedFallback.isEmpty()) {
+                        for (int i = ai; i < groupEnd; i++) outDeformedFallback.addAll(activeBucketsScratch[i].groupIds);
+                        ai = groupEnd;
+                        continue;
                     }
 
                     groupType.setupRenderState();
@@ -2563,7 +2323,8 @@ final class IrisInstancedGeometry {
                                 boolean isBlockType = groupType == RenderType.solid()
                                         || groupType == RenderType.cutoutMipped()
                                         || groupType == RenderType.cutout()
-                                        || groupType == RenderType.translucent();
+                                        || groupType == RenderType.translucent()
+                                        || groupType == PanelGlassRenderType.COVER;
                                 glUniform1i(locs.locBlockShade, isBlockType ? 1 : 0);
                             }
                             if (locs.locTint >= 0) {

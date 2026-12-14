@@ -94,6 +94,14 @@ public final class DeployAndPickupService {
 
     private DeployAndPickupService() {}
 
+    private static Collection<Long> nearbyCandidates(TrackNetwork network, Collection<Long> known, Vec center,
+                                                     double radius) {
+        if (known.size() < 64) return known;
+        var local = new ArrayList<>(network.edgesNear(new Point3(center.x(), center.y(), center.z()), radius));
+        local.retainAll(known);
+        return local;
+    }
+
     /**
      * Raycasts up to {@link #MAX_FLOATING_RAIL_RAYCAST_METERS} (4.5m) directly against Z1 track edge polylines,
      * supporting floating rails with no underlying terrain block.
@@ -123,7 +131,7 @@ public final class DeployAndPickupService {
         double bestRayT = Double.POSITIVE_INFINITY;
         RailHit best = null;
 
-        for (Long edgeId : candidateEdgeIds) {
+        for (Long edgeId : nearbyCandidates(network, candidateEdgeIds, eyeOrigin, maxDistanceMeters + RAIL_HIT_RADIUS_METERS)) {
             if (edgeId == null || !network.hasEdge(edgeId)) continue;
             EdgeGeometry geom = network.graph().geometry(edgeId);
             List<Point3> pts = geom.samples();
@@ -175,7 +183,7 @@ public final class DeployAndPickupService {
 
         double bestDistSq = maxRadiusMeters * maxRadiusMeters;
         RailHit best = null;
-        for (Long edgeId : candidateEdgeIds) {
+        for (Long edgeId : nearbyCandidates(network, candidateEdgeIds, targetPoint, maxRadiusMeters)) {
             if (edgeId == null || !network.hasEdge(edgeId)) continue;
             EdgeGeometry geom = network.graph().geometry(edgeId);
             List<Point3> pts = geom.samples();
@@ -430,98 +438,122 @@ public final class DeployAndPickupService {
                 retainedAssets.add(e.getKey());
             }
 
-            UUID freshTrainId = UUID.randomUUID();
-            List<CrhArchive.CarriageEntry> carEntries = archive.carriages();
-            List<UUID> orderedIds = new ArrayList<>(carEntries.size());
-            List<Boolean> reversedList = new ArrayList<>(carEntries.size());
-            Map<UUID, CarriageDefinition> definitionsById = new LinkedHashMap<>(carEntries.size() * 2);
-            Map<UUID, CarriageBlockSpace> spacesByCarriage = new LinkedHashMap<>(carEntries.size() * 2);
-            List<List<CouplingEndpoint>> endpointsPerCarriage = new ArrayList<>(carEntries.size());
-
-            for (CrhArchive.CarriageEntry car : carEntries) {
-                UUID freshCarriageId = UUID.randomUUID();
-                orderedIds.add(freshCarriageId);
-                reversedList.add(car.reversedInConsist());
-
-                // Build CarriageBlockSpace and expand strong-typed API-4 sections BEFORE consist creation
-                // so listeners/sync immediately observe complete blocks + attachments and failures stay atomic.
-                CarriageBlockSpace space = new CarriageBlockSpace(freshCarriageId, 1L, markAssembledBlocks(car.blocks()));
-                Map<String, ArchiveParticipant.SectionData> sections = car.participantSections();
-                if (!sections.isEmpty()) {
-                    space.runBulkStructureEdit(() ->
-                            participants.expandAll(ArchiveParticipant.ExpandContext.ofCanonical(space), sections));
-                }
-                spacesByCarriage.put(freshCarriageId, space);
-
-                // Per-carriage canonical integer floorHeight (applied ONCE on read inside CarriageDefinition)
-                int carFloorHeight = CrhArchive.clampFloorHeight(car.floorHeight());
-                space.runBulkStructureEdit(() ->
-                        BogeySupportResolver.writeCarriageFloorHeight(space, carFloorHeight, bogeyRegistry));
-
-                List<BogeyDefinition> bogeys = buildCanonicalBogeys(car, space, bogeyRegistry);
-                List<CouplingEndpoint> endpoints = buildCanonicalCouplings(car, space, couplerRegistry,
-                        archive.kind() == CrhArchive.Kind.CONSIST);
-                endpointsPerCarriage.add(endpoints);
-
-                CarriageDefinition carDef = new CarriageDefinition(
-                        freshCarriageId,
-                        bogeys,
-                        endpoints,
-                        Math.max(1.0, car.halfLengthRear()),
-                        Math.max(1.0, car.halfLengthFront()),
-                        carFloorHeight);
-                definitionsById.put(freshCarriageId, carDef);
-            }
-
-            // Reconstruct ONLY intra-archive couplings from CONSIST archives (ZERO 36m auto-coupling!),
-            // normalizing frontIdx < rearIdx and respecting each carriage's reversedInConsist flag.
-            List<CouplingConnection> connections = new ArrayList<>(archive.couplings().size());
-            Set<UUID> usedEndpoints = new HashSet<>();
-            for (CrhArchive.CouplingSpec spec : archive.couplings()) {
-                if (spec.frontEndpoint() >= 0) {
-                    var a = endpointsPerCarriage.get(spec.frontCarriageIndex()).get(spec.frontEndpoint());
-                    var b = endpointsPerCarriage.get(spec.rearCarriageIndex()).get(spec.rearEndpoint());
-                    if (a.kind() != spec.kind() || !a.matches(b)
-                            || !usedEndpoints.add(a.id()) || !usedEndpoints.add(b.id())) {
-                        throw new IOException("Invalid stored coupling " + spec);
-                    }
-                    connections.add(new CouplingConnection(a.id(), b.id()));
-                    continue;
-                }
-                int frontIdx = Math.min(spec.frontCarriageIndex(), spec.rearCarriageIndex());
-                int rearIdx = Math.max(spec.frontCarriageIndex(), spec.rearCarriageIndex());
-                boolean frontRev = carEntries.get(frontIdx).reversedInConsist();
-                boolean rearRev = carEntries.get(rearIdx).reversedInConsist();
-                var link = CouplingRules.selectConnection(
-                        endpointsPerCarriage.get(frontIdx), frontRev, endpointsPerCarriage.get(rearIdx), rearRev,
-                        (a, b) -> a.kind() == spec.kind()
-                                && !usedEndpoints.contains(a.id()) && !usedEndpoints.contains(b.id())).orElse(null);
-                if (link == null) {
-                    assetStore.releaseAll(retainedAssets);
-                    return new DeployResult(false, null, "Could not restore legacy disc connection between carriages "
-                            + (frontIdx + 1) + " and " + (rearIdx + 1));
-                }
-                usedEndpoints.add(link.first());
-                usedEndpoints.add(link.second());
-                connections.add(link);
-            }
-
-            ConsistTopology spawned = consistManager.createConsist(
-                    freshTrainId,
-                    effectiveDimension,
-                    orderedIds,
-                    reversedList,
-                    definitionsById,
-                    spacesByCarriage,
-                    connections,
-                    VehicleKind.NATIVE);
-
+            ConsistTopology spawned = instantiate(archive, consistManager, participants, bogeyRegistry,
+                    couplerRegistry, effectiveDimension);
             return new DeployResult(true, spawned,
-                    "Deployed " + orderedIds.size() + " carriage(s) standalone onto edge " + targetRail.edge().edgeId());
+                    "Deployed " + spawned.orderedCarriages().size() + " carriage(s) standalone onto edge " + targetRail.edge().edgeId());
+        } catch (MissingLegacyCoupling failure) {
+            assetStore.releaseAll(retainedAssets);
+            return new DeployResult(false, null, failure.getMessage());
         } catch (IOException | RuntimeException | Error failure) {
             assetStore.releaseAll(retainedAssets);
             throw failure;
         }
+    }
+
+    /** Builds identical local spaces and running gear without publishing a train or leasing any assets. */
+    public static PreviewConsist preparePreview(CrhArchive archive, ArchiveParticipant.Registry participants,
+                                                BogeyRegistry bogeys, CouplerRegistry couplers) throws IOException {
+        ConsistManager isolated = new ConsistManager();
+        ConsistTopology topology = instantiate(archive, isolated, participants, bogeys, couplers,
+                ConsistTopology.DEFAULT_DIMENSION_ID);
+        return new PreviewConsist(topology, topology.orderedCarriages().stream()
+                .map(id -> isolated.blockSpace(id).orElseThrow()).toList());
+    }
+
+    public record PreviewConsist(ConsistTopology topology, List<CarriageBlockSpace> spaces) {}
+
+    private static final class MissingLegacyCoupling extends IOException {
+        MissingLegacyCoupling(String message) { super(message); }
+    }
+
+    private static ConsistTopology instantiate(CrhArchive archive, ConsistManager consistManager,
+                                                ArchiveParticipant.Registry participants, BogeyRegistry bogeyRegistry,
+                                                CouplerRegistry couplerRegistry, String effectiveDimension) throws IOException {
+        UUID freshTrainId = UUID.randomUUID();
+        List<CrhArchive.CarriageEntry> carEntries = archive.carriages();
+        List<UUID> orderedIds = new ArrayList<>(carEntries.size());
+        List<Boolean> reversedList = new ArrayList<>(carEntries.size());
+        Map<UUID, CarriageDefinition> definitionsById = new LinkedHashMap<>(carEntries.size() * 2);
+        Map<UUID, CarriageBlockSpace> spacesByCarriage = new LinkedHashMap<>(carEntries.size() * 2);
+        List<List<CouplingEndpoint>> endpointsPerCarriage = new ArrayList<>(carEntries.size());
+
+        for (CrhArchive.CarriageEntry car : carEntries) {
+            UUID freshCarriageId = UUID.randomUUID();
+            orderedIds.add(freshCarriageId);
+            reversedList.add(car.reversedInConsist());
+
+            // Build CarriageBlockSpace and expand strong-typed API-4 sections BEFORE consist creation
+            // so listeners/sync immediately observe complete blocks + attachments and failures stay atomic.
+            CarriageBlockSpace space = new CarriageBlockSpace(freshCarriageId, 1L, markAssembledBlocks(car.blocks()));
+            Map<String, ArchiveParticipant.SectionData> sections = car.participantSections();
+            if (!sections.isEmpty()) {
+                space.runBulkStructureEdit(() ->
+                        participants.expandAll(ArchiveParticipant.ExpandContext.ofCanonical(space), sections));
+            }
+            spacesByCarriage.put(freshCarriageId, space);
+
+            // Per-carriage canonical integer floorHeight (applied ONCE on read inside CarriageDefinition)
+            int carFloorHeight = CrhArchive.clampFloorHeight(car.floorHeight());
+            space.runBulkStructureEdit(() ->
+                    BogeySupportResolver.writeCarriageFloorHeight(space, carFloorHeight, bogeyRegistry));
+
+            List<BogeyDefinition> bogeys = buildCanonicalBogeys(car, space, bogeyRegistry);
+            List<CouplingEndpoint> endpoints = buildCanonicalCouplings(car, space, couplerRegistry,
+                    archive.kind() == CrhArchive.Kind.CONSIST);
+            endpointsPerCarriage.add(endpoints);
+
+            CarriageDefinition carDef = new CarriageDefinition(
+                    freshCarriageId,
+                    bogeys,
+                    endpoints,
+                    Math.max(1.0, car.halfLengthRear()),
+                    Math.max(1.0, car.halfLengthFront()),
+                    carFloorHeight);
+            definitionsById.put(freshCarriageId, carDef);
+        }
+
+        // Reconstruct ONLY intra-archive couplings from CONSIST archives (ZERO 36m auto-coupling!),
+        // normalizing frontIdx < rearIdx and respecting each carriage's reversedInConsist flag.
+        List<CouplingConnection> connections = new ArrayList<>(archive.couplings().size());
+        Set<UUID> usedEndpoints = new HashSet<>();
+        for (CrhArchive.CouplingSpec spec : archive.couplings()) {
+            if (spec.frontEndpoint() >= 0) {
+                var a = endpointsPerCarriage.get(spec.frontCarriageIndex()).get(spec.frontEndpoint());
+                var b = endpointsPerCarriage.get(spec.rearCarriageIndex()).get(spec.rearEndpoint());
+                if (a.kind() != spec.kind() || !a.matches(b)
+                        || !usedEndpoints.add(a.id()) || !usedEndpoints.add(b.id())) {
+                    throw new IOException("Invalid stored coupling " + spec);
+                }
+                connections.add(new CouplingConnection(a.id(), b.id()));
+                continue;
+            }
+            int frontIdx = Math.min(spec.frontCarriageIndex(), spec.rearCarriageIndex());
+            int rearIdx = Math.max(spec.frontCarriageIndex(), spec.rearCarriageIndex());
+            boolean frontRev = carEntries.get(frontIdx).reversedInConsist();
+            boolean rearRev = carEntries.get(rearIdx).reversedInConsist();
+            var link = CouplingRules.selectConnection(
+                    endpointsPerCarriage.get(frontIdx), frontRev, endpointsPerCarriage.get(rearIdx), rearRev,
+                    (a, b) -> a.kind() == spec.kind()
+                            && !usedEndpoints.contains(a.id()) && !usedEndpoints.contains(b.id())).orElse(null);
+            if (link == null) {
+                throw new MissingLegacyCoupling("Could not restore legacy disc connection between carriages "
+                        + (frontIdx + 1) + " and " + (rearIdx + 1));
+            }
+            usedEndpoints.add(link.first());
+            usedEndpoints.add(link.second());
+            connections.add(link);
+        }
+
+        return consistManager.createConsist(
+                freshTrainId,
+                effectiveDimension,
+                orderedIds,
+                reversedList,
+                definitionsById,
+                spacesByCarriage,
+                connections,
+                VehicleKind.NATIVE);
     }
 
     private static List<BogeyDefinition> buildCanonicalBogeys(

@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,13 +24,10 @@ import willow.train.hexie.custom.paint.PaintTypes.PaintLimits;
  * periodic 60-second GC sweep scheduling, per-player known-hash tracking, and 64 KiB
  * workbench asset chunk slicing.
  *
- * <p>Preserves exact original {@code PaintSyncEvents}, {@code PaintSyncAckC2SPacket},
- * {@code PaintBatchRequestC2SPacket}, {@code PaintBatchDataS2CPacket}, and
- * {@code ModelWorkbenchAssetRequestC2SPacket} semantics with zero Minecraft imports:
+ * <p>Login acknowledgements carry only the first bounded batch of the client's cache comparison.
  * <ul>
  *   <li>Login manifest push sends active paint hash set + saved presets ONCE (zero bulk image flood).</li>
- *   <li>Client ACK records every server-active hash absent from {@code missingHashes} as known on client disk,
- *       and immediately returns only the requested missing hashes for lazy serving.</li>
+ *   <li>Only explicit requests in the ACK are served. An omitted hash may still need a later batch.</li>
  *   <li>Event-driven delta broadcast pushes newly added paint PNG blobs ONLY to players who do not
  *       already hold those hashes.</li>
  *   <li>60-second ({@value #GC_INTERVAL_TICKS} ticks) sweep runs {@link CustomAssetLifecyclePolicy#sweepExpired}
@@ -208,12 +204,7 @@ public final class CustomAssetSyncPolicy {
 
     // ---- Client ACK & Lazy Batch Planning ----
 
-    /**
-     * Processes a client login manifest ACK matching {@code PaintSyncEvents.onClientAck}:
-     * marks every hash in {@code serverActiveHashes} not listed in {@code missingHashes} as already
-     * present in the player's local disk cache, and returns the bounded list of valid missing hashes
-     * to serve immediately.
-     */
+    /** The ACK is a partial request, so it cannot establish which other images the client holds. */
     public List<String> onClientAck(
             UUID playerId,
             long manifestVersion,
@@ -231,26 +222,10 @@ public final class CustomAssetSyncPolicy {
         if (playerId == null) {
             return List.of();
         }
-        Set<String> missingSet = new HashSet<>();
-        if (missingHashes != null) {
-            for (String h : missingHashes) {
-                if (AssetHash.isValidHex(h)) {
-                    missingSet.add(h);
-                }
-            }
-        }
-        Set<String> known = playerKnownHashes.computeIfAbsent(playerId, k -> ConcurrentHashMap.newKeySet());
-        if (serverActiveHashes != null) {
-            for (String h : serverActiveHashes) {
-                if (AssetHash.isValidHex(h) && !missingSet.contains(h)) {
-                    known.add(h);
-                }
-            }
-        }
-        if (missingHashes == null || missingHashes.isEmpty()) {
-            return List.of();
-        }
-        return filterBatchRequest(playerId, missingHashes, maxBatch, serverActiveHashes);
+        List<String> requested = filterBatchRequest(playerId, missingHashes, maxBatch, serverActiveHashes);
+        Set<String> known = playerKnownHashes.get(playerId);
+        if (known != null) known.removeAll(requested);
+        return requested;
     }
 
     /**

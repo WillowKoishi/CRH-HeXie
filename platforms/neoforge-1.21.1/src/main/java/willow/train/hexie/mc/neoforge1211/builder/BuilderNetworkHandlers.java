@@ -59,6 +59,7 @@ import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
+import willow.train.hexie.builder.carrier.DeploymentRoute;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
@@ -94,6 +95,10 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
  */
 public final class BuilderNetworkHandlers {
     private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-Builder-Net");
+
+    private static final PacketId DEPLOY_AIM = PacketId.hexie("builder/deploy_aim");
+    private static final PacketId DEPLOY_ROUTE = PacketId.hexie("builder/deploy_route");
+    private static final PacketId DEPLOY_ARCHIVE = PacketId.hexie("builder/deploy_archive");
 
     public static final PacketId BLUEPRINT_LIST_C2S = new PacketId(HexieCore.MOD_ID, "builder/blueprint_list_c2s");
     public static final PacketId BLUEPRINT_LIST_S2C = new PacketId(HexieCore.MOD_ID, "builder/blueprint_list_s2c");
@@ -147,6 +152,7 @@ public final class BuilderNetworkHandlers {
         final int totalChunks;
         final Path tempFile;
         final boolean previewOnly;
+        boolean deployment;
         final OutputStream out;
         final MessageDigest sha256;
         int nextExpectedChunk;
@@ -202,6 +208,7 @@ public final class BuilderNetworkHandlers {
         final byte[] memoryFallback;
         final boolean deleteSourceOnClose;
         final boolean previewOnly;
+        boolean deployment;
         int nextChunkToSend;
         int ackedNextChunk;
         int windowChunks;
@@ -361,6 +368,11 @@ public final class BuilderNetworkHandlers {
         if (registered) return;
         registered = true;
 
+        registerC2S(DEPLOY_AIM, BuilderNetworkHandlers::handleDeployAim);
+        registerC2S(DEPLOY_ARCHIVE, BuilderNetworkHandlers::handleDeployArchive);
+        HexieCore.network().register(PacketDirection.S2C, DEPLOY_ROUTE, (ctx, payload) -> {
+            if (FMLEnvironment.dist == Dist.CLIENT) ClientSideHooks.receiveRoute(payload);
+        });
         registerC2S(BLUEPRINT_LIST_C2S, (player, payload) -> sendBlueprintList(player));
         registerC2S(BLUEPRINT_EXPORT_C2S, BuilderNetworkHandlers::handleBlueprintExport);
         registerC2S(BLUEPRINT_IMPORT_C2S, BuilderNetworkHandlers::handleBlueprintImport);
@@ -453,6 +465,107 @@ public final class BuilderNetworkHandlers {
         if (FMLEnvironment.dist == Dist.CLIENT) {
             ClientSideHooks.installClientHooks();
         }
+    }
+
+    /** Use the held reference only. A preview request cannot select an arbitrary server archive. */
+    private static void handleDeployArchive(ServerPlayer player, byte[] payload) {
+        if (payload.length != 1 || player.isSpectator() || !player.mayBuild()) return;
+        ItemStack held = payload[0] == 0 ? player.getMainHandItem() : player.getOffhandItem();
+        if (!(held.getItem() instanceof HarmonyMediaItem media)) return;
+        AssetHash hash = media.readRef(held).archiveHash();
+        if (hash == null) return;
+        var previous = SERVER_OUTGOING_DOWNLOADS.get(player.getUUID());
+        if (previous != null && (!previous.deployment || previous.hash.equals(hash))) return;
+        var store = NeoForgeHexieServerState.assetStore().orElse(null);
+        if (store == null || store.meta(hash).filter(meta -> meta.kind() == AssetKind.CRH_ARCHIVE).isEmpty()) return;
+        try {
+            Path file = store.blobFilePath(hash).orElse(null);
+            if (file == null) return;
+            var transfer = new OutgoingFileTransfer(NEXT_TRANSFER_ID.getAndIncrement(), hash.hex() + ".crh",
+                    hash, Files.size(file), STREAM_CHUNK_BYTES, file, false, true);
+            transfer.deployment = true;
+            SERVER_OUTGOING_DOWNLOADS.put(player.getUUID(), transfer);
+            if (previous != null) previous.closeQuietly();
+            sendDownloadInit(player, transfer);
+        } catch (IOException ex) {
+            LOGGER.debug("Cannot stream held train archive", ex);
+        }
+    }
+
+    public static Path cachedDeployArchive(AssetHash hash) {
+        Path cached = ClientSideHooks.PREVIEW_CACHE.get(hash);
+        if (cached != null && !Files.isRegularFile(cached)) {
+            ClientSideHooks.PREVIEW_CACHE.remove(hash, cached);
+            return null;
+        }
+        return cached;
+    }
+
+    public static void requestDeployArchive(boolean offhand) {
+        HexieCore.network().sendToServer(DEPLOY_ARCHIVE, new byte[]{(byte) (offhand ? 1 : 0)});
+    }
+
+    public static void requestDeployRoute(long session, boolean offhand, boolean reversed,
+                                          double lookahead, long knownRoute) {
+        sendToServer(DEPLOY_AIM, out -> {
+            out.writeLong(session);
+            out.writeBoolean(offhand);
+            out.writeBoolean(reversed);
+            out.writeDouble(lookahead);
+            out.writeLong(knownRoute);
+        });
+    }
+
+    private static void handleDeployAim(ServerPlayer player, byte[] payload) {
+        if (payload.length != 26 || player.isSpectator() || !player.mayBuild()) return;
+        var query = ByteBuffer.wrap(payload);
+        long session = query.getLong();
+        ItemStack held = query.get() == 0 ? player.getMainHandItem() : player.getOffhandItem();
+        boolean reversed = query.get() != 0;
+        double lookahead = query.getDouble();
+        long known = query.getLong();
+        if (!(held.getItem() instanceof HarmonyMediaItem media) || !media.isLoadedOrPrefab(held)
+                || HarmonyMediaItem.isDeployReversed(held) != reversed || !Double.isFinite(lookahead)) return;
+        var level = player.serverLevel();
+        var network = NeoForgeHexieServerState.trackNetwork(level);
+        try {
+            var target = player.pick(player.blockInteractionRange(), 1.0f, false);
+            var block = target instanceof net.minecraft.world.phys.BlockHitResult hit
+                    && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK ? hit : null;
+            boolean track = block != null && HarmonyMediaItem.isTrackBlock(level.getBlockState(block.getBlockPos()));
+            var rail = HarmonyMediaItem.pickDeployment(player, held, network,
+                    block == null ? null : block.getLocation(), track);
+            if (network == null || rail == null || !network.hasEdge(rail.edge().edgeId())) {
+                sendRouteMiss(player, session);
+                return;
+            }
+            StorageMediaRef ref = media.readRef(held);
+            double maxRange = Math.max(512, ref.totalLengthMeters() + ref.carriageCount() * 4.0 + 128);
+            double range = Math.clamp(lookahead, 1.0, maxRange);
+            var path = network.buildConnectedRoute(rail.edge(), rail.arcOffsetMeters(), range, range);
+            long key = DeploymentRoute.signature(network, path);
+            var bytes = new ByteArrayOutputStream();
+            try (var out = new DataOutputStream(bytes)) {
+                out.writeLong(key);
+                out.writeDouble(path.anchorRouteDistanceM());
+                if (known != key) DeploymentRoute.write(out, network, path);
+            }
+            byte[] data = bytes.toByteArray();
+            for (int offset = 0; offset < data.length; offset += STREAM_CHUNK_BYTES) {
+                int size = Math.min(STREAM_CHUNK_BYTES, data.length - offset);
+                byte[] packet = ByteBuffer.allocate(16 + size).putLong(session).putInt(offset)
+                        .putInt(data.length).put(data, offset, size).array();
+                HexieCore.network().sendToPlayer(player.getUUID(), DEPLOY_ROUTE, packet);
+            }
+        } catch (IOException | RuntimeException e) {
+            LOGGER.debug("Cannot resolve deployment route", e);
+            sendRouteMiss(player, session);
+        }
+    }
+
+    private static void sendRouteMiss(ServerPlayer player, long session) {
+        HexieCore.network().sendToPlayer(player.getUUID(), DEPLOY_ROUTE,
+                ByteBuffer.allocate(8).putLong(session).array());
     }
 
     // ---- Client-side senders ----
@@ -1014,6 +1127,7 @@ public final class BuilderNetworkHandlers {
             out.writeInt(transfer.chunkSize);
             out.writeInt(transfer.totalChunks);
             out.writeBoolean(transfer.previewOnly);
+            out.writeBoolean(transfer.deployment);
             HexieCore.network().sendToPlayer(player.getUUID(), BLUEPRINT_DOWNLOAD_INIT_S2C, baos.toByteArray());
         } catch (IOException ex) {
             LOGGER.warn("Failed sending blueprint download init {}", transfer.fileName, ex);
@@ -1438,6 +1552,7 @@ public final class BuilderNetworkHandlers {
             int chunkSize = in.readInt();
             int totalChunks = in.readInt();
             boolean previewOnly = in.available() > 0 && in.readBoolean();
+            boolean deployment = previewOnly && in.available() > 0 && in.readBoolean();
             int maxChunk = NetworkChannel.MAX_PAYLOAD_BYTES - 1024;
             if (totalSize <= 0L || chunkSize <= 0 || chunkSize > maxChunk) {
                 sendAckToServer(transferId, -1, 0);
@@ -1451,10 +1566,11 @@ public final class BuilderNetworkHandlers {
 
             if (previewOnly) {
                 if (FMLEnvironment.dist == Dist.CLIENT) {
-                    Path cachedOrLocal = ClientSideHooks.findCachedOrLocalPreview(fileName, totalSize, expectedHash);
+                    Path cachedOrLocal = deployment ? cachedDeployArchive(expectedHash)
+                            : ClientSideHooks.findCachedOrLocalPreview(fileName, totalSize, expectedHash);
                     if (cachedOrLocal != null) {
                         sendAckToServer(transferId, -1, 0);
-                        clientSink.onServerBlueprintPreviewReady(fileName, cachedOrLocal);
+                        if (!deployment) clientSink.onServerBlueprintPreviewReady(fileName, cachedOrLocal);
                         return;
                     }
                 }
@@ -1462,6 +1578,7 @@ public final class BuilderNetworkHandlers {
                 tempFile.toFile().deleteOnExit();
                 IncomingFileTransfer incoming = new IncomingFileTransfer(
                         transferId, -1, fileName, expectedHash, totalSize, chunkSize, totalChunks, tempFile, true);
+                incoming.deployment = deployment;
                 synchronized (CLIENT_TRANSFER_LOCK) {
                     if (clientIncomingDownload != null) {
                         clientIncomingDownload.closeQuietly(true);
@@ -1554,7 +1671,7 @@ public final class BuilderNetworkHandlers {
                         ClientSideHooks.registerPreviewFile(incoming.expectedHash, previewFile);
                     }
                     keepPreviewTemp = true;
-                    clientSink.onServerBlueprintPreviewReady(incoming.fileName, previewFile);
+                    if (!incoming.deployment) clientSink.onServerBlueprintPreviewReady(incoming.fileName, previewFile);
                 } else {
                     if (FMLEnvironment.dist == Dist.CLIENT) {
                         ClientSideHooks.moveLocalBlueprint(incoming.fileName, incoming.tempFile);
@@ -1807,6 +1924,10 @@ public final class BuilderNetworkHandlers {
         private static final Set<String> UPLOADED_PICK_ASSETS = ConcurrentHashMap.newKeySet();
 
         private ClientSideHooks() {}
+
+        static void receiveRoute(byte[] payload) {
+            willow.train.hexie.mc.neoforge1211.host.NeoForgeWorldRenderBridge.receiveDeploymentRoute(payload);
+        }
 
         static void installClientHooks() {
             NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent.LoggingOut ev) ->

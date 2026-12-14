@@ -5,6 +5,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import dev.hexie.renderer.InstanceStyle;
+import dev.hexie.renderer.mc.RendererBackend;
 import dev.hexie.renderer.Pose;
 import dev.hexie.renderer.ShaderBinaryCache;
 import dev.hexie.renderer.Vec;
@@ -904,7 +905,7 @@ public final class Viewport3DRenderer {
             streamScratchCount = out;
 
             int vCount = triCount * 3;
-            int texId = resolveTexId(texManager, mat, cutout, tr);
+            int texId = resolveTexId(texManager, RendererBackend.drawMaterial(mat), cutout, tr);
             if (tr) {
                 if (!mvReady) {
                     writePoseModelMatrix(pose, SCRATCH_MODEL);
@@ -1021,7 +1022,7 @@ public final class Viewport3DRenderer {
         int vCount = vertCursor - firstVertex;
         if (vCount > 0) {
             outRanges.add(new SubmeshRange(
-                    mat, firstVertex, vCount, translucent, cutout,
+                    RendererBackend.drawMaterial(mat), firstVertex, vCount, translucent, cutout,
                     (minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f));
         }
         return vertCursor;

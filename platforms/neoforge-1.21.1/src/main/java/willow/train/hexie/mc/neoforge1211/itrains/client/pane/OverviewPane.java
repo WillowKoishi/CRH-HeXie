@@ -351,9 +351,7 @@ public final class OverviewPane implements ITrainsCategoryPane {
                 trainDisplay = Component.translatable("gui.hexie.itrains.overview.unnamed_train", totalCars).getString();
             }
         } else {
-            trainDisplay = Component.translatable(struct.usedSuperGlue()
-                    ? "gui.hexie.itrains.overview.static_glue"
-                    : "gui.hexie.itrains.overview.static_bfs").getString();
+            trainDisplay = Component.translatable("gui.hexie.itrains.overview.static_bench").getString();
         }
         ITrainsCategory trainTarget = board != null ? ITrainsCategory.LACQUERED_BOARD : null;
         int trainTargetCar = board != null ? board.carriageIndex() : activeIdx;

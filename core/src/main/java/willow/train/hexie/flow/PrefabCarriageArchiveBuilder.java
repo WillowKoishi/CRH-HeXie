@@ -130,6 +130,18 @@ public final class PrefabCarriageArchiveBuilder {
             BogeyRegistry bogeys,
             CouplerRegistry couplers
     ) throws IOException {
+        CrhArchive archive = buildArchive(title, normalizedCells, defaultFloorHeight, assetStore, bogeys, couplers);
+        byte[] encoded = CrhArchiveCodec.encode(archive);
+        AssetHash hash = assetStore.put(AssetKind.CRH_ARCHIVE, encoded);
+        assetStore.retain(hash);
+        StorageMediaRef ref = StorageMediaRef.fromArchive(StorageMediaRef.MediaKind.FLOPPY, hash, archive);
+        return new BuiltPrefab(ref, archive);
+    }
+
+    /** A held prefab can be inspected without creating a world blob or retaining its hash. */
+    public static CrhArchive buildArchive(String title, Map<Cell, BlockStateData> normalizedCells,
+                                          int defaultFloorHeight, ContentAssetStore assetStore,
+                                          BogeyRegistry bogeys, CouplerRegistry couplers) throws IOException {
         Objects.requireNonNull(normalizedCells, "normalizedCells");
         Objects.requireNonNull(assetStore, "assetStore");
 
@@ -208,7 +220,7 @@ public final class PrefabCarriageArchiveBuilder {
                 Map.of()
         );
 
-        CrhArchive archive = new CrhArchive(
+        return new CrhArchive(
                 CrhArchive.Kind.CARRIAGE,
                 cleanTitle,
                 DEFAULT_AUTHOR,
@@ -219,12 +231,6 @@ public final class PrefabCarriageArchiveBuilder {
                 List.of(),
                 embeddedAssets
         );
-
-        byte[] encoded = CrhArchiveCodec.encode(archive);
-        AssetHash hash = assetStore.put(AssetKind.CRH_ARCHIVE, encoded);
-        assetStore.retain(hash);
-        StorageMediaRef ref = StorageMediaRef.fromArchive(StorageMediaRef.MediaKind.FLOPPY, hash, archive);
-        return new BuiltPrefab(ref, archive);
     }
 
     // =========================================================================

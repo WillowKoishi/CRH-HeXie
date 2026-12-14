@@ -35,8 +35,6 @@ import willow.train.hexie.mc.neoforge1211.flow.CarriageFlowPrefabBridge;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
-import willow.train.hexie.track.engine.DirectedEdge;
-import willow.train.hexie.track.engine.Direction;
 import willow.train.hexie.track.graph.TrackNetwork;
 
 /**
@@ -160,7 +158,7 @@ public final class HarmonyMediaItem extends Item {
         }
     }
 
-    private static boolean isTrackBlock(BlockState state) {
+    static boolean isTrackBlock(BlockState state) {
         if (state == null || state.isAir()) return false;
         Block block = state.getBlock();
         if (block instanceof McIntosh128KBlock || block instanceof CarriageAssemblyBenchBlock) {
@@ -233,6 +231,34 @@ public final class HarmonyMediaItem extends Item {
         return handleUse(level, player, hand, stack, null, false);
     }
 
+    /** The server uses exactly this selection for both a preview request and a right click. */
+    static DeployAndPickupService.RailHit pickDeployment(Player player, ItemStack stack, TrackNetwork network,
+                                                        Vec3 clickLocation, boolean clickedTrackBlock) {
+        String dimId = player.level().dimension().location().toString();
+        DeployAndPickupService.RailHit railHit = null;
+        Optional<PickableTarget.Hit> railOpt = NeoForgeRayPickBridge.pickFloatingRail(
+                player, DeployAndPickupService.MAX_FLOATING_RAIL_RAYCAST_METERS);
+        if (railOpt.isPresent() && railOpt.get().payload() instanceof DeployAndPickupService.RailHit hit) {
+            railHit = hit;
+        } else if (clickLocation != null && network != null) {
+            // Clicking the wide sleeper edge or tilted RailX straight block may sit just outside the 0.75m
+            // floating-rail ray tube; snap cleanly to the nearest rail centerline around the clicked point.
+            double snapRadius = clickedTrackBlock ? 1.5 : 0.9;
+            railHit = DeployAndPickupService.findNearestRailPoint(
+                    network,
+                    NeoForgeRayPickBridge.toVec(clickLocation),
+                    NeoForgeRayPickBridge.toVec(player.getLookAngle()),
+                    NeoForgeHexieServerState.knownTrackEdgeIds(dimId),
+                    snapRadius).orElse(null);
+        }
+        if (railHit == null || !isDeployReversed(stack) || railHit.edge() == null || network == null) {
+            return railHit;
+        }
+        double length = network.arcLength(railHit.edge().edgeId()).length();
+        return new DeployAndPickupService.RailHit(railHit.edge().reverse(),
+                Math.clamp(length - railHit.arcOffsetMeters(), 0.0, length), railHit.hitPoint());
+    }
+
     private InteractionResultHolder<ItemStack> handleUse(
             Level level,
             Player player,
@@ -303,42 +329,13 @@ public final class HarmonyMediaItem extends Item {
         // Loaded or resolved prefab media: 4.5m floating-rail Z0 raycast -> standalone deployment (ZERO 36m auto-coupling!)
         String dimId = level.dimension().location().toString();
         TrackNetwork network = NeoForgeHexieServerState.trackNetwork(dimId);
-        DeployAndPickupService.RailHit railHit = null;
-        Optional<PickableTarget.Hit> railOpt = NeoForgeRayPickBridge.pickFloatingRail(
-                player, DeployAndPickupService.MAX_FLOATING_RAIL_RAYCAST_METERS);
-        if (railOpt.isPresent() && railOpt.get().payload() instanceof DeployAndPickupService.RailHit hit) {
-            railHit = hit;
-        } else if (clickLocation != null && network != null) {
-            // Clicking the wide sleeper edge or tilted RailX straight block may sit just outside the 0.75m
-            // floating-rail ray tube; snap cleanly to the nearest rail centerline around the clicked point.
-            double snapRadius = clickedTrackBlock ? 1.5 : 0.9;
-            railHit = DeployAndPickupService.findNearestRailPoint(
-                    network,
-                    NeoForgeRayPickBridge.toVec(clickLocation),
-                    NeoForgeRayPickBridge.toVec(player.getLookAngle()),
-                    NeoForgeHexieServerState.knownTrackEdgeIds(dimId),
-                    snapRadius).orElse(null);
-        }
-        if (railHit == null) {
+        var effectiveHit = pickDeployment(player, stack, network, clickLocation, clickedTrackBlock);
+        if (effectiveHit == null) {
             player.displayClientMessage(Component.literal("Aim within 4.5m of a track to deploy")
                     .withStyle(ChatFormatting.YELLOW), true);
             return InteractionResultHolder.pass(stack);
         }
         try {
-            DeployAndPickupService.RailHit effectiveHit = railHit;
-            if (isDeployReversed(stack) && railHit.edge() != null) {
-                DirectedEdge origEdge = railHit.edge();
-                Direction flippedDir = origEdge.direction() == Direction.FORWARD
-                        ? Direction.BACKWARD : Direction.FORWARD;
-                double edgeLen = (network != null && network.hasEdge(origEdge.edgeId()))
-                        ? network.arcLength(origEdge.edgeId()).length()
-                        : railHit.arcOffsetMeters();
-                double flippedOffset = Math.max(0.0, Math.min(edgeLen, edgeLen - railHit.arcOffsetMeters()));
-                effectiveHit = new DeployAndPickupService.RailHit(
-                        new DirectedEdge(origEdge.edgeId(), flippedDir),
-                        flippedOffset,
-                        railHit.hitPoint());
-            }
             DeployAndPickupService.DeployResult res = DeployAndPickupService.deployOntoRail(
                     ref, effectiveHit, sim.consists(), assetStore,
                     HexieCore.archives(), HexieCore.bogeys(), HexieCore.couplers(), dimId);

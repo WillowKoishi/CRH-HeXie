@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
@@ -34,6 +35,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -182,6 +184,7 @@ public final class CustomNetworkHandlers {
     private static volatile boolean registered;
     private static final UploadStagingPolicy CLIENT_DOWNLOAD_STAGING = new UploadStagingPolicy();
     private static final StickerImageRecovery STICKER_RECOVERY = new StickerImageRecovery();
+    private static final Map<UUID, PaintLogin> PAINT_LOGINS = new LinkedHashMap<>();
 
     @FunctionalInterface
     public interface PaintManifestReceiver {
@@ -297,6 +300,9 @@ public final class CustomNetworkHandlers {
         registerC2S(CustomNetOps.PAINT_PRESET_SAVE_ROOF_C2S, CustomNetworkHandlers::handlePaintPresetSaveRoof);
         registerC2S(CustomNetOps.PAINT_PRESET_SAVE_OMNI_C2S, CustomNetworkHandlers::handlePaintPresetSaveOmni);
         registerC2S(CustomNetOps.PAINT_PRESET_DELETE_C2S, CustomNetworkHandlers::handlePaintPresetDelete);
+        registerC2S(CustomNetOps.PAINT_MANIFEST_REQUEST_C2S, (player, payload) -> {
+            if (payload.length == 0) sendPaintManifestToPlayer(player);
+        });
         registerC2S(CustomNetOps.PAINT_SYNC_ACK_C2S, CustomNetworkHandlers::handlePaintSyncAck);
         registerC2S(CustomNetOps.PAINT_BATCH_REQUEST_C2S, CustomNetworkHandlers::handlePaintBatchRequest);
         registerC2S(CustomNetOps.PAINT_RESTORE_C2S, CustomNetworkHandlers::handlePaintRestore);
@@ -339,18 +345,22 @@ public final class CustomNetworkHandlers {
         registerS2C(CustomNetOps.CARRIAGE_PAINT_SYNC_ROOF_S2C, CustomNetworkHandlers::handleCarriagePaintRoofSyncClient);
         registerS2C(CustomNetOps.CARRIAGE_PAINT_SYNC_OMNI_S2C, CustomNetworkHandlers::handleCarriagePaintOmniSyncClient);
 
-        // Login manifest push + Dir #1 in-flight staging cleanup on logout / server stop
+        // The client requests the manifest only after its play connection is ready.
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedInEvent ev) -> {
             if (ev.getEntity() instanceof ServerPlayer sp) {
-                sendPaintManifestToPlayer(sp);
+                PAINT_LOGINS.remove(sp.getUUID());
+                FreePaintServerStore.syncPolicy().onPlayerJoin(sp.getUUID());
             }
         });
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post ev) -> tickPaintLogins(ev.getServer()));
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent ev) -> {
             UUID playerId = ev.getEntity().getUUID();
+            PAINT_LOGINS.remove(playerId);
             FreePaintServerStore.lifecycle().ifPresent(l -> l.onPlayerDisconnect(playerId));
             FreePaintServerStore.syncPolicy().onPlayerLogout(playerId);
         });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent ev) -> {
+            PAINT_LOGINS.clear();
             FreePaintServerStore.lifecycle().ifPresent(CustomAssetLifecyclePolicy::onServerStopping);
             FreePaintServerStore.syncPolicy().onServerStopping();
             STICKER_RECOVERY.clear();
@@ -472,6 +482,10 @@ public final class CustomNetworkHandlers {
         if (pos == null) return;
         sendC2S(CustomNetOps.WORKBENCH_APPLY_C2S, CustomBinaryCodec.encodeWorkbenchApply(
                 new WorkbenchApplyMsg(NeoForgeLevelBlockSpace.toCell(pos), cfg)));
+    }
+
+    public static void requestPaintManifest() {
+        sendC2S(CustomNetOps.PAINT_MANIFEST_REQUEST_C2S, new byte[0]);
     }
 
     public static void sendPaintSyncAck(long manifestVersion, List<String> missingHashes) {
@@ -670,15 +684,68 @@ public final class CustomNetworkHandlers {
         }
     }
 
+    private static final class PaintLogin {
+        final net.minecraft.server.network.ServerGamePacketListenerImpl connection;
+        final int startTick;
+        final List<String> hashes;
+        int checked;
+        CompletableFuture<List<String>> probe;
+
+        PaintLogin(ServerPlayer player, int tick, Set<String> hashes) {
+            this.connection = player.connection;
+            this.startTick = tick;
+            this.hashes = List.copyOf(hashes);
+        }
+    }
+
     public static void sendPaintManifestToPlayer(ServerPlayer sp) {
-        if (sp == null) return;
+        if (sp == null || !sp.connection.isAcceptingMessages()) return;
         MinecraftServer server = sp.getServer();
-        if (server == null) return;
-        FreePaintServerStore.syncPolicy().onPlayerJoin(sp.getUUID());
+        if (server == null || FreePaintServerStore.lifecycle().isEmpty()) return;
+        PaintLogin previous = PAINT_LOGINS.get(sp.getUUID());
+        if (previous != null && previous.connection == sp.connection
+                && server.getTickCount() - previous.startTick < 60) return;
         ManifestSnapshot snap = FreePaintServerStore.manifestSnapshot(server);
-        byte[] payload = CustomBinaryCodec.encodePaintManifest(
-                new PaintManifestMsg(snap.manifestVersion(), snap.activePaintHashes(), snap.presets()));
-        HexieCore.network().sendToPlayer(sp.getUUID(), CustomNetOps.PAINT_MANIFEST_S2C, payload);
+        PaintLogin login = new PaintLogin(sp, server.getTickCount(), snap.activePaintHashes());
+        PAINT_LOGINS.put(sp.getUUID(), login);
+        CustomBinaryCodec.encodePaintManifestPages(snap.manifestVersion(), login.hashes, snap.presets(),
+                (id, bytes) -> HexieCore.network().sendToPlayer(sp.getUUID(), id, bytes));
+    }
+
+    // A joining player with a good local copy never requests that image. Proactively
+    // ask this connection for registered files missing on the server, even on a quick rejoin.
+    private static void tickPaintLogins(MinecraftServer server) {
+        if (PAINT_LOGINS.isEmpty()) return;
+        var lifecycle = FreePaintServerStore.lifecycle().orElse(null);
+        if (lifecycle == null) return;
+        var it = PAINT_LOGINS.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            PaintLogin login = entry.getValue();
+            ServerPlayer player = server.getPlayerList().getPlayer(entry.getKey());
+            if (player == null || player.connection != login.connection || !login.connection.isAcceptingMessages()) {
+                it.remove();
+                continue;
+            }
+            if (login.probe != null) {
+                if (!login.probe.isDone()) continue;
+                List<String> missing = login.probe.getNow(List.of());
+                login.probe = null;
+                if (!missing.isEmpty()) sendPaintMissing(player, missing, true);
+            }
+            if (login.checked >= login.hashes.size()) {
+                if (server.getTickCount() - login.startTick >= 60) it.remove();
+                continue;
+            }
+            int end = Math.min(login.checked + CustomNetOps.MAX_BATCH_REQUEST, login.hashes.size());
+            List<String> batch = login.hashes.subList(login.checked, end);
+            login.checked = end;
+            login.probe = CompletableFuture.supplyAsync(() -> lifecycle.missingRegisteredPaints(batch))
+                    .exceptionally(error -> {
+                        LOGGER.warn("Failed to verify paint files for login", error);
+                        return List.of();
+                    });
+        }
     }
 
     public static void broadcastPaintEvictions(MinecraftServer server, List<String> evictedHexes) {
@@ -973,24 +1040,17 @@ public final class CustomNetworkHandlers {
         MinecraftServer server = player.getServer();
         if (server == null || hashes == null || hashes.isEmpty()) return;
 
-        Map<String, byte[]> batch = new LinkedHashMap<>();
-        List<String> missing = new ArrayList<>();
-        int examined = 0;
-        for (String rawHash : new LinkedHashSet<>(hashes)) {
-            if (++examined > CustomNetOps.MAX_BATCH_REQUEST) break;
-            String hash = normalizeHash(rawHash);
-            if (hash == null) continue;
-            Optional<byte[]> bytesOpt = FreePaintServerStore.getVerifiedPaintBlob(hash);
-            if (bytesOpt.isPresent()) {
-                batch.put(hash, bytesOpt.get());
-            } else {
-                missing.add(hash);
-            }
+        var sync = FreePaintServerStore.syncPolicy();
+        List<String> requested = new ArrayList<>();
+        for (String raw : new LinkedHashSet<>(hashes)) {
+            if (requested.size() >= CustomNetOps.MAX_BATCH_REQUEST) break;
+            String hash = normalizeHash(raw);
+            if (hash != null) requested.add(hash);
         }
-        if (!batch.isEmpty()) {
-            FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), batch.keySet());
-            sendPaintBatchChunked(player.getUUID(), batch);
-        }
+        Map<String, byte[]> batch = sync.planBatchServe(player.getUUID(), requested,
+                CustomNetOps.MAX_BATCH_REQUEST, FreePaintServerStore::getVerifiedPaintBlob);
+        if (!batch.isEmpty()) sendPaintBatchChunked(player.getUUID(), batch);
+        List<String> missing = requested.stream().filter(hash -> !batch.containsKey(hash)).toList();
         if (!missing.isEmpty()) {
             // Explicitly inform requester instead of silent ignore, and request peer recovery for registered hashes.
             sendPaintMissing(player, missing, false);

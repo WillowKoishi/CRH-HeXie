@@ -1077,7 +1077,7 @@ public final class ITrainsService {
                 clampedOp.offsetX(),
                 clampedOp.offsetY(),
                 clampedOp.offsetZ());
-        return Optional.of(updated);
+        return updated.equals(base) ? Optional.empty() : Optional.of(updated);
     }
 
     private static FreePlaceBlockType defaultFreePlaceBlockType(BlockId blockId) {

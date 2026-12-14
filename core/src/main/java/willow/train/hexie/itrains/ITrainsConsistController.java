@@ -74,6 +74,8 @@ public final class ITrainsConsistController {
     private static final Set<BlockId> HEAD_BLOCKS = Set.of(
             BlockId.hexie("crh1a_head"),
             BlockId.hexie("crh2a_head"),
+            BlockId.hexie("crh2a_physical_head"),
+            new BlockId("create", "controls"),
             BlockId.hexie("crh1a_driving_console"),
             BlockId.hexie("crh2a_driving_console"),
             BlockId.hexie("crh2a_nonstandard_driving_console")

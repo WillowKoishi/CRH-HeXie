@@ -33,12 +33,10 @@ import org.mtr.core.simulation.Simulator;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongAVLTreeMap;
 import org.mtr.libraries.it.unimi.dsi.fastutil.longs.Long2LongMap;
 import org.slf4j.Logger;
-import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.compat.mtr.mixin.RailSignalAccessor;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.RailwayGraph;
-import willow.train.hexie.track.engine.RegionKey;
 import willow.train.hexie.track.graph.TrackNetwork;
 import willow.train.hexie.track.spi.EdgeAttributes;
 import willow.train.hexie.track.spi.ExternalTrackSink;
@@ -619,7 +617,7 @@ public final class MtrTrackGraphBridge {
                     want.rail().signalColors(),
                     want.ref().reversed());
 
-            Set<Long> chunks = collectEdgeChunks(geom.samples());
+            Set<Long> chunks = TrackNetwork.collectEdgeChunks(geom);
             long primaryChunk = chunks.iterator().next();
 
             // If geometry already matches persisted TrackNetworkSavedData, adopt without rewriting chunk.
@@ -708,45 +706,13 @@ public final class MtrTrackGraphBridge {
         }
         Optional<EdgeGeometry> geomOpt = net.graph().findGeometry(edgeId);
         if (geomOpt.isPresent()) {
-            for (long c : collectEdgeChunks(geomOpt.get().samples())) {
+            for (long c : TrackNetwork.collectEdgeChunks(geomOpt.get())) {
                 if (net.graph().edgesInChunk(c).contains(edgeId)) {
                     return c;
                 }
             }
         }
         return null;
-    }
-
-    private static Set<Long> collectEdgeChunks(List<Point3> samples) {
-        Set<Long> chunks = new LinkedHashSet<>();
-        for (int i = 0; i < samples.size(); i++) {
-            Point3 p = samples.get(i);
-            chunks.add(RegionKey.chunkKey((int) Math.floor(p.x() / 16.0), (int) Math.floor(p.z() / 16.0)));
-            if (i > 0) {
-                collectSegmentChunks(samples.get(i - 1), p, chunks);
-            }
-        }
-        return chunks;
-    }
-
-    private static void collectSegmentChunks(Point3 a, Point3 b, Set<Long> out) {
-        int cx0 = (int) Math.floor(a.x() / 16.0);
-        int cz0 = (int) Math.floor(a.z() / 16.0);
-        int cx1 = (int) Math.floor(b.x() / 16.0);
-        int cz1 = (int) Math.floor(b.z() / 16.0);
-        out.add(RegionKey.chunkKey(cx0, cz0));
-        if (cx0 == cx1 && cz0 == cz1) return;
-        double dx = b.x() - a.x();
-        double dz = b.z() - a.z();
-        double dist = Math.hypot(dx, dz);
-        int steps = Math.max(1, (int) Math.ceil(dist / 4.0));
-        for (int s = 1; s < steps; s++) {
-            double f = (double) s / steps;
-            int cx = (int) Math.floor((a.x() + dx * f) / 16.0);
-            int cz = (int) Math.floor((a.z() + dz * f) / 16.0);
-            out.add(RegionKey.chunkKey(cx, cz));
-        }
-        out.add(RegionKey.chunkKey(cx1, cz1));
     }
 
     private static boolean sameGeometry(EdgeGeometry a, EdgeGeometry b) {

@@ -1,5 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.world;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -21,6 +22,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -111,6 +113,7 @@ public final class NeoForgeHexieServerState {
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerStopping);
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerStopped);
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onServerTick);
+        NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onLevelSave);
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onPlayerLoggedIn);
         NeoForge.EVENT_BUS.addListener(NeoForgeHexieServerState::onPlayerLoggedOut);
     }
@@ -132,9 +135,24 @@ public final class NeoForgeHexieServerState {
         }
     }
 
+    private static void onLevelSave(LevelEvent.Save event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || level != level.getServer().overworld()) return;
+        ContentAssetStore store = assetStore;
+        if (store == null || store.isClosed()) return;
+        try {
+            store.flush();
+        } catch (IOException e) {
+            LOGGER.warn("Failed to save the world asset manifest", e);
+        }
+    }
+
     private static void onServerTick(ServerTickEvent.Post event) {
         CustomAssetLifecyclePolicy lifecycle = customAssetLifecycle;
         if (lifecycle == null || lifecycle.isClosed()) return;
+        ContentAssetStore store = assetStore;
+        if (store != null && event.getServer().getTickCount() % 20 == 0) {
+            store.flushPendingAsync();
+        }
         try {
             // Delegates 1200-tick (60s) GC cadence & known-hash eviction strictly to :core policy;
             // ContentAssetStore sweeps ONLY explicitly released, unreferenced, unpinned PAINT_PNG blobs.
@@ -162,7 +180,7 @@ public final class NeoForgeHexieServerState {
         Path serverRoot = server.getServerDirectory();
         synchronized (NeoForgeHexieServerState.class) {
             closeAssetStoreLocked();
-            ContentAssetStore store = new ContentAssetStore(assetDir);
+            ContentAssetStore store = ContentAssetStore.openWorld(assetDir);
             assetStore = store;
             customAssetLifecycle = new CustomAssetLifecyclePolicy(store);
             blueprintService = new BlueprintTableService(serverRoot);
@@ -197,12 +215,12 @@ public final class NeoForgeHexieServerState {
     private static void onServerStarted(ServerStartedEvent event) {
         MinecraftServer server = event.getServer();
 
-        // Sync persisted FreePaint manifest & preset leases into CustomAssetLifecyclePolicy once SavedData is ready
+        // Import world assets before restoring consists, even without Create or any pending trains.
         CustomAssetLifecyclePolicy lifecycle = customAssetLifecycle;
         if (lifecycle != null && !lifecycle.isClosed()) {
             PaintRegistrySavedData reg = PaintRegistrySavedData.get(server);
             if (reg != null) {
-                lifecycle.restoreState(reg.manifestVersion(), reg.activeHashes(), reg.presets());
+                reg.importLegacyAssets(server);
             }
         }
 

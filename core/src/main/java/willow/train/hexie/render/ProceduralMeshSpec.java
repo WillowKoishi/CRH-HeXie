@@ -11,8 +11,19 @@ import java.util.Objects;
 public record ProceduralMeshSpec(
         String geometryId,
         long revision,
-        List<Tri> triangles
+        List<Tri> triangles,
+        boolean diskCacheable
 ) {
+    /** Stable geometry is cacheable regardless of size or material. */
+    public ProceduralMeshSpec(String geometryId, long revision, List<Tri> triangles) {
+        this(geometryId, revision, triangles, true);
+    }
+
+    /** A single animation frame or editor draft has no persistent identity. */
+    public static ProceduralMeshSpec temporary(String geometryId, long revision, List<Tri> triangles) {
+        return new ProceduralMeshSpec(geometryId, revision, triangles, false);
+    }
+
     public record Tri(
             int faceId,
             double ax, double ay, double az, double anx, double any, double anz, double au, double av,

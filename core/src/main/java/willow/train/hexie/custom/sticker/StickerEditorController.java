@@ -1156,7 +1156,7 @@ public final class StickerEditorController {
                     a.tip().x(), a.tip().y(), a.tip().z(), n.x(), n.y(), n.z(), 0.5, 1.0,
                     "solid", a.argbColor(), true));
         }
-        return new ProceduralMeshSpec(geometryId, revision, tris);
+        return ProceduralMeshSpec.temporary(geometryId, revision, tris);
     }
 
     /**

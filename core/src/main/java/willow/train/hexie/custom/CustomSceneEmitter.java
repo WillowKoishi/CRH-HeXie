@@ -479,36 +479,6 @@ public final class CustomSceneEmitter {
                 InstanceParams.DEFAULT);
     }
 
-    /** Appends FreePaint panel triangles directly into {@code out} without allocating a throwaway {@link ProceduralMeshSpec}. */
-    public static void appendFreePaintPanelTriangles(
-            double ox, double oy, double oz,
-            Face facing, PanelConfig cfg,
-            Predicate<String> hasTexture,
-            List<ProceduralMeshSpec.Tri> out) {
-        PanelConfig safe = cfg != null ? cfg : PanelConfig.DEFAULT;
-        appendFreePaintPanelTrianglesInternal(
-                ox, oy, oz, facing, safe, safe.minAlongNormal(), safe.maxAlongNormal(),
-                hasTexture, 255, false, out);
-    }
-
-    /** Appends FreePaint roof triangles directly into {@code out} without allocating a throwaway {@link ProceduralMeshSpec}. */
-    public static void appendFreePaintRoofTriangles(
-            double ox, double oy, double oz,
-            Face facing, RoofConfig cfg, boolean acOpen,
-            Predicate<String> hasTexture,
-            List<ProceduralMeshSpec.Tri> out) {
-        appendFreePaintRoofTrianglesInternal(ox, oy, oz, facing, cfg, acOpen, hasTexture, 255, false, out);
-    }
-
-    /** Appends FreePaint omni-block triangles directly into {@code out} without allocating a throwaway {@link ProceduralMeshSpec}. */
-    public static void appendFreePaintOmniTriangles(
-            double ox, double oy, double oz,
-            Face facing, OmniConfig cfg,
-            Predicate<String> hasTexture,
-            List<ProceduralMeshSpec.Tri> out) {
-        appendFreePaintOmniTrianglesInternal(ox, oy, oz, facing, cfg, hasTexture, 255, false, out);
-    }
-
     private static ProceduralMeshSpec buildFreePaintOmniMeshInternal(
             String geometryId, long revision,
             double ox, double oy, double oz,

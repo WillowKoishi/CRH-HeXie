@@ -78,10 +78,7 @@ public final class LegacySnapshotMigrationHook {
                 for (Tag value : compound.getList(MissingBlockMigration.BLOCKS_KEY, Tag.TAG_COMPOUND)) {
                     CompoundTag block = (CompoundTag) value;
                     changed |= migrateEntryPropertiesAndEntity(block, registry, capabilities);
-                    if (!replaceMissingOrRetiredWithAir(block, capabilities)) {
-                        continue;
-                    }
-                    changed = true;
+                    changed |= replaceMissingWithAir(block, capabilities);
                 }
             }
             Set<Tag> removed = new HashSet<>();
@@ -89,7 +86,7 @@ public final class LegacySnapshotMigrationHook {
             for (int i = changes.size() - 1; i >= 0; i--) {
                 CompoundTag block = changes.getCompound(i);
                 changed |= migrateEntryPropertiesAndEntity(block, registry, capabilities);
-                if (!isMissingOrRetired(block, capabilities)) {
+                if (!isMissing(block, capabilities)) {
                     continue;
                 }
                 if (block.contains("Pos")) {
@@ -137,7 +134,7 @@ public final class LegacySnapshotMigrationHook {
             state.putString("Name", id.toString());
             changed = true;
         }
-        if (!capabilities.isKnownBlock(id) || MissingBlockMigration.isRetiredToAir(id)) {
+        if (!capabilities.isKnownBlock(id)) {
             return changed;
         }
         changed |= restoreLegacyPanelHinge(state, id, capabilities);
@@ -194,10 +191,10 @@ public final class LegacySnapshotMigrationHook {
         return true;
     }
 
-    private static boolean replaceMissingOrRetiredWithAir(
+    private static boolean replaceMissingWithAir(
             CompoundTag entry,
             MissingBlockMigration.BlockCapabilities capabilities) {
-        if (!isMissingOrRetired(entry, capabilities)) {
+        if (!isMissing(entry, capabilities)) {
             return false;
         }
         CompoundTag air = new CompoundTag();
@@ -207,7 +204,7 @@ public final class LegacySnapshotMigrationHook {
         return true;
     }
 
-    private static boolean isMissingOrRetired(
+    private static boolean isMissing(
             CompoundTag entry,
             MissingBlockMigration.BlockCapabilities capabilities) {
         if (!entry.contains("State", Tag.TAG_COMPOUND)) {
@@ -221,14 +218,7 @@ public final class LegacySnapshotMigrationHook {
         if (id == null) {
             return true;
         }
-        if (MissingBlockMigration.isRetiredToAir(id)) {
-            return true;
-        }
-        Optional<BlockId> remapped = MissingBlockMigration.remapLegacyBlockId(id);
-        if (remapped.isPresent()) {
-            return !capabilities.isKnownBlock(remapped.get());
-        }
-        return !capabilities.isKnownBlock(id);
+        return !capabilities.isKnownBlock(MissingBlockMigration.remapLegacyBlockId(id).orElse(id));
     }
 
     private static BlockId parseBlockId(String rawName) {

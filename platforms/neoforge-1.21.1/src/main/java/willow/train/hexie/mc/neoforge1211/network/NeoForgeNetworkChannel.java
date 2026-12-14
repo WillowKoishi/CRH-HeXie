@@ -140,6 +140,8 @@ public final class NeoForgeNetworkChannel implements NetworkChannel {
         }
 
         neoCtx.enqueueWork(() -> {
+            // Do not dispatch queued traffic from a connection that closed or left play.
+            if (!neoCtx.connection().isConnected() || neoCtx.connection().getPacketListener() != neoCtx.listener()) return;
             Optional<UUID> senderId = direction == PacketDirection.C2S && neoCtx.player() != null
                     ? Optional.of(neoCtx.player().getUUID())
                     : Optional.empty();

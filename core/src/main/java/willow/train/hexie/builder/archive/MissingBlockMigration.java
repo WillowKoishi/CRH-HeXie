@@ -28,19 +28,13 @@ import willow.train.hexie.base.spatial.model.Cell;
  *
  * <p>Handles all four original migration responsibilities without any Minecraft or NBT dependency:
  * <ol>
- *   <li>Maps retired/renamed legacy block IDs cleanly ({@code crh2a_physical_head} &rarr;
- *       {@code crh2a_head}, {@code crh2a_physical_head_floor} &rarr; {@code crh2a_head_floor},
- *       {@code universal_coupler} &rarr; {@code general_janney_coupler}; retired blocks
- *       {@code test_driving_console}, {@code crh2a_physical_head_bogey}, {@code fake_df11g_bogey},
- *       {@code test_coupler}, {@code create_adjustable_semaphore}, {@code railx_create_*}, and
- *       unknown/unregistered blocks &rarr; {@link BlockStateData#AIR}).</li>
+ *   <li>Maps renamed legacy block IDs and uses the target registry to identify missing blocks.</li>
  *   <li>Restores missing legacy {@code hinge} properties on CRH2-family modular panels
  *       ({@code crh2a_panel_wide_window} &rarr; {@code "right"}, all other CRH2 panels &rarr;
  *       {@code "left"}) so pre-hinge geometry and proxy offsets stay intact.</li>
  *   <li>Restores missing legacy {@code occupied} properties to {@code "false"} on blocks that
  *       declare {@code LegacyPartLayout.OCCUPIED} so pre-layout builds remain single-root.</li>
- *   <li>Strips retired render/Simurail block-entity payloads cleanly without discarding live
- *       panel/head entities or unrelated block-entity payloads.</li>
+ *   <li>Removes obsolete render data from CRH2 parts and heads that no longer use it.</li>
  * </ol>
  *
  * <p>Every migration pass is strictly idempotent and non-mutating: unchanged inputs return the
@@ -90,21 +84,6 @@ public final class MissingBlockMigration {
             BlockId.hexie("crh2a_physical_head"), CRH2A_HEAD,
             BlockId.hexie("crh2a_physical_head_floor"), CRH2A_HEAD_FLOOR,
             BlockId.hexie("universal_coupler"), GENERAL_JANNEY_COUPLER
-    );
-
-    private static final Set<String> RETIRED_TO_AIR_HEXIE_PATHS = Set.of(
-            "test_driving_console",
-            "crh2a_physical_head_bogey",
-            "fake_df11g_bogey",
-            "test_coupler",
-            "create_adjustable_semaphore"
-    );
-
-    private static final Set<String> ALWAYS_RETIRED_BE_IDS = Set.of(
-            "hexie:crh2a_physical_head_bogey",
-            "hexie:test_driving_console",
-            "hexie:test_coupler",
-            "hexie:create_adjustable_semaphore"
     );
 
     /**
@@ -352,11 +331,8 @@ public final class MissingBlockMigration {
      * live Minecraft block registry for full coverage of third-party/add-on blocks.
      */
     public interface BlockCapabilities {
-        /**
-         * Headless default capabilities: recognizes all non-retired blocks and uses the exact
-         * built-in HeXie panel/part/head/occupied catalogs.
-         */
-        BlockCapabilities DEFAULT = id -> id != null && !isLegacyOrRetiredBlockId(id);
+        /** Without a target registry, preserve every valid block ID after applying renames. */
+        BlockCapabilities DEFAULT = Objects::nonNull;
 
         /** Returns {@code true} if {@code id} exists in the target block registry. */
         boolean isKnownBlock(BlockId id);
@@ -465,7 +441,7 @@ public final class MissingBlockMigration {
 
     /**
      * Migrates a single {@link BlockStateData} according to all {@code H:\hexie}
-     * {@code MissingBlockMigration} rules and V3 retired/renamed block mappings.
+     * {@code MissingBlockMigration} rules and V3 block renames.
      *
      * <p>When no change is needed, returns {@link MigrationReport#unchanged(BlockStateData)}
      * holding the exact original {@code state} reference.
@@ -485,13 +461,6 @@ public final class MissingBlockMigration {
             return MigrationReport.unchanged(state);
         }
 
-        if (isRetiredToAir(originalId)) {
-            return new MigrationReport(
-                    BlockStateData.AIR,
-                    true,
-                    "removed retired block " + originalId + " -> " + BlockId.AIR);
-        }
-
         BlockId effectiveId = originalId;
         List<String> reasons = null;
 
@@ -502,7 +471,7 @@ public final class MissingBlockMigration {
                 return new MigrationReport(
                         BlockStateData.AIR,
                         true,
-                        "replaced retired block " + originalId + " (target " + target
+                        "replaced legacy block " + originalId + " (target " + target
                                 + " unavailable) -> " + BlockId.AIR);
             }
             effectiveId = target;
@@ -536,7 +505,7 @@ public final class MissingBlockMigration {
                     "restored missing " + PROPERTY_OCCUPIED + "=" + OCCUPIED_FALSE + " on " + effectiveId);
         }
 
-        // 3. Strip retired render/Simurail block-entity payloads without discarding live or unrelated BEs.
+        // 3. Strip obsolete CRH2 render data only where the block no longer uses it.
         Optional<CellPayload> nextPayload = state.payload();
         if (nextPayload.isPresent()) {
             CellPayload rawPayload = nextPayload.get();
@@ -639,7 +608,7 @@ public final class MissingBlockMigration {
     /**
      * Migrates all cells in {@code blocks}.
      *
-     * @param preserveReplacedAsAir when {@code true}, retired/unknown blocks remain mapped to
+     * @param preserveReplacedAsAir when {@code true}, missing blocks remain mapped to
      *                              {@link BlockStateData#AIR} at their original cell (snapshot
      *                              {@code Blocks} semantics); when {@code false}, newly-aired
      *                              cells are omitted from {@code migratedBlocks} and reported in
@@ -767,32 +736,6 @@ public final class MissingBlockMigration {
     }
 
     /**
-     * Returns {@code true} for permanently retired legacy/Simurail/Create block IDs that must be
-     * removed and replaced with {@link BlockStateData#AIR}.
-     */
-    public static boolean isRetiredToAir(BlockId id) {
-        if (id == null || !id.isHexie()) {
-            return false;
-        }
-        String path = id.path();
-        if (simurailCompatEnabled && ("crh2a_physical_head".equals(path) || "crh2a_physical_head_bogey".equals(path))) {
-            return false;
-        }
-        if (RETIRED_TO_AIR_HEXIE_PATHS.contains(path)) {
-            return true;
-        }
-        if (path.startsWith("crh2a_physical_head") && !LEGACY_BLOCK_RENAMES.containsKey(id)) {
-            return true;
-        }
-        return path.startsWith("railx_create_");
-    }
-
-    /** Returns {@code true} if {@code id} is either renamed or retired to air. */
-    public static boolean isLegacyOrRetiredBlockId(BlockId id) {
-        return isRetiredToAir(id) || remapLegacyBlockId(id).isPresent();
-    }
-
-    /**
      * Returns the legacy default {@code hinge} value ({@code "right"} for
      * {@code crh2a_panel_wide_window}, {@code "left"} for all other CRH2 panels) using built-in
      * capabilities, or empty if {@code id} is not a CRH2 panel.
@@ -824,19 +767,7 @@ public final class MissingBlockMigration {
         return isRetiredBlockEntityId(blockId, blockEntityTypeId, BlockCapabilities.DEFAULT);
     }
 
-    /**
-     * Returns {@code true} if {@code blockEntityTypeId} is a retired block entity for
-     * {@code blockId} and should be stripped:
-     * <ul>
-     *   <li>Always strips permanently retired BE IDs ({@code hexie:crh2a_physical_head_bogey},
-     *       {@code hexie:test_driving_console}, {@code hexie:test_coupler},
-     *       {@code hexie:create_adjustable_semaphore}, and {@code simurail:*}).</li>
-     *   <li>Matches exact {@code H:\hexie} {@code MissingBlockMigration.removeRetiredRenderEntity}:
-     *       strips {@code hexie:crh2a_part} on non-entity {@code CRH2PartBlock}s and
-     *       {@code hexie:crh2a_head} on non-entity {@code CRH2HeadBlock}s while preserving live
-     *       entities and unrelated third-party/vanilla BE payloads (e.g. {@code minecraft:chest}).</li>
-     * </ul>
-     */
+    /** Checks for an old CRH2 render entity on a block that no longer has a block entity. */
     public static boolean isRetiredBlockEntityId(
             BlockId blockId,
             String blockEntityTypeId,
@@ -846,12 +777,6 @@ public final class MissingBlockMigration {
             return false;
         }
         String entityId = blockEntityTypeId.trim().toLowerCase(Locale.ROOT);
-        if (simurailCompatEnabled && ("hexie:crh2a_physical_head_bogey".equals(entityId) || entityId.startsWith("simurail:"))) {
-            return false;
-        }
-        if (ALWAYS_RETIRED_BE_IDS.contains(entityId) || entityId.startsWith("simurail:")) {
-            return true;
-        }
         boolean retiredRenderEntity =
                 (capabilities.isCrh2Part(blockId) && RETIRED_CRH2A_PART_BE_ID.equals(entityId))
                 || ((capabilities.isCrh2Head(blockId) || CRH2A_HEAD_FLOOR.equals(blockId))

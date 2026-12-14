@@ -89,21 +89,32 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     }
 
     /**
-     * Returns the horizontal X/Z carriage axis of any loaded Assembly Bench whose elevated capture box
-     * contains {@code pos}, so newly placed standalone bogeys automatically align with the bench.
+     * Finds the nearest loaded bench in this level whose capture box contains {@code pos}.
+     * Overlapping boxes at equal distance use the natural block position order.
      */
-    public static Optional<Direction.Axis> findContainingBenchAxis(Level level, BlockPos pos) {
+    public static Optional<CarriageAssemblyBenchBlockEntity> findContainingBench(Level level, BlockPos pos) {
         if (level == null || pos == null) return Optional.empty();
         Set<BlockPos> positions = LOADED_BENCHES.get(level);
         if (positions == null || positions.isEmpty()) return Optional.empty();
+        CarriageAssemblyBenchBlockEntity nearest = null;
+        double nearestDistance = Double.POSITIVE_INFINITY;
         for (BlockPos benchPos : positions) {
             if (!level.isLoaded(benchPos)) continue;
             if (!(level.getBlockEntity(benchPos) instanceof CarriageAssemblyBenchBlockEntity be)) continue;
-            if (be.containsInCaptureBox(pos)) {
-                return Optional.of(be.carriageAxis());
+            if (be.isRemoved() || !be.containsInCaptureBox(pos)) continue;
+            double distance = benchPos.distSqr(pos);
+            if (nearest == null || distance < nearestDistance
+                    || (distance == nearestDistance && benchPos.compareTo(nearest.getBlockPos()) < 0)) {
+                nearest = be;
+                nearestDistance = distance;
             }
         }
-        return Optional.empty();
+        return Optional.ofNullable(nearest);
+    }
+
+    /** Aligns newly placed standalone bogeys with the same bench selected for editing. */
+    public static Optional<Direction.Axis> findContainingBenchAxis(Level level, BlockPos pos) {
+        return findContainingBench(level, pos).map(CarriageAssemblyBenchBlockEntity::carriageAxis);
     }
 
     public boolean containsInCaptureBox(BlockPos pos) {

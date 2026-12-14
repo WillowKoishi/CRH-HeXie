@@ -295,6 +295,13 @@ public final class ITrainsCarriageFacets {
         return blockId != null && MARKING_SURFACE_BLOCKS.contains(blockId);
     }
 
+    /** Appearance variants selectable from the 3D overview and the carriage editor. */
+    public static boolean isAppearanceBlock(BlockId id) {
+        return PANEL_25Z_ORIGINAL_MID_BLOCK.equals(id)
+                || WINDOW_25Z_LEVEL_BLOCK.equals(id)
+                || SS7D_CARPORT_SIDE_BLOCK.equals(id);
+    }
+
     /** Returns the panel-text slot count ({@code 2} for wide-window panels, {@code 1} otherwise). */
     public static int markingSlots(BlockId blockId) {
         if (blockId == null) return 1;
@@ -311,7 +318,7 @@ public final class ITrainsCarriageFacets {
         return 1;
     }
 
-    /** Measures physical carriage bounds from discovered cells ({@code usedSuperGlue = false} in V3). */
+    /** Measures occupied carriage bounds independently of the surrounding capture box. */
     public static ITrainsSnapshot.CarriageStructure measureStructure(List<TypedCellSnapshot> cells, boolean running) {
         if (cells == null || cells.isEmpty()) {
             return ITrainsSnapshot.CarriageStructure.EMPTY.withRunning(running);
@@ -338,7 +345,6 @@ public final class ITrainsCarriageFacets {
         int dz = maxZ - minZ + 1;
         return new ITrainsSnapshot.CarriageStructure(
                 running,
-                false,
                 unique.size(),
                 Math.max(dx, dz),
                 Math.min(dx, dz),
@@ -361,10 +367,7 @@ public final class ITrainsCarriageFacets {
         byCell.putIfAbsent(cell.cell(), cell);
         List<ITrainsCategory> out = new ArrayList<>();
 
-        BlockId rawId = cell.blockId();
-        if (PANEL_25Z_ORIGINAL_MID_BLOCK.equals(rawId)
-                || WINDOW_25Z_LEVEL_BLOCK.equals(rawId)
-                || SS7D_CARPORT_SIDE_BLOCK.equals(rawId)) {
+        if (isAppearanceBlock(cell.blockId())) {
             out.add(ITrainsCategory.APPEARANCE);
         }
 
@@ -737,6 +740,9 @@ public final class ITrainsCarriageFacets {
         // 5. MODERN_MARKING (bit 4) — AMEND-4: never auto-converts legacy panels, falls back only to clickedModernRoot
         if (ITrainsCategory.MODERN_MARKING.inMask(cleanMask) && !targets.modernMarkings.isEmpty()) {
             ModernMarkingData cfg = draft.modernMarking();
+            // The editor reads its side from the first panel. Apply a change relative to each panel's own side.
+            var reference = readMarkingPanelOrDefault(targets.modernMarkings.get(0));
+            boolean flipDescriptionSide = cfg.descriptionLeft() != reference.descriptionLeft();
             boolean catMutated = false;
             for (TypedCellSnapshot snap : targets.modernMarkings) {
                 WorkingCell wc = workingCell(working, snap);
@@ -753,7 +759,7 @@ public final class ITrainsCarriageFacets {
                         nextS25Fields,
                         nextStyle,
                         cfg.color(),
-                        cfg.descriptionLeft(),
+                        flipDescriptionSide ? !cur.descriptionLeft() : cur.descriptionLeft(),
                         cur.markingSlot(),
                         cur.harmony0(),
                         cur.harmony1(),

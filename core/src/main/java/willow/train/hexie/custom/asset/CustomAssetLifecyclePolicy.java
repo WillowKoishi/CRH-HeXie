@@ -637,6 +637,15 @@ public final class CustomAssetLifecyclePolicy {
         return toBroadcast.isEmpty() ? List.of() : List.copyOf(toBroadcast);
     }
 
+    /** A new connection may have the only good copy, even during the broadcast cooldown. */
+    public List<String> missingRegisteredPaints(Collection<String> hashes) {
+        List<String> missing = new ArrayList<>();
+        for (String hash : hashes) {
+            if (isRegisteredPaintHash(hash) && !hasVerifiedPaintPng(hash)) missing.add(hash);
+        }
+        return List.copyOf(missing);
+    }
+
     public synchronized boolean canAcceptPaintRestore(String hash) {
         return isRegisteredPaintHash(hash) && !hasVerifiedPaintPng(hash);
     }
@@ -657,9 +666,9 @@ public final class CustomAssetLifecyclePolicy {
             return Optional.empty();
         }
         AssetHash ah = new AssetHash(hash);
-        Optional<ContentAssetStore.BlobMeta> meta = store.isClosed() ? Optional.empty() : store.meta(ah);
+        AssetKind kind = store.isClosed() ? null : store.kindOf(ah).orElse(null);
         if (paintBlobStore != null) {
-            if (meta.isPresent() && meta.get().kind() == AssetKind.PAINT_PNG) {
+            if (kind == AssetKind.PAINT_PNG) {
                 return Optional.ofNullable(paintBlobStore.getVerified(hash));
             }
             byte[] paintHit = paintBlobStore.getVerified(hash);
@@ -668,7 +677,7 @@ public final class CustomAssetLifecyclePolicy {
             }
         }
         if (stickerBlobStore != null) {
-            if (meta.isPresent() && meta.get().kind() == AssetKind.STICKER_PNG) {
+            if (kind == AssetKind.STICKER_PNG) {
                 return Optional.ofNullable(stickerBlobStore.getVerified(hash));
             }
             byte[] stickerHit = stickerBlobStore.getVerified(hash);
@@ -688,11 +697,11 @@ public final class CustomAssetLifecyclePolicy {
             return false;
         }
         AssetHash ah = new AssetHash(hash);
-        Optional<ContentAssetStore.BlobMeta> meta = store.isClosed() ? Optional.empty() : store.meta(ah);
-        if (paintBlobStore != null && meta.isPresent() && meta.get().kind() == AssetKind.PAINT_PNG) {
+        AssetKind kind = store.isClosed() ? null : store.kindOf(ah).orElse(null);
+        if (paintBlobStore != null && kind == AssetKind.PAINT_PNG) {
             return paintBlobStore.hasVerified(hash);
         }
-        if (stickerBlobStore != null && meta.isPresent() && meta.get().kind() == AssetKind.STICKER_PNG) {
+        if (stickerBlobStore != null && kind == AssetKind.STICKER_PNG) {
             return stickerBlobStore.hasVerified(hash);
         }
         if (paintBlobStore != null && paintBlobStore.hasVerified(hash)) {
@@ -736,8 +745,7 @@ public final class CustomAssetLifecyclePolicy {
         Set<AssetHash> dropped = store.upsertOwnerLeases(canonicalOwnerKey, assetHashes);
         updateTrackedCarriageSubOwnerLocked(canonicalOwnerKey, !assetHashes.isEmpty());
         for (AssetHash h : assetHashes) {
-            Optional<ContentAssetStore.BlobMeta> meta = store.meta(h);
-            if (meta.isPresent() && meta.get().kind() == AssetKind.PAINT_PNG) {
+            if (store.kindOf(h).orElse(null) == AssetKind.PAINT_PNG) {
                 registerPaintHashIfAbsentLocked(h.hex());
             }
         }
@@ -802,33 +810,26 @@ public final class CustomAssetLifecyclePolicy {
     }
 
     public synchronized Set<String> upsertWorldPanel(String dimension, Cell cell, PanelConfig config) {
-        requireStoreOpen();
-        Set<String> hashes = config != null ? config.allReferencedHashes() : Set.of();
-        Set<String> dropped = upsertOwnerHashes(worldOwnerKey(dimension, cell), hashes);
-        for (String h : hashes) {
-            registerPaintHashIfAbsentLocked(h);
-        }
-        return dropped;
+        return upsertWorldPaint(dimension, cell, config != null ? config.allReferencedHashes() : Set.of());
     }
 
     public synchronized Set<String> upsertWorldRoof(String dimension, Cell cell, RoofConfig config) {
-        requireStoreOpen();
-        Set<String> hashes = config != null ? config.allReferencedHashes() : Set.of();
-        Set<String> dropped = upsertOwnerHashes(worldOwnerKey(dimension, cell), hashes);
-        for (String h : hashes) {
-            registerPaintHashIfAbsentLocked(h);
-        }
-        return dropped;
+        return upsertWorldPaint(dimension, cell, config != null ? config.allReferencedHashes() : Set.of());
     }
 
     public synchronized Set<String> upsertWorldOmni(String dimension, Cell cell, OmniConfig config) {
+        return upsertWorldPaint(dimension, cell, config != null ? config.allReferencedHashes() : Set.of());
+    }
+
+    // The block already identifies these as paint. Register missing images for recovery
+    // without resolving any file or copying the other blocks that share each image.
+    private Set<String> upsertWorldPaint(String dimension, Cell cell, Set<String> hashes) {
         requireStoreOpen();
-        Set<String> hashes = config != null ? config.allReferencedHashes() : Set.of();
-        Set<String> dropped = upsertOwnerHashes(worldOwnerKey(dimension, cell), hashes);
+        Set<AssetHash> dropped = store.upsertIndexedOwnerLeases(worldOwnerKey(dimension, cell), toAssetHashSet(hashes));
         for (String h : hashes) {
             registerPaintHashIfAbsentLocked(h);
         }
-        return dropped;
+        return toHexSet(dropped);
     }
 
     public synchronized Set<String> upsertWorldWorkbench(String dimension, Cell cell, SceneConfig config) {

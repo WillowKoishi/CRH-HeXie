@@ -49,6 +49,7 @@ public final class LegacyMigrationSavedData extends SavedData {
     }
 
     public void recordAssets(int newlyImported, boolean complete) {
+        if (newlyImported == 0 && assetsMigrated == complete) return;
         this.assetsMigrated = complete;
         if (newlyImported > 0) {
             this.totalAssetsMigrated += newlyImported;

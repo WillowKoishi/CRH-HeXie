@@ -59,6 +59,18 @@ public final class BlockStateRotator {
 
     private BlockStateRotator() {}
 
+    /** Platform hook for modded blocks whose geometry and opaque block entity data rotate together. */
+    @FunctionalInterface
+    public interface ExternalBlockRotation {
+        BlockStateData rotate(BlockStateData source, BlockStateData rotated, int clockwiseSteps);
+    }
+
+    private static volatile ExternalBlockRotation externalBlockRotation;
+
+    public static void setExternalBlockRotation(ExternalBlockRotation rotation) {
+        externalBlockRotation = rotation;
+    }
+
     // =========================================================================
     // 1. Quarter-Turn & Facing Utilities
     // =========================================================================
@@ -342,6 +354,10 @@ public final class BlockStateRotator {
 
         // Delegate all blockstate properties and non-bogey payloads to BlockStateData.rotateCW(s).
         BlockStateData rotated = state.rotateCW(s);
+        ExternalBlockRotation external = externalBlockRotation;
+        if (external != null && !state.blockId().isHexie()) {
+            rotated = external.rotate(state, rotated, s);
+        }
 
         if (state.payload().isPresent()) {
             CellPayload originalPayload = state.payload().get();

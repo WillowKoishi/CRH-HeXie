@@ -85,10 +85,23 @@ public final class BlobRequestQueue {
                 continue;
             }
             batch.add(hash);
-            long delay = Math.min(maxRetryMs, initialRetryMs << Math.min(req.attempts++, MAX_BACKOFF_SHIFT));
-            req.nextAttemptMs = nowMs + delay;
+            scheduleRetry(req, nowMs);
         }
         return batch.isEmpty() ? List.of() : List.copyOf(batch);
+    }
+
+    /** Give a visible miss priority over prefetch without bypassing an existing retry timer. */
+    synchronized boolean claimMissing(String hash, long nowMs) {
+        if (!ContentAddressedBlobStore.validHash(hash)) return false;
+        Request request = requests.computeIfAbsent(hash, ignored -> new Request());
+        if (nowMs < request.nextAttemptMs) return false;
+        scheduleRetry(request, nowMs);
+        return true;
+    }
+
+    private void scheduleRetry(Request req, long nowMs) {
+        long delay = Math.min(maxRetryMs, initialRetryMs << Math.min(req.attempts++, MAX_BACKOFF_SHIFT));
+        req.nextAttemptMs = nowMs + delay;
     }
 
     /** Alias for {@link #pollDue(long, int, Predicate)}. */

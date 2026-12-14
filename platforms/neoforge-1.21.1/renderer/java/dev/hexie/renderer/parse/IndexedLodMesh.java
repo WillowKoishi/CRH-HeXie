@@ -3,26 +3,14 @@ package dev.hexie.renderer.parse;
 import dev.hexie.renderer.Vec;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.WeakHashMap;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Lossless renderer-internal indexed geometry builder & cache for high-poly models:
- * <ul>
- *   <li>Deduplicates identical vertices by quantized position/normal/UV/color (typically ~40% fewer vertices
- *       with zero visual or UV degradation).</li>
- *   <li>Preserves exact original LOD0 topology — never forces destructive runtime simplification on hard-edge
- *       or UV-island mechanical CAD/Blockbench models.</li>
- *   <li>Backed by in-memory cache + binary disk cache ({@link MeshDiskCache}) shared across FULL, IRIS, and BASIC
- *       pipelines so each unique model is indexed once and uploaded once for {@code glMultiDrawElementsIndirect}.</li>
- * </ul>
+ * Builds indexed LOD0 geometry for all render tiers. Each model remembers its submesh ranges.
+ * Stable ranges share vertex and index data across model IDs and materials.
  */
 public final class IndexedLodMesh {
     public static final int FLOATS_PER_VERTEX = 14; // pos(3), normal(3), uv(2), color(4), light(2)
@@ -37,12 +25,10 @@ public final class IndexedLodMesh {
     public final float minX, minY, minZ, maxX, maxY, maxZ;
     public final float centerX, centerY, centerZ, radius;
 
-    private static final Map<CompiledMesh, Map<Integer, IndexedLodMesh>> SHARED_CACHE =
-            Collections.synchronizedMap(new WeakHashMap<>());
-    private static final ConcurrentHashMap<MeshDiskCache.MeshKey, CompletableFuture<IndexedLodMesh>> IN_FLIGHT =
-            new ConcurrentHashMap<>();
-    private static final java.util.Set<CompiledMesh> PREPARED =
-            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    static final class Cache {
+        final ConcurrentHashMap<Integer, IndexedLodMesh> byStart = new ConcurrentHashMap<>(4);
+        final java.util.concurrent.atomic.AtomicBoolean prepared = new java.util.concurrent.atomic.AtomicBoolean();
+    }
     private static final ExecutorService PREWARM_POOL = Executors.newFixedThreadPool(
             Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2)),
             r -> {
@@ -78,87 +64,36 @@ public final class IndexedLodMesh {
         this.radius = (float) Math.sqrt(hx * hx + hy * hy + hz * hz);
     }
 
-    /**
-     * Canonical shared lookup backed by memory cache + binary disk cache ({@link MeshDiskCache}):
-     * ensures each unique {@link CompiledMesh} submesh is deduplicated and indexed at most ONCE
-     * across FULL, IRIS, and BASIC pipelines and across game launches.
-     */
+    /** The render and prewarm threads can request the same range concurrently. */
     public static IndexedLodMesh getOrBuild(CompiledMesh compiled, int start, int end) {
         if (compiled == null || end <= start) {
             return new IndexedLodMesh(new float[0], 0, new int[0], 0, new int[0], new int[0],
                     0f, 0f, 0f, 0f, 0f, 0f);
         }
-        Map<Integer, IndexedLodMesh> byStart;
-        synchronized (SHARED_CACHE) {
-            byStart = SHARED_CACHE.computeIfAbsent(compiled, k -> Collections.synchronizedMap(new HashMap<>()));
-        }
+        var byStart = compiled.indexCache(true).byStart;
+        int count = (end - start) * 3;
         IndexedLodMesh cached = byStart.get(start);
-        if (cached != null) return cached;
-
-        int triCount = end - start;
-        long[] hash = triCount >= 64 && compiled.diskCacheable() ? MeshDiskCache.contentHash(compiled.triangles(), start, end) : null;
-        if (hash != null) {
-            IndexedLodMesh ramHit = MeshDiskCache.getRam(hash[0], hash[1]);
-            if (ramHit != null) {
-                byStart.put(start, ramHit);
-                return ramHit;
-            }
-            var key = new MeshDiskCache.MeshKey(hash[0], hash[1]);
-            var own = new CompletableFuture<IndexedLodMesh>();
-            var existing = IN_FLIGHT.putIfAbsent(key, own);
-            if (existing != null) {
-                try {
-                    IndexedLodMesh waited = existing.join();
-                    if (waited != null) {
-                        byStart.put(start, waited);
-                        return waited;
-                    }
-                } catch (Exception ignored) {
-                    // Fall through to build locally if producer failed.
-                }
-            } else {
-                try {
-                    IndexedLodMesh loaded = MeshDiskCache.load(hash[0], hash[1]);
-                    if (loaded != null) {
-                        byStart.put(start, loaded);
-                        own.complete(loaded);
-                        return loaded;
-                    }
-                    IndexedLodMesh built = build(key, compiled.triangles(), start, end, 1f);
-                    IndexedLodMesh canonical = MeshDiskCache.putRam(hash[0], hash[1], built);
-                    byStart.put(start, canonical);
-                    if (canonical.vertexCount > 0) {
-                        final long h1 = hash[0], h2 = hash[1];
-                        PREWARM_POOL.execute(() -> MeshDiskCache.save(h1, h2, canonical));
-                    }
-                    own.complete(canonical);
-                    return canonical;
-                } catch (Throwable t) {
-                    own.completeExceptionally(t);
-                    throw t;
-                } finally {
-                    IN_FLIGHT.remove(key, own);
-                }
-            }
-        }
-        IndexedLodMesh built = build(compiled.triangles(), start, end, 1f);
-        byStart.put(start, built);
-        return built;
+        if (cached != null && cached.indices.length == count) return cached;
+        return byStart.compute(start, (offset, existing) -> {
+            if (existing != null && existing.indices.length == count) return existing;
+            return compiled.diskCacheable()
+                    ? MeshDiskCache.getOrBuild(compiled.triangles(), start, end)
+                    : build(compiled.triangles(), start, end, 1f);
+        });
     }
 
     /** Non-blocking O(1) lookup for GL prewarm: returns cached indexed mesh only if already built in RAM. */
     public static IndexedLodMesh getIfWarm(CompiledMesh compiled, int start, int end) {
         if (compiled == null || end <= start) return null;
-        Map<Integer, IndexedLodMesh> byStart;
-        synchronized (SHARED_CACHE) {
-            byStart = SHARED_CACHE.get(compiled);
-        }
-        return byStart != null ? byStart.get(start) : null;
+        Cache cache = compiled.indexCache(false);
+        IndexedLodMesh mesh = cache == null ? null : cache.byStart.get(start);
+        return mesh != null && mesh.indices.length == (end - start) * 3 ? mesh : null;
     }
 
     /** Pre-warms lossless vertex deduplication and binary disk cache off the render thread when a model registers. */
     public static void prewarmAsync(CompiledMesh compiled) {
-        if (compiled == null || compiled.isEmpty() || !PREPARED.add(compiled)) return;
+        if (compiled == null || compiled.isEmpty()
+                || !compiled.indexCache(true).prepared.compareAndSet(false, true)) return;
         for (var sub : compiled.submeshes()) {
             if (sub.end() > sub.start() && getIfWarm(compiled, sub.start(), sub.end()) == null) {
                 PREWARM_POOL.execute(() -> prepareMissing(compiled));
@@ -175,7 +110,7 @@ public final class IndexedLodMesh {
                 }
             }
         } catch (RuntimeException failure) {
-            PREPARED.remove(compiled);
+            compiled.indexCache(true).prepared.set(false);
             throw failure;
         }
     }
@@ -271,6 +206,26 @@ public final class IndexedLodMesh {
         h = (h ^ Math.round(v * 8192.0)) * 1099511628211L;
         h = (h ^ argb) * 1099511628211L;
         return h;
+    }
+
+    /** Old loose files used a weaker hash. Check their indexed vertices before accepting them. */
+    boolean matchesSource(List<CompiledMesh.Tri> triangles, int start, int end) {
+        if (indices.length != (end - start) * 3) return false;
+        int index = 0;
+        for (int i = start; i < end; i++) {
+            var tri = triangles.get(i);
+            int color = tri.argb();
+            for (int corner = 0; corner < 3; corner++) {
+                var v = corner == 0 ? tri.a() : corner == 1 ? tri.b() : tri.c();
+                Vec p = v.pos(), n = v.normal();
+                if (!vertMatches(vertices, indices[index++] * FLOATS_PER_VERTEX,
+                        (float) p.x(), (float) p.y(), (float) p.z(),
+                        (float) n.x(), (float) n.y(), (float) n.z(), (float) v.u(), (float) v.v(),
+                        ((color >>> 16) & 255) / 255f, ((color >>> 8) & 255) / 255f,
+                        (color & 255) / 255f, (color >>> 24) / 255f)) return false;
+            }
+        }
+        return true;
     }
 
     private static boolean vertMatches(float[] b, int o,

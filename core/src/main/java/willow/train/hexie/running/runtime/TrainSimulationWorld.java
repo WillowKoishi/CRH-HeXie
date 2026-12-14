@@ -861,7 +861,7 @@ public final class TrainSimulationWorld {
         return state;
     }
 
-    private static double requiredRouteLookahead(ConsistTopology topology) {
+    public static double requiredRouteLookahead(ConsistTopology topology) {
         if (topology == null) return INITIAL_ROUTE_LOOKAHEAD_M;
         double totalLen = 0.0;
         for (UUID cid : topology.orderedCarriages()) {
@@ -1847,7 +1847,12 @@ public final class TrainSimulationWorld {
         restoreConsistRuntime(topology, dimensionId, null, null);
     }
 
-    private VehicleRuntime buildRuntimeOnPath(ConsistTopology topology, TrackPath path, double anchorDist) {
+    /** Runs the same initial placement as attachConsistToTrack, without registering a live runtime. */
+    public static Solution solveDeployment(ConsistTopology topology, TrackPath path, double anchorDist) {
+        return buildRuntimeOnPath(topology, path, anchorDist).placement();
+    }
+
+    private static VehicleRuntime buildRuntimeOnPath(ConsistTopology topology, TrackPath path, double anchorDist) {
         VehicleRuntime runtime = new VehicleRuntime(path);
         double minD = path.minimumDistance();
         double maxD = path.maximumDistance();

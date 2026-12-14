@@ -19,6 +19,10 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 
@@ -125,18 +129,36 @@ public final class ContentAssetStore implements AutoCloseable {
     private final Map<AssetHash, Set<String>> ownersByHash = new LinkedHashMap<>();
     private long manifestVersion = 1L;
     private boolean closed = false;
+    private final ExecutorService manifestWriter;
+    private boolean manifestDirty;
+    private CompletableFuture<Void> manifestWrite = CompletableFuture.completedFuture(null);
+
+    /** Server worlds publish a single snapshot per batch via {@link #flushPendingAsync()}. */
+    public static ContentAssetStore openWorld(Path rootDir) {
+        return new ContentAssetStore(Objects.requireNonNull(rootDir), System::currentTimeMillis,
+                DEFAULT_MEMORY_CACHE_ENTRIES, true);
+    }
 
     public ContentAssetStore(Path rootDir) {
         this(rootDir, System::currentTimeMillis, DEFAULT_MEMORY_CACHE_ENTRIES);
     }
 
     public ContentAssetStore(Path rootDir, LongSupplier clockMs, int maxCacheEntries) {
+        this(rootDir, clockMs, maxCacheEntries, false);
+    }
+
+    private ContentAssetStore(Path rootDir, LongSupplier clockMs, int maxCacheEntries, boolean batchManifest) {
         if (maxCacheEntries < 1) {
             throw new IllegalArgumentException("maxCacheEntries must be >= 1");
         }
         this.rootDir = rootDir == null ? null : rootDir.toAbsolutePath().normalize();
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
         this.maxCacheEntries = maxCacheEntries;
+        this.manifestWriter = batchManifest ? Executors.newSingleThreadExecutor(task -> {
+            Thread writer = new Thread(task, "hexie-world-asset-manifest");
+            writer.setDaemon(true);
+            return writer;
+        }) : null;
         this.memCache = new LinkedHashMap<>(64, 0.75f, true) {
             @Override
             protected boolean removeEldestEntry(Map.Entry<AssetHash, byte[]> eldest) {
@@ -198,6 +220,14 @@ public final class ContentAssetStore implements AutoCloseable {
 
     public synchronized int ownerCount() {
         return leasesByOwner.size();
+    }
+
+    /** Resolve the asset type without constructing a snapshot of every owner. */
+    public synchronized Optional<AssetKind> kindOf(AssetHash hash) {
+        requireOpen();
+        MutableMeta m = metadata.get(hash);
+        if (m == null) m = probeDiskForHashLocked(hash, true);
+        return m == null ? Optional.empty() : Optional.of(m.kind);
     }
 
     public synchronized Optional<BlobMeta> meta(AssetHash hash) {
@@ -454,8 +484,25 @@ public final class ContentAssetStore implements AutoCloseable {
      * @return immutable set of hashes whose total reference count dropped to 0 as a result of this update
      */
     public synchronized Set<AssetHash> upsertOwnerLeases(String ownerKey, Set<AssetHash> hashes) {
+        return upsertOwnerLeases(ownerKey, hashes, true);
+    }
+
+    /**
+     * For typed block data whose references are valid even before the file arrives.
+     * The startup index and subsequent puts supply metadata. A missing hash still gets
+     * a lease, so an arriving blob immediately has the right reference count.
+     */
+    public synchronized Set<AssetHash> upsertIndexedOwnerLeases(String ownerKey, Set<AssetHash> hashes) {
+        return upsertOwnerLeases(ownerKey, hashes, false);
+    }
+
+    private Set<AssetHash> upsertOwnerLeases(String ownerKey, Set<AssetHash> hashes, boolean discoverFiles) {
         requireOpen();
         String validatedOwner = validateOwnerKey(ownerKey);
+        Set<AssetHash> prev = leasesByOwner.get(validatedOwner);
+        if ((prev == null && (hashes == null || hashes.isEmpty())) || (prev != null && prev.equals(hashes))) {
+            return Set.of();
+        }
         Set<AssetHash> next = new LinkedHashSet<>();
         if (hashes != null) {
             for (AssetHash h : hashes) {
@@ -463,11 +510,6 @@ public final class ContentAssetStore implements AutoCloseable {
                 next.add(h);
             }
         }
-        Set<AssetHash> prev = leasesByOwner.get(validatedOwner);
-        if ((prev == null && next.isEmpty()) || (prev != null && prev.equals(next))) {
-            return Set.of();
-        }
-
         long now = clockMs.getAsLong();
         Set<AssetHash> newlyUnreferenced = new LinkedHashSet<>();
 
@@ -476,7 +518,7 @@ public final class ContentAssetStore implements AutoCloseable {
             if (prev == null || !prev.contains(h)) {
                 ownersByHash.computeIfAbsent(h, k -> new LinkedHashSet<>()).add(validatedOwner);
                 MutableMeta m = metadata.get(h);
-                if (m == null) {
+                if (m == null && discoverFiles) {
                     m = probeDiskForHashLocked(h, false);
                 }
                 if (m != null) {
@@ -721,13 +763,47 @@ public final class ContentAssetStore implements AutoCloseable {
         }
     }
 
+    /**
+     * Called at the server's batch boundary. Never wait for a previous write in the tick.
+     * Changes made during a write stay dirty for the next batch, as do failed snapshots.
+     */
+    public synchronized void flushPendingAsync() {
+        requireOpen();
+        if (manifestWriter == null || !manifestWrite.isDone()) return;
+        if (!manifestDirty && !manifestWrite.isCompletedExceptionally()) return;
+        Path target = manifestV2Path();
+        ManifestSnapshot snapshot = snapshotManifest();
+        // This worker must never acquire the store monitor. flush/close may wait for it.
+        manifestWrite = CompletableFuture.runAsync(() -> {
+            try {
+                writeManifestAtomic(target, encodeManifestV2(snapshot));
+            } catch (IOException e) {
+                throw new CompletionException(e);
+            }
+        }, manifestWriter).whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                System.getLogger(ContentAssetStore.class.getName()).log(System.Logger.Level.WARNING,
+                        "Failed to write " + target + ", will retry", failure);
+            }
+        });
+        manifestDirty = false;
+    }
+
     /** Synchronously flushes {@code manifest.v2} atomically to disk when disk-backed. */
     public synchronized void flush() throws IOException {
         requireOpen();
         if (rootDir == null) {
             return;
         }
-        writeManifestAtomic(manifestV2Path(), encodeManifestV2());
+        // Drain older snapshots before replacing the file, even when the last write failed.
+        if (!manifestWrite.isDone()) manifestWrite.handle((ok, failure) -> null).join();
+        if (manifestWriter != null && !manifestDirty && !manifestWrite.isCompletedExceptionally()
+                && Files.isRegularFile(manifestV2Path())) {
+            return;
+        }
+        writeManifestAtomic(manifestV2Path(), encodeManifestV2(snapshotManifest()));
+        manifestWrite = CompletableFuture.completedFuture(null);
+        manifestDirty = false;
     }
 
     /**
@@ -739,8 +815,15 @@ public final class ContentAssetStore implements AutoCloseable {
         if (closed) {
             return;
         }
-        persistManifestBestEffort();
         if (rootDir != null) {
+            try {
+                flush();
+            } catch (IOException e) {
+                System.getLogger(ContentAssetStore.class.getName()).log(System.Logger.Level.WARNING,
+                        "Failed to flush " + manifestV2Path() + " on close", e);
+            } finally {
+                if (manifestWriter != null) manifestWriter.shutdown();
+            }
             memCache.clear();
         }
         closed = true;
@@ -1002,23 +1085,39 @@ public final class ContentAssetStore implements AutoCloseable {
         if (rootDir == null) {
             return;
         }
+        if (manifestWriter != null) {
+            manifestDirty = true;
+            return;
+        }
         try {
-            writeManifestAtomic(manifestV2Path(), encodeManifestV2());
+            flush();
         } catch (IOException ignored) {
             // Best-effort index persistence; disk scan still recovers blobs on restart
         }
     }
 
-    private byte[] encodeManifestV2() {
-        int estBytes = metadata.size() * 104 + leasesByOwner.size() * 96 + 64;
+    private record ManifestBlob(AssetHash hash, AssetKind kind, int sizeBytes, int legacyRefCount,
+                                long unreferencedSinceMs, boolean explicitlyReleased, boolean gcEligible) {}
+
+    private record ManifestSnapshot(long version, List<ManifestBlob> blobs, Map<String, Set<AssetHash>> leases) {}
+
+    private ManifestSnapshot snapshotManifest() {
+        List<ManifestBlob> blobs = new ArrayList<>(metadata.size());
+        metadata.forEach((hash, m) -> blobs.add(new ManifestBlob(hash, m.kind, m.sizeBytes,
+                m.legacyRefCount, m.unreferencedSinceMs, m.explicitlyReleased, m.gcEligible)));
+        // Lease sets are privately owned and replaced wholesale after startup, never edited in place.
+        return new ManifestSnapshot(manifestVersion, blobs, new LinkedHashMap<>(leasesByOwner));
+    }
+
+    private static byte[] encodeManifestV2(ManifestSnapshot snapshot) {
+        int estBytes = snapshot.blobs.size() * 104 + snapshot.leases.size() * 96 + 64;
         StringBuilder sb = new StringBuilder(estBytes);
         sb.append("# HeXie ContentAssetStore v2\n");
-        sb.append("# manifestVersion=").append(manifestVersion).append('\n');
-        for (var e : metadata.entrySet()) {
-            MutableMeta m = e.getValue();
+        sb.append("# manifestVersion=").append(snapshot.version).append('\n');
+        for (ManifestBlob m : snapshot.blobs) {
             sb.append("B|")
                     .append(m.kind.name()).append('|')
-                    .append(e.getKey().hex()).append('|')
+                    .append(m.hash.hex()).append('|')
                     .append(m.sizeBytes).append('|')
                     .append(Math.max(0, m.legacyRefCount)).append('|')
                     .append(m.unreferencedSinceMs).append('|')
@@ -1026,7 +1125,7 @@ public final class ContentAssetStore implements AutoCloseable {
                     .append(m.gcEligible && m.kind.gcEligible() ? '1' : '0')
                     .append('\n');
         }
-        for (var e : leasesByOwner.entrySet()) {
+        for (var e : snapshot.leases.entrySet()) {
             String encodedOwner = encodeOwnerKey(e.getKey());
             for (AssetHash h : e.getValue()) {
                 sb.append("L|").append(encodedOwner).append('|').append(h.hex()).append('\n');

@@ -92,6 +92,18 @@ public final class CompiledMesh {
     private final boolean canonical;
     private final boolean diskCacheable;
 
+    // The model owns its range lookups. Equal geometry across different models is shared in MeshDiskCache.
+    private volatile IndexedLodMesh.Cache indexCache;
+
+    IndexedLodMesh.Cache indexCache(boolean create) {
+        IndexedLodMesh.Cache cache = indexCache;
+        if (cache != null || !create) return cache;
+        synchronized (this) {
+            if (indexCache == null) indexCache = new IndexedLodMesh.Cache();
+            return indexCache;
+        }
+    }
+
     public CompiledMesh(List<Tri> triangles, List<Submesh> submeshes, Set<Integer> seamVertices) {
         this(triangles, submeshes, seamVertices, false);
     }

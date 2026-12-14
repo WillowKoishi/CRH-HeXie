@@ -938,7 +938,7 @@ public final class FreePaintEntranceEngine {
         if ((tris == null || tris.isEmpty()) && (gizmos == null || gizmos.isEmpty())) return null;
         long rev = nextOverlayRev();
         List<ProceduralMeshSpec> meshes = (tris == null || tris.isEmpty())
-                ? List.of() : List.of(new ProceduralMeshSpec(id, rev, tris));
+                ? List.of() : List.of(ProceduralMeshSpec.temporary(id, rev, tris));
         List<ActionGroupFrame> groups = (tris == null || tris.isEmpty())
                 ? List.of()
                 : List.of(new ActionGroupFrame(

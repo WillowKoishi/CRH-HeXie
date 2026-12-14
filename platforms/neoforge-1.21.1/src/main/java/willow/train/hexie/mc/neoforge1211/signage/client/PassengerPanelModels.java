@@ -150,9 +150,8 @@ public final class PassengerPanelModels {
                 for (Face face : faces(partial, state)) {
                     BakedQuad quad = transform(face.quad, opening.center, plane);
                     if ("glass".equals(layer)) {
-                        // Defer cover glass out of chunk & carriage-body meshes so its depth at z = -0.01125
-                        // never occludes the recessed LED VectorTextSurface at z = -0.0210; rendered after
-                        // HexieClient's AFTER_TRANSLUCENT_BLOCKS pass by PassengerPanelGlassOverlay.
+                        // PassengerPanelGlassOverlay draws this cover separately from the body
+                        // so the recessed LED surface is drawn before its glass.
                         deferredGlass.add(quad);
                     } else {
                         result.add(new Face(quad, face.layer));

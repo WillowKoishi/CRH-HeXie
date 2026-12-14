@@ -8,6 +8,9 @@ import willow.train.hexie.base.math.Point3;
 
 /** Keeps every polyline corner as well as the quarter-metre stations. Local +Z is forward. */
 public final class ArcLengthTable {
+    // A few coordinate ULPs even at the world border. Only synthetic stations may be skipped.
+    private static final double STATION_EPSILON_M = 1e-8;
+
     private final double[] distances;
     private final List<Point3> points;
     private final double[] rolls; // null when edge has no cant (zero overhead)
@@ -42,7 +45,9 @@ public final class ArcLengthTable {
                 continue;
             }
             double next = total + length;
-            while (station < next) {
+            // Prefer the original vertex and its roll when a station rounds onto it. A duplicate
+            // here would leave the endpoint with a zero-length chord and a spurious +Z tangent.
+            while (station < next - STATION_EPSILON_M) {
                 double fraction = (station - total) / length;
                 points.add(interpolate(start, end, fraction));
                 offsets.add(station);
@@ -51,7 +56,7 @@ public final class ArcLengthTable {
                 }
                 station += 0.25;
             }
-            if (station == next) station += 0.25;
+            if (station <= next + STATION_EPSILON_M) station += 0.25;
             points.add(end);
             offsets.add(next);
             if (hasCant) {

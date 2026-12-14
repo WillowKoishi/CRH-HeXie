@@ -269,14 +269,20 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         }
     }
 
-    private void indexSpatialEdge(EdgeGeometry geometry) {
-        long edgeId = geometry.edgeId();
-        unindexSpatialEdge(edgeId);
+    /** Chunks crossed by the sampled polyline, in traversal order starting at the first sample. */
+    public static Set<Long> collectEdgeChunks(EdgeGeometry geometry) {
         Set<Long> chunks = new LinkedHashSet<>();
         List<Point3> samples = geometry.samples();
         for (int i = 1; i < samples.size(); i++) {
             collectSegmentChunks(samples.get(i - 1), samples.get(i), chunks);
         }
+        return chunks;
+    }
+
+    private void indexSpatialEdge(EdgeGeometry geometry) {
+        long edgeId = geometry.edgeId();
+        unindexSpatialEdge(edgeId);
+        Set<Long> chunks = collectEdgeChunks(geometry);
         spatialChunksByEdge.put(edgeId, chunks);
         for (long chunkKey : chunks) {
             spatialByChunk.computeIfAbsent(chunkKey, ignored -> new LinkedHashSet<>()).add(edgeId);
@@ -848,6 +854,33 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
         return new ConnectedRoute(route, List.copyOf(ordered), anchorRouteDist);
     }
 
+    /** Chunk broad phase shared by snapping, floating-rail picking and nearest-edge projection. */
+    public Collection<Long> edgesNear(Point3 worldPos, double maxDistanceMeters) {
+        if (maxDistanceMeters <= SPATIAL_BUCKET_MAX_RADIUS) {
+            int minCx = (int) Math.floor((worldPos.x() - maxDistanceMeters) / 16.0);
+            int maxCx = (int) Math.floor((worldPos.x() + maxDistanceMeters) / 16.0);
+            int minCz = (int) Math.floor((worldPos.z() - maxDistanceMeters) / 16.0);
+            int maxCz = (int) Math.floor((worldPos.z() + maxDistanceMeters) / 16.0);
+            Set<Long> localEdges = new LinkedHashSet<>();
+            for (int cx = minCx; cx <= maxCx; cx++) {
+                for (int cz = minCz; cz <= maxCz; cz++) {
+                    long ck = RegionKey.chunkKey(cx, cz);
+                    Set<Long> graphBucket = graph.edgesInChunk(ck);
+                    if (!graphBucket.isEmpty()) {
+                        localEdges.addAll(graphBucket);
+                    }
+                    Set<Long> spatialBucket = spatialByChunk.get(ck);
+                    if (spatialBucket != null && !spatialBucket.isEmpty()) {
+                        localEdges.addAll(spatialBucket);
+                    }
+                }
+            }
+            return localEdges;
+        } else {
+            return graph.allEdgeIds();
+        }
+    }
+
     /**
      * Finds the nearest directed edge and edge-local arc offset to {@code worldPos} within {@code maxDistanceMeters}.
      * Defaults to {@link Direction#FORWARD}; use {@link #findNearestEdge(Point3, Point3, double)} or
@@ -916,31 +949,7 @@ public final class TrackNetwork implements ExternalTrackSink, SignalAnchorFeed, 
             }
         }
 
-        final Collection<Long> candidateEdgeIds;
-        if (maxDistanceMeters <= SPATIAL_BUCKET_MAX_RADIUS) {
-            int minCx = (int) Math.floor((worldPos.x() - maxDistanceMeters) / 16.0);
-            int maxCx = (int) Math.floor((worldPos.x() + maxDistanceMeters) / 16.0);
-            int minCz = (int) Math.floor((worldPos.z() - maxDistanceMeters) / 16.0);
-            int maxCz = (int) Math.floor((worldPos.z() + maxDistanceMeters) / 16.0);
-            Set<Long> localEdges = new LinkedHashSet<>();
-            for (int cx = minCx; cx <= maxCx; cx++) {
-                for (int cz = minCz; cz <= maxCz; cz++) {
-                    long ck = RegionKey.chunkKey(cx, cz);
-                    Set<Long> graphBucket = graph.edgesInChunk(ck);
-                    if (!graphBucket.isEmpty()) {
-                        localEdges.addAll(graphBucket);
-                    }
-                    Set<Long> spatialBucket = spatialByChunk.get(ck);
-                    if (spatialBucket != null && !spatialBucket.isEmpty()) {
-                        localEdges.addAll(spatialBucket);
-                    }
-                }
-            }
-            candidateEdgeIds = localEdges;
-        } else {
-            candidateEdgeIds = graph.allEdgeIds();
-        }
-
+        Collection<Long> candidateEdgeIds = edgesNear(worldPos, maxDistanceMeters);
         double maxDistSq = maxDistanceMeters * maxDistanceMeters;
         double maxDistSqUpper = Double.isFinite(maxDistSq) ? Math.nextUp(maxDistSq) : Double.POSITIVE_INFINITY;
 

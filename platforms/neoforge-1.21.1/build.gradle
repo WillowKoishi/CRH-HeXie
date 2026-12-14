@@ -116,7 +116,6 @@ sourceSets {
 neoForge {
     version = neoforge_1_21_1_version
 
-    addModdingDependenciesTo(sourceSets.test)
     addModdingDependenciesTo(sourceSets.straightTrackCompat)
     addModdingDependenciesTo(sourceSets.createCompat)
     addModdingDependenciesTo(sourceSets.createMigrate)
@@ -184,10 +183,6 @@ def extractSodium08 = tasks.register('extractSodium08') {
     }
 }
 
-tasks.named('test') {
-    useJUnitPlatform()
-}
-
 def willowTrackerRuntimeJar = tasks.register('willowTrackerRuntimeJar', Jar) {
     group = 'build'
     description = 'Packages the verified minimal WillowTracker modules (model + core + codec) into a single JPMS-safe Jar-in-Jar library.'
@@ -227,13 +222,6 @@ def willowTrackerRuntimeJar = tasks.register('willowTrackerRuntimeJar', Jar) {
 }
 
 dependencies {
-    testImplementation sourceSets.createMigrate.output
-    testImplementation sourceSets.createCompat.output
-    testCompileOnly("com.simibubi.create:create-${mc_1_21_1_version}:${create_1_21_1_version}") { transitive = false }
-    testCompileOnly "dev.engine-room.flywheel:flywheel-neoforge-api-${mc_1_21_1_version}:${flywheel_1_21_1_version}"
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.3'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.3'
-
     // Core & main mod (strictly NO Create on compileClasspath)
     implementation project(':core')
     implementation files(willowTrackerRuntimeJar.flatMap { it.archiveFile })

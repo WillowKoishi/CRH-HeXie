@@ -330,7 +330,7 @@ public final class CustomClientInit {
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
             // Reclaim ONLY temporary per-session state on disconnect; persistent SHA-256 disk caches stay intact.
             StickerClientController.clearAll();
-            CustomClientAssetCache.onServerDisconnect();
+            CustomClientAssetCache.onServerDisconnect(event.getConnection());
             CrhPanelStorage.clearSessionUploads();
             CustomNetworkHandlers.clearClientDownloadStaging();
         });

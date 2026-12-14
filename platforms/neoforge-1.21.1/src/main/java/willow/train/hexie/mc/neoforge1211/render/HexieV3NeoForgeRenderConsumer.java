@@ -25,6 +25,7 @@ import dev.hexie.renderer.neoforge.text.VectorSurfaceManager;
 import dev.hexie.renderer.parse.CompiledMesh;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -98,7 +99,13 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
     private final Map<String, Long> surfaceMonotonicRevs = new ConcurrentHashMap<>();
     private final Map<String, GizmoOverlay> activeGizmosByChannel = new ConcurrentHashMap<>();
     private final Map<Long, Integer> uploadedTriCounts = new ConcurrentHashMap<>();
-    private final Map<String, DynamicTextureEntry> dynamicTextures = new ConcurrentHashMap<>();
+    private final Map<String, DynamicTextureSpec> dynamicTextures = new ConcurrentHashMap<>();
+    // Adding a new ID cannot invalidate another carriage's already confirmed textures.
+    private volatile Map<String, DynamicTextureSpec> retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
+
+    public Map<String, DynamicTextureSpec> retainedPaintTextures() {
+        return retainedPaintTextures;
+    }
     private final Map<String, SpecImageSource> registeredDynamicImages = new ConcurrentHashMap<>();
     private final Set<String> dirtyPaintTextures = ConcurrentHashMap.newKeySet();
     private final Map<String, Viewport3DRequest> viewport3DRequests = new ConcurrentHashMap<>();
@@ -168,8 +175,6 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         final ArrayList<LightState> lights = new ArrayList<>(16);
         final ArrayList<CeilingLampEntry> ceilingLights = new ArrayList<>(16);
     }
-
-    private record DynamicTextureEntry(DynamicTextureSpec spec, boolean uploadedToEngine) {}
 
     private record CachedSurfaceList(String[] ids, long[] revs, Set<String> idSet) {}
 
@@ -583,9 +588,12 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
         // Channel B: dynamic textures (single-copy: retains immutable DynamicTextureSpec directly)
         for (DynamicTextureSpec tex : submission.dynamicTextures()) {
-            DynamicTextureEntry prev = dynamicTextures.get(tex.textureId());
-            if (prev == null || prev.spec.revision() != tex.revision()) {
-                dynamicTextures.put(tex.textureId(), new DynamicTextureEntry(tex, false));
+            DynamicTextureSpec prev = dynamicTextures.get(tex.textureId());
+            if (prev == null || prev.revision() != tex.revision()) {
+                dynamicTextures.put(tex.textureId(), tex);
+                if (prev != null && tex.textureId().startsWith("paint:")) {
+                    retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
+                }
                 dirtyPaintTextures.add(tex.textureId());
             }
         }
@@ -727,6 +735,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         dynamicTextures.remove(textureId);
         dirtyPaintTextures.remove(textureId);
         if (textureId.startsWith("paint:")) {
+            retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
             BakedPaintTextureCache.evict(BakedPaintTextureCache.extractPaintId(textureId));
             return;
         }
@@ -832,6 +841,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
         activeGizmosByChannel.clear();
         uploadedTriCounts.clear();
         dynamicTextures.clear();
+        retainedPaintTextures = Collections.unmodifiableMap(dynamicTextures);
         dirtyPaintTextures.clear();
         viewport3DRequests.clear();
 
@@ -1965,20 +1975,18 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
 
         for (int i = 0, n = dirtyTexScratch.size(); i < n; i++) {
             String id = dirtyTexScratch.get(i);
-            DynamicTextureEntry entry = dynamicTextures.get(id);
-            if (entry == null) {
-                dirtyPaintTextures.remove(id);
-                continue;
-            }
-            DynamicTextureSpec spec = entry.spec;
-            if (id.startsWith("paint:sm_")) {
-                BakedPaintTextureCache.putOrUpdateSmooth(
-                        id.substring("paint:".length()), spec.width(), spec.height(),
-                        spec.asReadOnlyByteBuffer(), spec.revision());
-            } else if (id.startsWith("paint:")) {
-                BakedPaintTextureCache.putOrUpdate(
-                        id.substring("paint:".length()), spec.width(), spec.height(),
-                        spec.asReadOnlyByteBuffer(), spec.revision());
+            // Claim before reading. A new submission during upload can requeue the same ID
+            // without a trailing removal swallowing its update.
+            if (!dirtyPaintTextures.remove(id)) continue;
+            DynamicTextureSpec spec = dynamicTextures.get(id);
+            if (spec == null) continue;
+            if (id.startsWith("paint:")) {
+                String paintId = id.substring("paint:".length());
+                var buffer = spec.asReadOnlyByteBuffer();
+                var uploaded = paintId.startsWith("sm_")
+                        ? BakedPaintTextureCache.putOrUpdateSmooth(paintId, spec.width(), spec.height(), buffer, spec.revision())
+                        : BakedPaintTextureCache.putOrUpdate(paintId, spec.width(), spec.height(), buffer, spec.revision());
+                if (uploaded == null) dirtyPaintTextures.add(id);
             } else if (engine != null) {
                 String imgId = id.startsWith("decal:") ? id.substring("decal:".length()) : id;
                 SpecImageSource src = registeredDynamicImages.compute(imgId, (k, existing) ->
@@ -1992,19 +2000,7 @@ public final class HexieV3NeoForgeRenderConsumer implements RenderConsumer, Part
                 }
             } else {
                 // Keep queued until the GL render engine initializes so non-paint dynamic textures are never dropped.
-                continue;
-            }
-            // Atomic compare-and-mark: if a newer revision arrived concurrently in accept(), preserve it & keep dirty.
-            final long uploadedRev = spec.revision();
-            DynamicTextureEntry after = dynamicTextures.compute(id, (k, cur) -> {
-                if (cur == null) return null;
-                if (cur.spec.revision() == uploadedRev) {
-                    return new DynamicTextureEntry(cur.spec, true);
-                }
-                return cur;
-            });
-            if (after == null || after.uploadedToEngine) {
-                dirtyPaintTextures.remove(id);
+                dirtyPaintTextures.add(id);
             }
         }
         dirtyTexScratch.clear();

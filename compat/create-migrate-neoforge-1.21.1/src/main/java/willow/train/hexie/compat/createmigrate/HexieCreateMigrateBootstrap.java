@@ -20,6 +20,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
+import willow.train.hexie.mc.neoforge1211.custom.PaintRegistrySavedData;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
@@ -67,7 +68,7 @@ final class HexieCreateMigrateBootstrap {
         lastGraphGeneration = generation;
         try {
             if (LegacyCreateTrainMigrator.pending(event.getServer()) > 0)
-                LegacyCreateTrainMigrator.migrateServer(event.getServer());
+                LegacyCreateTrainMigrator.migrateTrains(event.getServer());
         } catch (RuntimeException ex) {
             LOGGER.error("[HeXie Create Migrate] Could not finish migration after track sync", ex);
         }
@@ -77,7 +78,8 @@ final class HexieCreateMigrateBootstrap {
         lastGraphGeneration = CreateTrackGraphBridge.syncGeneration();
         try {
             LegacyCreateTrainMigrator.MigrationResult result =
-                    LegacyCreateTrainMigrator.migrateServer(event.getServer());
+                    LegacyCreateTrainMigrator.migrateServer(event.getServer(),
+                            PaintRegistrySavedData.get(event.getServer()).lastLegacyImport());
             if (result.trainsMigrated() > 0 || result.assetsMigrated() > 0) {
                 LegacyMigrationSavedData state = LegacyMigrationSavedData.getOrCreate(event.getServer());
                 for (ServerPlayer player : event.getServer().getPlayerList().getPlayers()) {

@@ -1,6 +1,7 @@
 package dev.hexie.renderer.neoforge;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import dev.hexie.renderer.mc.RendererBackend;
 import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
@@ -27,47 +28,14 @@ public final class BakedPaintTextureCache {
         int height;
         ResourceLocation location;
         DynamicTexture texture;
+        boolean smoothRepeat;
     }
 
-    private static final int CHANGE_LOG_CAP = 256;
-    private static final int CHANGE_LOG_MASK = CHANGE_LOG_CAP - 1;
-    private static final Map<String, Entry> ENTRIES = new HashMap<>();
-    private static volatile long cacheRevision = 1L;
-    private static volatile long clearGen = 1L;
-    private static final String[] CHANGE_LOG_IDS = new String[CHANGE_LOG_CAP];
-    private static long changeLogSeq = 0L;
-
+    private static final Map<ResourceLocation, Entry> ENTRIES = new HashMap<>();
     private BakedPaintTextureCache() {}
 
-    private static synchronized void recordPaintChange(String paintId) {
-        CHANGE_LOG_IDS[(int) (changeLogSeq & CHANGE_LOG_MASK)] = paintId;
-        changeLogSeq++;
-    }
-
-    public static long clearGeneration() {
-        return clearGen;
-    }
-
-    public static synchronized long currentChangeLogSeq() {
-        return changeLogSeq;
-    }
-
-    /**
-     * Copies ONLY the {@code paintId}s added, updated, or evicted since {@code sinceSeq} into {@code out}.
-     * Returns the latest sequence number, or {@code -1L} on clear/overflow (requiring full paint resync).
-     */
-    public static synchronized long copyChangedPaintIdsSince(long sinceSeq, long expectedClearGen, java.util.Set<String> out) {
-        if (expectedClearGen != clearGen || sinceSeq < 0L || sinceSeq > changeLogSeq) {
-            return -1L;
-        }
-        long delta = changeLogSeq - sinceSeq;
-        if (delta == 0L) return changeLogSeq;
-        if (delta > CHANGE_LOG_CAP) return -1L;
-        for (long s = sinceSeq; s < changeLogSeq; s++) {
-            String id = CHANGE_LOG_IDS[(int) (s & CHANGE_LOG_MASK)];
-            if (id != null) out.add(id);
-        }
-        return changeLogSeq;
+    private static ResourceLocation location(String id) {
+        return ResourceLocation.fromNamespaceAndPath("hexie", RendererBackend.bakedPaintPath(id));
     }
 
     public static boolean isPaintMaterial(String material) {
@@ -79,10 +47,6 @@ public final class BakedPaintTextureCache {
         String rest = material.substring(MATERIAL_PREFIX.length());
         int colon = rest.indexOf(':');
         return colon >= 0 ? rest.substring(0, colon) : rest;
-    }
-
-    public static long revision() {
-        return cacheRevision;
     }
 
     /**
@@ -107,8 +71,10 @@ public final class BakedPaintTextureCache {
         if (paintId == null || paintId.isEmpty() || width <= 0 || height <= 0 || rgbaTopDown == null) {
             return null;
         }
-        Entry entry = ENTRIES.computeIfAbsent(paintId, k -> new Entry());
-        if (entry.location != null && entry.revision == contentRevision && entry.width == width && entry.height == height) {
+        ResourceLocation address = location(paintId);
+        Entry entry = ENTRIES.computeIfAbsent(address, k -> new Entry());
+        if (entry.location != null && entry.revision == contentRevision && entry.width == width
+                && entry.height == height && entry.smoothRepeat == smoothRepeat) {
             return entry.location;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -156,31 +122,45 @@ public final class BakedPaintTextureCache {
             float maxAniso = glGetFloat(0x84FF);
             glTexParameterf(GL_TEXTURE_2D, 0x84FE, Math.min(smoothRepeat ? 8f : 4f, Math.max(1f, maxAniso)));
         }
-        String safe = paintId.replaceAll("[^a-z0-9_.-]", "_");
-        entry.location = ResourceLocation.fromNamespaceAndPath("hexie", "baked_paint/" + safe);
+        entry.smoothRepeat = smoothRepeat;
+        entry.location = address;
         tm.register(entry.location, entry.texture);
         entry.width = width;
         entry.height = height;
         entry.revision = contentRevision;
-        recordPaintChange(paintId);
-        cacheRevision++;
+        FullInstancedGeometry.invalidateTexture(address);
         return entry.location;
+    }
+
+    /** A model may arrive before its texture. Bind white at the final address until upload. */
+    static void ensurePlaceholder(ResourceLocation location) {
+        Entry existing = ENTRIES.get(location);
+        if (existing != null && existing.texture != null) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.getTextureManager() == null) return;
+        var entry = new Entry();
+        var white = new NativeImage(NativeImage.Format.RGBA, 1, 1, false);
+        white.setPixelRGBA(0, 0, -1);
+        entry.texture = new DynamicTexture(white);
+        entry.location = location;
+        mc.getTextureManager().register(location, entry.texture);
+        FullInstancedGeometry.invalidateTexture(location);
+        ENTRIES.put(location, entry);
     }
 
     public static ResourceLocation resolve(String paintId) {
         if (paintId == null || paintId.isEmpty()) return null;
-        Entry entry = ENTRIES.get(paintId);
-        return entry != null ? entry.location : null;
+        Entry entry = ENTRIES.get(location(paintId));
+        return entry != null && entry.width > 0 ? entry.location : null;
     }
 
     public static boolean contains(String paintId) {
-        Entry entry = ENTRIES.get(paintId);
-        return entry != null && entry.location != null;
+        return resolve(paintId) != null;
     }
 
     public static void evict(String paintId) {
         if (paintId == null || paintId.isEmpty()) return;
-        Entry entry = ENTRIES.remove(paintId);
+        Entry entry = ENTRIES.remove(location(paintId));
         if (entry != null) {
             var mc = Minecraft.getInstance();
             var tm = mc != null ? mc.getTextureManager() : null;
@@ -189,8 +169,7 @@ public final class BakedPaintTextureCache {
             } else if (entry.texture != null) {
                 entry.texture.close();
             }
-            recordPaintChange(paintId);
-            cacheRevision++;
+            StandardGeometry.textureReleased(entry.location);
         }
     }
 
@@ -204,11 +183,7 @@ public final class BakedPaintTextureCache {
                 entry.texture.close();
             }
         }
+        for (var address : ENTRIES.keySet()) StandardGeometry.textureReleased(address);
         ENTRIES.clear();
-        synchronized (BakedPaintTextureCache.class) {
-            clearGen++;
-            changeLogSeq = 0L;
-        }
-        cacheRevision++;
     }
 }

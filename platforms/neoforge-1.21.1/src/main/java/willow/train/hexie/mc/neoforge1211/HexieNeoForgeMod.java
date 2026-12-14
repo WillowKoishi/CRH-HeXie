@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
 import willow.train.hexie.base.spatial.model.AABB;
+import willow.train.hexie.builder.bench.BlockStateRotator;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
 import willow.train.hexie.mc.neoforge1211.base.HexieEffects;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
@@ -40,6 +41,7 @@ import willow.train.hexie.mc.neoforge1211.builder.BuilderNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.builder.NeoForgeBuilderRegistries;
 import willow.train.hexie.mc.neoforge1211.carbody.NeoForgeCarbodyRegistries;
 import willow.train.hexie.mc.neoforge1211.carbody.PartLayoutMigration;
+import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRegistries;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
@@ -138,6 +140,7 @@ public final class HexieNeoForgeMod {
                 }
             });
             registerExternalBlockCollisionResolver();
+            BlockStateRotator.setExternalBlockRotation(CopycatPanels::rotate);
         });
     }
 

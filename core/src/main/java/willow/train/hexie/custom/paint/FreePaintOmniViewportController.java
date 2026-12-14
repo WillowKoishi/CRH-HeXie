@@ -377,7 +377,7 @@ public final class FreePaintOmniViewportController {
                     q.x3(), q.y3(), q.z3(), q.nx(), q.ny(), q.nz(), q.u3(), q.v3(),
                     mat, argb, false));
         }
-        return new ProceduralMeshSpec(geomId, rev, tris);
+        return ProceduralMeshSpec.temporary(geomId, rev, tris);
     }
 
     public static GizmoOverlaySubmission buildOmniGizmos(OmniConfig cfg, List<FreePaintOmniGeometry.Quad> quads,

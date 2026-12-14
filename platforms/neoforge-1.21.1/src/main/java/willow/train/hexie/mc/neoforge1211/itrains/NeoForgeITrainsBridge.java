@@ -3,18 +3,17 @@ package willow.train.hexie.mc.neoforge1211.itrains;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -27,12 +26,12 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
@@ -64,7 +63,7 @@ import willow.train.hexie.itrains.ITrainsTemplateModel;
 import willow.train.hexie.itrains.TypedCellSnapshot;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.network.NeoForgeNetworkChannel;
-import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel.PassengerDisplayHost;
+import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
 import willow.train.hexie.mc.neoforge1211.signage.VehicleMarkingSurface;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -99,6 +98,7 @@ public final class NeoForgeITrainsBridge {
     public static final PacketId CONSIST_RESULT_S2C = PacketId.hexie("itrains/consist_result");
     public static final PacketId DRAG_C2S = PacketId.hexie("itrains/drag");
     public static final PacketId CLOSE_SESSION_C2S = PacketId.hexie("itrains/close_session");
+    public static final PacketId SESSION_INVALID_S2C = PacketId.hexie("itrains/session_invalid");
 
     @FunctionalInterface
     public interface ClientSessionReceiver {
@@ -125,6 +125,8 @@ public final class NeoForgeITrainsBridge {
 
     private static volatile boolean registered;
     private static volatile int activeClientSessionId;
+    private static volatile @Nullable StaticCarriageDiscovery clientBenchArea;
+    private static volatile Function<UUID, String> trainNameResolver = id -> "";
     private static volatile ClientSessionReceiver clientSessionReceiver = (id, bundle) -> {};
     private static volatile ClientApplyResultReceiver clientApplyResultReceiver = (id, idx, act, mask, res) -> {};
     private static volatile ClientConsistResultReceiver clientConsistResultReceiver = (id, res) -> {};
@@ -150,13 +152,31 @@ public final class NeoForgeITrainsBridge {
                 (ctx, payload) -> handleApplyResultClient(payload));
         HexieCore.network().register(PacketDirection.S2C, CONSIST_RESULT_S2C,
                 (ctx, payload) -> handleConsistResultClient(payload));
+        HexieCore.network().register(PacketDirection.S2C, SESSION_INVALID_S2C, (ctx, payload) -> {
+            FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(payload));
+            if (buf.readVarInt() == activeClientSessionId) clearClientState();
+        });
 
+        // The packet-opened screen has no container menu to run stillValid each tick.
+        NeoForge.EVENT_BUS.addListener((PlayerTickEvent.Post ev) -> {
+            if (!(ev.getEntity() instanceof ServerPlayer player)) return;
+            UUID owner = player.getUUID();
+            ActiveSession session = ACTIVE_SESSIONS.get(owner);
+            if (session != null && !isSessionValid(player, session) && ACTIVE_SESSIONS.remove(owner, session)) {
+                HexieCore.network().sendToPlayer(owner, SESSION_INVALID_S2C,
+                        encode(buf -> buf.writeVarInt(session.sessionId)));
+            }
+        });
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent ev) -> {
             if (ev.getEntity() instanceof ServerPlayer sp) {
                 ACTIVE_SESSIONS.remove(sp.getUUID());
             }
         });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent ev) -> clearServerState());
+    }
+
+    public static void setTrainNameResolver(Function<UUID, String> resolver) {
+        trainNameResolver = Objects.requireNonNull(resolver);
     }
 
     public static void setClientReceivers(
@@ -184,8 +204,14 @@ public final class NeoForgeITrainsBridge {
         return activeClientSessionId;
     }
 
+    /** All static previews use the capture box selected by the server when the editor opened. */
+    public static @Nullable StaticCarriageDiscovery benchArea(int sessionId) {
+        return sessionId != 0 && sessionId == activeClientSessionId ? clientBenchArea : null;
+    }
+
     public static void clearClientState() {
         activeClientSessionId = 0;
+        clientBenchArea = null;
     }
 
     public static void clearServerState() {
@@ -205,8 +231,8 @@ public final class NeoForgeITrainsBridge {
         if (!(held.getItem() instanceof ITrainsItem)) return false;
         if (!player.canInteractWithBlock(clickedPos, 2.0)) return false;
 
-        StaticCarriageDiscovery.Result discovered = StaticCarriageDiscovery.discover(level, clickedPos);
-        if (discovered.isEmpty()) {
+        StaticCarriageDiscovery area = StaticCarriageDiscovery.discover(level, clickedPos);
+        if (area == null) {
             player.displayClientMessage(
                     Component.translatable(ITrainsService.STATUS_NOT_A_CARRIAGE)
                             .withStyle(ChatFormatting.YELLOW),
@@ -215,7 +241,7 @@ public final class NeoForgeITrainsBridge {
         }
 
         NeoForgeLevelBlockSpace space = new NeoForgeLevelBlockSpace(level);
-        List<TypedCellSnapshot> cells = captureStaticCells(level, space, discovered.blocks());
+        List<TypedCellSnapshot> cells = captureStaticCells(level, space, area);
         if (cells.isEmpty()) {
             player.displayClientMessage(
                     Component.translatable(ITrainsService.STATUS_NOT_A_CARRIAGE)
@@ -241,9 +267,9 @@ public final class NeoForgeITrainsBridge {
                 hand,
                 level.dimension().location().toString(),
                 clickedPos.immutable(),
-                discovered.blocks());
+                area);
         ACTIVE_SESSIONS.put(player.getUUID(), session);
-        sendOpenSession(player, sessionId, bundle);
+        sendOpenSession(player, session, bundle);
         return true;
     }
 
@@ -284,7 +310,7 @@ public final class NeoForgeITrainsBridge {
                 validClicked,
                 hand == InteractionHand.OFF_HAND,
                 itemTemplate,
-                "",
+                trainNameResolver.apply(topo.trainId()),
                 sim,
                 cid -> extractRunningCells(sim, cid),
                 cid -> resolveRunningRenderPose(sim, cid),
@@ -308,7 +334,7 @@ public final class NeoForgeITrainsBridge {
                 bundle.carriages().size(),
                 ctx.uiOrderReversed());
         ACTIVE_SESSIONS.put(player.getUUID(), session);
-        sendOpenSession(player, sessionId, bundle);
+        sendOpenSession(player, session, bundle);
         return true;
     }
 
@@ -388,7 +414,7 @@ public final class NeoForgeITrainsBridge {
     public static void sendCloseSession(int sessionId) {
         if (sessionId <= 0) return;
         if (activeClientSessionId == sessionId) {
-            activeClientSessionId = 0;
+            clearClientState();
         }
         byte[] payload = encode(buf -> buf.writeVarInt(sessionId));
         HexieCore.network().sendToServer(CLOSE_SESSION_C2S, payload);
@@ -485,7 +511,7 @@ public final class NeoForgeITrainsBridge {
             if (carriageIndex != 0) return;
             ServerLevel level = player.serverLevel();
             NeoForgeLevelBlockSpace space = new NeoForgeLevelBlockSpace(level);
-            List<TypedCellSnapshot> liveCells = captureStaticCells(level, space, session.discoveredBlocks);
+            List<TypedCellSnapshot> liveCells = captureStaticCells(level, space, session.benchArea);
             ITrainsService.ApplyResult result = ITrainsService.applyToBlockSpace(
                     space,
                     liveCells,
@@ -724,8 +750,8 @@ public final class NeoForgeITrainsBridge {
 
             long baseRev = space.revision();
             ITrainsService.ApplyResult result = ITrainsService.applyDrag(op, sim, null);
-            broadcastSpaceMutations(space, baseRev, result.attachmentsMutated());
             if (result.success() || result.attachmentsMutated()) {
+                broadcastSpaceMutations(space, baseRev, result.attachmentsMutated());
                 NeoForgeHexieServerState.markSavedDirty();
             }
             return;
@@ -739,7 +765,7 @@ public final class NeoForgeITrainsBridge {
 
         if (op instanceof ITrainsDragOp.MoveFreePlace moveFp) {
             BlockPos targetPos = NeoForgeLevelBlockSpace.toBlockPos(moveFp.targetCell());
-            if (!session.discoveredBlocks.contains(targetPos)
+            if (!session.benchArea.contains(targetPos)
                     || !level.isLoaded(targetPos)
                     || !level.mayInteract(player, targetPos)) {
                 return;
@@ -749,18 +775,17 @@ public final class NeoForgeITrainsBridge {
         }
 
         if (op instanceof ITrainsDragOp.MoveSticker moveSticker) {
-            // Seed NeoForgeLevelBlockSpace's transient sticker index strictly from this carriage's cells
-            // and outside coplanar touching stickers so arbitrary world stickers cannot be dragged.
-            for (Cell c : session.discoveredCells) {
-                space.attachmentsAt(c);
+            // Index only sticker anchors in this assembly bench's capture box, including air anchors.
+            for (BlockPos pos : session.benchArea.positions()) {
+                space.attachmentsAt(NeoForgeLevelBlockSpace.toCell(pos));
             }
-            space.touchingAttachmentsOutside(session.discoveredCells);
             Optional<AttachmentData> attOpt = space.attachment(moveSticker.stickerId());
             if (attOpt.isEmpty() || !(attOpt.get().payload() instanceof StickerAttachmentPayload sp)) {
                 return;
             }
             BlockPos anchorPos = NeoForgeLevelBlockSpace.toBlockPos(sp.anchorCell());
-            if (!level.isLoaded(anchorPos) || !level.mayInteract(player, anchorPos)) {
+            if (!session.benchArea.contains(anchorPos) || !level.isLoaded(anchorPos)
+                    || !level.mayInteract(player, anchorPos)) {
                 return;
             }
             ITrainsService.applyDrag(moveSticker, space, null);
@@ -790,6 +815,8 @@ public final class NeoForgeITrainsBridge {
             FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(payload));
             int sessionId = buf.readVarInt();
             ITrainsSnapshot.SessionBundle bundle = readSessionBundleBuf(buf);
+            clientBenchArea = bundle.isRunning() ? null
+                    : new StaticCarriageDiscovery(buf.readBlockPos(), buf.readBlockPos(), buf.readBlockPos());
             activeClientSessionId = sessionId;
             clientSessionReceiver.onOpenSession(sessionId, bundle);
         } catch (RuntimeException ex) {
@@ -826,10 +853,15 @@ public final class NeoForgeITrainsBridge {
     // Server -> Client Senders
     // =========================================================================
 
-    private static void sendOpenSession(ServerPlayer player, int sessionId, ITrainsSnapshot.SessionBundle bundle) {
+    private static void sendOpenSession(ServerPlayer player, ActiveSession session, ITrainsSnapshot.SessionBundle bundle) {
         byte[] payload = encode(buf -> {
-            buf.writeVarInt(sessionId);
+            buf.writeVarInt(session.sessionId);
             writeSessionBundleBuf(buf, bundle);
+            if (!session.running) {
+                buf.writeBlockPos(session.benchArea.benchPos());
+                buf.writeBlockPos(session.benchArea.min());
+                buf.writeBlockPos(session.benchArea.max());
+            }
         });
         HexieCore.network().sendToPlayer(player.getUUID(), OPEN_SESSION_S2C, payload);
     }
@@ -873,6 +905,7 @@ public final class NeoForgeITrainsBridge {
         String playerDim = level.dimension().location().toString();
         if (!session.running) {
             return playerDim.equals(session.dimensionId)
+                    && session.benchArea != null && session.benchArea.isCurrent(level)
                     && level.isLoaded(session.anchorPos)
                     && level.mayInteract(player, session.anchorPos)
                     && player.distanceToSqr(Vec3.atCenterOf(session.anchorPos)) <= MAX_STATIC_SESSION_DIST_SQR;
@@ -953,18 +986,16 @@ public final class NeoForgeITrainsBridge {
     }
 
     private static List<TypedCellSnapshot> captureStaticCells(
-            ServerLevel level, NeoForgeLevelBlockSpace space, Collection<BlockPos> positions) {
-        if (positions == null || positions.isEmpty()) return List.of();
-        List<TypedCellSnapshot> out = new ArrayList<>(positions.size());
-        for (BlockPos pos : positions) {
-            if (pos == null || !level.isLoaded(pos)) continue;
+            ServerLevel level, NeoForgeLevelBlockSpace space, StaticCarriageDiscovery area) {
+        List<TypedCellSnapshot> out = new ArrayList<>();
+        for (BlockPos pos : area.positions()) {
+            if (!level.isLoaded(pos) || level.isEmptyBlock(pos)) continue;
             Cell cell = NeoForgeLevelBlockSpace.toCell(pos);
             BlockStateData stateData = space.getBlock(cell);
             if (stateData == null || stateData.isAir()) continue;
             BlockState mcState = level.getBlockState(pos);
             boolean markingSurface = mcState.getBlock() instanceof VehicleMarkingSurface;
-            BlockEntity be = level.getBlockEntity(pos);
-            boolean passengerDisplay = be instanceof PassengerDisplayHost;
+            boolean passengerDisplay = PassengerDisplayPanel.supports(mcState.getBlock());
             out.add(TypedCellSnapshot.fromBlockState(
                     cell, stateData, space.attachmentsAt(cell), markingSurface, passengerDisplay, List.of()));
         }
@@ -981,7 +1012,7 @@ public final class NeoForgeITrainsBridge {
             ResourceLocation rl = ResourceLocation.tryBuild(snap.blockId().namespace(), snap.blockId().path());
             Block block = rl != null ? BuiltInRegistries.BLOCK.getOptional(rl).orElse(null) : null;
             boolean markingSurface = block instanceof VehicleMarkingSurface;
-            boolean passengerDisplay = markingSurface || "passenger_panel".equals(snap.blockId().path());
+            boolean passengerDisplay = PassengerDisplayPanel.supports(block);
             enriched.add(snap.withFlags(markingSurface, passengerDisplay));
         }
         return List.copyOf(enriched);
@@ -1237,7 +1268,7 @@ public final class NeoForgeITrainsBridge {
 
     private static void writeStructureBuf(FriendlyByteBuf buf, ITrainsSnapshot.CarriageStructure st) {
         buf.writeBoolean(st.running());
-        buf.writeBoolean(st.usedSuperGlue());
+        buf.writeBoolean(false); // Reserved legacy discovery flag; keep the carriage record layout stable.
         buf.writeVarInt(st.scannedBlocks());
         buf.writeVarInt(st.lengthBlocks());
         buf.writeVarInt(st.widthBlocks());
@@ -1246,9 +1277,10 @@ public final class NeoForgeITrainsBridge {
     }
 
     private static ITrainsSnapshot.CarriageStructure readStructureBuf(FriendlyByteBuf buf) {
+        boolean running = buf.readBoolean();
+        buf.readBoolean(); // Reserved legacy discovery flag.
         return new ITrainsSnapshot.CarriageStructure(
-                buf.readBoolean(),
-                buf.readBoolean(),
+                running,
                 buf.readVarInt(),
                 buf.readVarInt(),
                 buf.readVarInt(),
@@ -1497,8 +1529,7 @@ public final class NeoForgeITrainsBridge {
         // Static session fields
         final @Nullable String dimensionId;
         final @Nullable BlockPos anchorPos;
-        final Set<BlockPos> discoveredBlocks;
-        final List<Cell> discoveredCells;
+        final @Nullable StaticCarriageDiscovery benchArea;
 
         // Running session fields
         final @Nullable UUID trainId;
@@ -1518,7 +1549,7 @@ public final class NeoForgeITrainsBridge {
                 boolean running,
                 @Nullable String dimensionId,
                 @Nullable BlockPos anchorPos,
-                Set<BlockPos> discoveredBlocks,
+                @Nullable StaticCarriageDiscovery benchArea,
                 @Nullable UUID trainId,
                 @Nullable UUID anchorCarriageId,
                 @Nullable Cell anchorLocalCell,
@@ -1533,16 +1564,7 @@ public final class NeoForgeITrainsBridge {
             this.running = running;
             this.dimensionId = dimensionId;
             this.anchorPos = anchorPos;
-            this.discoveredBlocks = discoveredBlocks;
-            if (discoveredBlocks.isEmpty()) {
-                this.discoveredCells = List.of();
-            } else {
-                List<Cell> cells = new ArrayList<>(discoveredBlocks.size());
-                for (BlockPos p : discoveredBlocks) {
-                    cells.add(NeoForgeLevelBlockSpace.toCell(p));
-                }
-                this.discoveredCells = List.copyOf(cells);
-            }
+            this.benchArea = benchArea;
             this.trainId = trainId;
             this.initialClickedCarriageId = anchorCarriageId;
             this.initialClickedCell = initialClickedCell;
@@ -1560,9 +1582,9 @@ public final class NeoForgeITrainsBridge {
                 InteractionHand hand,
                 String dimensionId,
                 BlockPos anchorPos,
-                Set<BlockPos> discoveredBlocks) {
+                StaticCarriageDiscovery benchArea) {
             return new ActiveSession(
-                    sessionId, ownerId, hand, false, dimensionId, anchorPos, Set.copyOf(discoveredBlocks),
+                    sessionId, ownerId, hand, false, dimensionId, anchorPos, benchArea,
                     null, null, null, null, List.of(), 0, 1, false);
         }
 
@@ -1579,7 +1601,7 @@ public final class NeoForgeITrainsBridge {
                 int visibleCount,
                 boolean uiOrderReversed) {
             return new ActiveSession(
-                    sessionId, ownerId, hand, true, null, null, Set.of(),
+                    sessionId, ownerId, hand, true, null, null, null,
                     trainId, clickedCarriageId, anchorLocalCell, initialClickedCell,
                     List.copyOf(fullUiOrder), windowStart, visibleCount, uiOrderReversed);
         }

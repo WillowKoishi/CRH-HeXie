@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.client.*;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -49,142 +50,12 @@ final class StandardGeometry {
     private static final ResourceLocation GRATE = ResourceLocation.withDefaultNamespace("textures/block/iron_bars.png");
     private static float[] cachedWhiteBlockUv;
     private static float[] cachedWindowGlassAtlasBounds;
-    private static final float[] IDENTITY_3X3 = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     static final int FLOATS_PER_VERTEX = 14;
     private static final int INSTANCE_BYTES = 48; // 3 x vec4 (mat3 linear + vec3 drawOffset)
     static final int STYLE_BYTES = InstanceStyle.STD430_BYTES; // 64B (4 x vec4 optional InstanceStyle)
     private static final int STATIC_REGION_SIZE = 128;
-    private static final String FORWARD_PROGRAM_NAME = "standard_geometry_forward";
-
-    static final String VERTEX_SHADER = """
-        #version 450 core
-        layout(location = 0) in vec3 a_Pos;
-        layout(location = 1) in vec3 a_Normal;
-        layout(location = 2) in vec2 a_Uv;
-        layout(location = 3) in vec4 a_Color;
-        layout(location = 4) in vec2 a_Light;
-        layout(location = 5) in vec4 i_Col0;
-        layout(location = 6) in vec4 i_Col1;
-        layout(location = 7) in vec4 i_Col2;
-        layout(location = 8) in vec4 i_Tint;
-        layout(location = 9) in vec4 i_UvRect;
-        layout(location = 10) in vec4 i_LightCutout;
-        layout(location = 11) in vec4 i_ShaderParams;
-        uniform mat4 u_ModelView;
-        uniform mat4 u_Projection;
-        out vec3 v_Pos;
-        out vec3 v_Normal;
-        out vec2 v_Uv;
-        out vec4 v_Color;
-        out vec2 v_Light;
-        flat out vec4 v_StyleMeta;
-        flat out vec4 v_ShaderParams;
-        void main() {
-            mat3 groupRot = mat3(i_Col0.xyz, i_Col1.xyz, i_Col2.xyz);
-            vec3 drawOffset = vec3(i_Col0.w, i_Col1.w, i_Col2.w);
-            vec3 relPos = groupRot * a_Pos + drawOffset;
-            v_Pos = relPos;
-            mat3 cof = mat3(
-                cross(groupRot[1], groupRot[2]),
-                cross(groupRot[2], groupRot[0]),
-                cross(groupRot[0], groupRot[1])
-            );
-            float det = dot(groupRot[0], cof[0]);
-            float nSign = det < 0.0 ? -1.0 : 1.0;
-            vec3 wn = (cof * a_Normal) * nSign;
-            float wnLen2 = dot(wn, wn);
-            v_Normal = wnLen2 > 1e-12 ? wn * inversesqrt(wnLen2) : a_Normal;
-            v_Uv = a_Uv * i_UvRect.zw + i_UvRect.xy;
-            v_Color = a_Color * i_Tint;
-            v_Light = a_Light;
-            v_StyleMeta = i_LightCutout;
-            v_ShaderParams = i_ShaderParams;
-            gl_Position = u_Projection * (u_ModelView * vec4(relPos, 1.0));
-        }
-        """;
-
-    static final String FRAGMENT_SHADER = """
-        #version 450 core
-        #ifdef GL_ARB_shader_storage_buffer_object
-        #extension GL_ARB_shader_storage_buffer_object : enable
-        #endif
-        in vec3 v_Pos;
-        in vec3 v_Normal;
-        in vec2 v_Uv;
-        in vec4 v_Color;
-        in vec2 v_Light;
-        flat in vec4 v_StyleMeta;
-        flat in vec4 v_ShaderParams;
-        uniform sampler2D u_Tex;
-        layout(binding = 3) uniform sampler3D u_Volume;
-        layout(binding = 2) uniform sampler2D u_Lightmap;
-        uniform vec3 u_VolumeOrigin, u_VolumeSize;
-        uniform int u_Cutout;
-        uniform int u_Translucent;
-        uniform float u_FogStart;
-        uniform float u_FogEnd;
-        uniform vec4 u_FogColor;
-        layout(location = 0) out vec4 fragColor;
-        """ + ForwardLight.FRAGMENT + """
-        void main() {
-            vec4 tex = texture(u_Tex, v_Uv);
-            float baseAlpha = tex.a * v_Color.a;
-            float cutoutThresh = v_StyleMeta.w >= 0.0 ? v_StyleMeta.w : 0.5;
-            if ((u_Cutout != 0 || v_StyleMeta.w >= 0.0) && baseAlpha < cutoutThresh) discard;
-            vec3 rawAlbedo = tex.rgb * v_Color.rgb;
-            vec3 nrm = normalize(gl_FrontFacing ? v_Normal : -v_Normal);
-            vec3 n2 = nrm * nrm;
-            float mcShade = clamp(n2.x * 0.6 + n2.y * (nrm.y >= 0.0 ? 1.0 : 0.5) + n2.z * 0.8, 0.5, 1.0);
-            vec3 albedo = rawAlbedo * mcShade;
-            vec2 light = v_Light;
-            if (u_VolumeSize.x > 0.0) {
-                vec3 cell = v_Pos + nrm * 0.46 - u_VolumeOrigin;
-                vec3 edge = min(cell, u_VolumeSize - cell);
-                float weight = smoothstep(0.0, 16.0, min(edge.x, min(edge.y, edge.z)));
-                light = mix(light, texture(u_Volume, clamp(cell / u_VolumeSize, vec3(0.002), vec3(0.998))).rg, weight);
-            }
-            bool hasBlockOverride = v_StyleMeta.y >= 0.0;
-            bool hasSkyOverride = v_StyleMeta.z >= 0.0;
-            if (hasBlockOverride) light.x = clamp(v_StyleMeta.y, 0.0, 1.0);
-            if (hasSkyOverride) light.y = clamp(v_StyleMeta.z, 0.0, 1.0);
-            float hexieLocal = smoothstep(124.0, 108.0, length(v_Pos));
-            float blockScale = (hexieEnabled != 0 && !hasBlockOverride) ? mix(1.0, 0.0, hexieLocal) : 1.0;
-            vec2 uv = (light * vec2(blockScale, 1.0) * 15.0 + 0.5) / 16.0;
-            vec3 vanillaLight = texture(u_Lightmap, uv).rgb;
-            if (u_Translucent == 2 && baseAlpha < 0.004) discard;
-            float specStrength = v_ShaderParams.x != 0.0 ? clamp(0.30 + v_ShaderParams.x, 0.0, 1.0) : 0.30;
-            vec4 shaded = u_Translucent == 1
-                    ? hexieShadeGlass(v_Pos, albedo, baseAlpha, nrm, vanillaLight, light.y)
-                    : vec4(hexieShadeSurface(v_Pos, albedo, nrm, vanillaLight, light.y, specStrength), baseAlpha);
-            vec3 color = shaded.rgb;
-            float emissive = max(0.0, v_StyleMeta.x);
-            if (emissive > 0.0) {
-                color = mix(color, rawAlbedo, min(emissive, 1.0));
-                if (emissive > 1.0) {
-                    color += rawAlbedo * (emissive - 1.0);
-                }
-            }
-            if (v_ShaderParams.z != 0.0) {
-                color = max(vec3(0.0), color * max(0.0, 1.0 + v_ShaderParams.z));
-            }
-            if (v_ShaderParams.w != 0.0) {
-                float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
-                color = max(vec3(0.0), mix(vec3(luma), color, max(0.0, 1.0 + v_ShaderParams.w)));
-            }
-            if (u_FogEnd > u_FogStart) {
-                float dist = length(v_Pos);
-                float fogFactor = v_ShaderParams.y > 0.0 ? clamp(1.0 - v_ShaderParams.y, 0.0, 1.0) : 1.0;
-                float f = clamp((dist - u_FogStart) / (u_FogEnd - u_FogStart), 0.0, 1.0) * u_FogColor.a * fogFactor;
-                color = mix(color, u_FogColor.rgb, f);
-            }
-            fragColor = vec4(color, shaded.a);
-        }
-        """;
-
-    private static int program, vao;
+    private static int vao;
     private static boolean styleBindingEnabled;
-    private static int locTex, locVolume, locLightmap, locCutout, locTranslucent, locModelView, locProjection, locFogStart, locFogEnd, locFogColor;
-    private static int locVolumeOrigin, locVolumeSize;
     private static final float[] MAT_MV = new float[16];
     private static final float[] MAT_PROJ = new float[16];
     private static final float[] MAT_GROUP_ROT = new float[9];
@@ -616,6 +487,14 @@ final class StandardGeometry {
     private static float cachedMaxAniso = -1f;
     private static long lastImagePumpFrame = Long.MIN_VALUE;
     private static long dynamicTextureRevision = 1L;
+    private static final Map<String, ResourceLocation> STATIC_LOCATIONS = new HashMap<>();
+    private static final Map<CompiledMesh, RendererBackend.Submesh[]> DRAW_RANGES = new WeakHashMap<>();
+
+    static void textureReleased(ResourceLocation location) {
+        STATIC_LOCATIONS.remove("tex:" + location);
+        STATIC_LOCATIONS.remove("tex:" + location + ":cutout");
+        FullInstancedGeometry.invalidateTexture(location);
+    }
 
     static long dynamicTextureRevision() {
         return dynamicTextureRevision;
@@ -705,6 +584,7 @@ final class StandardGeometry {
     private static void releaseCachedImage(CachedImage c, TextureManager tm) {
         if (c == null) return;
         boolean hadLocation = c.location != null;
+        if (hadLocation) FullInstancedGeometry.invalidateTexture(c.location);
         if (tm != null && hadLocation) {
             tm.release(c.location);
         }
@@ -908,10 +788,11 @@ final class StandardGeometry {
                         entry.width = w;
                         entry.height = h;
                         tm.register(entry.location, entry.texture);
+                        FullInstancedGeometry.invalidateTexture(entry.location);
                         entry.revision = lease.revision();
                         entry.lastUpdateFrame = curFrame;
                         entry.lastUpdateNanos = nowNs;
-                    entry.immutablePixels = pixels;
+                        entry.immutablePixels = pixels;
                         dynamicTextureRevision++;
                     }
                 } finally {
@@ -945,7 +826,7 @@ final class StandardGeometry {
         ForwardLight.invalidatePrograms();
         IrisInstancedGeometry.dispose();
         FullInstancedGeometry.dispose();
-        if (program != 0) glDeleteProgram(program);
+        GeometryProgram.dispose();
         if (vao != 0) glDeleteVertexArrays(vao);
         STATIC_BATCHES.clear();
         SHARED_GPU_MESHES.clear();
@@ -994,7 +875,6 @@ final class StandardGeometry {
         lastVanillaFormatKey = "";
         cachedWhiteBlockUv = null;
         cachedWindowGlassAtlasBounds = null;
-        program = 0;
         vao = 0;
         vertexScratch = new float[0];
         posNormScratch = new float[0];
@@ -1014,6 +894,8 @@ final class StandardGeometry {
         }
         cachedMaxAniso = -1f;
         lastImagePumpFrame = Long.MIN_VALUE;
+        STATIC_LOCATIONS.clear();
+        DRAW_RANGES.clear();
         BakedPaintTextureCache.disposeAll();
     }
 
@@ -1085,6 +967,24 @@ final class StandardGeometry {
         }
     }
 
+    // Resolve paint addresses once per model, even when thousands of instances share it.
+    private static RendererBackend.Submesh[] drawRanges(CompiledMesh model, InstanceStyle style) {
+        boolean plain = style == InstanceStyle.DEFAULT || style.isDefault();
+        if (plain) {
+            var cached = DRAW_RANGES.get(model);
+            if (cached != null) return cached;
+        }
+        var source = model.submeshes();
+        var ranges = new RendererBackend.Submesh[source.size()];
+        for (int i = 0; i < ranges.length; i++) {
+            var sub = source.get(i);
+            ranges[i] = new RendererBackend.Submesh(sub.materialId(), sub.start(), sub.end(),
+                    sub.argb(), sub.translucent() || style.isTranslucentTint(), style);
+        }
+        if (plain) DRAW_RANGES.put(model, ranges);
+        return ranges;
+    }
+
     private static GroupBucketCache buildGroupBucket(Long boxedGroup, RendererBackend.Section section) {
         long group = boxedGroup.longValue();
         List<PassEntry> sList = null, cList = null, tList = null;
@@ -1094,12 +994,8 @@ final class StandardGeometry {
                 var inst = sharedInsts.get(idx);
                 CompiledMesh cm = inst.mesh();
                 Pose lp = inst.localPose();
-                InstanceStyle instStyle = inst.style();
-                for (var sub : cm.submeshes()) {
-                    if (sub.start() == sub.end()) continue;
-                    var mesh = new RendererBackend.Submesh(
-                            sub.materialId(), sub.start(), sub.end(), sub.argb(),
-                            sub.translucent() || instStyle.isTranslucentTint(), instStyle);
+                for (var mesh : drawRanges(cm, inst.style())) {
+                    if (mesh.start() == mesh.end()) continue;
                     var pe = new PassEntry(group, section, mesh, cm, lp, idx);
                     Pass base = layer(mesh, false);
                     if (base == Pass.TRANSLUCENT) {
@@ -1166,12 +1062,8 @@ final class StandardGeometry {
                 var inst = sharedInsts.get(idx);
                 CompiledMesh cm = inst.mesh();
                 Pose lp = inst.localPose();
-                InstanceStyle instStyle = inst.style();
-                for (var sub : cm.submeshes()) {
-                    if (sub.start() == sub.end()) continue;
-                    var mesh = new RendererBackend.Submesh(
-                            sub.materialId(), sub.start(), sub.end(), sub.argb(),
-                            sub.translucent() || instStyle.isTranslucentTint(), instStyle);
+                for (var mesh : drawRanges(cm, inst.style())) {
+                    if (mesh.start() == mesh.end()) continue;
                     Pass base = layer(mesh, false);
                     if (base == Pass.TRANSLUCENT) {
                         if (vTrans != null) vTrans.computeIfAbsent(mesh.material(), k -> new ArrayList<>()).add(new VanillaMeshSlice(cm, mesh, lp));
@@ -1341,12 +1233,8 @@ final class StandardGeometry {
                     var inst = sharedInsts.get(idx);
                     CompiledMesh cm = inst.mesh();
                     Pose lp = inst.localPose();
-                    InstanceStyle instStyle = inst.style();
-                    for (var sub : cm.submeshes()) {
-                        if (sub.start() == sub.end()) continue;
-                        var mesh = new RendererBackend.Submesh(
-                                sub.materialId(), sub.start(), sub.end(), sub.argb(),
-                                sub.translucent() || instStyle.isTranslucentTint(), instStyle);
+                    for (var mesh : drawRanges(cm, inst.style())) {
+                        if (mesh.start() == mesh.end()) continue;
                         Pass base = layer(mesh, false);
                         if (base != targetBase && !(groupTransTint && (base == Pass.SOLID || base == Pass.CUTOUT))) {
                             continue;
@@ -1462,12 +1350,17 @@ final class StandardGeometry {
         return new float[]{0.5f, 0.5f};
     }
 
-    static ResourceLocation resolveTexture(String material, Pass layer) {
-        if (BakedPaintTextureCache.isPaintMaterial(material)) {
-            ResourceLocation baked = BakedPaintTextureCache.resolve(BakedPaintTextureCache.extractPaintId(material));
-            if (baked != null) return baked;
-            return WHITE;
+    private static ResourceLocation staticTexture(String material) {
+        int end = material.endsWith(":cutout") ? material.length() - ":cutout".length() : material.length();
+        ResourceLocation location = ResourceLocation.tryParse(material.substring("tex:".length(), end));
+        if (location != null && location.getNamespace().equals("hexie")
+                && location.getPath().startsWith("baked_paint/")) {
+            BakedPaintTextureCache.ensurePlaceholder(location);
         }
+        return location;
+    }
+
+    static ResourceLocation resolveTexture(String material, Pass layer) {
         if (material.startsWith("decal:")) {
             String id = material.substring("decal:".length());
             var eng = engine();
@@ -1492,7 +1385,7 @@ final class StandardGeometry {
             return InventoryMenu.BLOCK_ATLAS;
         }
         if (material.startsWith("tex:")) {
-            ResourceLocation parsed = ResourceLocation.tryParse(material.substring("tex:".length()));
+            ResourceLocation parsed = STATIC_LOCATIONS.computeIfAbsent(material, StandardGeometry::staticTexture);
             if (parsed != null) return parsed;
         }
         return layer == Pass.CUTOUT || layer == Pass.SHADOW_CUTOUT ? GRATE : WHITE;
@@ -1625,19 +1518,15 @@ final class StandardGeometry {
         }
     }
 
-    /**
-     * Pre-compiles and caches ONLY the FULL-tier forward shader binary on disk without creating
-     * the VAO or allocating {@code fullArena}/{@code fullIndexArena} (~17 MB VRAM stays strictly lazy).
-     */
+    /** Prewarm shader binaries without allocating the shared GPU arenas. */
     static void prewarmForwardProgram() {
         if (!ShaderBinaryCache.isBinaryCacheSupported() || !GL.getCapabilities().OpenGL45) return;
-        ShaderBinaryCache.prewarmVertexFragment(FORWARD_PROGRAM_NAME, VERTEX_SHADER, FRAGMENT_SHADER);
+        GeometryProgram.prewarm();
     }
 
     static boolean ensureForwardProgram() {
-        if (program != 0) return true;
-        int p = ShaderBinaryCache.linkVertexFragment(FORWARD_PROGRAM_NAME, VERTEX_SHADER, FRAGMENT_SHADER);
-        if (p == 0) return false;
+        if (!GeometryProgram.ready(ForwardLight.isActive())) return false;
+        if (vao != 0) return true;
         int array = glCreateVertexArrays();
         // Binding 0: per-vertex attributes from unified PooledMeshArena
         setupAttrib(array, 0, 3, 0, 0);
@@ -1658,21 +1547,7 @@ final class StandardGeometry {
         glVertexArrayBindingDivisor(array, 2, 1);
         styleBindingEnabled = false;
 
-        program = p;
         vao = array;
-        locTex = glGetUniformLocation(p, "u_Tex");
-        locVolume = glGetUniformLocation(p, "u_Volume");
-        locLightmap = glGetUniformLocation(p, "u_Lightmap");
-        locVolumeOrigin = glGetUniformLocation(p, "u_VolumeOrigin");
-        locVolumeSize = glGetUniformLocation(p, "u_VolumeSize");
-        locCutout = glGetUniformLocation(p, "u_Cutout");
-        locTranslucent = glGetUniformLocation(p, "u_Translucent");
-        locModelView = glGetUniformLocation(p, "u_ModelView");
-        locProjection = glGetUniformLocation(p, "u_Projection");
-        locFogStart = glGetUniformLocation(p, "u_FogStart");
-        locFogEnd = glGetUniformLocation(p, "u_FogEnd");
-        locFogColor = glGetUniformLocation(p, "u_FogColor");
-
         if (fullArena == null) {
             fullArena = new PooledMeshArena(FLOATS_PER_VERTEX * Float.BYTES, 262144, true);
             fullArenaBoundGen = -1;
@@ -1695,13 +1570,6 @@ final class StandardGeometry {
     private static void setupStyleAttribFormat(int array, int loc, int size, int offset, int binding) {
         glVertexArrayAttribFormat(array, loc, size, GL_FLOAT, false, offset);
         glVertexArrayAttribBinding(array, loc, binding);
-    }
-
-    static void setDefaultStyleAttribs() {
-        glVertexAttrib4f(8, 1.0f, 1.0f, 1.0f, 1.0f);
-        glVertexAttrib4f(9, 0.0f, 0.0f, 1.0f, 1.0f);
-        glVertexAttrib4f(10, 0.0f, -1.0f, -1.0f, -1.0f);
-        glVertexAttrib4f(11, 0.0f, 0.0f, 0.0f, 0.0f);
     }
 
     static void bindStyleBuffer(int bufferId, long offset) {
@@ -2063,12 +1931,9 @@ final class StandardGeometry {
             float[] fogColor = RenderSystem.getShaderFogColor();
             float fogStart = RenderSystem.getShaderFogStart();
             float fogEnd = RenderSystem.getShaderFogEnd();
-            float vpH = (mc.getMainRenderTarget() != null && mc.getMainRenderTarget().height > 0)
-                    ? mc.getMainRenderTarget().height : 1080f;
-            float projScalePixels = Math.max(120.0f, Math.abs(projection.m11()) * vpH * 0.5f);
             FULL_FALLBACK_SCRATCH.clear();
             int sharedSubmitted = FullInstancedGeometry.drawPass(
-                    view, pass, scene, eye, defaultSky, hasFrustum, FRUSTUM_PLANES, projScalePixels,
+                    view, pass, scene, eye, defaultSky, hasFrustum, FRUSTUM_PLANES,
                     volumeId, volume.grid(), mc.gameRenderer.lightTexture()::turnOnLightLayer,
                     MAT_MV, MAT_PROJ, fogStart, fogEnd, fogColor, FULL_FALLBACK_SCRATCH);
             if (sharedSubmitted >= 0) {
@@ -2370,27 +2235,21 @@ final class StandardGeometry {
         final int finalStyleBuf = styledCount > 0 ? fullStyleRing.currentBuffer() : 0;
         final int blockAtlasId = Minecraft.getInstance().getTextureManager().getTexture(InventoryMenu.BLOCK_ATLAS).getId();
         executeFullPassDraw(layer, eye, volumeId, grid, enableLightmap,
-                modelView, projection, fogStart, fogEnd, fogColor, () -> {
+                modelView, projection, fogStart, fogEnd, fogColor, subgroups.size(),
+                index -> subgroups.get(index).styled ? GeometryProgram.Kind.STYLED : GeometryProgram.Kind.PLAIN,
+                (program, first, limit) -> {
                     int instBuf = fullInstanceRing.currentBuffer();
                     glBindBuffer(GL_DRAW_INDIRECT_BUFFER, fullIndirectRing.currentBuffer());
-                    boolean boundStyled = false;
-                    boolean boundInstInit = false;
                     boolean frontFaceCw = false;
                     int lastTrans = layer == Pass.TRANSLUCENT ? 1 : 0;
                     int lastTex = -1;
                     try {
-                        for (int s = 0, ssz = subgroups.size(); s < ssz; s++) {
+                        for (int s = first; s < limit; s++) {
                             IndirectSubgroup sg = subgroups.get(s);
-                            if (!boundInstInit || sg.styled != boundStyled) {
-                                if (sg.styled) {
-                                    glVertexArrayVertexBuffer(vao, 1, instBuf, finalStyledInstOffset, INSTANCE_BYTES);
-                                    bindStyleBuffer(finalStyleBuf, finalStyleOffset);
-                                } else {
-                                    glVertexArrayVertexBuffer(vao, 1, instBuf, finalInstOffset, INSTANCE_BYTES);
-                                    disableStyleBinding();
-                                }
-                                boundStyled = sg.styled;
-                                boundInstInit = true;
+                            if (s == first) {
+                                glVertexArrayVertexBuffer(vao, 1, instBuf,
+                                        sg.styled ? finalStyledInstOffset : finalInstOffset, INSTANCE_BYTES);
+                                if (sg.styled) bindStyleBuffer(finalStyleBuf, finalStyleOffset);
                             }
                             if (sg.mirrored != frontFaceCw) {
                                 glFrontFace(sg.mirrored ? GL_CW : GL_CCW);
@@ -2400,7 +2259,7 @@ final class StandardGeometry {
                                 if (layer == Pass.TRANSLUCENT) {
                                     int mode = (sg.texId == blockAtlasId) ? 1 : 2;
                                     if (mode != lastTrans) {
-                                        setTranslucentMode(mode);
+                                        program.setTranslucentMode(mode);
                                         lastTrans = mode;
                                     }
                                 }
@@ -2412,13 +2271,14 @@ final class StandardGeometry {
                         }
                     } finally {
                         if (frontFaceCw) glFrontFace(GL_CCW);
-                        if (boundStyled) disableStyleBinding();
+                        disableStyleBinding();
                     }
                 });
     }
 
-    static void setTranslucentMode(int mode) {
-        if (locTranslucent >= 0) glUniform1i(locTranslucent, mode);
+    @FunctionalInterface
+    interface DrawRange {
+        void draw(GeometryProgram program, int first, int limit);
     }
 
     static int fullVaoId() {
@@ -2430,7 +2290,8 @@ final class StandardGeometry {
                                     WorldLightVolume.Grid grid, Runnable enableLightmap,
                                     float[] modelView, float[] projection,
                                     float fogStart, float fogEnd, float[] fogColor,
-                                    Runnable drawCallback) {
+                                    int count, java.util.function.IntFunction<GeometryProgram.Kind> kindAt,
+                                    DrawRange drawRange) {
         if (fullArenaBoundGen != fullArena.generation()) {
             glVertexArrayVertexBuffer(vao, 0, fullArena.vbo(), 0L, FLOATS_PER_VERTEX * Float.BYTES);
             fullArenaBoundGen = fullArena.generation();
@@ -2443,9 +2304,7 @@ final class StandardGeometry {
         // Zero-stall GL state setup via RenderSystem/GlStateManager (eliminates ~24 synchronous glGet* driver flushes per pass!)
         int prevShaderTex2 = RenderSystem.getShaderTexture(2);
         try {
-            GlStateManager._glUseProgram(program);
             GlStateManager._glBindVertexArray(vao);
-            setDefaultStyleAttribs();
             disableStyleBinding();
             RenderSystem.enableDepthTest();
             RenderSystem.depthFunc(GL_LEQUAL);
@@ -2473,24 +2332,19 @@ final class StandardGeometry {
             glActiveTexture(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_3D, volumeId);
             glBindSampler(3, 0);
-            if (volumeId != 0 && grid != null) {
-                glUniform3f(locVolumeOrigin, (float) (grid.x() - eye.x()), (float) (grid.y() - eye.y()), (float) (grid.z() - eye.z()));
-                glUniform3f(locVolumeSize, grid.width(), grid.height(), grid.depth());
-            } else glUniform3f(locVolumeSize, 0, 0, 0);
             RenderSystem.activeTexture(GL_TEXTURE0);
             glBindSampler(0, 0);
-            glUniform1i(locTex, 0);
-            if (locVolume >= 0) glUniform1i(locVolume, 3);
-            if (locLightmap >= 0) glUniform1i(locLightmap, 2);
-            glUniform1i(locCutout, layer == Pass.CUTOUT ? 1 : 0);
-            if (locTranslucent >= 0) glUniform1i(locTranslucent, layer == Pass.TRANSLUCENT ? 1 : 0);
-            glUniformMatrix4fv(locModelView, false, modelView);
-            glUniformMatrix4fv(locProjection, false, projection);
-            glUniform1f(locFogStart, fogStart);
-            glUniform1f(locFogEnd, fogEnd);
-            glUniform4f(locFogColor, fogColor[0], fogColor[1], fogColor[2], fogColor[3]);
-
-            ForwardLight.drawWithProgram(program, eye, IDENTITY_3X3, false, ForwardLight.TARGET_GEOMETRY, drawCallback);
+            // Switch only between consecutive runs. Never reorder glass or decals by program.
+            boolean lighting = ForwardLight.isActive();
+            for (int i = 0; i < count; ) {
+                int first = i;
+                GeometryProgram.Kind kind = kindAt.apply(i++);
+                while (i < count && kindAt.apply(i) == kind) i++;
+                int limit = i;
+                GeometryProgram program = kind.get(lighting);
+                program.draw(layer, eye, volumeId != 0 ? grid : null, modelView, projection, fogStart, fogEnd, fogColor,
+                        () -> drawRange.draw(program, first, limit));
+            }
         } finally {
             glFrontFace(GL_CCW);
             disableStyleBinding();
@@ -4088,11 +3942,13 @@ final class StandardGeometry {
         vc.setLight(light).setNormal((float) n.x(), (float) n.y(), (float) n.z());
     }
 
-    static RenderType renderTypeFor(Pass layer, ResourceLocation texLoc, boolean useBlockFormat) {
+    static RenderType renderTypeFor(Pass layer, ResourceLocation texLoc, boolean useBlockFormat, String material) {
         if (useBlockFormat) {
             return switch (layer) {
                 case CUTOUT, SHADOW_CUTOUT -> RenderType.cutoutMipped();
-                case TRANSLUCENT, SHADOW_TRANSLUCENT -> RenderType.translucent();
+                case TRANSLUCENT -> PanelGlassRenderType.MATERIAL.equals(material)
+                        ? PanelGlassRenderType.COVER : RenderType.translucent();
+                case SHADOW_TRANSLUCENT -> RenderType.translucent();
                 default -> RenderType.solid();
             };
         }
@@ -4103,13 +3959,10 @@ final class StandardGeometry {
         };
     }
 
-    static RenderType renderTypeFor(Pass layer, ResourceLocation texLoc, boolean useBlockFormat, float cutoutAlphaThreshold) {
-        if (cutoutAlphaThreshold < 0.0f) {
-            return renderTypeFor(layer, texLoc, useBlockFormat);
-        }
-        boolean isTranslucentPass = layer == Pass.TRANSLUCENT || layer == Pass.SHADOW_TRANSLUCENT;
-        if (isTranslucentPass) {
-            return renderTypeFor(layer, texLoc, useBlockFormat);
+    static RenderType renderTypeFor(Pass layer, ResourceLocation texLoc, boolean useBlockFormat,
+                                    String material, float cutoutAlphaThreshold) {
+        if (cutoutAlphaThreshold < 0.0f || layer == Pass.TRANSLUCENT || layer == Pass.SHADOW_TRANSLUCENT) {
+            return renderTypeFor(layer, texLoc, useBlockFormat, material);
         }
         if (useBlockFormat) {
             if (cutoutAlphaThreshold <= 0.0f) return RenderType.solid();
@@ -4189,7 +4042,7 @@ final class StandardGeometry {
                         return;
                     }
                     if (!useBlockFormat && !shadow && pass != Pass.TRANSLUCENT) entLightBox[0] = true;
-                    RenderType type = renderTypeFor(pass, texLoc, useBlockFormat, effectiveCutout);
+                    RenderType type = renderTypeFor(pass, texLoc, useBlockFormat, vpe.material, effectiveCutout);
                     boolean groupNoCull = pass == Pass.CUTOUT || pass == Pass.SHADOW_CUTOUT
                             || (effectiveCutout > 0.0f && pass != Pass.TRANSLUCENT && pass != Pass.SHADOW_TRANSLUCENT);
                     if (mapBox[0] == null) mapBox[0] = new LinkedHashMap<>();
@@ -4221,7 +4074,7 @@ final class StandardGeometry {
                     continue;
                 }
                 if (!useBlockFormat && !shadow && pass != Pass.TRANSLUCENT) needEntityLight = true;
-                RenderType type = renderTypeFor(pass, texLoc, useBlockFormat, effectiveCutout);
+                RenderType type = renderTypeFor(pass, texLoc, useBlockFormat, vpe.material, effectiveCutout);
                 boolean groupNoCull = pass == Pass.CUTOUT || pass == Pass.SHADOW_CUTOUT
                         || (effectiveCutout > 0.0f && pass != Pass.TRANSLUCENT && pass != Pass.SHADOW_TRANSLUCENT);
                 if (drawsByType == null) drawsByType = new LinkedHashMap<>();
@@ -4245,7 +4098,11 @@ final class StandardGeometry {
             var window = Minecraft.getInstance().getWindow();
             boolean useMdi = vanillaIndirectRing != null && GL.getCapabilities().OpenGL43;
 
-            for (var grp : drawsByType.values()) {
+            var groups = drawsByType.values();
+            if (pass == Pass.TRANSLUCENT) {
+                groups = PanelGlassRenderType.coversLast(groups, group -> group.type);
+            }
+            for (var grp : groups) {
                 if (grp.isEmpty()) continue;
                 RenderType type = grp.type;
                 VanillaArena va = grp.arena;

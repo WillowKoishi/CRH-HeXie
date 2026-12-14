@@ -56,7 +56,6 @@ import willow.train.hexie.consist.sync.SyncMessage;
 import willow.train.hexie.mc.neoforge1211.base.HexieSeatEntity;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
-import willow.train.hexie.mc.neoforge1211.itrains.StaticCarriageDiscovery;
 import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -1435,7 +1434,7 @@ public final class NeoForgeCabBridge {
         if (!level.hasChunkAt(consolePos)) return;
         Direction sideDir = NeoForgeLevelBlockSpace.toDirection(sourceSide);
         List<BlockPos> doors = new ArrayList<>();
-        for (BlockPos p : StaticCarriageDiscovery.discover(level, consolePos).blocks()) {
+        for (BlockPos p : StaticCabDoorDiscovery.discover(level, consolePos)) {
             if (!level.hasChunkAt(p)) continue;
             BlockState st = level.getBlockState(p);
             if (st.getBlock() instanceof Crh1AndCrh2DoorBlocks.Crh1DoorBlock

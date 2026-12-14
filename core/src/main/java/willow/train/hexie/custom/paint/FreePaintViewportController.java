@@ -479,7 +479,7 @@ public final class FreePaintViewportController {
                     c[9], c[10], c[11], nx, ny, nz, u1, 0.0,
                     mat, argb, false));
         }
-        return new ProceduralMeshSpec(geomId, rev, tris);
+        return ProceduralMeshSpec.temporary(geomId, rev, tris);
     }
 
     public static GizmoOverlaySubmission buildPanelGizmos(double minN, double maxN, int resSize, float thickness,

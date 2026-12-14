@@ -24,7 +24,9 @@ import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.hunting.HuntingFrame;
 import willow.train.hexie.consist.model.CouplingEndpoint;
+import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.running.coupler.CouplerRegistry;
+import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 import willow.train.hexie.consist.sync.CarriageBody;
 import willow.train.hexie.consist.sync.CarriageInteractionProtocol.CarriageAttachmentsMsg.AttachmentEntry;
 import willow.train.hexie.consist.sync.CarriagePoseInterpolation;
@@ -47,6 +49,45 @@ public final class ConsistVisualOrchestrator {
             bogeys = Collections.unmodifiableMap(new LinkedHashMap<>(bogeys));
             hunting = hunting == null ? HuntingFrame.ZERO : hunting;
         }
+    }
+
+    /** Shared by live trains and stationary deployment ghosts. */
+    public static BogeySample visualBogeySample(
+            ClientCarriagePose.BogeySample b, Vec bodyPos, Quat bodyRotation, double wheelAngle) {
+        RenderPose support = relativeRigid(bodyPos, bodyRotation.conjugate(), bogeyModelPose(b));
+        RenderPose mount = RenderPose.translated(b.bodyMount().x(),
+                b.bodyMount().y() + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y, b.bodyMount().z());
+        return new BogeySample(b.modelId(), b.reversed(), support, mount, wheelAngle);
+    }
+
+    private static RenderPose relativeRigid(Vec bodyPos, Quat bodyRotInv, RenderPose worldPose) {
+        Vec relTrans = bodyRotInv.rotate(worldPose.translation().subtract(bodyPos));
+        Quat relRot = bodyRotInv.mul(worldPose.rotation()).normalize();
+        return RenderPose.rigid(relTrans, relRot);
+    }
+
+    /** Mechanical block-center pose of a running bogey ({@code trackPos + up * RAIL_SURFACE_HEIGHT}). */
+    private static RenderPose bogeyMechanicalPose(ClientCarriagePose.BogeySample b) {
+        Vec pos = new Vec(b.position().x(), b.position().y(), b.position().z());
+        Vec tan = new Vec(b.tangent().x(), b.tangent().y(), b.tangent().z());
+        Vec up = new Vec(b.up().x(), b.up().y(), b.up().z());
+        double tLen = tan.length();
+        Vec back = tLen > 1e-9 ? tan.scale(-1.0 / tLen) : new Vec(0, 0, 1);
+        double uLen = up.length();
+        Vec uNorm = uLen > 1e-9 ? up.scale(1.0 / uLen) : new Vec(0, 1, 0);
+        Vec rRaw = uNorm.cross(back);
+        double rLen = rRaw.length();
+        Vec right = rLen > 1e-9 ? rRaw.scale(1.0 / rLen) : new Vec(1, 0, 0);
+        Vec orthoUp = back.cross(right);
+        Vec mechPos = pos.add(orthoUp.scale(BogeyTuning.RAIL_SURFACE_HEIGHT));
+        return RenderPose.rigid(mechPos, Quat.fromBasis(right, orthoUp, back));
+    }
+
+    /** Model-origin pose of a running bogey ({@code bogeyMechanicalPose + up * WORLD_BOGEY_MODEL_Y}). */
+    private static RenderPose bogeyModelPose(ClientCarriagePose.BogeySample b) {
+        RenderPose mech = bogeyMechanicalPose(b);
+        Vec up = mech.rotation().rotate(new Vec(0.0, 1.0, 0.0));
+        return RenderPose.rigid(mech.translation().add(up.scale(BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y)), mech.rotation());
     }
 
     private static final class CachedBogeyEval {
@@ -83,6 +124,9 @@ public final class ConsistVisualOrchestrator {
         Map<Cell, BlockStateData> indexedCouplerCells;
         List<CouplingEndpoint> couplers = List.of();
         List<ModelPartRef> bodyParts = List.of();
+        List<ModelPartRef> mergedBodySource;
+        List<ModelPartRef> mergedRigidSource;
+        List<ModelPartRef> mergedParts;
         long cachedBodyFrameRev = Long.MIN_VALUE;
         RenderPose cachedBodyFramePose;
         RenderPose cachedBodyFramePrevPose;
@@ -429,6 +473,11 @@ public final class ConsistVisualOrchestrator {
 
     private static RenderPose pose(CarriagePoseInterpolation.Window<?> w) {
         return RenderPose.rigid(vec(CarriagePoseInterpolation.position(w)), CarriagePoseInterpolation.rotation(w));
+    }
+
+    /** Prepare immutable block references on a detached preview before handing it to the render thread. */
+    public void prepareBodyParts() {
+        cars.forEach((id, car) -> cache.body(id).ifPresent(body -> bodyParts(car, body.cells())));
     }
 
     private List<ModelPartRef> bodyParts(Car car, Map<Cell, BlockStateData> cells) {
@@ -898,7 +947,7 @@ public final class ConsistVisualOrchestrator {
             // SS7D side plates, coupler static bases, bogey bolsters, FreePlace) directly into ONE bodyGid group!
             CarriageRigidMerge rigidMerge = dynamics.resolveCarriageRigidParts(
                     id, gid, body.cells(), car.attachments, assets, out);
-            List<ModelPartRef> carBodyParts = mergeBodyAndRigidParts(bodyParts(car, body.cells()), rigidMerge.parts());
+            List<ModelPartRef> carBodyParts = mergeBodyAndRigidParts(car, bodyParts(car, body.cells()), rigidMerge.parts());
             long bodyRev = rigidMerge.signature() == 0L
                     ? body.contentRevision()
                     : (body.contentRevision() * 31L ^ rigidMerge.signature());
@@ -1051,13 +1100,22 @@ public final class ConsistVisualOrchestrator {
         }
     }
 
-    private static List<ModelPartRef> mergeBodyAndRigidParts(List<ModelPartRef> bodyParts, List<ModelPartRef> rigidParts) {
-        if (rigidParts == null || rigidParts.isEmpty()) return bodyParts;
-        if (bodyParts == null || bodyParts.isEmpty()) return rigidParts;
-        List<ModelPartRef> combined = new ArrayList<>(bodyParts.size() + rigidParts.size());
-        combined.addAll(bodyParts);
-        combined.addAll(rigidParts);
-        return List.copyOf(combined);
+    private static List<ModelPartRef> mergeBodyAndRigidParts(
+            Car car, List<ModelPartRef> bodyParts, List<ModelPartRef> rigidParts) {
+        if (car.mergedBodySource == bodyParts && car.mergedRigidSource == rigidParts) return car.mergedParts;
+        car.mergedBodySource = bodyParts;
+        car.mergedRigidSource = rigidParts;
+        if (rigidParts.isEmpty()) {
+            car.mergedParts = bodyParts;
+        } else if (bodyParts.isEmpty()) {
+            car.mergedParts = rigidParts;
+        } else {
+            List<ModelPartRef> combined = new ArrayList<>(bodyParts.size() + rigidParts.size());
+            combined.addAll(bodyParts);
+            combined.addAll(rigidParts);
+            car.mergedParts = List.copyOf(combined);
+        }
+        return car.mergedParts;
     }
 
     private static boolean lightInputsSignificantlyChanged(

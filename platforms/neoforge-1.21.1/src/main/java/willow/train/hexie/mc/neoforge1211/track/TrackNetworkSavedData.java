@@ -15,6 +15,7 @@ import net.minecraft.world.level.saveddata.SavedData;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.track.engine.EdgeGeometry;
 import willow.train.hexie.track.engine.RailwayGraph;
+import willow.train.hexie.track.graph.TrackNetwork;
 
 /**
  * Per-dimension MC 1.21.1 {@link SavedData} persisting canonical Z1 {@link RailwayGraph.TrackEdge}
@@ -70,15 +71,30 @@ public final class TrackNetworkSavedData extends SavedData {
             long[] chunkArr = item.getLongArray(KEY_CHUNKS);
             Set<Long> chunks = new LinkedHashSet<>();
             for (long c : chunkArr) chunks.add(c);
-            if (chunks.isEmpty()) chunks.add(0L);
             try {
                 EdgeGeometry geom = new EdgeGeometry(edgeId, from, to, rev, samples);
+                // Both bridges adopt unchanged geometry on startup, including its saved footprint.
+                // Fill gaps left by the old 4-block sampling before the graph or trains are restored.
+                if (usesSampledFootprint(geom) && chunks.addAll(TrackNetwork.collectEdgeChunks(geom))) {
+                    data.setDirty();
+                }
+                if (chunks.isEmpty()) chunks.add(0L);
                 data.edges.put(edgeId, new RailwayGraph.TrackEdge(geom, chunks));
             } catch (IllegalArgumentException ignored) {
                 // Skip malformed edge entry instead of aborting SavedData.load().
             }
         }
         return data;
+    }
+
+    private static boolean usesSampledFootprint(EdgeGeometry edge) {
+        // Match both edge and node namespaces without loading optional mods. Other backends
+        // can own a single chunk even when their last sample lies on the next chunk boundary.
+        long edgeTag = edge.edgeId() >>> 56;
+        long fromTag = edge.fromNode() >>> 56;
+        long toTag = edge.toNode() >>> 56;
+        return (edgeTag == 0x7D && fromTag == 0x7C && toTag == 0x7C)  // Create (including RailX)
+                || (edgeTag == 0x7A && fromTag == 0x79 && toTag == 0x79); // MTR
     }
 
     public static TrackNetworkSavedData getOrCreate(ServerLevel level) {

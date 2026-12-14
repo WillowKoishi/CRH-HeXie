@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.Connection;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.HexieCore;
@@ -310,30 +311,29 @@ public final class CustomClientAssetCache {
     }
 
     public static void onPaintManifestSync(long version, Set<String> serverHashes, List<PaintPresetEntry> presets) {
+        if (!acceptPaintPacket()) return;
         ensureConfigured();
-        List<String> immediateMissing = MANAGER.applyManifest(version, serverHashes, presets);
-        CustomNetworkHandlers.sendPaintSyncAck(version, immediateMissing);
+        MANAGER.applyManifest(version, serverHashes, presets);
     }
 
     public static void onPaintManifestDelta(long version, List<String> addedHashes, List<String> removedHashes,
                                             List<PaintPresetEntry> upsertedPresets, List<String> removedPresetIds) {
+        if (!acceptPaintPacket()) return;
         ensureConfigured();
         MANAGER.applyManifestDelta(version, addedHashes, removedHashes, upsertedPresets, removedPresetIds);
     }
 
     public static void onPaintBatchReceived(Map<String, byte[]> blobs) {
+        if (!acceptPaintPacket()) return;
         ensureConfigured();
         MANAGER.onPaintBatchReceived(blobs);
     }
 
     public static void onPaintMissing(List<String> missingHashes, boolean requestRecovery) {
+        if (!acceptPaintPacket()) return;
         ensureConfigured();
-        Map<String, byte[]> toRestore = MANAGER.onServerReportedMissingPaint(missingHashes, requestRecovery);
-        if (!toRestore.isEmpty() && canSendToServer()) {
-            for (var entry : toRestore.entrySet()) {
-                CustomNetworkHandlers.sendPaintRestore(entry.getKey(), entry.getValue());
-            }
-        }
+        MANAGER.onServerReportedMissingPaint(missingHashes, false);
+        if (requestRecovery) MANAGER.enqueuePaintRecovery(missingHashes);
     }
 
     public static void onStickerImageReceived(String hash, byte[] pngBytes) {
@@ -351,11 +351,21 @@ public final class CustomClientAssetCache {
 
     /** Drains due exponential-backoff requests for paint, sticker, and generic assets every client tick. */
     public static void tickPaintBatchQueue() {
-        if (!canSendToServer()) return;
+        Connection connection = playConnection();
+        var action = MANAGER.tickPaintLogin(connection);
+        if (connection == null) return;
         ensureConfigured();
-        List<String> paintBatch = MANAGER.drainPendingRequests(PaintLimits.MAX_BATCH_REQUEST);
-        if (!paintBatch.isEmpty()) {
-            CustomNetworkHandlers.sendPaintBatchRequest(paintBatch);
+        if (action == CustomClientAssetManager.LoginAction.REQUEST_MANIFEST) {
+            CustomNetworkHandlers.requestPaintManifest();
+        } else if (action == CustomClientAssetManager.LoginAction.READY) {
+            MANAGER.pollPaintRecovery().forEach(CustomNetworkHandlers::sendPaintRestore);
+            MANAGER.pollPaintSync(true, PaintLimits.MAX_BATCH_REQUEST).ifPresent(request -> {
+                if (request.ackVersion() >= 0) {
+                    CustomNetworkHandlers.sendPaintSyncAck(request.ackVersion(), request.hashes());
+                } else {
+                    CustomNetworkHandlers.sendPaintBatchRequest(request.hashes());
+                }
+            });
         }
         List<String> stickerBatch = MANAGER.drainPendingStickerRequests(4);
         for (String hash : stickerBatch) {
@@ -432,7 +442,9 @@ public final class CustomClientAssetCache {
                 || !textureId.endsWith(hash)) return null;
         DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
         if (cached != null && AssetHash.isValidHex(hash)) return cached;
-        DecodedRgba rgba = rgbaForHash(hash);
+        DecodedRgba rgba = "paint:".equals(prefix)
+                ? DecodedRgba.from(manager().paintForRender(hash))
+                : rgbaForHash(hash);
         if (rgba == null) return null;
         return smooth ? toWorkbenchSmoothTextureSpec(textureId, hash, rgba, translucent)
                 : toTextureSpec(textureId, rgba);
@@ -471,6 +483,11 @@ public final class CustomClientAssetCache {
             }
 
             @Override public long assetGeneration() { return generation(); }
+
+            @Override public Map<String, DynamicTextureSpec> retainedPaintTextures() {
+                var rc = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.renderConsumer();
+                return rc == null ? null : rc.retainedPaintTextures();
+            }
 
             @Override public Map<String, DynamicTextureSpec> builtinDefaultTextures() {
                 return cachedBuiltinDefaultTextureSpecs();
@@ -562,6 +579,12 @@ public final class CustomClientAssetCache {
      * Server disconnect hook: clears ONLY temporary per-session state (manifest, presets, fetch queues,
      * download staging, workbench editor/door runtimes); persistent SHA-256 disk caches stay intact.
      */
+    public static void onServerDisconnect(Connection connection) {
+        if (connection == null || MANAGER.isCurrentConnection(connection) || MANAGER.isCurrentConnection(null)) {
+            onServerDisconnect();
+        }
+    }
+
     public static void onServerDisconnect() {
         WORKBENCH_SESSION.onServerDisconnect();
     }
@@ -594,9 +617,23 @@ public final class CustomClientAssetCache {
         }
     }
 
-    private static boolean canSendToServer() {
+    private static boolean acceptPaintPacket() {
+        Connection connection = playConnection();
+        if (connection == null) return false;
+        MANAGER.observeConnection(connection);
+        return true;
+    }
+
+    private static Connection playConnection() {
         Minecraft mc = safeMinecraft();
-        return mc != null && mc.player != null && mc.getConnection() != null;
+        var listener = mc == null ? null : mc.getConnection();
+        if (listener == null || mc.player == null || mc.level == null) return null;
+        Connection connection = listener.getConnection();
+        return connection.isConnected() && connection.getPacketListener() == listener ? connection : null;
+    }
+
+    private static boolean canSendToServer() {
+        return playConnection() != null;
     }
 
     private static Minecraft safeMinecraft() {

@@ -4,14 +4,9 @@ import dev.hexie.renderer.Vec;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -19,17 +14,16 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Strictly append-only persistent binary disk cache (§6.1) for deduplicated, seam-locked
- * {@link IndexedLodMesh} assets stored under {@code .minecraft/hexie_cache/models/}.
- * Keyed by a 128-bit content hash (format version + vertex positions, normals, UVs, and colors) so
- * high-poly OBJ/BakedModel assets are compiled ONCE and loaded directly into GPU arenas with zero
- * runtime simplification or vertex-dedup cost across launches.
+ * HXCM 按模型 ID 和版本查找，保留材质和原始面信息。
+ * HXM 按顶点内容查找，不同贴图可以共享同一份索引网格。
+ * 新数据写入 MeshPack。旧的独立文件仅按需读取，始终保留原件。
  */
 public final class MeshDiskCache {
     private static final int MAGIC = 0x48584D31; // "HXM1"
+    // Old .hxm keys use a weaker hash and must always pass matchesSource before being used.
+    private static final int LEGACY_INDEXED = 0x48584D30;
     private static final int FORMAT_VERSION = 2;
     private static final int COMPILED_MAGIC = 0x4858434D; // "HXCM"
     private static final int COMPILED_VERSION = 1;
@@ -50,11 +44,25 @@ public final class MeshDiskCache {
 
     public record MeshKey(long h1, long h2) {}
 
-    private static volatile Path cacheDir;
+    private static volatile MeshDiskCache active;
+    private final Path root;
+    private final MeshPack pack;
+    private volatile Boolean hasLooseMeshes;
     private static volatile java.util.function.Consumer<CompiledMesh> compiledReadyListener;
-    private static final AtomicInteger TMP_SEQ = new AtomicInteger();
-    private static final ConcurrentHashMap<MeshKey, IndexedLodMesh> RAM_CACHE = new ConcurrentHashMap<>(512);
-    private static final ConcurrentHashMap<MeshKey, CompiledMesh> COMPILED_RAM_CACHE = new ConcurrentHashMap<>(512);
+    private final ConcurrentHashMap<MeshKey, IndexedLodMesh> indexed = new ConcurrentHashMap<>(512);
+    private final ConcurrentHashMap<MeshKey, CompiledMesh> compiled = new ConcurrentHashMap<>(512);
+    private final ConcurrentHashMap<MeshPack.Entry, CompiledMesh> decodedPayloads = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<CompiledMesh, MeshPack.Entry> storedPayloads = new ConcurrentHashMap<>();
+    private record CompiledIdentity(List<CompiledMesh.Tri> triangles, List<CompiledMesh.Submesh> submeshes,
+                                    java.util.Set<Integer> seams, boolean canonical) {}
+    private final ConcurrentHashMap<CompiledIdentity, CompiledMesh> byContent = new ConcurrentHashMap<>();
+
+    private CompiledMesh share(CompiledMesh mesh) {
+        var id = new CompiledIdentity(mesh.triangles(), mesh.submeshes(), mesh.seamVertices(), mesh.isCanonical());
+        CompiledMesh existing = byContent.putIfAbsent(id, mesh);
+        return existing == null ? mesh : existing;
+    }
+
     private static final ExecutorService IO_POOL = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "HeXie-MeshDiskCacheIO");
         t.setDaemon(true);
@@ -62,7 +70,10 @@ public final class MeshDiskCache {
         return t;
     });
 
-    private MeshDiskCache() {}
+    private MeshDiskCache(Path root) {
+        this.root = root;
+        this.pack = new MeshPack(root);
+    }
 
     public static void setCompiledReadyListener(java.util.function.Consumer<CompiledMesh> listener) {
         compiledReadyListener = listener;
@@ -76,24 +87,29 @@ public final class MeshDiskCache {
         }
     }
 
-    public static void setCacheDir(Path dir) {
-        if (dir != null) {
-            cacheDir = dir;
+    public static synchronized void setCacheDir(Path dir) {
+        if (dir == null || (active != null && active.root.equals(dir))) return;
+        MeshDiskCache previous = active;
+        if (previous != null) IO_POOL.execute(previous.pack::close);
+        MeshDiskCache next = new MeshDiskCache(dir);
+        active = next;
+        IO_POOL.execute(() -> {
+            if (Files.isRegularFile(dir.resolve(MeshPack.INDEX))) next.pack.open();
+        });
+    }
+
+    private static MeshDiskCache current() {
+        MeshDiskCache cache = active;
+        if (cache != null) return cache;
+        synchronized (MeshDiskCache.class) {
+            if (active == null) setCacheDir(defaultCacheDir());
+            return active;
         }
     }
 
     public static Path cacheDir() {
-        return resolveCacheDir();
-    }
-
-    static IndexedLodMesh getRam(long h1, long h2) {
-        return RAM_CACHE.get(new MeshKey(h1, h2));
-    }
-
-    static IndexedLodMesh putRam(long h1, long h2, IndexedLodMesh mesh) {
-        if (mesh == null) return null;
-        IndexedLodMesh prev = RAM_CACHE.putIfAbsent(new MeshKey(h1, h2), mesh);
-        return prev != null ? prev : mesh;
+        MeshDiskCache cache = active;
+        return cache == null ? defaultCacheDir() : cache.root;
     }
 
     /** Deterministic 128-bit cache key for a content-addressed procedural or compiled mesh. */
@@ -113,80 +129,135 @@ public final class MeshDiskCache {
 
     /** Returns an in-memory or on-disk canonical {@link CompiledMesh}, or {@code null} on miss. */
     public static CompiledMesh loadCompiled(long h1, long h2) {
+        MeshDiskCache cache = current();
         MeshKey key = new MeshKey(h1, h2);
-        CompiledMesh ram = COMPILED_RAM_CACHE.get(key);
-        if (ram != null) return ram;
-        // Restore exactly the requested key. A cache read must not enqueue speculative
-        // LOD or GPU work for unrelated geometry.
-        return COMPILED_RAM_CACHE.computeIfAbsent(key, ignored -> {
-            CompiledMesh loaded = loadCompiledFile(compiledFileFor(h1, h2));
-            return loaded == null || loaded.isEmpty() ? null : loaded;
-        });
+        return cache.compiled.computeIfAbsent(key, cache::loadCompiledFile);
     }
 
-    public static void saveCompiledAsync(long h1, long h2, CompiledMesh mesh) {
-        if (mesh == null || mesh.isEmpty() || mesh.triangles().size() > MAX_COMPILED_TRIS) return;
+    public static CompiledMesh saveCompiledAsync(long h1, long h2, CompiledMesh mesh) {
+        if (mesh == null || !mesh.diskCacheable() || mesh.isEmpty()
+                || mesh.triangles().size() > MAX_COMPILED_TRIS) return mesh;
+        MeshDiskCache cache = current();
         MeshKey key = new MeshKey(h1, h2);
-        if (COMPILED_RAM_CACHE.putIfAbsent(key, mesh) != null) return;
-        IO_POOL.execute(() -> saveCompiledFile(h1, h2, mesh));
+        CompiledMesh shared = cache.share(mesh);
+        if (cache.compiled.putIfAbsent(key, shared) == null) {
+            IO_POOL.execute(() -> cache.saveCompiledFile(key, shared));
+        }
+        return shared;
     }
 
-    static long[] contentHash(List<CompiledMesh.Tri> triangles, int start, int end) {
-        long h1 = 0xCBF29CE484222325L ^ FORMAT_VERSION;
+    // 旧版 1.0.3 直接使用浮点位，后续格式把正负零视为相同的值。
+    private static long pair(double a, double b, boolean preserveSignedZero) {
+        float high = (float) a, low = (float) b;
+        if (!preserveSignedZero) {
+            if (high == 0f) high = 0f;
+            if (low == 0f) low = 0f;
+        }
+        return ((long) Float.floatToRawIntBits(high) << 32)
+                | Integer.toUnsignedLong(Float.floatToRawIntBits(low));
+    }
+
+    private static final int PACKED_KEY = 0;
+    private static MeshKey contentHash(List<CompiledMesh.Tri> triangles, int start, int end,
+                                       int version, boolean includeLayer) {
+        boolean preserveSignedZero = version == 1;
+        long h1 = 0xCBF29CE484222325L ^ (version == PACKED_KEY ? FORMAT_VERSION : version);
         long h2 = 0x9E3779B97F4A7C15L ^ ((long) (end - start) << 32);
         for (int i = start; i < end; i++) {
             CompiledMesh.Tri t = triangles.get(i);
             h1 = mix(h1, t.argb());
-            h2 = mix2(h2, t.translucent() ? 1L : 0L);
+            // 图层由绘制批次决定。统一用旧的不透明键，顶点本身的 ARGB 仍然参与计算。
+            h2 = mix2(h2, includeLayer && t.translucent() ? 1L : 0L);
             for (int c = 0; c < 3; c++) {
                 CompiledMesh.Vertex v = c == 0 ? t.a() : (c == 1 ? t.b() : t.c());
-                float pxf = (float) v.pos().x(), pyf = (float) v.pos().y(), pzf = (float) v.pos().z();
-                float nxf = (float) v.normal().x(), nyf = (float) v.normal().y(), nzf = (float) v.normal().z();
-                float uf = (float) v.u(), vvf = (float) v.v();
-                long px = Float.floatToRawIntBits(pxf == 0f ? 0f : pxf) & 0xFFFFFFFFL;
-                long py = Float.floatToRawIntBits(pyf == 0f ? 0f : pyf) & 0xFFFFFFFFL;
-                long pz = Float.floatToRawIntBits(pzf == 0f ? 0f : pzf) & 0xFFFFFFFFL;
-                long nx = Float.floatToRawIntBits(nxf == 0f ? 0f : nxf) & 0xFFFFFFFFL;
-                long ny = Float.floatToRawIntBits(nyf == 0f ? 0f : nyf) & 0xFFFFFFFFL;
-                long nz = Float.floatToRawIntBits(nzf == 0f ? 0f : nzf) & 0xFFFFFFFFL;
-                long u = Float.floatToRawIntBits(uf == 0f ? 0f : uf) & 0xFFFFFFFFL;
-                long vv = Float.floatToRawIntBits(vvf == 0f ? 0f : vvf) & 0xFFFFFFFFL;
-                h1 = mix(h1, (px << 32) | py);
-                h2 = mix2(h2, (pz << 32) | u);
-                h1 = mix(h1, (nx << 32) | ny);
-                h2 = mix2(h2, (nz << 32) | vv);
+                Vec p = v.pos(), n = v.normal();
+                h1 = mix(h1, pair(p.x(), p.y(), preserveSignedZero));
+                h2 = mix2(h2, pair(p.z(), v.u(), preserveSignedZero));
+                h1 = mix(h1, pair(n.x(), n.y(), preserveSignedZero));
+                h2 = mix2(h2, pair(n.z(), v.v(), preserveSignedZero));
+                if (version == PACKED_KEY) {
+                    // 新键混合两部分，避免只改变 X 坐标时大量碰撞。
+                    h1 = Long.rotateLeft(h1, 27) + h2;
+                    h2 = Long.rotateLeft(h2, 31) ^ h1;
+                }
             }
         }
-        return new long[]{h1, h2};
+        return new MeshKey(h1, h2);
     }
 
-    static IndexedLodMesh load(long h1, long h2) {
-        MeshKey key = new MeshKey(h1, h2);
-        IndexedLodMesh ram = RAM_CACHE.get(key);
-        if (ram != null) return ram;
-        Path file = fileFor(h1, h2);
-        IndexedLodMesh loaded = loadFile(file, key);
-        if (loaded != null) {
-            IndexedLodMesh prev = RAM_CACHE.putIfAbsent(key, loaded);
-            return prev != null ? prev : loaded;
+    /** 预热线程和绘制线程遇到同一网格时，只允许一次读取或构建。 */
+    static IndexedLodMesh getOrBuild(List<CompiledMesh.Tri> triangles, int start, int end) {
+        MeshDiskCache cache = current();
+        MeshKey key = contentHash(triangles, start, end, PACKED_KEY, false);
+        return cache.indexed.computeIfAbsent(key, k -> {
+            IndexedLodMesh mesh = decodeIndexed(k, cache.pack.read(MAGIC, k.h1, k.h2, MAX_FILE_BYTES));
+            if (mesh == null) mesh = cache.readLegacyIndexed(k, triangles, start, end);
+            if (mesh != null) return mesh;
+
+            IndexedLodMesh built = IndexedLodMesh.build(k, triangles, start, end, 1f);
+            if (built.vertexCount > 0) IO_POOL.execute(() -> cache.save(k, built));
+            return built;
+        });
+    }
+
+    private IndexedLodMesh readLegacyIndexed(MeshKey key, List<CompiledMesh.Tri> triangles, int start, int end) {
+        // Older packed translucent submeshes used the same layout with the layer bit set.
+        if (pack.hasKind(MAGIC) && triangles.get(start).translucent()) {
+            MeshKey old = contentHash(triangles, start, end, PACKED_KEY, true);
+            IndexedLodMesh mesh = decodeIndexed(key, pack.read(MAGIC, old.h1, old.h2, MAX_FILE_BYTES));
+            if (mesh != null && mesh.matchesSource(triangles, start, end)) return mesh;
+        }
+        boolean packed = pack.hasKind(LEGACY_INDEXED);
+        boolean loose = hasLooseMeshes();
+        if (!packed && !loose) return null;
+        for (int version = FORMAT_VERSION; version >= 1; version--) {
+            MeshKey old = contentHash(triangles, start, end, version, true);
+            byte[] raw = packed ? pack.read(LEGACY_INDEXED, old.h1, old.h2, MAX_FILE_BYTES) : null;
+            if (raw == null && loose) raw = readLoose(MAGIC, old, MAX_FILE_BYTES);
+            IndexedLodMesh mesh = decodeIndexed(key, raw);
+            // 旧键可能碰撞，必须核对实际顶点后才能复用。
+            if (mesh != null && mesh.matchesSource(triangles, start, end)) return mesh;
         }
         return null;
     }
 
-    private static IndexedLodMesh loadFile(Path file, MeshKey contentKey) {
-        if (file == null || !Files.isRegularFile(file)) return null;
+    private boolean hasLooseMeshes() {
+        Boolean present = hasLooseMeshes;
+        if (present != null) return present;
+        try (var files = Files.newDirectoryStream(root, "*.hxm")) {
+            present = files.iterator().hasNext();
+        } catch (IOException | SecurityException | java.nio.file.DirectoryIteratorException e) {
+            present = false;
+        }
+        hasLooseMeshes = present;
+        return present;
+    }
+
+    private byte[] readLoose(int kind, MeshKey key, long limit) {
+        String stem = Long.toUnsignedString(key.h1, 16) + "_" + Long.toUnsignedString(key.h2, 16);
+        Path legacy = kind == MAGIC ? root.resolve(stem + ".hxm")
+                : root.resolve("compiled").resolve(stem + ".hxcm");
         try {
-            long fileSize = Files.size(file);
-            if (fileSize < HEADER_BYTES || fileSize > MAX_FILE_BYTES) return null;
-            byte[] raw = Files.readAllBytes(file);
-            if (raw.length < HEADER_BYTES) return null;
+            if (!Files.isRegularFile(legacy) || Files.size(legacy) > limit) return null;
+            return Files.readAllBytes(legacy);
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
+    }
+
+    private static IndexedLodMesh decodeIndexed(MeshKey contentKey, byte[] raw) {
+        try {
+            if (raw == null || raw.length < HEADER_BYTES) return null;
             ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
-            if (buf.getInt() != MAGIC || buf.getInt() != FORMAT_VERSION) return null;
+            if (buf.getInt() != MAGIC) return null;
+            int version = buf.getInt();
+            // 1.0.3 used a different hash seed and preserved signed zeros. Its LOD0 layout is identical.
+            if (version != 1 && version != FORMAT_VERSION) return null;
             int vertexCount = buf.getInt();
             int indexCount = buf.getInt();
             int lodCount = buf.getInt();
             if (vertexCount <= 0 || vertexCount > MAX_VERTICES
-                    || indexCount <= 0 || indexCount > MAX_INDICES
+                    || indexCount <= 0 || indexCount > MAX_INDICES || indexCount % 3 != 0
                     || lodCount != 1) return null;
             float minX = buf.getFloat(), minY = buf.getFloat(), minZ = buf.getFloat();
             float maxX = buf.getFloat(), maxY = buf.getFloat(), maxZ = buf.getFloat();
@@ -204,7 +275,7 @@ public final class MeshDiskCache {
             for (int i = 0; i < lodCount; i++) {
                 lodOff[i] = buf.getInt();
                 lodCnt[i] = buf.getInt();
-                if (lodOff[i] < 0 || lodCnt[i] < 0 || (long) lodOff[i] + lodCnt[i] > indexCount) return null;
+                if (lodOff[i] != 0 || lodCnt[i] != indexCount) return null;
             }
             float[] verts = new float[vertexCount * IndexedLodMesh.FLOATS_PER_VERTEX];
             buf.asFloatBuffer().get(verts);
@@ -221,7 +292,7 @@ public final class MeshDiskCache {
         }
     }
 
-    static void save(long h1, long h2, IndexedLodMesh mesh) {
+    private void save(MeshKey key, IndexedLodMesh mesh) {
         if (mesh == null || mesh.vertexCount <= 0 || mesh.vertexCount > MAX_VERTICES
                 || mesh.vertices == null || mesh.vertices.length != mesh.vertexCount * IndexedLodMesh.FLOATS_PER_VERTEX
                 || mesh.indices == null || mesh.indices.length == 0 || mesh.indices.length > MAX_INDICES
@@ -230,16 +301,12 @@ public final class MeshDiskCache {
                 || mesh.lodIndexOffset.length < mesh.lodCount || mesh.lodIndexCount.length < mesh.lodCount) {
             return;
         }
-        Path file = fileFor(h1, h2);
-        if (file == null || Files.exists(file)) return;
         try {
             long totalBytesLong = HEADER_BYTES + (long) mesh.lodCount * 8L
                     + (long) mesh.vertices.length * Float.BYTES
                     + (long) mesh.indices.length * Integer.BYTES;
             if (totalBytesLong <= HEADER_BYTES || totalBytesLong > MAX_FILE_BYTES) return;
 
-            Path parent = file.getParent();
-            if (parent != null) Files.createDirectories(parent);
             ByteBuffer buf = ByteBuffer.allocate((int) totalBytesLong).order(ByteOrder.LITTLE_ENDIAN);
             buf.putInt(MAGIC);
             buf.putInt(FORMAT_VERSION);
@@ -255,65 +322,33 @@ public final class MeshDiskCache {
             buf.asFloatBuffer().put(mesh.vertices);
             buf.position(buf.position() + mesh.vertices.length * Float.BYTES);
             buf.asIntBuffer().put(mesh.indices);
-            buf.position(buf.position() + mesh.indices.length * Integer.BYTES);
-            buf.flip();
-
-            Path tmp = file.resolveSibling(file.getFileName().toString()
-                    + "." + Long.toUnsignedString(Thread.currentThread().threadId(), 36)
-                    + "." + Long.toUnsignedString(System.nanoTime(), 36)
-                    + "." + Integer.toUnsignedString(TMP_SEQ.getAndIncrement(), 36)
-                    + ".tmp");
-            boolean moved = false;
-            try {
-                try (FileChannel ch = FileChannel.open(tmp,
-                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                    while (buf.hasRemaining()) ch.write(buf);
-                }
-                if (!Files.exists(file)) {
-                    try {
-                        Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
-                        moved = true;
-                    } catch (FileAlreadyExistsException ignored) {
-                        // Strictly append-only: keep existing cached mesh file.
-                    } catch (AtomicMoveNotSupportedException ignored) {
-                        try {
-                            Files.move(tmp, file);
-                            moved = true;
-                        } catch (FileAlreadyExistsException ignored2) {
-                            // Strictly append-only: keep existing cached mesh file.
-                        }
-                    }
-                }
-            } finally {
-                if (!moved) {
-                    // Clean up ONLY our aborted transient temp file; never deletes target cache files.
-                    try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
-                }
-            }
+            pack.append(MAGIC, key.h1, key.h2, buf.array());
         } catch (Exception ignored) {
             // Disk cache is best-effort; never fail rendering on read-only directories.
         }
     }
 
-    private static Path fileFor(long h1, long h2) {
-        Path dir = resolveCacheDir();
-        if (dir == null) return null;
-        return dir.resolve(Long.toUnsignedString(h1, 16) + "_" + Long.toUnsignedString(h2, 16) + ".hxm");
+    private CompiledMesh loadCompiledFile(MeshKey key) {
+        MeshPack.Entry payload = pack.payloadId(COMPILED_MAGIC, key.h1, key.h2);
+        if (payload != null) {
+            CompiledMesh hit = decodedPayloads.computeIfAbsent(payload, ignored ->
+                    decodeShared(pack.read(COMPILED_MAGIC, key.h1, key.h2, MAX_COMPILED_FILE_BYTES)));
+            if (hit != null) {
+                storedPayloads.putIfAbsent(hit, payload);
+                return hit;
+            }
+        }
+        return decodeShared(readLoose(COMPILED_MAGIC, key, MAX_COMPILED_FILE_BYTES));
     }
 
-    private static Path compiledFileFor(long h1, long h2) {
-        Path dir = resolveCacheDir();
-        if (dir == null) return null;
-        return dir.resolve("compiled").resolve(Long.toUnsignedString(h1, 16) + "_" + Long.toUnsignedString(h2, 16) + ".hxcm");
+    private CompiledMesh decodeShared(byte[] raw) {
+        CompiledMesh mesh = decodeCompiled(raw);
+        return mesh == null || mesh.isEmpty() ? null : share(mesh);
     }
 
-    private static CompiledMesh loadCompiledFile(Path file) {
-        if (file == null || !Files.isRegularFile(file)) return null;
+    private static CompiledMesh decodeCompiled(byte[] raw) {
         try {
-            long size = Files.size(file);
-            if (size < COMPILED_HEADER_BYTES || size > MAX_COMPILED_FILE_BYTES) return null;
-            byte[] raw = Files.readAllBytes(file);
-            if (raw.length < COMPILED_HEADER_BYTES) return null;
+            if (raw == null || raw.length < COMPILED_HEADER_BYTES) return null;
             ByteBuffer buf = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
             if (buf.getInt() != COMPILED_MAGIC || buf.getInt() != COMPILED_VERSION) return null;
             int strCount = buf.getInt();
@@ -363,10 +398,14 @@ public final class MeshDiskCache {
         return new CompiledMesh.Vertex(new Vec(px, py, pz), new Vec(nx, ny, nz), u, v);
     }
 
-    private static void saveCompiledFile(long h1, long h2, CompiledMesh mesh) {
-        Path file = compiledFileFor(h1, h2);
-        if (file == null || Files.exists(file)) return;
+    private void saveCompiledFile(MeshKey key, CompiledMesh mesh) {
         try {
+            // share() 已核对完整模型。相同模型的新 ID 只写索引，无需再序列化或读回比对。
+            MeshPack.Entry known = storedPayloads.get(mesh);
+            if (known != null) {
+                pack.link(COMPILED_MAGIC, key.h1, key.h2, known);
+                return;
+            }
             List<CompiledMesh.Tri> tris = mesh.triangles();
             int triCount = tris.size();
             if (triCount <= 0 || triCount > MAX_COMPILED_TRIS) return;
@@ -386,9 +425,6 @@ public final class MeshDiskCache {
             }
             long totalBytes = COMPILED_HEADER_BYTES + strTotalBytes + 4L + (long) triCount * TRI_FIXED_BYTES;
             if (totalBytes <= COMPILED_HEADER_BYTES || totalBytes > MAX_COMPILED_FILE_BYTES) return;
-            Path parent = file.getParent();
-            if (parent != null) Files.createDirectories(parent);
-
             ByteBuffer buf = ByteBuffer.allocate((int) totalBytes).order(ByteOrder.LITTLE_ENDIAN);
             buf.putInt(COMPILED_MAGIC);
             buf.putInt(COMPILED_VERSION);
@@ -409,39 +445,8 @@ public final class MeshDiskCache {
                 putVertex(buf, t.b());
                 putVertex(buf, t.c());
             }
-            buf.flip();
-
-            Path tmp = file.resolveSibling(file.getFileName().toString()
-                    + "." + Long.toUnsignedString(Thread.currentThread().threadId(), 36)
-                    + "." + Long.toUnsignedString(System.nanoTime(), 36)
-                    + "." + Integer.toUnsignedString(TMP_SEQ.getAndIncrement(), 36)
-                    + ".tmp");
-            boolean moved = false;
-            try {
-                try (FileChannel ch = FileChannel.open(tmp,
-                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                    while (buf.hasRemaining()) ch.write(buf);
-                }
-                if (!Files.exists(file)) {
-                    try {
-                        Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
-                        moved = true;
-                    } catch (FileAlreadyExistsException ignored) {
-                        // Strictly append-only.
-                    } catch (AtomicMoveNotSupportedException ignored) {
-                        try {
-                            Files.move(tmp, file);
-                            moved = true;
-                        } catch (FileAlreadyExistsException ignored2) {
-                            // Strictly append-only.
-                        }
-                    }
-                }
-            } finally {
-                if (!moved) {
-                    try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
-                }
-            }
+            MeshPack.Entry stored = pack.append(COMPILED_MAGIC, key.h1, key.h2, buf.array());
+            if (stored != null) storedPayloads.putIfAbsent(mesh, stored);
         } catch (Exception ignored) {
             // Best-effort disk cache.
         }
@@ -453,17 +458,12 @@ public final class MeshDiskCache {
         buf.putFloat((float) v.u()).putFloat((float) v.v());
     }
 
-    private static Path resolveCacheDir() {
-        Path d = cacheDir;
-        if (d != null) return d;
+    private static Path defaultCacheDir() {
         try {
-            Path cwd = Path.of("").toAbsolutePath();
-            d = cwd.resolve("hexie_cache").resolve("models");
+            return Path.of("").toAbsolutePath().resolve("hexie_cache").resolve("models");
         } catch (Exception e) {
-            d = Path.of(System.getProperty("java.io.tmpdir"), "hexie_cache", "models");
+            return Path.of(System.getProperty("java.io.tmpdir"), "hexie_cache", "models");
         }
-        cacheDir = d;
-        return d;
     }
 
     private static long mix(long h, long v) {

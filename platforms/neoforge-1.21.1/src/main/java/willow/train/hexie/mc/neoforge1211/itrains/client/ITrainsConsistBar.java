@@ -381,7 +381,7 @@ public final class ITrainsConsistBar {
         }
         ITrainsConsistOp.ValidationError err = ITrainsConsistController.validateFlip180Detailed(
                 collectWindowEnds(states),
-                consist.windowStart(),
+                0, // The strip and the server result both number cars within the visible window.
                 carIdx,
                 consist.hasBoundaryBeforeFirst(),
                 consist.boundaryBeforeFirst(),
@@ -405,7 +405,7 @@ public final class ITrainsConsistBar {
         }
         ITrainsConsistOp.ValidationError err = ITrainsConsistController.validateReorderDetailed(
                 collectWindowEnds(states),
-                consist.windowStart(),
+                0,
                 fromIdx,
                 toIdx,
                 consist.hasBoundaryBeforeFirst(),
@@ -516,8 +516,7 @@ public final class ITrainsConsistBar {
         }
 
         Font font = host.font();
-        int carNo = host.consist().windowStart() + idx + 1;
-        Component label = Component.translatable("gui.hexie.itrains.car_tab", carNo);
+        Component label = Component.translatable("gui.hexie.itrains.car_tab", idx + 1);
         int textW = AquaTheme.textWidth(font, label);
         int textX = pillX + (PILL_W - textW) / 2
                 + (state.role != ITrainsSnapshot.CarriageRole.COACH && !faceRight ? 2 : 0);
@@ -548,8 +547,7 @@ public final class ITrainsConsistBar {
         gui.fill(gx + 2, gy + 2, gx + PILL_W + 2, gy + PILL_H + 2, 0x44000000);
         AquaTheme.drawCompactPill(gui, gx, gy, PILL_W, PILL_H, 2);
         gui.renderOutline(gx - 1, gy - 1, PILL_W + 2, PILL_H + 2, ring);
-        int carNo = host.consist().windowStart() + dragSourceIndex + 1;
-        Component label = Component.translatable("gui.hexie.itrains.car_tab", carNo);
+        Component label = Component.translatable("gui.hexie.itrains.car_tab", dragSourceIndex + 1);
         AquaTheme.drawText(gui, font, label, gx + (PILL_W - AquaTheme.textWidth(font, label)) / 2f, gy + 3.5f, 0xFFFFFFFF);
         if (dragPreviewError != null) {
             var lines = font.split(dragPreviewError, 240);
@@ -573,8 +571,7 @@ public final class ITrainsConsistBar {
 
     private Component buildCarriageTooltip(int carIdx) {
         ITrainsDraftState state = host.carriageStates()[carIdx];
-        int carNo = host.consist().windowStart() + carIdx + 1;
-        var tip = Component.translatable("gui.hexie.itrains.car_tooltip_title", carNo);
+        var tip = Component.translatable("gui.hexie.itrains.car_tooltip_title", carIdx + 1);
         if (state.role == ITrainsSnapshot.CarriageRole.LOCOMOTIVE) {
             tip = tip.append(Component.literal(" \u00B7 "))
                     .append(Component.translatable("gui.hexie.itrains.role.locomotive"));

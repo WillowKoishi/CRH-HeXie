@@ -127,17 +127,44 @@ public final class WorldVisualEmitter {
     private static boolean animated(BlockStateData state) {
         if (!"hexie".equals(state.blockId().namespace())) return false;
         String p = state.blockId().path();
-        if (CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(p)) {
-            return !"upper".equals(state.propertyOrDefault("half", "lower"));
+        if ("upper".equals(state.properties().get("half")) && CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(p)) {
+            return false;
         }
-        return fence(p)
-                || CarriageDynamicVisualEmitter.isObjEndFacePath(p)
-                || CarriageDynamicVisualEmitter.isStandaloneCouplerPath(p)
-                || EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(p)
-                || "crh1a_head".equals(p) || "ss7d_head".equals(p) || "cr200j_front".equals(p)
-                || p.endsWith("_driving_console")
+        return fence(p) || hasAnimatedModelParts(p)
                 || state.payloadAs(ModelWorkbenchCellData.class)
                         .map(CarriageDynamicVisualEmitter::hasAnyDoorNode).orElse(false);
+    }
+
+    /** HeXie block paths that add standalone models to the native block mesh. */
+    public static boolean hasAnimatedModelParts(String path) {
+        return CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(path)
+                || CarriageDynamicVisualEmitter.isObjEndFacePath(path)
+                || CarriageDynamicVisualEmitter.isStandaloneCouplerPath(path)
+                || EndFaceDeformEmitter.CARRIAGE25G_ENDFACE_PATH.equals(path)
+                || "crh1a_head".equals(path) || "ss7d_head".equals(path) || "cr200j_front".equals(path)
+                || path.endsWith("_driving_console");
+    }
+
+    /** Bake one preview layer, with block meshes already drawn and no live world animation state. */
+    public static List<ModelPartRef> previewModelParts(Map<Cell, BlockStateData> cells, long gameTick) {
+        if (cells.isEmpty()) return List.of();
+        // ROOT keeps the native coupler bases and end walls. A fresh emitter samples door targets
+        // directly and skips upper door halves, without ticking or submitting anything to the world.
+        var context = new CarriageEmitContext(STATIC_ID, STATIC_ID, ROOT, RenderPose.IDENTITY, Vec.ZERO,
+                cells, List.of(), 0.0, null, Map.of(), ignored -> Map.of(), gameTick, 1f, null,
+                PartTriangleSource.EMPTY, HandleLookup.NEUTRAL, AssetAvailability.EMPTY,
+                MountedDisplayLayoutLookup.EMPTY, ignored -> Optional.empty());
+        var builder = RenderSubmission.builder("carriage_preview", gameTick, 1f);
+        new CarriageDynamicVisualEmitter().emitCarriageDynamics(context, builder);
+        List<ModelPartRef> parts = new ArrayList<>();
+        for (var group : builder.build().groups()) {
+            // The group already includes the cell position. Legacy upper leaves add their own offset.
+            for (var part : group.parts()) {
+                parts.add(new ModelPartRef(part.geometryId(), part.materialId(),
+                        group.currentPose().compose(part.localPose()), part.params()));
+            }
+        }
+        return parts;
     }
 
     private static boolean isFreePaintBlock(BlockStateData state) {

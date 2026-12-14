@@ -34,7 +34,7 @@ public abstract class TextInputScreen<M extends AbstractContainerMenu> extends A
         super.removed();
     }
 
-    private static void armPostCloseCameraGuard() {
+    public static void armPostCloseCameraGuard() {
         postCloseGuardUntilNanos = System.nanoTime() + POST_CLOSE_GUARD_NANOS;
         postCloseGuardMinTurns = POST_CLOSE_MIN_TURNS;
     }

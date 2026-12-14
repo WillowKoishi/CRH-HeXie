@@ -16,6 +16,7 @@ import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.saveddata.SavedData;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.ContentAssetStore;
@@ -39,6 +40,21 @@ public final class PaintRegistrySavedData extends SavedData {
     private final Set<String> activeHashes = new LinkedHashSet<>();
     private final Map<String, PaintPresetEntry> presets = new LinkedHashMap<>();
     private CustomAssetLifecyclePolicy syncedLifecycle;
+    private LegacyWorldAssets.Result legacyImport;
+
+    /** Restore the old manifest before validating files. Re-running repairs newly supplied blobs. */
+    public synchronized LegacyWorldAssets.Result importLegacyAssets(MinecraftServer server) {
+        var lifecycle = lifecycleLocked().orElseThrow();
+        legacyImport = LegacyWorldAssets.importAll(server.getWorldPath(LevelResource.ROOT).resolve("data"), lifecycle);
+        if (mirrorFromSnapshotLocked(lifecycle.manifestSnapshot()) || legacyImport.imported() > 0) {
+            setDirty();
+        }
+        return legacyImport;
+    }
+
+    public LegacyWorldAssets.Result lastLegacyImport() {
+        return legacyImport;
+    }
 
     public static PaintRegistrySavedData get(MinecraftServer server) {
         if (server == null) return null;

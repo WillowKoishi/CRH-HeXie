@@ -36,14 +36,13 @@ public final class ITrainsSnapshot {
     /** Discovered physical dimensions and discovery metadata of a single carriage. */
     public record CarriageStructure(
             boolean running,
-            boolean usedSuperGlue,
             int scannedBlocks,
             int lengthBlocks,
             int widthBlocks,
             int heightBlocks,
             boolean alongX
     ) {
-        public static final CarriageStructure EMPTY = new CarriageStructure(false, false, 0, 0, 0, 0, false);
+        public static final CarriageStructure EMPTY = new CarriageStructure(false, 0, 0, 0, 0, false);
 
         public CarriageStructure {
             scannedBlocks = Math.max(0, scannedBlocks);
@@ -63,7 +62,7 @@ public final class ITrainsSnapshot {
         public CarriageStructure withRunning(boolean nextRunning) {
             return this.running == nextRunning
                     ? this
-                    : new CarriageStructure(nextRunning, usedSuperGlue, scannedBlocks,
+                    : new CarriageStructure(nextRunning, scannedBlocks,
                             lengthBlocks, widthBlocks, heightBlocks, alongX);
         }
     }
@@ -291,10 +290,6 @@ public final class ITrainsSnapshot {
 
         public boolean contraption() {
             return running;
-        }
-
-        public boolean usedSuperGlue() {
-            return structure.usedSuperGlue();
         }
 
         public int scannedBlocks() {

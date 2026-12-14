@@ -37,7 +37,6 @@ import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.HexieCore;
-import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.bogey.QjRunningGearKinematics;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
@@ -1018,7 +1017,6 @@ public final class NeoForgeConsistClientBridge {
                 UUID carId = curr.carriageId();
                 Vec currPos = pc.currPos();
                 Quat currRot = pc.currRot();
-                Quat bodyRotInv = currRot.conjugate();
                 Map<UUID, ConsistVisualOrchestrator.BogeySample> bogeySamples = new LinkedHashMap<>(curr.bogeys().size());
                 for (ClientCarriagePose.BogeySample b : curr.bogeys().values()) {
                     // A held pose must not accumulate wheel angle on every tick of a missing route.
@@ -1026,14 +1024,8 @@ public final class NeoForgeConsistClientBridge {
                     double nextAngle = WHEEL_ANGLES_DEG.getOrDefault(b.bogeyId(), 0.0) - deltaDeg;
                     WHEEL_ANGLES_DEG.put(b.bogeyId(), nextAngle);
 
-                    RenderPose worldModel = bogeyModelPose(b);
-                    RenderPose supportInBody = relativeRigid(currPos, bodyRotInv, worldModel);
-                    RenderPose bodyMountInBody = RenderPose.translated(
-                            b.bodyMount().x(),
-                            b.bodyMount().y() + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y,
-                            b.bodyMount().z());
-                    bogeySamples.put(b.bogeyId(), new ConsistVisualOrchestrator.BogeySample(
-                            b.modelId(), b.reversed(), supportInBody, bodyMountInBody, nextAngle));
+                    bogeySamples.put(b.bogeyId(), ConsistVisualOrchestrator.visualBogeySample(
+                            b, currPos, currRot, nextAngle));
                 }
 
                 Point3 currPt = new Point3(currPos.x(), currPos.y(), currPos.z());
@@ -1763,35 +1755,5 @@ public final class NeoForgeConsistClientBridge {
 
     private static Vec toVec(Vec3 v) {
         return new Vec(v.x, v.y, v.z);
-    }
-
-    private static RenderPose relativeRigid(Vec bodyPos, Quat bodyRotInv, RenderPose worldPose) {
-        Vec relTrans = bodyRotInv.rotate(worldPose.translation().subtract(bodyPos));
-        Quat relRot = bodyRotInv.mul(worldPose.rotation()).normalize();
-        return RenderPose.rigid(relTrans, relRot);
-    }
-
-    /** Mechanical block-center pose of a running bogey ({@code trackPos + up * RAIL_SURFACE_HEIGHT}). */
-    private static RenderPose bogeyMechanicalPose(ClientCarriagePose.BogeySample b) {
-        Vec pos = new Vec(b.position().x(), b.position().y(), b.position().z());
-        Vec tan = new Vec(b.tangent().x(), b.tangent().y(), b.tangent().z());
-        Vec up = new Vec(b.up().x(), b.up().y(), b.up().z());
-        double tLen = tan.length();
-        Vec back = tLen > 1e-9 ? tan.scale(-1.0 / tLen) : new Vec(0, 0, 1);
-        double uLen = up.length();
-        Vec uNorm = uLen > 1e-9 ? up.scale(1.0 / uLen) : new Vec(0, 1, 0);
-        Vec rRaw = uNorm.cross(back);
-        double rLen = rRaw.length();
-        Vec right = rLen > 1e-9 ? rRaw.scale(1.0 / rLen) : new Vec(1, 0, 0);
-        Vec orthoUp = back.cross(right);
-        Vec mechPos = pos.add(orthoUp.scale(BogeyTuning.RAIL_SURFACE_HEIGHT));
-        return RenderPose.rigid(mechPos, Quat.fromBasis(right, orthoUp, back));
-    }
-
-    /** Model-origin pose of a running bogey ({@code bogeyMechanicalPose + up * WORLD_BOGEY_MODEL_Y}). */
-    private static RenderPose bogeyModelPose(ClientCarriagePose.BogeySample b) {
-        RenderPose mech = bogeyMechanicalPose(b);
-        Vec up = mech.rotation().rotate(new Vec(0.0, 1.0, 0.0));
-        return RenderPose.rigid(mech.translation().add(up.scale(BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y)), mech.rotation());
     }
 }

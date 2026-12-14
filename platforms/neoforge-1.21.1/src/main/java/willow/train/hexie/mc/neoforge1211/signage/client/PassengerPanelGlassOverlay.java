@@ -9,6 +9,7 @@ import dev.hexie.renderer.StructureRevision;
 import dev.hexie.renderer.Vec;
 import dev.hexie.renderer.mc.ClientRenderState;
 import dev.hexie.renderer.mc.HexieRenderEngine;
+import dev.hexie.renderer.neoforge.PanelGlassRenderType;
 import dev.hexie.renderer.parse.CompiledMesh;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -30,16 +31,11 @@ import willow.train.hexie.mc.neoforge1211.render.NeoForgeModelMeshCompiler;
 import willow.train.hexie.render.RenderPose;
 
 /**
- * Unified GPU-MDI renderer for electronic passenger display cover glass (static world blocks and
- * moving carriages). Registers one shared {@link CompiledMesh} per unique {@link BlockState} and
- * submits {@link StructureRevision.ModelRef}s directly into {@link HexieRenderEngine}'s translucent
- * MDI pass, where {@code BLOCK_ATLAS} cover glass buckets are deterministically ordered strictly
- * AFTER LED {@code VectorSurface} buckets (depth-test ON, depth-write OFF) — eliminating the legacy
- * Vanilla {@code AFTER_TRANSLUCENT_BLOCKS} {@code VertexConsumer} / {@code putBulkData} pass completely.
+ * Static and moving passenger displays share one cover mesh per block state. The dedicated
+ * material keeps the cover separate from ordinary windows in the Iris and fallback batches.
  */
 public final class PassengerPanelGlassOverlay {
     private static final String HOST_PROVIDER_ID = "hexie:panel_glass_mdi";
-    private static final String MATERIAL_TRANSLUCENT = "atlas:blocks:translucent";
     private static final long GROUP_STATIC_GLASS = 0x48585047_00000001L;
     private static final long GROUP_MOVING_PREFIX = 0x48585048_00000000L;
 
@@ -142,7 +138,7 @@ public final class PassengerPanelGlassOverlay {
             List<BakedQuad> quads = PassengerPanelModels.glass(state);
             CompiledMesh built = quads.isEmpty()
                     ? CompiledMesh.EMPTY
-                    : NeoForgeModelMeshCompiler.compileBakedQuads(quads, MATERIAL_TRANSLUCENT, true);
+                    : NeoForgeModelMeshCompiler.compileBakedQuads(quads, PanelGlassRenderType.MATERIAL, true);
             String key = "hexie:panel_glass:" + Block.getId(state);
             cached = new CachedGlassModel(key, built);
             GLASS_MESH_CACHE.put(state, cached);
@@ -196,7 +192,7 @@ public final class PassengerPanelGlassOverlay {
                     BlockPos p = e.pos();
                     refs.add(new StructureRevision.ModelRef(
                             modelKey,
-                            MATERIAL_TRANSLUCENT,
+                            PanelGlassRenderType.MATERIAL,
                             new Pose(new Vec(p.getX(), p.getY(), p.getZ()), 0, 0, 0, 1),
                             InstanceStyle.DEFAULT));
                 }
@@ -247,7 +243,7 @@ public final class PassengerPanelGlassOverlay {
                         Cell cell = mc.cell();
                         refs.add(new StructureRevision.ModelRef(
                                 modelKey,
-                                MATERIAL_TRANSLUCENT,
+                                PanelGlassRenderType.MATERIAL,
                                 new Pose(new Vec(cell.x(), cell.y(), cell.z()), 0, 0, 0, 1),
                                 InstanceStyle.DEFAULT));
                     }
