@@ -245,6 +245,7 @@ public final class HexieNeoForgeClientInit {
             if (worldRenderBridge != null) {
                 worldRenderBridge.onResourceReload();
             }
+            NeoForgeConsistClientBridge.onResourceReload();
             willow.train.hexie.mc.neoforge1211.builder.McIntosh128KClientRenderer.onResourceReload();
             willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer.clearCache();
         });

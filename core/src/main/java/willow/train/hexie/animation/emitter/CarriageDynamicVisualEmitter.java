@@ -828,6 +828,16 @@ public final class CarriageDynamicVisualEmitter {
 
     public CarriageDynamicVisualEmitter() {}
 
+    /**
+     * Invalidates cached static carriage signage surfaces &amp; content signatures (while preserving
+     * monotonic {@link #surfaceRevs}) so font or resource-pack reloads rebuild layouts cleanly.
+     */
+    public void invalidateStaticSignage() {
+        staticSignageByCarriage.clear();
+        cachedSurfaces.clear();
+        surfaceSigs.clear();
+    }
+
     public void clear() {
         cellIndexByCarriage.clear();
         cachedSurfaces.clear();

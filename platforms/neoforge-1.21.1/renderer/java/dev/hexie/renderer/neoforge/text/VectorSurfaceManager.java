@@ -113,20 +113,6 @@ public final class VectorSurfaceManager {
                 }
             };
 
-    // Cached base fallback fonts indexed by AWT style bitmask (0..3).
-    private static final Font[] FALLBACK_SANS = {
-            new Font(Font.SANS_SERIF, Font.PLAIN, 12),
-            new Font(Font.SANS_SERIF, Font.BOLD, 12),
-            new Font(Font.SANS_SERIF, Font.ITALIC, 12),
-            new Font(Font.SANS_SERIF, Font.BOLD | Font.ITALIC, 12)
-    };
-    private static final Font[] FALLBACK_DIALOG = {
-            new Font(Font.DIALOG, Font.PLAIN, 12),
-            new Font(Font.DIALOG, Font.BOLD, 12),
-            new Font(Font.DIALOG, Font.ITALIC, 12),
-            new Font(Font.DIALOG, Font.BOLD | Font.ITALIC, 12)
-    };
-
     private static final class CanvasKey {
         final int w;
         final int h;
@@ -1503,28 +1489,18 @@ public final class VectorSurfaceManager {
 
         AffineTransform prevTransform = g.getTransform();
         try {
-            SignFontProfiles.Loaded loaded = SignFontProfiles.get(run.fontId());
-            Font baseFont;
-            float profileTrackingEm;
-            float profileWidthScale;
             int requestedStyle = (run.bold() ? Font.BOLD : 0) | (run.italic() ? Font.ITALIC : 0);
-
-            if (loaded != null && loaded.font().canDisplayUpTo(text) == -1) {
-                baseFont = loaded.font();
-                profileTrackingEm = loaded.profile().trackingEm();
-                profileWidthScale = loaded.profile().widthScale();
-                requestedStyle = (loaded.profile().bold() || run.bold() ? Font.BOLD : 0)
-                        | (run.italic() ? Font.ITALIC : 0);
-            } else {
-                baseFont = resolveFallbackFont(text, requestedStyle);
-                profileTrackingEm = 0f;
-                profileWidthScale = 1f;
-            }
+            SignFontProfiles.ResolvedFace face = SignFontProfiles.resolveFace(
+                    ResourceLocation.tryParse(run.fontId()), text, requestedStyle);
+            Font baseFont = face.font();
+            float profileTrackingEm = face.trackingEm();
+            float profileWidthScale = face.widthScale();
+            int effectiveStyle = face.style();
 
             float extraTrackingEm = safeExtraTrackingEm(run);
             float totalTracking = profileTrackingEm + extraTrackingEm;
             if (!Float.isFinite(totalTracking)) totalTracking = profileTrackingEm;
-            Font shapedFont = SignTextRasterizer.deriveFont(baseFont, requestedStyle, 72f, totalTracking);
+            Font shapedFont = SignTextRasterizer.deriveFont(baseFont, effectiveStyle, 72f, totalTracking);
             TextLayout layout = new TextLayout(text, shapedFont, frc);
             g.setColor(new Color(run.argbColor(), true));
 
@@ -1587,23 +1563,6 @@ public final class VectorSurfaceManager {
                 g.setClip(prevClip);
             }
         }
-    }
-
-    private static Font resolveFallbackFont(String text, int style) {
-        int idx = style & 3;
-        Font sans = FALLBACK_SANS[idx];
-        if (sans.canDisplayUpTo(text) == -1) return sans;
-        Font dialog = FALLBACK_DIALOG[idx];
-        if (dialog.canDisplayUpTo(text) == -1) return dialog;
-        // Fallback to any loaded bundled CJK sign profile font (e.g., Noto Sans CJK SC) so
-        // Chinese DMI/PIS labels never render as tofu boxes on minimal Linux fontconfigs.
-        for (SignFontProfiles.Loaded candidate : SignFontProfiles.allLoaded().values()) {
-            Font f = candidate.font();
-            if (f != null && f.canDisplayUpTo(text) == -1) {
-                return f;
-            }
-        }
-        return sans;
     }
 
     private static BasicStroke cachedStroke(float width) {

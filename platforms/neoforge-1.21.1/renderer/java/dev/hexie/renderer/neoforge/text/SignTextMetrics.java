@@ -1,9 +1,8 @@
 package dev.hexie.renderer.neoforge.text;
 
+import java.awt.Font;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.Font;
 import net.minecraft.resources.ResourceLocation;
 
 /**
@@ -13,14 +12,32 @@ import net.minecraft.resources.ResourceLocation;
  * (plus O(1) peek into {@link SignTextTextures} when already atlased), yielding bit-exact
  * parity with rasterized atlas entries without allocating {@code BufferedImage}s or burning
  * GPU atlas slots during layout/picking queries.
+ *
+ * <p>When a sign font profile is missing (e.g. {@code Hexie-Fonts} is not installed) or cannot
+ * display every code point in {@code text}, measurement resolves the exact same AWT fallback
+ * face and shaping parameters via {@link SignFontProfiles#resolveFace} as
+ * {@link VectorSurfaceManager#drawTextRun} — completely decoupled from {@code Minecraft.font},
+ * {@code forceUnicodeFont}, and third-party UI font hooks (such as Modern UI).
  */
 public final class SignTextMetrics {
     private static final int MAX_MEASURE_ENTRIES = 1024;
 
-    private record MeasureKey(ResourceLocation profile, String text, int trackingBits) {
-        static MeasureKey of(ResourceLocation profile, String text, float tracking) {
-            float norm = tracking == 0.0f ? 0.0f : tracking;
-            return new MeasureKey(profile, text, Float.floatToIntBits(norm));
+    private record MeasureKey(
+            Font baseFont,
+            int style,
+            String text,
+            int trackingBits,
+            int widthScaleBits
+    ) {
+        static MeasureKey of(Font baseFont, int style, String text, float tracking, float widthScale) {
+            float normTrack = tracking == 0.0f ? 0.0f : tracking;
+            float normScale = widthScale == 0.0f ? 0.0f : widthScale;
+            return new MeasureKey(
+                    baseFont,
+                    style,
+                    text,
+                    Float.floatToIntBits(normTrack),
+                    Float.floatToIntBits(normScale));
         }
     }
 
@@ -67,13 +84,15 @@ public final class SignTextMetrics {
         float safeExtra = Float.isFinite(extraTracking) ? extraTracking : 0f;
         boolean bounded = Float.isFinite(maxWidth) && maxWidth > 0f;
 
+        float inkW;
+        float inkH;
+        float firstCenter;
+        float lastCenter;
+        boolean knownProfile;
+
         SignFontProfiles.Loaded loaded = profile != null ? SignFontProfiles.get(profile) : null;
         if (loaded != null && loaded.font().canDisplayUpTo(text) == -1) {
-            float inkW;
-            float inkH;
-            float firstCenter;
-            float lastCenter;
-
+            knownProfile = true;
             SignTextTextures.Entry cachedTex = SignTextTextures.peekEntry(profile, text, safeExtra);
             if (cachedTex != null) {
                 inkW = cachedTex.inkWidth;
@@ -81,67 +100,46 @@ public final class SignTextMetrics {
                 firstCenter = cachedTex.firstDigitCenter;
                 lastCenter = cachedTex.lastDigitCenter;
             } else {
-                SignTextRasterizer.Metrics m = measureCached(profile, text, loaded, safeExtra);
+                float totalTracking = loaded.profile().trackingEm() + safeExtra;
+                if (!Float.isFinite(totalTracking)) totalTracking = loaded.profile().trackingEm();
+                SignTextRasterizer.Metrics m = measureCached(
+                        loaded.font(), loaded.font().getStyle(), text, totalTracking, loaded.profile().widthScale());
                 if (m == null) return Measured.EMPTY;
                 inkW = m.inkWidth();
                 inkH = m.inkHeight();
                 firstCenter = m.firstDigitCenter();
                 lastCenter = m.lastDigitCenter();
             }
-            if (inkW <= 0f || inkH <= 0f) return Measured.EMPTY;
-            float scale = bounded ? Math.min(height / inkH, maxWidth / inkW) : (height / inkH);
-            float fittedW = bounded ? Math.min(maxWidth, height * inkW / inkH) : (height * inkW / inkH);
-            float fittedH = bounded ? Math.min(height, maxWidth * inkH / inkW) : height;
-            return new Measured(fittedW, fittedH, firstCenter * scale, lastCenter * scale, true);
+        } else {
+            knownProfile = false;
+            SignFontProfiles.ResolvedFace face = SignFontProfiles.resolveFace(profile, text, Font.PLAIN);
+            float totalTracking = face.trackingEm() + safeExtra;
+            if (!Float.isFinite(totalTracking)) totalTracking = face.trackingEm();
+            SignTextRasterizer.Metrics m = measureCached(
+                    face.font(), face.style(), text, totalTracking, face.widthScale());
+            if (m == null) return Measured.EMPTY;
+            inkW = m.inkWidth();
+            inkH = m.inkHeight();
+            firstCenter = m.firstDigitCenter();
+            lastCenter = m.lastDigitCenter();
         }
-
-        Minecraft mc = Minecraft.getInstance();
-        Font font = mc != null ? mc.font : null;
-        if (font == null) return Measured.EMPTY;
-
-        float lineH = Math.max(1f, font.lineHeight);
-        float gap = safeExtra * lineH;
-        int cpCount = text.codePointCount(0, text.length());
-        float rawWidthUnclamped = Math.max(0f, font.width(text) + (cpCount > 1 ? gap * (cpCount - 1) : 0f));
-        float safeDenom = Math.max(1f, rawWidthUnclamped);
-        float scale = bounded ? Math.min(height / lineH, maxWidth / safeDenom) : (height / lineH);
-        float fittedW = bounded ? Math.min(maxWidth, rawWidthUnclamped * height / lineH) : (rawWidthUnclamped * height / lineH);
-        float fittedH = bounded ? Math.min(height, maxWidth * lineH / safeDenom) : height;
-
-        int firstIdx = -1;
-        int lastIdx = -1;
-        for (int i = 0; i < text.length(); ) {
-            int cp = text.codePointAt(i);
-            if (Character.isDigit(cp)) {
-                if (firstIdx < 0) firstIdx = i;
-                lastIdx = i;
-            }
-            i += Character.charCount(cp);
-        }
-        if (firstIdx < 0) {
-            firstIdx = 0;
-            lastIdx = text.offsetByCodePoints(text.length(), -1);
-        }
-        float firstDC = fallbackGlyphCenter(font, text, firstIdx, gap, scale);
-        float lastDC = (lastIdx == firstIdx) ? firstDC : fallbackGlyphCenter(font, text, lastIdx, gap, scale);
-        return new Measured(fittedW, fittedH, firstDC, lastDC, false);
+        if (inkW <= 0f || inkH <= 0f) return Measured.EMPTY;
+        float scale = bounded ? Math.min(height / inkH, maxWidth / inkW) : (height / inkH);
+        float fittedW = bounded ? Math.min(maxWidth, height * inkW / inkH) : (height * inkW / inkH);
+        float fittedH = bounded ? Math.min(height, maxWidth * inkH / inkW) : height;
+        return new Measured(fittedW, fittedH, firstCenter * scale, lastCenter * scale, knownProfile);
     }
 
-    private static float fallbackGlyphCenter(Font font, String text, int index, float gap, float scale) {
-        int end = index + Character.charCount(text.codePointAt(index));
-        float prefixGap = gap != 0f ? gap * text.codePointCount(0, index) : 0f;
-        return (font.width(text.substring(0, index)) + prefixGap + font.width(text.substring(index, end)) / 2f) * scale;
-    }
-
-    private static SignTextRasterizer.Metrics measureCached(ResourceLocation profile, String text,
-                                                            SignFontProfiles.Loaded loaded, float extraTracking) {
-        MeasureKey key = MeasureKey.of(profile, text, extraTracking);
+    private static SignTextRasterizer.Metrics measureCached(Font baseFont, int style, String text,
+                                                            float totalTracking, float widthScale) {
+        if (baseFont == null) return null;
+        MeasureKey key = MeasureKey.of(baseFont, style, text, totalTracking, widthScale);
         synchronized (MEASURE_CACHE) {
             SignTextRasterizer.Metrics cached = MEASURE_CACHE.get(key);
             if (cached != null) return cached;
         }
         SignTextRasterizer.Metrics computed = SignTextRasterizer.measure(
-                loaded.font(), text, loaded.profile().trackingEm() + extraTracking, loaded.profile().widthScale());
+                baseFont, style, text, totalTracking, widthScale);
         if (computed == null) return null;
         synchronized (MEASURE_CACHE) {
             SignTextRasterizer.Metrics existing = MEASURE_CACHE.putIfAbsent(key, computed);
