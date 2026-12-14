@@ -43,15 +43,17 @@ import net.neoforged.neoforge.event.level.ChunkEvent;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.emitter.BlockLightInspector;
-import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.AssetAvailability;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.HandleLookup;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter.MountedDisplayLayout;
-import willow.train.hexie.animation.emitter.WorldVisualEmitter;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
+import willow.train.hexie.animation.emitter.MovingPartRay;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldBogey;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldCell;
+import willow.train.hexie.animation.emitter.WorldVisualEmitter;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.math.Quat;
+import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
@@ -70,9 +72,9 @@ import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
 import willow.train.hexie.custom.paint.PaintModelCache;
 import willow.train.hexie.custom.paint.PaintTypes.PaintFace;
 import willow.train.hexie.custom.paint.PaintTypes.RoofPaintSlot;
-import willow.train.hexie.custom.sticker.StickerData;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
+import willow.train.hexie.custom.sticker.StickerData;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
 import willow.train.hexie.custom.sticker.StickerWindowPreviewClipper.SurfaceQuad;
 import willow.train.hexie.custom.workbench.ModelWorkbenchSessionManager;
@@ -274,6 +276,7 @@ public final class NeoForgeWorldRenderBridge {
 
     /** Per-chunk event-driven state bucket; mutated only by exact block/BE/chunk events. */
     private static final class ChunkBucket {
+        final Set<BlockPos> pickTargets = new HashSet<>();
         final Map<BlockPos, WorldCell> cells = new LinkedHashMap<>();
         final Map<BlockPos, WorldFpCell> fpCells = new LinkedHashMap<>();
         final Map<BlockPos, PassengerPanelGlassOverlay.StaticEntry> displayGlass = new LinkedHashMap<>();
@@ -292,7 +295,7 @@ public final class NeoForgeWorldRenderBridge {
         boolean isCompletelyEmpty() {
             return cells.isEmpty() && fpCells.isEmpty() && displayGlass.isEmpty()
                     && stickersByPos.isEmpty() && benchGizmos.isEmpty()
-                    && workbenchPositions.isEmpty() && shellSectionKeys.isEmpty();
+                    && workbenchPositions.isEmpty() && shellSectionKeys.isEmpty() && pickTargets.isEmpty();
         }
     }
 
@@ -360,6 +363,24 @@ public final class NeoForgeWorldRenderBridge {
         if (inst == null || level == null || pos == null) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level != level) return;
+        if (StaticWorldGeometricPickTarget.isGeometricPickCandidate(oldState)
+                || StaticWorldGeometricPickTarget.isGeometricPickCandidate(newState)) {
+            ClientRayPicker.invalidate();
+        }
+        if (chunk != null && oldState != null && newState != null && oldState.getBlock() != newState.getBlock()) {
+            long key = chunk.getPos().toLong();
+            if (inst.loadedChunkKeys.contains(key)) {
+                BlockPos target = pos.immutable();
+                if (StaticWorldGeometricPickTarget.isGeometricPickCandidate(newState)) {
+                    inst.chunkBuckets.computeIfAbsent(key, k -> new ChunkBucket()).pickTargets.add(target);
+                    StaticWorldGeometricPickTarget.addTarget(target, newState);
+                } else if (StaticWorldGeometricPickTarget.isGeometricPickCandidate(oldState)) {
+                    StaticWorldGeometricPickTarget.removeTarget(target);
+                    var bucket = inst.chunkBuckets.get(key);
+                    if (bucket != null) bucket.pickTargets.remove(target);
+                }
+            }
+        }
         inst.handleSingleBlockStateChanged(chunk, pos, oldState, newState);
     }
 
@@ -562,6 +583,7 @@ public final class NeoForgeWorldRenderBridge {
                 HexieCore.renderer().submit(RenderSubmission.builder(SOURCE_WORLD_BOGEYS, tickCounter, 1.0f).build());
             }
         }
+        StaticWorldGeometricPickTarget.clearTargets();
         chunkBuckets.clear();
         loadedChunkKeys.clear();
         pendingLoadChunks.clear();
@@ -1025,6 +1047,8 @@ public final class NeoForgeWorldRenderBridge {
     }
 
     private void unloadSingleChunk(long chunkKey, long tick) {
+        var old = chunkBuckets.get(chunkKey);
+        if (old != null) old.pickTargets.forEach(StaticWorldGeometricPickTarget::removeTarget);
         loadedChunkKeys.remove(chunkKey);
         dirtyCellsChunks.remove(chunkKey);
         urgentDirtyCellsChunks.remove(chunkKey);
@@ -1091,37 +1115,42 @@ public final class NeoForgeWorldRenderBridge {
 
         // Initial one-time palette-filtered shell scan for this newly loaded chunk only
         var compiler = renderConsumer != null ? renderConsumer.compiler() : null;
-        if (compiler != null) {
-            net.minecraft.world.level.chunk.LevelChunkSection[] sections = chunk.getSections();
-            int minSecY = chunk.getMinSection();
-            int chunkMinX = chunk.getPos().getMinBlockX();
-            int chunkMinZ = chunk.getPos().getMinBlockZ();
-            for (int si = 0; si < sections.length; si++) {
-                var sec = sections[si];
-                if (sec == null || sec.hasOnlyAir() || !sec.maybeHas(compiler::isShellOwnerState)) continue;
-                int sy = minSecY + si;
-                int baseY = sy << 4;
-                Map<BlockPos, BlockState> owners = null;
-                for (int ly = 0; ly < 16; ly++) {
-                    for (int lz = 0; lz < 16; lz++) {
-                        for (int lx = 0; lx < 16; lx++) {
-                            BlockState st = sec.getBlockState(lx, ly, lz);
-                            if (compiler.isShellOwnerState(st)) {
-                                if (owners == null) owners = new LinkedHashMap<>(8);
-                                owners.put(new BlockPos(chunkMinX + lx, baseY + ly, chunkMinZ + lz), st);
-                            }
+        net.minecraft.world.level.chunk.LevelChunkSection[] sections = chunk.getSections();
+        int minSecY = chunk.getMinSection();
+        int chunkMinX = chunk.getPos().getMinBlockX();
+        int chunkMinZ = chunk.getPos().getMinBlockZ();
+        for (int si = 0; si < sections.length; si++) {
+            var sec = sections[si];
+            if (sec == null || sec.hasOnlyAir() || !sec.maybeHas(s -> (compiler != null && compiler.isShellOwnerState(s))
+                    || StaticWorldGeometricPickTarget.isGeometricPickCandidate(s))) continue;
+            int sy = minSecY + si;
+            int baseY = sy << 4;
+            Map<BlockPos, BlockState> owners = null;
+            for (int ly = 0; ly < 16; ly++) {
+                for (int lz = 0; lz < 16; lz++) {
+                    for (int lx = 0; lx < 16; lx++) {
+                        BlockState st = sec.getBlockState(lx, ly, lz);
+                        if (StaticWorldGeometricPickTarget.isGeometricPickCandidate(st)) {
+                            var target = new BlockPos(chunkMinX + lx, baseY + ly, chunkMinZ + lz);
+                            if (bucket == null) bucket = chunkBuckets.computeIfAbsent(chunkKey, k -> new ChunkBucket());
+                            bucket.pickTargets.add(target);
+                            StaticWorldGeometricPickTarget.addTarget(target, st);
+                        }
+                        if (compiler != null && compiler.isShellOwnerState(st)) {
+                            if (owners == null) owners = new LinkedHashMap<>(8);
+                            owners.put(new BlockPos(chunkMinX + lx, baseY + ly, chunkMinZ + lz), st);
                         }
                     }
                 }
-                if (owners != null) {
-                    BlockPos secPos = new BlockPos(cx, sy, cz);
-                    if (bucket == null) bucket = chunkBuckets.computeIfAbsent(chunkKey, k -> new ChunkBucket());
-                    bucket.shellSectionKeys.add(secPos);
-                    activeShellSections.put(secPos, owners);
-                    dirtyShellSections.add(secPos);
-                    if (StickerClientController.hasAnyWorldWindows()) {
-                        worldShellWindowsDirty = true;
-                    }
+            }
+            if (owners != null) {
+                BlockPos secPos = new BlockPos(cx, sy, cz);
+                if (bucket == null) bucket = chunkBuckets.computeIfAbsent(chunkKey, k -> new ChunkBucket());
+                bucket.shellSectionKeys.add(secPos);
+                activeShellSections.put(secPos, owners);
+                dirtyShellSections.add(secPos);
+                if (StickerClientController.hasAnyWorldWindows()) {
+                    worldShellWindowsDirty = true;
                 }
             }
         }
@@ -1536,6 +1565,17 @@ public final class NeoForgeWorldRenderBridge {
                 renderConsumer != null ? renderConsumer.partTriangleSource() : null,
                 this::resolveMountedDisplayLayout,
                 staticSourceId, animSourceId, false);
+    }
+
+    public static float ss7dKnuckleProgress(Cell cell, boolean open, float partial) {
+        var bridge = activeInstance;
+        return bridge == null || bridge.worldEmitter == null ? (open ? 1f : 0f)
+                : bridge.worldEmitter.ss7dKnuckleProgress(cell, open, partial);
+    }
+
+    public static MovingPartRay.Hit pickDoor(Cell cell, SurfaceRay ray, double reach, float partial) {
+        var bridge = activeInstance;
+        return bridge == null || bridge.worldEmitter == null ? null : bridge.worldEmitter.pickDoor(cell, ray, reach, partial);
     }
 
     /** Returns {@code true} if {@code pos} is a static-shell owner currently rendered by HeXie (world or Sable plot). */

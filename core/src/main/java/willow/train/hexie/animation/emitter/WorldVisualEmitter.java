@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import willow.train.hexie.base.picking.SurfaceRay;
 
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.bogey.QjRunningGearKinematics;
@@ -523,6 +524,29 @@ public final class WorldVisualEmitter {
                 RenderPose.translated(c.x(), c.y(), c.z()), Optional.empty(),
                 List.of(ModelPartRef.of(baseGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose)),
                 InstanceParams.DEFAULT));
+    }
+
+    public float ss7dKnuckleProgress(Cell cell, boolean open, float partial) {
+        Animated a = active.get(cell);
+        return a == null ? (open ? 1f : 0f) : a.emitter.ss7dKnuckleProgress(a.id, cell, open, partial);
+    }
+
+    public MovingPartRay.Hit pickDoor(Cell cell, SurfaceRay worldRay, double reach, float partial) {
+        Animated a = active.get(cell);
+        if (a == null || triangles == null || !visibleActive.contains(cell)) return null;
+        var state = a.cells.get(cell);
+        if (state == null) return null;
+        var ray = new MovingPartRay(worldRay, reach, partial, triangles);
+        String path = state.blockId().path();
+        if ("ss7d_head".equals(path) || "crh1a_head".equals(path)) return null;
+        if (fence(path)) {
+            Face facing = BlockStateData.parseHorizontalFace(state.propertyOrDefault("facing", "north"));
+            ray.test(cell, path, ElectricFenceDoorEmitter.buildFrame(ActionGroupId.forMovingPart(a.id, "fence"),
+                    cell, facing, "right".equals(state.propertyOrDefault("hinge", "left")), a.previousOffset, a.offset));
+        } else {
+            a.emitter.pickMovingParts(a.id, cell, state, ray);
+        }
+        return ray.nearest();
     }
 
     /**

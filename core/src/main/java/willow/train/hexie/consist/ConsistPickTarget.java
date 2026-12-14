@@ -537,11 +537,7 @@ public final class ConsistPickTarget implements PickableTarget {
                 if (hit == null) continue;
                 double hitT = hit.point().subtract(localOrigin).dot(localDir);
                 if (!Double.isFinite(hitT) || hitT < 0.0 || hitT > bestOccludingT) continue;
-                PickSubPart hitPart = hit.isAdapterHit()
-                        ? PickSubPart.COUPLER_ADAPTER
-                        : (hit.head()
-                                ? PickSubPart.COUPLER_HEAD
-                                : (mesh.hasCovers() ? PickSubPart.COUPLER_COVER : PickSubPart.DEFAULT));
+                PickSubPart hitPart = hit.pickPart(mesh.hasCovers());
                 if (isBetterSubPartHit(hitT, hitPart, bestOccludingT, bestOccludingCell != null ? bestOccludingSubPart : null)) {
                     bestOccludingT = hitT;
                     bestOccludingCell = couplerCell;
@@ -614,7 +610,7 @@ public final class ConsistPickTarget implements PickableTarget {
         return switch (subPart) {
             case COUPLER_ADAPTER -> 5;
             case COUPLER_HEAD -> 4;
-            case COUPLER_COVER -> 3;
+            case COUPLER_COVER, COUPLER_FLOOR -> 3;
             case ENDFACE_DOOR, DOOR_LEAF, CONSOLE, SEAT, SIGNAGE_SURFACE -> 2;
             case DEFAULT -> 1;
         };

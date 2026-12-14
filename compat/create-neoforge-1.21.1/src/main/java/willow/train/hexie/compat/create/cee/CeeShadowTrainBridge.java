@@ -4,6 +4,7 @@ import com.george_vi.electroenergetics.CEEElectricTrainSoundTypes;
 import com.george_vi.electroenergetics.CEERegistries;
 import com.george_vi.electroenergetics.CEETags;
 import com.george_vi.electroenergetics.config.CEEConfigs;
+import com.george_vi.electroenergetics.content.gauge.ElectricGaugeBlock;
 import com.george_vi.electroenergetics.content.railway_electrification.ElectricTrainData;
 import com.george_vi.electroenergetics.content.railway_electrification.pantograph.IPantographBlock;
 import com.george_vi.electroenergetics.content.railway_electrification.pantograph.PantographType;
@@ -50,8 +51,13 @@ final class CeeShadowTrainBridge {
 
     private CeeShadowTrainBridge() {}
 
-    static boolean isCeeManagedBlock(BlockState state) {
+    static boolean isMovingEquipment(BlockState state) {
         return state.getBlock() instanceof IPantographBlock
+                || state.getBlock() instanceof ElectricGaugeBlock;
+    }
+
+    static boolean isCeeManagedBlock(BlockState state) {
+        return isMovingEquipment(state)
                 || state.is(CEETags.TRAIN_ELECTRIC_MOTOR)
                 || state.is(CEETags.TRAIN_SOUND_MODIFIER)
                 || state.is(CEETags.TRAIN_ACCUMULATOR)

@@ -1,13 +1,13 @@
 package willow.train.hexie.compat.create.shadow;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.simibubi.create.AllBlocks;
 import com.simibubi.create.AllItems;
 import com.simibubi.create.Create;
 import com.simibubi.create.content.contraptions.actors.trainControls.ControlsBlock;
 import com.simibubi.create.content.contraptions.actors.trainControls.ControlsServerHandler;
 import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.behaviour.MovementContext;
-import com.simibubi.create.AllBlocks;
 import com.simibubi.create.content.trains.entity.CarriageBogey;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraption;
@@ -215,7 +215,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         var space = sim.consists().blockSpace(carriageId).orElse(null);
         if (topo == null || !topo.containsCarriage(carriageId) || !canOperate(driver, space, pos)) return false;
         var info = getContraption().getBlocks().get(pos);
-        if (info == null || !(info.state().getBlock() instanceof ControlsBlock)) return false;
+        if (info == null || !AllBlocks.TRAIN_CONTROLS.has(info.state())) return false;
         int direction = CreateControlKeys.direction(info.state().getValue(ControlsBlock.FACING),
                 topo.isCarriageReversed(carriageId));
         if (direction == 0) return false;
@@ -278,7 +278,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
             var topo = sim.consists().consist(trainId).orElse(null);
             var info = getContraption().getBlocks().get(remote.controls());
             if (topo == null || !topo.containsCarriage(id) || info == null
-                    || !(info.state().getBlock() instanceof ControlsBlock)) return false;
+                    || !AllBlocks.TRAIN_CONTROLS.has(info.state())) return false;
             int direction = CreateControlKeys.direction(info.state().getValue(ControlsBlock.FACING),
                     topo.isCarriageReversed(id));
             if (direction == 0) return false;
@@ -330,7 +330,8 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
                                            InteractionHand hand) {
         // Both the HeXie picker and Create's own interaction packet arrive here.
         var info = getContraption().getBlocks().get(pos);
-        if (info != null && info.state().getBlock() instanceof ControlsBlock) {
+        // ContraptionControlsBlock also extends ControlsBlock. Its own interactor toggles equipment.
+        if (info != null && AllBlocks.TRAIN_CONTROLS.has(info.state())) {
             if (AllItems.WRENCH.isIn(player.getItemInHand(hand))) return false;
             if (level().isClientSide()) return true; // Wait for the server to confirm ownership.
             releaseRemote();
@@ -342,7 +343,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         var previousMenu = player.containerMenu;
         boolean handled = super.handlePlayerInteraction(player, pos, face, hand);
         if (handled && player instanceof ServerPlayer && getContraption() instanceof ShadowCarriageContraption shadow) {
-            shadow.capturePantographSwitch(pos);
+            shadow.captureSwitches(pos);
         }
         if (player instanceof ServerPlayer viewer && player.containerMenu != previousMenu
                 && getContraption() instanceof ShadowCarriageContraption shadow
@@ -436,7 +437,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
                 }
             }
             if (c != null && hasActors) {
-                // Tick all Create & addon MovementBehaviours under CarriageChunkAccess so unloaded edges never stall!
+                // Only railway equipment is registered as an actor on the shadow.
                 Level prevChunkAccess = CarriageChunkAccess.enter(this);
                 try {
                     tickActors();

@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import willow.train.hexie.base.picking.SurfaceRay;
 
 import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
 import willow.train.hexie.animation.bogey.QjRunningGearKinematics;
@@ -357,6 +358,17 @@ public final class ConsistVisualOrchestrator {
         return Optional.of(framePose(car, pt, false));
     }
 
+    public float workbenchDoorProgress(UUID car, Cell cell, BlockStateData state, float partial) {
+        return dynamics.workbenchDoorProgress(car, cell, state, partial);
+    }
+
+    public MovingPartRay pickMovingParts(UUID carriageId, Cell cell, BlockStateData state, SurfaceRay localRay, double reach, float partial) {
+        if (triangles == null) return null;
+        MovingPartRay ray = new MovingPartRay(localRay, reach, partial, triangles);
+        dynamics.pickMovingParts(carriageId, cell, state, ray);
+        return ray;
+    }
+
     /** Reads exact live rendered coupler animation state for unified client picking. */
     public CarriageDynamicVisualEmitter.CouplerLivePose liveCouplerPose(
             UUID carriageId, Cell cell, BlockStateData state, float partialTick, long gameTimeTicks) {
@@ -429,9 +441,9 @@ public final class ConsistVisualOrchestrator {
         if (car == null) return List.of();
         var body = cache.body(id).orElse(null);
         if (body == null) return List.of();
-        if (car.indexedCouplerCells != body.cells()) {
-            car.couplers = dynamics.huntingCouplers(id, body.cells(), registry);
-            car.indexedCouplerCells = body.cells();
+        if (car.indexedCouplerCells != body.layout().cells()) {
+            car.couplers = dynamics.huntingCouplers(id, body.layout().cells(), registry);
+            car.indexedCouplerCells = body.layout().cells();
         }
         return car.couplers;
     }
@@ -471,7 +483,7 @@ public final class ConsistVisualOrchestrator {
                 if (car.train != null) {
                     if (dynamics.hasActiveAnimationTick(id)) {
                         dirtyTrains.add(car.train);
-                    } else if (displayTickDue && dynamics.hasLiveDisplayCandidate(id, body.cells())) {
+                    } else if (displayTickDue && dynamics.hasLiveDisplayCandidate(id, body.layout().cells())) {
                         if (camera == null || bp.translation().subtract(camera).lengthSquared() <= CarriageDynamicVisualEmitter.PIS_SCROLL_CULL_SQ) {
                             dirtyTrains.add(car.train);
                         }
@@ -497,7 +509,7 @@ public final class ConsistVisualOrchestrator {
 
     /** Prepare immutable block references on a detached preview before handing it to the render thread. */
     public void prepareBodyParts() {
-        cars.forEach((id, car) -> cache.body(id).ifPresent(body -> bodyParts(car, body.cells())));
+        cars.forEach((id, car) -> cache.body(id).ifPresent(body -> bodyParts(car, body.layout().cells())));
     }
 
     private List<ModelPartRef> bodyParts(Car car, Map<Cell, BlockStateData> cells) {
@@ -964,14 +976,15 @@ public final class ConsistVisualOrchestrator {
             var currBodyPose = interpolatedAllPoses.get(id);
             long gid = car.bodyGroupId;
 
+            var layout = body.layout();
             // Merge ALL static carriage attachments (FreePaint, workbench static roots, static door frames,
             // SS7D side plates, coupler static bases, bogey bolsters, FreePlace) directly into ONE bodyGid group!
             CarriageRigidMerge rigidMerge = dynamics.resolveCarriageRigidParts(
-                    id, gid, body.cells(), car.attachments, assets, out);
-            List<ModelPartRef> carBodyParts = mergeBodyAndRigidParts(car, bodyParts(car, body.cells()), rigidMerge.parts());
+                    id, gid, layout.cells(), car.attachments, assets, out);
+            List<ModelPartRef> carBodyParts = mergeBodyAndRigidParts(car, bodyParts(car, layout.cells()), rigidMerge.parts());
             long bodyRev = rigidMerge.signature() == 0L
-                    ? body.contentRevision()
-                    : (body.contentRevision() * 31L ^ rigidMerge.signature());
+                    ? layout.revision()
+                    : (layout.revision() * 31L ^ rigidMerge.signature());
             Optional<RenderPose> prevBodyOpt = (prevBodyPose != null && !prevBodyPose.equals(currBodyPose))
                     ? Optional.of(prevBodyPose) : Optional.empty();
             ActionGroupFrame bodyFrame = car.cachedBodyFrame;
@@ -1111,12 +1124,12 @@ public final class ConsistVisualOrchestrator {
             var velocity = vec(wCurr.to().velocity());
             dynamics.emitCarriageDynamics(new CarriageEmitContext(train.trainId(), id, gid, currBodyPose, velocity,
                     body.cells(), car.attachments, speedMps, train, interpolatedAllPoses,
-                    partner -> bodies.containsKey(partner) ? bodies.get(partner).cells() : Map.of(),
+                    partner -> bodies.containsKey(partner) ? bodies.get(partner).layout().cells() : Map.of(),
                     gameTick, 1.0f, camera, triangles, handles, assets, layouts,
-                    willow.train.hexie.traincontrol.cab.CabDmiClientState::forTrain, huntingCurr), out, textures);
+                    willow.train.hexie.traincontrol.cab.CabDmiClientState::forTrain, huntingCurr), out, textures, layout.cells());
             if (lamps != null) {
-                lamps.add(new CarriageLightingEmitter.CarriageLightInput(id, gid, body.contentRevision(),
-                        currBodyPose, body.cells()));
+                lamps.add(new CarriageLightingEmitter.CarriageLightInput(id, gid, layout.revision(),
+                        currBodyPose, layout.cells()));
             }
         }
     }

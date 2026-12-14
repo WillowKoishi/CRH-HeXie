@@ -60,10 +60,6 @@ public final class NeoForgeRayPickClientHooks {
     private static long outlineSeq;
     private static GizmoOverlaySubmission lastOutlineOverlay;
     private static long cachedPickGameTime = Long.MIN_VALUE;
-    private static String cachedPickDim;
-    private static double cachedEyeX, cachedEyeY, cachedEyeZ;
-    private static double cachedLookX, cachedLookY, cachedLookZ;
-    private static double cachedReach = -1.0;
     private static StaticWorldGeometricPickTarget.StaticHitPayload cachedPickResult;
 
     private NeoForgeRayPickClientHooks() {}
@@ -92,6 +88,7 @@ public final class NeoForgeRayPickClientHooks {
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut ev) -> {
             cachedPickGameTime = Long.MIN_VALUE;
             cachedPickResult = null;
+            ClientRayPicker.invalidate();
             clearPickOutline();
             InputBridge bridge = inputBridge;
             if (bridge != null) {
@@ -224,28 +221,16 @@ public final class NeoForgeRayPickClientHooks {
             return;
         }
 
-        Vec3 eye = SableCompatHooks.renderEye(mc.player, 1.0f);
-        Vec3 look = mc.player.getViewVector(1.0f);
-        double reach = mc.player.blockInteractionRange();
-        String dim = mc.level.dimension().location().toString();
-        var hitOpt = HexieCore.rayPicker().pick(
-                new Vec(eye.x, eye.y, eye.z),
-                new Vec(look.x, look.y, look.z),
-                reach,
-                PickableTarget.Query.maskOf(PickableTarget.Category.CARBODY_OPENING),
-                dim);
-        if (hitOpt.isEmpty() || !(hitOpt.get().payload() instanceof StaticWorldGeometricPickTarget.StaticHitPayload sp)) {
-            return;
-        }
+        var sp = ClientRayPicker.current(mc).worldHit();
+        if (sp == null) return;
         // Console control hits are handled strictly by unseated directClick (suppressing arm swing).
         if (sp.hasControlHit()) {
             return;
         }
-        if (!StaticWorldGeometricPickTarget.shouldRerouteUse(mc.player, hand, eye, sp, mc.hitResult)) {
-            return;
-        }
         // Pure client-picked direct C2S interact (L15945: zero server raycast/collision rejection for out-of-cell leaves).
-        NeoForgeRayPickBridge.sendWorldPickInteract(sp.targetPos(), sp.face(), sp.hitLocation(), hand);
+        NeoForgeRayPickBridge.sendWorldPickInteract(sp.targetPos(), sp.face(), sp.hitLocation(),
+                NeoForgeRayPickBridge.couplerHand(mc.player, hand, sp.part()),
+                sp.part(), sp.surface(), sp.adapterIndex());
         event.setSwingHand(true);
         event.setCanceled(true);
     }
@@ -255,12 +240,12 @@ public final class NeoForgeRayPickClientHooks {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.screen != null || mc.options.hideGui) return;
         if (StaticWorldGeometricPickTarget.isClientDrivenPlacementTool(mc.player.getMainHandItem())) return;
-        // Reuse the 20 Hz tick-cached geometric pick instead of scanning thousands of blocks on every
+        // Reuse the same 20 Hz pick as the outline on every
         // render frame while turning the camera (right-click still performs an exact live raycast).
         StaticWorldGeometricPickTarget.StaticHitPayload sp = cachedPickResult;
         if (sp == null || sp.hasControlHit()) return;
         if (Math.abs(mc.level.getGameTime() - cachedPickGameTime) > 2L) return;
-        Vec3 eye = SableCompatHooks.renderEye(mc.player, 1.0f);
+        Vec3 eye = ClientRayPicker.eye(mc, mc.getTimer().getGameTimeDeltaPartialTick(true));
         if (StaticWorldGeometricPickTarget.winsOrOwnsHit(eye, sp, mc.hitResult)) {
             event.setCanceled(true);
         }
@@ -274,8 +259,10 @@ public final class NeoForgeRayPickClientHooks {
             clearPickOutline();
             return;
         }
-        Vec3 eye = SableCompatHooks.renderEye(mc.player, 1.0f);
-        StaticWorldGeometricPickTarget.StaticHitPayload sp = pickWorldGeometric(mc, eye);
+        Vec3 eye = ClientRayPicker.eye(mc, mc.getTimer().getGameTimeDeltaPartialTick(true));
+        var sp = ClientRayPicker.current(mc).worldHit();
+        cachedPickResult = sp;
+        cachedPickGameTime = mc.level.getGameTime();
         if (sp == null || sp.hasControlHit()) {
             clearPickOutline();
             return;
@@ -294,36 +281,6 @@ public final class NeoForgeRayPickClientHooks {
         builder.addGizmoOverlay(nextOverlay);
         HexieCore.renderer().submit(builder.build());
         outlineVisible = true;
-    }
-
-    private static StaticWorldGeometricPickTarget.StaticHitPayload pickWorldGeometric(Minecraft mc, Vec3 eye) {
-        Vec3 look = mc.player.getViewVector(1.0f);
-        double reach = mc.player.blockInteractionRange();
-        String dim = mc.level.dimension().location().toString();
-        long gameTime = mc.level.getGameTime();
-        if (gameTime == cachedPickGameTime
-                && dim.equals(cachedPickDim)
-                && reach == cachedReach
-                && eye.x == cachedEyeX && eye.y == cachedEyeY && eye.z == cachedEyeZ
-                && look.x == cachedLookX && look.y == cachedLookY && look.z == cachedLookZ) {
-            return cachedPickResult;
-        }
-        var hitOpt = HexieCore.rayPicker().pick(
-                new Vec(eye.x, eye.y, eye.z),
-                new Vec(look.x, look.y, look.z),
-                reach,
-                PickableTarget.Query.maskOf(PickableTarget.Category.CARBODY_OPENING),
-                dim);
-        StaticWorldGeometricPickTarget.StaticHitPayload result =
-                (hitOpt.isPresent() && hitOpt.get().payload() instanceof StaticWorldGeometricPickTarget.StaticHitPayload sp)
-                        ? sp : null;
-        cachedPickGameTime = gameTime;
-        cachedPickDim = dim;
-        cachedEyeX = eye.x; cachedEyeY = eye.y; cachedEyeZ = eye.z;
-        cachedLookX = look.x; cachedLookY = look.y; cachedLookZ = look.z;
-        cachedReach = reach;
-        cachedPickResult = result;
-        return result;
     }
 
     private static void clearPickOutline() {

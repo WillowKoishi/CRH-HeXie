@@ -135,15 +135,20 @@ public final class BlueprintTableService {
     /** Copy-on-write only for an explicit metadata edit. The old archive can belong to other stacks. */
     public static StorageMediaRef editCredits(StorageMediaRef ref, String title, String author,
                                               ContentAssetStore store) throws IOException {
-        if (ref.title().equals(title) && ref.author().equals(author)) return ref;
-        if (ref.isEmpty()) return StorageMediaRef.draft(ref.mediaKind(), title, author);
+        return editMetadata(ref, title, author, ref.trainName(), store);
+    }
+
+    public static StorageMediaRef editMetadata(StorageMediaRef ref, String title, String author,
+                                               String trainName, ContentAssetStore store) throws IOException {
+        if (ref.title().equals(title) && ref.author().equals(author) && ref.trainName().equals(trainName)) return ref;
+        if (ref.isEmpty()) return StorageMediaRef.draft(ref.mediaKind(), title, author, trainName);
         Optional<Path> file = store.blobFilePath(ref.archiveHash());
         if (file.isPresent()) {
             Path sourceFile = file.get();
             if (!AssetHash.ofFile(sourceFile).equals(ref.archiveHash())) throw new IOException("Archive hash mismatch");
             Path temporary = Files.createTempFile("hexie-credits-", CrhArchiveCodec.FILE_EXTENSION);
             try {
-                CrhArchive updated = CrhArchiveCodec.copyWithCredits(sourceFile, temporary, title, author);
+                CrhArchive updated = CrhArchiveCodec.copyWithMetadata(sourceFile, temporary, title, author, trainName);
                 if (ref.mediaKind() == StorageMediaRef.MediaKind.FLOPPY && updated.kind() != CrhArchive.Kind.CARRIAGE) {
                     throw new IOException("A floppy cannot contain a consist");
                 }
@@ -154,11 +159,11 @@ public final class BlueprintTableService {
             }
         }
         CrhArchive source = readInMemory(ref, store);
-        if (source.title().equals(title) && source.author().equals(author)) {
+        if (source.title().equals(title) && source.author().equals(author) && source.trainName().equals(trainName)) {
             return StorageMediaRef.fromArchive(ref.mediaKind(), ref.archiveHash(), source);
         }
-        CrhArchive updated = new CrhArchive(source.kind(), title, author, source.createdAtMs(),
-                source.modVersion(), source.carriages(), source.couplings(), source.embeddedAssets());
+        CrhArchive updated = new CrhArchive(source.kind(), title, author, trainName, source.createdAtMs(),
+                source.modVersion(), source.floorHeight(), source.carriages(), source.couplings(), source.embeddedAssets());
         byte[] bytes = CrhArchiveCodec.encode(updated);
         CrhArchiveCodec.decode(bytes);
         AssetHash hash = store.put(AssetKind.CRH_ARCHIVE, bytes);

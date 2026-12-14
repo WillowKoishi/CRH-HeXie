@@ -113,7 +113,7 @@ public final class HexieShadowTrain extends Train {
                 new ArrayList<>(carriageSpacing),
                 true,
                 0);
-        this.name = name != null ? name : Component.literal("HeXie-" + trainId.toString().substring(0, 8));
+        this.name = name != null ? name : ShadowTrainSavedData.displayName("");
         this.icon = TrainIconType.getDefault();
         ensureAddonMixinCollectionsInitialized();
         this.hexieTrainId = trainId;

@@ -17,6 +17,7 @@ import net.minecraft.world.item.ItemStack;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.consist.model.TrainName;
 
 /**
  * MC 1.21.1 container menu for the Carriage Assembly Bench (造车台) with live Harmony Floppy slot
@@ -41,6 +42,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     private final SimpleContainer floppyContainer = new SimpleContainer(1);
 
     private final String initialTitle;
+    private final String initialTrainName;
     private final int initialFloorHeight;
     private final int initialWidthX;
     private final int initialHeightY;
@@ -67,6 +69,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         this.initialXAxis = buf.readBoolean();
         this.initialSlotState = buf.readEnum(CarriageAssemblyBench.SlotState.class);
         this.initialConflictCount = Math.max(0, buf.readVarInt());
+        this.initialTrainName = buf.isReadable() ? buf.readUtf(TrainName.MAX_LENGTH) : "";
         addSlots(playerInv);
     }
 
@@ -78,6 +81,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         this.access = access;
         CarriageAssemblyBench bench = be.bench();
         this.initialTitle = clampTitle(bench.carriageTitle());
+        this.initialTrainName = bench.trainName();
         this.initialFloorHeight = bench.floorHeight();
         this.initialWidthX = bench.widthX();
         this.initialHeightY = bench.heightY();
@@ -134,6 +138,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         buf.writeBoolean(isXAxis(bench.benchFacing()));
         buf.writeEnum(bench.slotState());
         buf.writeVarInt(bench.lastConflicts().size());
+        buf.writeUtf(bench.trainName(), TrainName.MAX_LENGTH);
     }
 
     private static String clampTitle(String raw) {
@@ -147,6 +152,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
 
     public BlockPos benchPos() { return benchPos; }
     public String initialTitle() { return initialTitle; }
+    public String initialTrainName() { return initialTrainName; }
     public int initialFloorHeight() { return initialFloorHeight; }
     public int initialWidthX() { return initialWidthX; }
     public int initialHeightY() { return initialHeightY; }

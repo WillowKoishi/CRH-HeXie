@@ -376,6 +376,10 @@ public final class HarmonyMediaItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext ctx, List<Component> tooltip, TooltipFlag flag) {
         StorageMediaRef ref = readRef(stack);
+        if (ref.isLoaded() || !ref.trainName().isBlank()) {
+            tooltip.add(Component.translatable("tooltip.hexie.media.train_name", ref.trainName().isBlank()
+                    ? Component.translatable("gui.hexie.media.unnamed_train") : ref.trainName()).withStyle(ChatFormatting.GREEN));
+        }
         if (ref.isLoaded() || !ref.title().isBlank() || !ref.author().isBlank()) {
             tooltip.add(Component.translatable("tooltip.hexie.media.title", ref.title().isBlank()
                     ? Component.translatable("gui.hexie.media.untitled") : ref.title()).withStyle(ChatFormatting.AQUA));

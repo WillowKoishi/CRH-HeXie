@@ -15,5 +15,10 @@ public enum PickSubPart {
     DOOR_LEAF,
     CONSOLE,
     SEAT,
-    SIGNAGE_SURFACE
+    SIGNAGE_SURFACE,
+    COUPLER_FLOOR;
+
+    public boolean isCouplerTarget() {
+        return this == COUPLER_HEAD || this == COUPLER_ADAPTER || this == COUPLER_FLOOR;
+    }
 }

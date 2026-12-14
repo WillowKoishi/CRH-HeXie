@@ -111,6 +111,22 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
     private final Set<String> sessionProceduralIds = ConcurrentHashMap.newKeySet();
     private final Map<String, CompiledMesh> resolvedModelCache = new ConcurrentHashMap<>();
     private final Map<String, List<PartTriangleSource.TriangleVertex>> partTriangleCache = new ConcurrentHashMap<>();
+    private final Map<String, PartTriangleSource.Surface> pickSurfaces = new ConcurrentHashMap<>();
+
+    @Override
+    public PartTriangleSource.Surface surface(String modelId, String materialId) {
+        String key = resolvedCacheKey(modelId, materialId);
+        var surface = pickSurfaces.get(key);
+        if (surface != null) return surface;
+        var vertices = trianglesFor(modelId, materialId);
+        if (vertices.isEmpty()) return null;
+        return pickSurfaces.computeIfAbsent(key, k -> new PartTriangleSource.Surface(vertices));
+    }
+
+    private void invalidatePart(String key) {
+        partTriangleCache.remove(key);
+        pickSurfaces.remove(key);
+    }
     private final Map<String, BlockState> keyedBlockStates = new ConcurrentHashMap<>();
     private final Map<BlockState, CompiledMesh> blockStateMeshCache = new ConcurrentHashMap<>();
     private final Map<BlockState, int[]> blockStateTintIndicesCache = new ConcurrentHashMap<>();
@@ -171,7 +187,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             IndexedLodMesh.prewarmAsync(mesh);
         }
         resolvedModelCache.remove(geometryId);
-        for (String suffix : MODEL_LAYERS) partTriangleCache.remove(geometryId + suffix);
+        for (String suffix : MODEL_LAYERS) invalidatePart(geometryId + suffix);
     }
 
     private static boolean isPersistableProceduralGeomId(String gid) {
@@ -208,7 +224,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         explicitMeshes.put(geometryId, restored);
         explicitMeshRevisions.put(geometryId, revision);
         resolvedModelCache.remove(geometryId);
-        for (String suffix : MODEL_LAYERS) partTriangleCache.remove(geometryId + suffix);
+        for (String suffix : MODEL_LAYERS) invalidatePart(geometryId + suffix);
         return true;
     }
 
@@ -253,7 +269,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             IndexedLodMesh.prewarmAsync(mesh);
         }
         resolvedModelCache.remove(gid);
-        for (String suffix : MODEL_LAYERS) partTriangleCache.remove(gid + suffix);
+        for (String suffix : MODEL_LAYERS) invalidatePart(gid + suffix);
         return mesh;
     }
 
@@ -261,6 +277,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
         explicitMeshRevisions.clear();
         resolvedModelCache.clear();
         partTriangleCache.clear();
+        pickSurfaces.clear();
         blockStateMeshCache.clear();
         blockStateTintIndicesCache.clear();
         canonicalMeshByContent.clear();
@@ -418,7 +435,7 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             resolvedModelCache.remove(id);
             for (String suffix : MODEL_LAYERS) {
                 String key = id + suffix;
-                partTriangleCache.remove(key);
+                invalidatePart(key);
                 unregister.accept(key);
             }
         }

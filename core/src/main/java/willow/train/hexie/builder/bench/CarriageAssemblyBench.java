@@ -40,6 +40,7 @@ import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.carbody.geometry.HeadLayoutMath;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.render.ActionGroupFrame;
 import willow.train.hexie.render.GizmoOverlaySubmission;
 import willow.train.hexie.render.RenderPose;
@@ -108,6 +109,7 @@ public final class CarriageAssemblyBench {
     private int heightY = DEFAULT_HEIGHT_Y;
     private int lengthZ = DEFAULT_LENGTH_Z;
     private String carriageTitle = "";
+    private String trainName = "";
     private SlotState slotState = SlotState.EMPTY;
     private StorageMediaRef insertedFloppy;
     private List<Cell> lastConflicts = List.of();
@@ -130,6 +132,7 @@ public final class CarriageAssemblyBench {
     public int heightY() { return heightY; }
     public int lengthZ() { return lengthZ; }
     public String carriageTitle() { return carriageTitle; }
+    public String trainName() { return trainName; }
     public SlotState slotState() { return slotState; }
     public Optional<StorageMediaRef> insertedFloppy() { return Optional.ofNullable(insertedFloppy); }
     public List<Cell> lastConflicts() { return lastConflicts; }
@@ -186,6 +189,10 @@ public final class CarriageAssemblyBench {
 
     public void setCarriageTitle(String title) {
         this.carriageTitle = title == null ? "" : title.trim();
+    }
+
+    public void setTrainName(String trainName) {
+        this.trainName = TrainName.normalize(trainName);
     }
 
     /** Atomically validates and updates carriage title, floor height, and capture box dimensions. */
@@ -271,6 +278,7 @@ public final class CarriageAssemblyBench {
             return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
         }
         if (!floppy.title().isBlank()) setCarriageTitle(floppy.title());
+        if (!floppy.trainName().isBlank()) setTrainName(floppy.trainName());
         this.insertedFloppy = floppy;
         this.slotState = SlotState.LOADED_EDITING;
         this.lastConflicts = List.of();
@@ -578,6 +586,7 @@ public final class CarriageAssemblyBench {
         this.floorHeight = carFloorHeight;
         this.floorHeightExplicitlySet = (inferredFromBogeys != carFloorHeight);
         this.carriageTitle = archive.title();
+        this.trainName = archive.trainName();
         this.configuredBogeys = scannedCarBogeys.isEmpty() ? car.bogeys() : List.of();
         this.configuredCouplers = scannedCarCouplers.isEmpty() ? car.couplers() : List.of();
         this.insertedFloppy = StorageMediaRef.fromArchive(floppy.mediaKind(), floppy.archiveHash(), archive);
@@ -782,7 +791,7 @@ public final class CarriageAssemblyBench {
                     effectiveFloorHeight, canonicalBlocks, finalBogeys, finalCouplers, sections);
             CrhArchive archive = new CrhArchive(
                     CrhArchive.Kind.CARRIAGE, carriageTitle,
-                    insertedFloppy.author().isBlank() ? author : insertedFloppy.author(), nowMs, modVersion,
+                    insertedFloppy.author().isBlank() ? author : insertedFloppy.author(), trainName, nowMs, modVersion,
                     effectiveFloorHeight, List.of(carEntry), List.of(), embedded);
 
             byte[] encoded = CrhArchiveCodec.encode(archive);

@@ -44,6 +44,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.animation.part.WiperAndPartKinematics;
+import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.CouplerAdapterRules;
@@ -53,6 +54,7 @@ import willow.train.hexie.mc.neoforge1211.base.HexieBlockEntity;
 import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.packs.NeoForgePacksRegistries;
 import willow.train.hexie.mc.neoforge1211.packs.crh1a.Crh1aPackRegistries;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackHeadCollisionGeometry;
@@ -216,19 +218,24 @@ public final class Crh1aAndSs7dHeadBlocks {
             if (player.isSpectator() || !player.mayBuild() || !level.mayInteract(player, pos)) {
                 return InteractionResult.FAIL;
             }
-            float progress = level.getBlockEntity(pos) instanceof Crh1aHeadBlockEntity head
-                    ? head.animationProgress(0.0f)
-                    : (state.getValue(OPEN) ? 1.0f : 0.0f);
-            Vec3 eye = player.getEyePosition();
-            Vec3 end = eye.add(player.getLookAngle().scale(player.blockInteractionRange()));
-            PackHeadCollisionGeometry.Crh1aPickHit pick = PackHeadCollisionGeometry.pickCrh1aHead(
-                    pos, state.getValue(FACING), progress, eye, end);
-            if (pick.kind() == PackHeadCollisionGeometry.Crh1aHeadPickKind.COUPLER_HEAD) {
-                return InteractionResult.PASS;
-            }
-            if (pick.kind() == PackHeadCollisionGeometry.Crh1aHeadPickKind.NONE
-                    && (!player.getMainHandItem().isEmpty() || player.isShiftKeyDown())) {
-                return InteractionResult.PASS;
+            var clientPick = NeoForgeRayPickBridge.currentPick(pos);
+            if (clientPick != null) {
+                if (clientPick.part() != PickSubPart.COUPLER_COVER) return InteractionResult.PASS;
+            } else {
+                float progress = level.getBlockEntity(pos) instanceof Crh1aHeadBlockEntity head
+                        ? head.animationProgress(0.0f)
+                        : (state.getValue(OPEN) ? 1.0f : 0.0f);
+                Vec3 eye = player.getEyePosition();
+                Vec3 end = eye.add(player.getLookAngle().scale(player.blockInteractionRange()));
+                PackHeadCollisionGeometry.Crh1aPickHit pick = PackHeadCollisionGeometry.pickCrh1aHead(
+                        pos, state.getValue(FACING), progress, eye, end);
+                if (pick.kind() == PackHeadCollisionGeometry.Crh1aHeadPickKind.COUPLER_HEAD) {
+                    return InteractionResult.PASS;
+                }
+                if (pick.kind() == PackHeadCollisionGeometry.Crh1aHeadPickKind.NONE
+                        && (!player.getMainHandItem().isEmpty() || player.isShiftKeyDown())) {
+                    return InteractionResult.PASS;
+                }
             }
             if (level.isClientSide) {
                 return InteractionResult.SUCCESS;
@@ -460,7 +467,9 @@ public final class Crh1aAndSs7dHeadBlocks {
         @Override
         protected ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                                                   Player player, InteractionHand hand, BlockHitResult hit) {
-            if (stack.getItem() instanceof ColoredBrushItem) {
+            var picked = NeoForgeRayPickBridge.currentPick(pos);
+            if (stack.getItem() instanceof ColoredBrushItem
+                    && (picked == null || picked.part() == PickSubPart.SIGNAGE_SURFACE)) {
                 InteractionResult result = HeadNumberInteraction.open(level, player, pos, hand);
                 if (result.consumesAction()) {
                     return ItemInteractionResult.sidedSuccess(level.isClientSide);

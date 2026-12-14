@@ -44,6 +44,8 @@ public final class PackHeadGeometryCatalog {
     // ---- Ray-pick part tags ----
     public static final String TAG_COVER = "cover";
     public static final String TAG_COUPLER_HEAD = "coupler_head";
+    public static final String TAG_COUPLER_FLOOR = "coupler_floor";
+    public static final String TAG_COUPLER_ADAPTER = "coupler_adapter";
     public static final String TAG_NUMBER_PLATE = "ss7d_number";
     public static final String TAG_DOOR = "door";
     public static final String TAG_WALL = "wall";
@@ -660,9 +662,7 @@ public final class PackHeadGeometryCatalog {
     // =========================================================================
 
     /**
-     * Exact verbatim {@code Carriage25GEndFaceBlock.pickControl} raycast distinguishing the hinged
-     * outward end door ({@link #TAG_DOOR}), floor/Janney coupler/optional rescue adapter
-     * ({@link #TAG_COUPLER_HEAD}), and end wall flanks ({@link #TAG_WALL}).
+     * The integral floor operates the coupler, just like the head and adapter. Door and wall are separate.
      */
     public static Optional<RayHit> pickCarriage25gEndFace(
             Face facing, boolean doorOpen, boolean hasAdapter, Vec localFrom, Vec localTo) {
@@ -679,6 +679,12 @@ public final class PackHeadGeometryCatalog {
     /** Continuous door-progress overload ({@code 0.0 = closed .. 1.0 = open -90 deg}) of 25G end-face picking. */
     public static Optional<RayHit> pickCarriage25gEndFace(
             Face facing, float doorProgress, boolean hasAdapter, Vec localFrom, Vec localTo) {
+        return pickCarriage25gEndFace(facing, doorProgress, hasAdapter, localFrom, localTo, true);
+    }
+
+    /** When the arm is picked from its rendered mesh only the fixed floor participates here. */
+    public static Optional<RayHit> pickCarriage25gEndFace(
+            Face facing, float doorProgress, boolean hasAdapter, Vec localFrom, Vec localTo, boolean includeArm) {
         Objects.requireNonNull(localFrom, "localFrom");
         Objects.requireNonNull(localTo, "localTo");
         if (!Float.isFinite(doorProgress) || !isFinite(localFrom) || !isFinite(localTo)) {
@@ -688,34 +694,12 @@ public final class PackHeadGeometryCatalog {
         Vec northFrom = HeadLayoutMath.toNorthLocal(localFrom, f);
         Vec northTo = HeadLayoutMath.toNorthLocal(localTo, f);
 
-        TriangleHit doorHit = clipCarriage25gDoorNorth(doorProgress, northFrom, northTo);
-        TriangleHit couplerHit = clipCarriage25gCouplerNorth(hasAdapter, northFrom, northTo);
-        TriangleHit wallHit = clipBoxesNorth(
-                List.of(CARRIAGE25G_WALL_LEFT_NORTH, CARRIAGE25G_WALL_RIGHT_NORTH), northFrom, northTo, TAG_WALL);
-
-        TriangleHit best = null;
-        double bestDistSq = Double.POSITIVE_INFINITY;
-        if (doorHit != null) {
-            best = doorHit;
-            bestDistSq = doorHit.point().subtract(northFrom).lengthSquared();
-        }
-        if (couplerHit != null) {
-            double d = couplerHit.point().subtract(northFrom).lengthSquared();
-            if (d < bestDistSq) {
-                best = couplerHit;
-                bestDistSq = d;
-            }
-        }
-        if (wallHit != null) {
-            double d = wallHit.point().subtract(northFrom).lengthSquared();
-            if (d < bestDistSq) {
-                best = wallHit;
-            }
-        }
-        if (best == null) {
-            return Optional.empty();
-        }
-        return Optional.of(toBlockLocalHit(best, f, localFrom));
+        TriangleHit door = clipCarriage25gDoorNorth(doorProgress, northFrom, northTo);
+        TriangleHit contact = includeArm ? clipCarriage25gCouplerOrFloorNorth(hasAdapter, northFrom, northTo)
+                : clipSingleBox(CARRIAGE25G_FLOOR_BOX_NORTH, northFrom, northTo, TAG_COUPLER_FLOOR);
+        TriangleHit body = clipBoxesNorth(List.of(CARRIAGE25G_WALL_LEFT_NORTH, CARRIAGE25G_WALL_RIGHT_NORTH), northFrom, northTo, TAG_WALL);
+        TriangleHit best = nearerByT(nearerByT(door, contact), body);
+        return best == null ? Optional.empty() : Optional.of(toBlockLocalHit(best, f, localFrom));
     }
 
     /**
@@ -736,7 +720,7 @@ public final class PackHeadGeometryCatalog {
         if (doorHit == null) {
             return false;
         }
-        TriangleHit couplerHit = clipCarriage25gCouplerNorth(hasAdapter, northFrom, northTo);
+        TriangleHit couplerHit = clipCarriage25gCouplerOrFloorNorth(hasAdapter, northFrom, northTo);
         if (couplerHit == null) {
             return true;
         }
@@ -1157,11 +1141,12 @@ public final class PackHeadGeometryCatalog {
                 hit.t());
     }
 
-    private static TriangleHit clipCarriage25gCouplerNorth(boolean hasAdapter, Vec northFrom, Vec northTo) {
-        List<AABB> boxes = hasAdapter
-                ? List.of(CARRIAGE25G_FLOOR_BOX_NORTH, CARRIAGE25G_COUPLER_BOX_NORTH, CARRIAGE25G_ADAPTER_BOX_NORTH)
-                : List.of(CARRIAGE25G_FLOOR_BOX_NORTH, CARRIAGE25G_COUPLER_BOX_NORTH);
-        return clipBoxesNorth(boxes, northFrom, northTo, TAG_COUPLER_HEAD);
+    private static TriangleHit clipCarriage25gCouplerOrFloorNorth(boolean hasAdapter, Vec northFrom, Vec northTo) {
+        TriangleHit head = clipSingleBox(CARRIAGE25G_COUPLER_BOX_NORTH, northFrom, northTo, TAG_COUPLER_HEAD);
+        TriangleHit floor = clipSingleBox(CARRIAGE25G_FLOOR_BOX_NORTH, northFrom, northTo, TAG_COUPLER_FLOOR);
+        TriangleHit adapter = hasAdapter
+                ? clipSingleBox(CARRIAGE25G_ADAPTER_BOX_NORTH, northFrom, northTo, TAG_COUPLER_ADAPTER) : null;
+        return nearerByT(nearerByT(head, adapter), floor);
     }
 
     /** Two-sided Moller-Trumbore finite-segment raycast matching {@code CRH1HeadGeometry} and {@code CouplerGeometry}. */

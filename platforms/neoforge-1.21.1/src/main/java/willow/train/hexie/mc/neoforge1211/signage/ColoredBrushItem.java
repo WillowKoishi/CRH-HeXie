@@ -7,7 +7,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
-import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -27,8 +26,6 @@ import willow.train.hexie.signage.SignageToolService;
  */
 public class ColoredBrushItem extends Item {
     public interface HeadNumberHook {
-        BlockPos pick(Level level, Player player);
-
         BlockPos owner(Level level, BlockPos pos);
 
         InteractionResult open(Level level, Player player, BlockPos root);
@@ -56,26 +53,12 @@ public class ColoredBrushItem extends Item {
     }
 
     @Override
-    public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
-        HeadNumberHook hook = headNumberHook;
-        if (hook != null) {
-            BlockPos picked = hook.pick(level, player);
-            if (picked != null) {
-                InteractionResult result = hook.open(level, player, picked);
-                return new InteractionResultHolder<>(result, player.getItemInHand(hand));
-            }
-        }
-        return InteractionResultHolder.pass(player.getItemInHand(hand));
-    }
-
-    @Override
     public InteractionResult useOn(UseOnContext context) {
         Player player = context.getPlayer();
         if (player == null) return InteractionResult.PASS;
         HeadNumberHook hook = headNumberHook;
         if (hook != null) {
-            BlockPos root = hook.pick(context.getLevel(), player);
-            if (root == null) root = hook.owner(context.getLevel(), context.getClickedPos());
+            BlockPos root = hook.owner(context.getLevel(), context.getClickedPos());
             if (root != null) return hook.open(context.getLevel(), player, root);
         }
         return InteractionResult.PASS;

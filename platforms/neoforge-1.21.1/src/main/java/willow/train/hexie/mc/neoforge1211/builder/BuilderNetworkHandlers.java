@@ -61,6 +61,7 @@ import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
 import willow.train.hexie.builder.carrier.DeploymentRoute;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
@@ -138,7 +139,7 @@ public final class BuilderNetworkHandlers {
         default void onServerBlueprintPreviewReady(String fileName, Path file) {}
         default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
                                   String title, int floorHeight, int widthX, int heightY, int lengthZ,
-                                  boolean xAxis) {}
+                                  boolean xAxis, String trainName) {}
     }
 
     /** Server-side incoming C2S upload stream or client-side incoming S2C download stream (backed by temp file + incremental SHA-256). */
@@ -428,7 +429,8 @@ public final class BuilderNetworkHandlers {
                 int hy = in.readInt();
                 int lz = in.readInt();
                 boolean xAxis = in.available() > 0 && in.readBoolean();
-                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis);
+                String trainName = in.available() > 0 ? TrainName.normalize(in.readUTF()) : "";
+                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis, trainName);
             } catch (IOException ex) {
                 LOGGER.debug("Failed to decode bench state payload", ex);
             }
@@ -768,6 +770,7 @@ public final class BuilderNetworkHandlers {
             out.writeByte(edit.shell());
             out.writeByte(edit.surface());
             out.writeByte(edit.accent());
+            if (edit.trainName() != null) out.writeUTF(edit.trainName());
         });
     }
 
@@ -778,7 +781,8 @@ public final class BuilderNetworkHandlers {
             if (payload.length > 2048 || !menu.stillValid(player) || in.readInt() != menu.containerId
                     || in.readLong() != menu.tablePos().asLong()) return;
             var edit = new McIntosh128KMenu.MediaEdit(in.readUnsignedShort(), in.readUTF(), in.readBoolean(),
-                    in.readUTF(), in.readUTF(), in.readByte(), in.readByte(), in.readByte());
+                    in.readUTF(), in.readUTF(), in.readByte(), in.readByte(), in.readByte(),
+                    in.available() > 0 ? in.readUTF() : null);
             saved = in.available() == 0 && menu.applyMediaEdit(player, edit);
         } catch (IOException | RuntimeException ex) {
             LOGGER.debug("Could not apply media edit", ex);
@@ -788,7 +792,7 @@ public final class BuilderNetworkHandlers {
 
     public static void sendBenchConfig(int containerId, BlockPos pos, String title,
                                        int floorHeight, int widthX, int heightY, int lengthZ,
-                                       boolean xAxis) {
+                                       boolean xAxis, String trainName) {
         sendToServer(BENCH_CONFIG_C2S, out -> {
             out.writeInt(containerId);
             out.writeInt(pos.getX());
@@ -800,6 +804,7 @@ public final class BuilderNetworkHandlers {
             out.writeInt(heightY);
             out.writeInt(lengthZ);
             out.writeBoolean(xAxis);
+            out.writeUTF(TrainName.normalize(trainName));
         });
     }
 
@@ -1717,6 +1722,8 @@ public final class BuilderNetworkHandlers {
             int lengthZ = Math.max(CarriageAssemblyBench.MIN_LENGTH_Z,
                     Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, in.readInt()));
             Boolean requestedXAxis = in.available() > 0 ? in.readBoolean() : null;
+            String trainName = in.available() > 0 ? in.readUTF() : null;
+            if (in.available() != 0 || (trainName != null && !trainName.strip().equals(TrainName.normalize(trainName)))) return;
 
             if (!(player.level().getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) return;
             if (requestedXAxis != null) {
@@ -1724,6 +1731,7 @@ public final class BuilderNetworkHandlers {
             }
             CarriageAssemblyBench bench = be.bench();
             bench.configure(title, floorH, widthX, heightY, lengthZ);
+            if (trainName != null) bench.setTrainName(trainName);
             be.alignBogeysInBox(player.level());
             be.syncToClients();
             sendBenchState(player, bench);
@@ -1796,6 +1804,7 @@ public final class BuilderNetworkHandlers {
             out.writeInt(bench.heightY());
             out.writeInt(bench.lengthZ());
             out.writeBoolean(AssemblyBenchMenu.isXAxis(bench.benchFacing()));
+            out.writeUTF(bench.trainName());
         } catch (IOException ex) {
             LOGGER.debug("Failed to encode bench state update", ex);
             return;

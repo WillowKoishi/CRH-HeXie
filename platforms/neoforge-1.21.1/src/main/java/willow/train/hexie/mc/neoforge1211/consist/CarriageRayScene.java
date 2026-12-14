@@ -1,0 +1,210 @@
+package willow.train.hexie.mc.neoforge1211.consist;
+
+import willow.train.hexie.running.coupler.CouplerCatalog;
+import willow.train.hexie.animation.coupler.EndFaceDeformEmitter;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import net.minecraft.world.level.EmptyBlockGetter;
+import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
+import willow.train.hexie.animation.emitter.ConsistVisualOrchestrator;
+import willow.train.hexie.base.picking.PickSubPart;
+import willow.train.hexie.base.picking.SurfaceRay;
+import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.space.payload.HeadCellData;
+import willow.train.hexie.base.spatial.RayIndex;
+import willow.train.hexie.base.spatial.SpatialPicker;
+import willow.train.hexie.base.spatial.model.AABB;
+import willow.train.hexie.base.spatial.model.Cell;
+import willow.train.hexie.base.spatial.model.Face;
+import willow.train.hexie.base.spatial.model.Vec;
+import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
+import willow.train.hexie.consist.CarriagePickVolumes;
+import willow.train.hexie.consist.ConsistPickTarget.HitPayload;
+import willow.train.hexie.consist.ConsistPickTarget;
+import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
+import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentSurface;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
+import willow.train.hexie.signage.PanelConversionCatalog;
+
+/** Index the swept carriage poses and their local owners separately. Moving the train never rebuilds local geometry. */
+public final class CarriageRayScene {
+    public record Hit(HitPayload payload, double distance) {}
+
+    private final RayIndex<UUID> cars = new RayIndex<>();
+    private final Map<UUID, RayIndex<UUID>.Entry> entries = new HashMap<>();
+    private final Map<UUID, RayIndex<Cell>> owners = new HashMap<>();
+
+    void remove(UUID id) {
+        var entry = entries.remove(id);
+        if (entry != null) entry.remove();
+        owners.remove(id);
+    }
+
+    void update(UUID id, Vec previous, Vec current) {
+        RayIndex<Cell> index = owners.get(id);
+        if (index == null) {
+            var body = NeoForgeConsistClientBridge.clientBody(id).orElse(null);
+            if (body == null || body.cells().isEmpty()) return;
+            index = new RayIndex<>();
+            for (var e : body.cells().entrySet()) {
+                Cell c = e.getKey();
+                String path = e.getValue().blockId().path();
+                // Broad-phase envelopes only. Exact surfaces are evaluated at render time.
+                double pad = path.equals("model_workbench") ? 24 : path.endsWith("_head") ? 9
+                        : path.contains("coupler") || path.contains("endface") || path.startsWith("end_face_")
+                        || externalCoupler(e.getValue()) ? 4
+                        : path.contains("panel") || e.getValue().properties().containsKey("displays") ? 3
+                        : path.contains("door") || path.contains("console") || path.startsWith("free_") ? 2 : 1;
+                index.add(new AABB(c.x()-pad, c.y()-pad, c.z()-pad, c.x()+1+pad, c.y()+1+pad, c.z()+1+pad), c);
+            }
+            owners.put(id, index);
+        }
+        AABB b = index.bounds();
+        double x = Math.max(Math.abs(b.minX()), Math.abs(b.maxX()));
+        double y = Math.max(Math.abs(b.minY()), Math.abs(b.maxY()));
+        double z = Math.max(Math.abs(b.minZ()), Math.abs(b.maxZ()));
+        double radius = Math.sqrt(x*x + y*y + z*z);
+        AABB sweep = new AABB(Math.min(previous.x(), current.x())-radius, Math.min(previous.y(), current.y())-radius,
+                Math.min(previous.z(), current.z())-radius, Math.max(previous.x(), current.x())+radius,
+                Math.max(previous.y(), current.y())+radius, Math.max(previous.z(), current.z())+radius);
+        var entry = entries.get(id);
+        if (entry == null) entries.put(id, cars.add(sweep, id));
+        else entry.move(sweep, 1);
+    }
+
+    private static boolean externalCoupler(BlockStateData state) {
+        return !state.blockId().isHexie() && !CouplerCatalog.instance().definitionsForBlock(state.blockId()).isEmpty();
+    }
+
+    public record Console(ClientCarriagePose pose, Cell cell, BlockStateData state) {}
+
+    public java.util.List<Console> consoles(SurfaceRay ray, double reach, float partial) {
+        java.util.List<Console> found = new java.util.ArrayList<>();
+        cars.query(ray, reach, id -> {
+            var pose = NeoForgeConsistClientBridge.latestCarriagePose(id).orElse(null);
+            var body = NeoForgeConsistClientBridge.clientBody(id).orElse(null);
+            if (pose == null || body == null) return;
+            var spatial = NeoForgeConsistClientBridge.interpolatedSpatialPose(id, partial)
+                    .orElseGet(() -> NeoForgeConsistClientBridge.toSpatialPose(pose.bodyPose()));
+            owners.get(id).query(ray.local(spatial), reach, cell -> {
+                var state = body.cells().get(cell);
+                if (state != null && state.blockId().path().endsWith("_driving_console")) {
+                    found.add(new Console(pose, cell, state));
+                }
+            });
+        });
+        return found;
+    }
+
+    public Hit pick(SurfaceRay worldRay, double reach, float partial, long tick, ConsistVisualOrchestrator orch) {
+        return cars.nearest(worldRay, reach, (id, limit) -> {
+            var car = NeoForgeConsistClientBridge.latestCarriagePose(id).orElse(null);
+            var body = NeoForgeConsistClientBridge.clientBody(id).orElse(null);
+            if (car == null || body == null) return null;
+            var pose = NeoForgeConsistClientBridge.interpolatedSpatialPose(id, partial)
+                    .orElseGet(() -> NeoForgeConsistClientBridge.toSpatialPose(car.bodyPose()));
+            var local = worldRay.local(pose);
+            return owners.get(id).nearest(local, limit, (cell, max) ->
+                    intersect(car, body.cells(), cell, local, max, partial, tick, orch), Hit::distance);
+        }, Hit::distance);
+    }
+
+    private static Hit intersect(ClientCarriagePose car, Map<Cell, BlockStateData> cells, Cell at,
+                                 SurfaceRay ray, double max, float partial, long tick, ConsistVisualOrchestrator orch) {
+        var state = cells.get(at);
+        if (state == null || state.isAir()) return null;
+        String path = state.blockId().path();
+        Hit surfaceHit = null;
+        boolean head = state.blockId().isHexie() && (path.equals("ss7d_head") || path.equals("crh1a_head"));
+        boolean endFace25 = state.blockId().isHexie() && path.equals("carriage25g_endface_dc600");
+        boolean animated = state.blockId().isHexie() ? (head || EndFaceDeformEmitter.isSupportedEndFace(path)
+                || CarriageDynamicVisualEmitter.isCustomRenderedDoorPath(path)
+                || CarriageDynamicVisualEmitter.isBlockStateDoor(path)
+                || CarriageDynamicVisualEmitter.isObjEndFacePath(path) || path.equals("model_workbench")) : externalCoupler(state);
+        var moving = animated && orch != null ? orch.pickMovingParts(car.carriageId(), at, state, ray, max, partial) : null;
+        boolean liveCoupler = moving != null && moving.hasCouplerSurface();
+        boolean liveDoor = moving != null && moving.hasDoorSurface();
+        var part = moving == null ? null : moving.nearest();
+        if (part != null) {
+            max = part.distance();
+            Cell target = at;
+            if (part.part() == PickSubPart.DOOR_LEAF && "lower".equals(state.properties().get("half"))
+                    && part.point().y() >= at.y() + 1) {
+                Cell upper = new Cell(at.x(), at.y() + 1, at.z());
+                var upperState = cells.get(upper);
+                if (upperState != null && state.blockId().equals(upperState.blockId())) target = upper;
+            }
+            surfaceHit = new Hit(new HitPayload(car.trainId(), car.carriageId(), target,
+                    part.face(), part.point(), part.part()), max);
+        }
+        if (head || endFace25 && !liveDoor && !liveCoupler) {
+            var hit = head(car, at, state, ray, max, tick + partial, liveCoupler);
+            if (hit != null) return hit;
+            if (surfaceHit != null) return surfaceHit;
+        }
+        if (PanelConversionCatalog.hasMountedPassengerDisplay(state)) {
+            var surface = PanelAttachmentSurface.pick(EmptyBlockGetter.INSTANCE, NeoForgeLevelBlockSpace.toBlockPos(at),
+                    BlockEntityEditMenu.resolveBlockState(state), NeoForgeRayPickBridge.toVec3(ray.origin()),
+                    NeoForgeRayPickBridge.toVec3(ray.origin().add(ray.direction().scale(max))));
+            if (surface != null && surface.control() != PanelAttachmentSurface.Control.PANEL) {
+                var point = NeoForgeRayPickBridge.toVec(surface.hit().getLocation());
+                var face = NeoForgeLevelBlockSpace.toFace(surface.hit().getDirection());
+                max = point.subtract(ray.origin()).length();
+                surfaceHit = new Hit(new HitPayload(car.trainId(), car.carriageId(), at, face, point, PickSubPart.SIGNAGE_SURFACE), max);
+            }
+        }
+        Float progress = orch != null && "model_workbench".equals(path)
+                ? orch.workbenchDoorProgress(car.carriageId(), at, state, partial) : null;
+        var volumes = CarriagePickVolumes.forOwner(cells, at, state, progress, liveCoupler);
+        // Retain the body, sill and header for ordinary tools without inventing a hit on a missed control.
+        if (head) volumes.removeIf(volume -> volume.subPart() != PickSubPart.DEFAULT);
+        if (endFace25 && liveDoor) volumes.removeIf(v -> v.subPart() == PickSubPart.ENDFACE_DOOR);
+        var hit = ConsistPickTarget.raycastVolumes(car.trainId(), car.carriageId(),
+                SpatialPicker.IDENTITY, volumes,
+                cells, orch == null ? null : (cell, block) -> {
+                    var live = orch.liveCouplerPose(car.carriageId(), cell, block, partial, tick);
+                    return new ConsistPickTarget.LiveCouplerPose(live.floorOffset(), live.coverProgress(),
+                            live.armYawRadians(), live.rescueKnuckleProgress());
+                }, ray.origin(), ray.direction(), max).orElse(null);
+        return hit == null ? surfaceHit : new Hit(hit, hit.localPoint().subtract(ray.origin()).length());
+    }
+
+    private static Hit head(ClientCarriagePose car, Cell at, BlockStateData state, SurfaceRay ray, double max, double time,
+                            boolean liveCoupler) {
+        if (liveCoupler && state.blockId().path().equals("crh1a_head")) return null;
+        Vec base = new Vec(at.x(), at.y(), at.z());
+        Vec from = ray.origin().subtract(base), to = from.add(ray.direction().scale(max));
+        Face facing = BlockStateData.parseHorizontalFace(state.propertyOrDefault("facing", "north"));
+        boolean open = state.booleanProperty("open", false);
+        var exact = switch (state.blockId().path()) {
+            case "ss7d_head" -> PackHeadGeometryCatalog.pickSs7dHead(
+                    PackHeadGeometryCatalog.ss7dAuthored().orElse(null),
+                    liveCoupler ? null : PackHeadGeometryCatalog.ss7dCouplerAuthored().orElse(null), facing,
+                    state.payloadAs(HeadCellData.Ss7dHead.class).orElse(HeadCellData.Ss7dHead.DEFAULT).hasSidePlates(),
+                    state.booleanProperty("open", true) ? 1f : 0f, from, to);
+            case "crh1a_head" -> PackHeadGeometryCatalog.pickCrh1aHead(facing,
+                    state.payloadAs(HeadCellData.Crh1Head.class).orElse(HeadCellData.Crh1Head.DEFAULT).progress(open, time), from, to);
+            default -> PackHeadGeometryCatalog.pickCarriage25gEndFace(facing, open,
+                    state.payloadAs(CouplerCellData.class).flatMap(CouplerCellData::adapter).isPresent(), from, to);
+        };
+        if (exact.isEmpty()) return null;
+        var h = exact.get();
+        PickSubPart part = switch (h.partTag()) {
+            case PackHeadGeometryCatalog.TAG_COUPLER_FLOOR -> PickSubPart.COUPLER_FLOOR;
+            case PackHeadGeometryCatalog.TAG_COUPLER_ADAPTER -> PickSubPart.COUPLER_ADAPTER;
+            case PackHeadGeometryCatalog.TAG_COUPLER_HEAD -> PickSubPart.COUPLER_HEAD;
+            case PackHeadGeometryCatalog.TAG_COVER -> PickSubPart.COUPLER_COVER;
+            case PackHeadGeometryCatalog.TAG_NUMBER_PLATE -> PickSubPart.SIGNAGE_SURFACE;
+            case PackHeadGeometryCatalog.TAG_DOOR -> PickSubPart.ENDFACE_DOOR;
+            default -> PickSubPart.DEFAULT;
+        };
+        var normal = h.normal();
+        var face = net.minecraft.core.Direction.getNearest(normal.x(), normal.y(), normal.z());
+        return new Hit(new HitPayload(car.trainId(), car.carriageId(), at, Face.valueOf(face.name()),
+                base.add(h.point()), part), Math.sqrt(h.distanceSq()));
+    }
+}
