@@ -247,6 +247,17 @@ public final class NeoForgeConsistClientBridge {
         consistSnapshotVersion++;
     }
 
+    /** Invalidates cached assembled-carriage signage layouts on client resource/font reload. */
+    public static void onResourceReload() {
+        synchronized (ORCHESTRATOR_LOCK) {
+            ConsistVisualOrchestrator orch = orchestrator;
+            if (orch != null) {
+                orch.onResourceReload();
+            }
+        }
+        markConsistSnapshotDirty();
+    }
+
     private NeoForgeConsistClientBridge() {}
 
     public static void install() {

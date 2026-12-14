@@ -274,6 +274,21 @@ public final class ConsistVisualOrchestrator {
         dirtyTrains.addAll(compositions.keySet());
     }
 
+    /**
+     * Invalidates cached static carriage signage surfaces on client resource/font reload so
+     * assembled consists re-measure and re-emit signage layouts without tearing down motion state.
+     */
+    public void onResourceReload() {
+        dynamics.invalidateStaticSignage();
+        lastTickSub = null;
+        lastTickSig = 0L;
+        for (TrainEmitState ts : trainStates.values()) {
+            ts.lastSub = null;
+            ts.lastSig = 0L;
+        }
+        markAllTrainsDirty();
+    }
+
     public ConsistVisualOrchestrator(SyncClientCache<?> cache, BlockLightInspector inspector,
                                      RainProbe rain, HandleLookup handles, AssetAvailability assets,
                                      MountedDisplayLayoutLookup layouts, PartTriangleSource triangles) {
