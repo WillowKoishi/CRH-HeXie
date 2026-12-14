@@ -518,6 +518,26 @@ final class MacClassicUi {
         }
     }
 
+    static void drawMacButton(GuiGraphics gui, Font font, int bx, int by, int bw, int bh,
+                              Component message, boolean active, boolean hovered, boolean defaultRing) {
+        if (defaultRing) {
+            blitNineSlice(gui, WIDGETS_TEX,
+                    bx - 2, by - 2, bw + 4, bh + 4,
+                    active ? 0 : 40, 48, 36, 20, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
+        }
+
+        int btnV = !active ? 32 : (hovered ? 16 : 0);
+        blitNineSlice(gui, WIDGETS_TEX,
+                bx, by, bw, bh,
+                0, btnV, 32, 16, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
+
+        int fg = !active ? 0xFF8C8C88 : (hovered ? 0xFFFFFFFF : COL_INK);
+        String label = font.plainSubstrByWidth(message.getString(), Math.max(4, bw - 6));
+        int tx = bx + (bw - font.width(label)) / 2;
+        int ty = by + (bh - 7) / 2;
+        gui.drawString(font, label, tx, ty, fg, false);
+    }
+
     /** 9-slice textured Mac OS System 7.6 crisp rounded button with optional bold default double-ring. */
     static final class MacButton extends Button {
         private final boolean defaultRing;
@@ -529,33 +549,11 @@ final class MacClassicUi {
 
         @Override
         protected void renderWidget(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-            int bx = getX();
-            int by = getY();
-            int bw = getWidth();
-            int bh = getHeight();
-
             boolean active = isActive();
             boolean hovered = active && isHoveredOrFocused();
-
-            // Optional Mac OS bold double-ring texture (36x20 at 0,48 active / 40,48 disabled)
-            if (defaultRing) {
-                blitNineSlice(gui, WIDGETS_TEX,
-                        bx - 2, by - 2, bw + 4, bh + 4,
-                        active ? 0 : 40, 48, 36, 20, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
-            }
-
-            // 9-slice classic button texture (32x16 at 0,0 normal / 0,16 hover / 0,32 disabled)
-            int btnV = !active ? 32 : (hovered ? 16 : 0);
-            blitNineSlice(gui, WIDGETS_TEX,
-                    bx, by, bw, bh,
-                    0, btnV, 32, 16, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
-
-            int fg = !active ? 0xFF8C8C88 : (hovered ? 0xFFFFFFFF : COL_INK);
-            Font font = Minecraft.getInstance().font;
-            String label = font.plainSubstrByWidth(getMessage().getString(), Math.max(4, bw - 6));
-            int tx = bx + (bw - font.width(label)) / 2;
-            int ty = by + (bh - 7) / 2;
-            gui.drawString(font, label, tx, ty, fg, false);
+            drawMacButton(gui, Minecraft.getInstance().font,
+                    getX(), getY(), getWidth(), getHeight(),
+                    getMessage(), active, hovered, defaultRing);
         }
     }
 }

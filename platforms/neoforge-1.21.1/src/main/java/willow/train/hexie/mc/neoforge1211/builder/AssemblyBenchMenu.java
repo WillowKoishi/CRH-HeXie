@@ -35,11 +35,22 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
 
     static final int MAX_TITLE_LENGTH = willow.train.hexie.builder.archive.CrhArchiveCodec.MAX_TITLE_BYTES;
 
+    private enum PendingInsertSource { CARRIED, MENU_SLOT, HOTBAR, OFFHAND }
+
+    private record PendingInsert(
+            int requestId,
+            PendingInsertSource source,
+            int sourceIndex,
+            ItemStack expectedSnapshot) {}
+
     private final BlockPos benchPos;
     private ContainerLevelAccess access;
     @Nullable
     private CarriageAssemblyBenchBlockEntity serverBenchEntity;
     private final SimpleContainer floppyContainer = new SimpleContainer(1);
+    @Nullable
+    private PendingInsert pendingInsert;
+    private int nextConfirmRequestId = 1;
 
     private final String initialTitle;
     private final String initialTrainName;
@@ -200,6 +211,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
 
     @Override
     public void clicked(int slotId, int button, ClickType clickType, Player player) {
+        if (player != null && !player.level().isClientSide) {
+            this.pendingInsert = null;
+        }
         if (slotId == 0) {
             if (player == null || player.level().isClientSide) {
                 return;
@@ -217,20 +231,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                 CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(player);
                 if (be != null && be.bench().slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING
                         && player instanceof ServerPlayer sp) {
-                    ItemStack srcStack = src.getItem();
-                    var res = be.insertFloppyStack(sp.level(), srcStack);
-                    if (res.success()) {
-                        srcStack.shrink(1);
-                        if (srcStack.isEmpty()) {
-                            src.setByPlayer(ItemStack.EMPTY);
-                        } else {
-                            src.setChanged();
-                        }
-                    }
-                    syncFloppySlotFromBench();
-                    BuilderNetworkHandlers.sendBenchState(sp, be.bench());
-                    sendInsertStatus(sp, res);
-                    broadcastFullState();
+                    tryInsertFromSource(sp, be, PendingInsertSource.MENU_SLOT, slotId, src.getItem(), false);
                     return;
                 }
             }
@@ -255,16 +256,8 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                 ItemStack carried = getCarried();
                 if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
                     if (isHarmonyFloppy(carried)) {
-                        var res = be.insertFloppyStack(sp.level(), carried);
-                        if (res.success()) {
-                            carried.shrink(1);
-                            if (carried.isEmpty()) {
-                                setCarried(ItemStack.EMPTY);
-                            }
-                        }
-                        syncFloppySlotFromBench();
-                        BuilderNetworkHandlers.sendBenchState(sp, bench);
-                        sendInsertStatus(sp, res);
+                        tryInsertFromSource(sp, be, PendingInsertSource.CARRIED, -1, carried, false);
+                        return;
                     } else if (!carried.isEmpty() && carried.getItem() instanceof HarmonyMediaItem) {
                         BuilderNetworkHandlers.sendStatus(sp, false,
                                 "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)");
@@ -315,17 +308,14 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                             ? sp.getInventory().offhand.get(0)
                             : sp.getInventory().getItem(button);
                     if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING && isHarmonyFloppy(invStack)) {
-                        var res = be.insertFloppyStack(sp.level(), invStack);
-                        if (res.success()) {
-                            invStack.shrink(1);
-                            if (invStack.isEmpty()) {
-                                if (offhand) sp.getInventory().offhand.set(0, ItemStack.EMPTY);
-                                else sp.getInventory().setItem(button, ItemStack.EMPTY);
-                            }
-                        }
-                        syncFloppySlotFromBench();
-                        BuilderNetworkHandlers.sendBenchState(sp, bench);
-                        sendInsertStatus(sp, res);
+                        tryInsertFromSource(
+                                sp,
+                                be,
+                                offhand ? PendingInsertSource.OFFHAND : PendingInsertSource.HOTBAR,
+                                offhand ? 0 : button,
+                                invStack,
+                                false);
+                        return;
                     } else if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING && invStack.isEmpty()) {
                         var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());
                         if (res.success() && !res.floppy().isEmpty()) {
@@ -347,6 +337,91 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
             }
             default -> broadcastFullState();
         }
+    }
+
+    private void tryInsertFromSource(
+            ServerPlayer sp,
+            CarriageAssemblyBenchBlockEntity be,
+            PendingInsertSource source,
+            int sourceIndex,
+            ItemStack srcStack,
+            boolean allowOverwrite) {
+        var res = be.insertFloppyStack(sp.level(), srcStack, allowOverwrite);
+        if (res.requiresOverwriteConfirm() && !allowOverwrite) {
+            int reqId = nextConfirmRequestId++;
+            this.pendingInsert = new PendingInsert(reqId, source, sourceIndex, srcStack.copyWithCount(1));
+            syncFloppySlotFromBench();
+            BuilderNetworkHandlers.sendBenchOverwriteConfirm(sp, containerId, benchPos, reqId, res.conflictCount());
+            broadcastFullState();
+            return;
+        }
+        if (res.success()) {
+            srcStack.shrink(1);
+            switch (source) {
+                case CARRIED -> {
+                    if (srcStack.isEmpty()) {
+                        setCarried(ItemStack.EMPTY);
+                    }
+                }
+                case MENU_SLOT -> {
+                    Slot srcSlot = slots.get(sourceIndex);
+                    if (srcStack.isEmpty()) {
+                        srcSlot.setByPlayer(ItemStack.EMPTY);
+                    } else {
+                        srcSlot.setChanged();
+                    }
+                }
+                case HOTBAR -> {
+                    if (srcStack.isEmpty()) {
+                        sp.getInventory().setItem(sourceIndex, ItemStack.EMPTY);
+                    }
+                }
+                case OFFHAND -> {
+                    if (srcStack.isEmpty()) {
+                        sp.getInventory().offhand.set(0, ItemStack.EMPTY);
+                    }
+                }
+            }
+        }
+        syncFloppySlotFromBench();
+        BuilderNetworkHandlers.sendBenchState(sp, be.bench());
+        sendInsertStatus(sp, res);
+        broadcastFullState();
+    }
+
+    void handleOverwriteResponse(ServerPlayer sp, int requestId, boolean confirmed) {
+        PendingInsert pending = this.pendingInsert;
+        this.pendingInsert = null;
+        if (pending == null || pending.requestId() != requestId || !confirmed) {
+            return;
+        }
+        CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(sp);
+        if (be == null || be.bench().slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+            broadcastFullState();
+            return;
+        }
+        ItemStack liveStack = switch (pending.source()) {
+            case CARRIED -> getCarried();
+            case MENU_SLOT -> (pending.sourceIndex() >= 1 && pending.sourceIndex() < slots.size())
+                    ? slots.get(pending.sourceIndex()).getItem()
+                    : ItemStack.EMPTY;
+            case HOTBAR -> (pending.sourceIndex() >= 0 && pending.sourceIndex() < 9)
+                    ? sp.getInventory().getItem(pending.sourceIndex())
+                    : ItemStack.EMPTY;
+            case OFFHAND -> sp.getInventory().offhand.get(0);
+        };
+        if (liveStack.isEmpty() || !isHarmonyFloppy(liveStack)
+                || !ItemStack.isSameItemSameComponents(liveStack, pending.expectedSnapshot())) {
+            broadcastFullState();
+            return;
+        }
+        tryInsertFromSource(sp, be, pending.source(), pending.sourceIndex(), liveStack, true);
+    }
+
+    @Override
+    public void removed(Player player) {
+        this.pendingInsert = null;
+        super.removed(player);
     }
 
     private static void sendInsertStatus(ServerPlayer sp, CarriageAssemblyBenchBlockEntity.FloppyOpResult res) {

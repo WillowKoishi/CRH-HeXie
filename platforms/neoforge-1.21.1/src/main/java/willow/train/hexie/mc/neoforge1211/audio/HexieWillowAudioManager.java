@@ -4,19 +4,34 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.packs.resources.ResourceManager;
+import org.jetbrains.annotations.Nullable;
+import willow.music.tracker.api.RuntimeConfig;
 
 /**
  * Client-side lifecycle manager for WillowTracker megaphone streaming instances.
- * Integrates with Minecraft's {@code SoundManager}, world logout, and {@code F3+T} resource reload.
+ * Integrates with Minecraft's {@code SoundManager}, world logout, {@code SoundEngineLoadEvent},
+ * and {@code F3+T} resource reload.
  */
 public final class HexieWillowAudioManager {
     private static final HexieWillowAudioManager INSTANCE = new HexieWillowAudioManager();
+    private static final AtomicInteger WORKER_ID = new AtomicInteger(1);
 
     private final WtkModuleRepository repository = new WtkModuleRepository();
     private final Map<BlockPos, MegaphoneWtkSoundInstance> activeSounds = new ConcurrentHashMap<>();
+    private final ExecutorService audioRenderExecutor = Executors.newFixedThreadPool(
+            2,
+            runnable -> {
+                Thread thread = new Thread(runnable, "HeXie-WillowAudio-" + WORKER_ID.getAndIncrement());
+                thread.setDaemon(true);
+                return thread;
+            });
 
     private HexieWillowAudioManager() {}
 
@@ -49,6 +64,7 @@ public final class HexieWillowAudioManager {
                     immutable,
                     trackLocation,
                     repository,
+                    audioRenderExecutor,
                     () -> activeSounds.remove(immutable, holder[0]));
             holder[0] = sound;
             activeSounds.put(immutable, sound);
@@ -75,9 +91,39 @@ public final class HexieWillowAudioManager {
         }
     }
 
+    public void onSoundEngineLoaded() {
+        stopAll();
+        prewarmDefaultTrack(null);
+    }
+
     public void onResourceReload() {
+        onResourceReload(null);
+    }
+
+    public void onResourceReload(@Nullable ResourceManager resourceManager) {
         stopAll();
         repository.clearCache();
+        prewarmDefaultTrack(resourceManager);
+    }
+
+    public void prewarmDefaultTrack(@Nullable ResourceManager explicitResourceManager) {
+        ResourceManager resourceManager = explicitResourceManager;
+        if (resourceManager == null) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null) return;
+            resourceManager = mc.getResourceManager();
+        }
+        if (resourceManager == null) return;
+
+        int sampleRate = MegaphoneWtkSoundInstance.detectOpenAlSampleRate();
+        RuntimeConfig runtimeConfig = RuntimeConfig.builder()
+                .sampleRate(sampleRate)
+                .build();
+        repository.loadAsync(
+                resourceManager,
+                MegaphoneEasterEggAudioHooks.ALLA_FIGARO_TRACK,
+                runtimeConfig,
+                audioRenderExecutor);
     }
 
     public void onLoggingOut() {

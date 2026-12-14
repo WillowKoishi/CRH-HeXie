@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -20,7 +21,7 @@ import willow.music.tracker.core.sequencer.ModuleData;
 
 /**
  * Thread-safe WTK decode and compile cache keyed by {@code (ResourceLocation, sampleRate)}.
- * All heavy decode/compile work executes off the Minecraft client render/audio threads.
+ * Deduplicates concurrent in-flight loads so prewarming and playback never compile the same track twice.
  */
 public final class WtkModuleRepository {
     private static final Logger LOGGER = LoggerFactory.getLogger("HeXie-WillowTracker-Repo");
@@ -28,9 +29,13 @@ public final class WtkModuleRepository {
     private record CacheKey(ResourceLocation location, int sampleRate) {}
 
     private final Map<CacheKey, CompiledModule> cache = new ConcurrentHashMap<>();
+    private final Map<CacheKey, CompletableFuture<Optional<CompiledModule>>> inFlight = new ConcurrentHashMap<>();
+    private final AtomicLong generation = new AtomicLong(0L);
 
     public void clearCache() {
+        generation.incrementAndGet();
         cache.clear();
+        inFlight.clear();
     }
 
     public Optional<CompiledModule> getCached(ResourceLocation location, int sampleRate) {
@@ -40,7 +45,7 @@ public final class WtkModuleRepository {
 
     /**
      * Decodes and compiles a {@code .wtk} asset on the calling (background) thread, reusing cached
-     * {@link CompiledModule} instances for identical {@code (location, sampleRate)}.
+     * or in-flight {@link CompiledModule} instances for identical {@code (location, sampleRate)}.
      */
     public Optional<CompiledModule> loadBlocking(
             ResourceManager resourceManager,
@@ -56,17 +61,27 @@ public final class WtkModuleRepository {
             return Optional.of(cached);
         }
 
-        Optional<Resource> resOpt = resourceManager.getResource(location);
-        if (resOpt.isEmpty()) {
-            LOGGER.warn("WTK music resource not found: {}", location);
-            return Optional.empty();
+        CompletableFuture<Optional<CompiledModule>> existing = inFlight.get(key);
+        if (existing != null) {
+            return existing.join();
         }
-        try (InputStream in = resOpt.get().open()) {
-            byte[] bytes = in.readAllBytes();
-            return compileBytes(key, bytes, runtimeConfig);
-        } catch (Exception ex) {
-            LOGGER.error("Failed to load WTK resource {}", location, ex);
+
+        CompletableFuture<Optional<CompiledModule>> created = new CompletableFuture<>();
+        CompletableFuture<Optional<CompiledModule>> racer = inFlight.putIfAbsent(key, created);
+        if (racer != null) {
+            return racer.join();
+        }
+
+        try {
+            Optional<CompiledModule> loaded = decodeAndCompileFromResources(key, resourceManager, runtimeConfig);
+            created.complete(loaded);
+            return loaded;
+        } catch (Throwable t) {
+            created.complete(Optional.empty());
+            LOGGER.error("Unexpected failure loading WTK resource {}", location, t);
             return Optional.empty();
+        } finally {
+            inFlight.remove(key, created);
         }
     }
 
@@ -75,13 +90,40 @@ public final class WtkModuleRepository {
             ResourceLocation location,
             RuntimeConfig runtimeConfig,
             Executor backgroundExecutor) {
-        Optional<CompiledModule> cached = getCached(location, runtimeConfig.sampleRate());
-        if (cached.isPresent()) {
-            return CompletableFuture.completedFuture(cached);
+        Objects.requireNonNull(resourceManager, "resourceManager");
+        Objects.requireNonNull(location, "location");
+        Objects.requireNonNull(runtimeConfig, "runtimeConfig");
+        Objects.requireNonNull(backgroundExecutor, "backgroundExecutor");
+
+        CacheKey key = new CacheKey(location, runtimeConfig.sampleRate());
+        CompiledModule cached = cache.get(key);
+        if (cached != null) {
+            return CompletableFuture.completedFuture(Optional.of(cached));
         }
-        return CompletableFuture.supplyAsync(
-                () -> loadBlocking(resourceManager, location, runtimeConfig),
-                backgroundExecutor);
+
+        CompletableFuture<Optional<CompiledModule>> existing = inFlight.get(key);
+        if (existing != null) {
+            return existing;
+        }
+
+        CompletableFuture<Optional<CompiledModule>> created = new CompletableFuture<>();
+        CompletableFuture<Optional<CompiledModule>> racer = inFlight.putIfAbsent(key, created);
+        if (racer != null) {
+            return racer;
+        }
+
+        backgroundExecutor.execute(() -> {
+            try {
+                Optional<CompiledModule> loaded = decodeAndCompileFromResources(key, resourceManager, runtimeConfig);
+                created.complete(loaded);
+            } catch (Throwable t) {
+                created.complete(Optional.empty());
+                LOGGER.error("Unexpected failure loading WTK resource {}", location, t);
+            } finally {
+                inFlight.remove(key, created);
+            }
+        });
+        return created;
     }
 
     /** Pure byte-array entry point usable in headless unit tests without a Minecraft ResourceManager. */
@@ -89,14 +131,43 @@ public final class WtkModuleRepository {
             ResourceLocation location,
             byte[] bytes,
             RuntimeConfig runtimeConfig) {
-        return compileBytes(new CacheKey(location, runtimeConfig.sampleRate()), bytes, runtimeConfig);
+        return compileBytes(
+                new CacheKey(location, runtimeConfig.sampleRate()),
+                bytes,
+                runtimeConfig,
+                generation.get());
     }
 
-    private Optional<CompiledModule> compileBytes(CacheKey key, byte[] bytes, RuntimeConfig runtimeConfig) {
+    private Optional<CompiledModule> decodeAndCompileFromResources(
+            CacheKey key,
+            ResourceManager resourceManager,
+            RuntimeConfig runtimeConfig) {
+        long loadGeneration = generation.get();
+        Optional<Resource> resOpt = resourceManager.getResource(key.location());
+        if (resOpt.isEmpty()) {
+            LOGGER.warn("WTK music resource not found: {}", key.location());
+            return Optional.empty();
+        }
+        try (InputStream in = resOpt.get().open()) {
+            byte[] bytes = in.readAllBytes();
+            return compileBytes(key, bytes, runtimeConfig, loadGeneration);
+        } catch (Exception ex) {
+            LOGGER.error("Failed to load WTK resource {}", key.location(), ex);
+            return Optional.empty();
+        }
+    }
+
+    private Optional<CompiledModule> compileBytes(
+            CacheKey key,
+            byte[] bytes,
+            RuntimeConfig runtimeConfig,
+            long loadGeneration) {
         try {
             ModuleData module = WtkCodec.decode(bytes);
             CompiledModule compiled = TrackerCompiler.compile(module, runtimeConfig);
-            cache.put(key, compiled);
+            if (generation.get() == loadGeneration) {
+                cache.put(key, compiled);
+            }
             return Optional.of(compiled);
         } catch (Exception ex) {
             LOGGER.error("Failed to decode or compile WTK resource {}", key.location(), ex);

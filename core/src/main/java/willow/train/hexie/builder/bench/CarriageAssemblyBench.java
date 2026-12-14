@@ -93,8 +93,16 @@ public final class CarriageAssemblyBench {
 
     public enum SlotState { EMPTY, LOADED_EDITING, CONFLICT_BLOCKED }
 
-    public record ExpandResult(boolean success, List<Cell> conflictingWorldCells, String message) {
+    public record ExpandResult(
+            boolean success,
+            List<Cell> conflictingWorldCells,
+            String message,
+            boolean requiresOverwriteConfirm) {
         public ExpandResult { conflictingWorldCells = List.copyOf(conflictingWorldCells); }
+
+        public ExpandResult(boolean success, List<Cell> conflictingWorldCells, String message) {
+            this(success, conflictingWorldCells, message, false);
+        }
     }
 
     public record ExtractResult(boolean success, StorageMediaRef floppyRef, CrhArchive archive, String message) {}
@@ -288,26 +296,12 @@ public final class CarriageAssemblyBench {
     }
 
     /**
-     * Inserts an empty Harmony Floppy only when the entire elevated capture box ({@link #boxMin()}..
-     * {@link #boxMax()}) is vacant in {@code worldSpace}; if any block occupies the capture area,
-     * records all blocking cells, transitions to {@link SlotState#CONFLICT_BLOCKED}, and rejects insertion.
+     * Inserts an empty Harmony Floppy to start building or packing directly in the elevated capture box
+     * without requiring the build area to be cleared first.
      */
     public ExpandResult insertEmptyFloppy(StorageMediaRef floppy, BlockSpace worldSpace) {
         Objects.requireNonNull(floppy, "floppy");
         Objects.requireNonNull(worldSpace, "worldSpace");
-        if (floppy.mediaKind() != StorageMediaRef.MediaKind.FLOPPY || !floppy.isEmpty()) {
-            return new ExpandResult(false, List.of(), "Requires an empty Harmony Floppy");
-        }
-        if (slotState == SlotState.LOADED_EDITING) {
-            return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
-        }
-        List<Cell> occupied = findOccupiedCaptureBoxCells(worldSpace);
-        if (!occupied.isEmpty()) {
-            this.lastConflicts = occupied;
-            this.slotState = SlotState.CONFLICT_BLOCKED;
-            return new ExpandResult(false, this.lastConflicts,
-                    "Build area is not empty: " + occupied.size() + " occupied cell(s) in capture area");
-        }
         return insertEmptyFloppy(floppy);
     }
 
@@ -315,9 +309,9 @@ public final class CarriageAssemblyBench {
      * Inserts a loaded Harmony Floppy and expands its carriage into the world capture box using
      * {@link MissingBlockMigration.BlockCapabilities#DEFAULT} for seamless legacy archive migration.
      *
-     * <p>Performs a strict non-destructive pre-expand conflict check across every block first;
-     * if ANY target world cell is occupied or out of bounds, refuses expansion without touching the
-     * world and records red conflict cells.
+     * <p>Performs a strict non-destructive pre-expand check across the capture box and every target cell first;
+     * if ANY cell is occupied while {@code allowOverwrite} is {@code false}, refuses expansion without touching
+     * the world and flags {@link ExpandResult#requiresOverwriteConfirm()}.
      */
     public ExpandResult insertAndExpand(
             StorageMediaRef floppy,
@@ -325,7 +319,21 @@ public final class CarriageAssemblyBench {
             ContentAssetStore assetStore,
             ArchiveParticipant.Registry participants) throws IOException {
         return insertAndExpand(
-                floppy, worldSpace, assetStore, participants, MissingBlockMigration.BlockCapabilities.DEFAULT);
+                floppy, worldSpace, assetStore, participants, MissingBlockMigration.BlockCapabilities.DEFAULT, false);
+    }
+
+    /**
+     * Inserts a loaded Harmony Floppy and expands its carriage into {@code worldSpace}, optionally
+     * overwriting overlapping cells and merging with non-overlapping blocks when {@code allowOverwrite} is {@code true}.
+     */
+    public ExpandResult insertAndExpand(
+            StorageMediaRef floppy,
+            BlockSpace worldSpace,
+            ContentAssetStore assetStore,
+            ArchiveParticipant.Registry participants,
+            boolean allowOverwrite) throws IOException {
+        return insertAndExpand(
+                floppy, worldSpace, assetStore, participants, MissingBlockMigration.BlockCapabilities.DEFAULT, allowOverwrite);
     }
 
     /**
@@ -338,6 +346,20 @@ public final class CarriageAssemblyBench {
             ContentAssetStore assetStore,
             ArchiveParticipant.Registry participants,
             MissingBlockMigration.BlockCapabilities migrationCapabilities) throws IOException {
+        return insertAndExpand(floppy, worldSpace, assetStore, participants, migrationCapabilities, false);
+    }
+
+    /**
+     * Inserts a loaded Harmony Floppy and expands its carriage into {@code worldSpace} with optional
+     * {@link MissingBlockMigration.BlockCapabilities} and overwrite-and-merge control.
+     */
+    public ExpandResult insertAndExpand(
+            StorageMediaRef floppy,
+            BlockSpace worldSpace,
+            ContentAssetStore assetStore,
+            ArchiveParticipant.Registry participants,
+            MissingBlockMigration.BlockCapabilities migrationCapabilities,
+            boolean allowOverwrite) throws IOException {
         Objects.requireNonNull(floppy, "floppy");
         Objects.requireNonNull(worldSpace, "worldSpace");
         Objects.requireNonNull(assetStore, "assetStore");
@@ -348,7 +370,7 @@ public final class CarriageAssemblyBench {
                     "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)");
         }
         if (floppy.isEmpty()) {
-            return insertEmptyFloppy(floppy, worldSpace);
+            return insertEmptyFloppy(floppy);
         }
         if (slotState == SlotState.LOADED_EDITING) {
             return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
@@ -436,37 +458,56 @@ public final class CarriageAssemblyBench {
             }
         }
 
-        // Non-destructive conflict scan: reject if ANY non-vacant block exists anywhere in the capture box
-        // (boxMin..boxMax) OR at any target archive / participant cell before touching the world.
-        Set<Cell> conflictSet = new LinkedHashSet<>();
-        Cell bMin = boxMin();
-        Cell bMax = boxMax();
-        for (int x = bMin.x(); x <= bMax.x(); x++) {
-            for (int y = bMin.y(); y <= bMax.y(); y++) {
-                for (int z = bMin.z(); z <= bMax.z(); z++) {
-                    Cell cell = new Cell(x, y, z);
-                    if (!BlockSpaceOps.isTargetVacant(worldSpace, cell, targetWorldBlocks.get(cell))) {
-                        conflictSet.add(cell);
+        // Always enforce world-bounds checks on every target cell before touching the world.
+        Set<Cell> outOfBounds = new LinkedHashSet<>();
+        for (Cell wc : targetWorldBlocks.keySet()) {
+            if (!worldSpace.inBounds(wc)) {
+                outOfBounds.add(wc);
+            }
+        }
+        for (Cell wc : extraParticipantTargetBlocks.keySet()) {
+            if (!worldSpace.inBounds(wc)) {
+                outOfBounds.add(wc);
+            }
+        }
+        for (Cell wc : sectionAttachmentWorldCells) {
+            if (!worldSpace.inBounds(wc)) {
+                outOfBounds.add(wc);
+            }
+        }
+        if (!outOfBounds.isEmpty()) {
+            this.lastConflicts = List.copyOf(outOfBounds);
+            this.slotState = SlotState.CONFLICT_BLOCKED;
+            return new ExpandResult(false, this.lastConflicts,
+                    "Expansion blocked: " + this.lastConflicts.size() + " cell(s) out of world bounds",
+                    false);
+        }
+
+        // Non-destructive occupied-block scan: when overwrite is not confirmed, reject if ANY non-vacant
+        // block exists in the capture box (boxMin..boxMax) or at any target archive / participant cell.
+        if (!allowOverwrite) {
+            Set<Cell> conflictSet = new LinkedHashSet<>();
+            Cell bMin = boxMin();
+            Cell bMax = boxMax();
+            for (int x = bMin.x(); x <= bMax.x(); x++) {
+                for (int y = bMin.y(); y <= bMax.y(); y++) {
+                    for (int z = bMin.z(); z <= bMax.z(); z++) {
+                        Cell cell = new Cell(x, y, z);
+                        if (!BlockSpaceOps.isTargetVacant(worldSpace, cell, targetWorldBlocks.get(cell))) {
+                            conflictSet.add(cell);
+                        }
                     }
                 }
             }
-        }
-        conflictSet.addAll(BlockSpaceOps.findConflicts(worldSpace, targetWorldBlocks));
-        if (!extraParticipantTargetBlocks.isEmpty()) {
-            conflictSet.addAll(BlockSpaceOps.findConflicts(worldSpace, extraParticipantTargetBlocks));
-        }
-        if (!sectionAttachmentWorldCells.isEmpty()) {
-            for (Cell wc : sectionAttachmentWorldCells) {
-                if (!worldSpace.inBounds(wc)) {
-                    conflictSet.add(wc);
-                }
+            conflictSet.addAll(BlockSpaceOps.findConflicts(worldSpace, targetWorldBlocks));
+            if (!extraParticipantTargetBlocks.isEmpty()) {
+                conflictSet.addAll(BlockSpaceOps.findConflicts(worldSpace, extraParticipantTargetBlocks));
             }
-        }
-        if (!conflictSet.isEmpty()) {
-            this.lastConflicts = List.copyOf(conflictSet);
-            this.slotState = SlotState.CONFLICT_BLOCKED;
-            return new ExpandResult(false, this.lastConflicts,
-                    "Expansion blocked: " + this.lastConflicts.size() + " occupied cell(s) in capture area");
+            if (!conflictSet.isEmpty()) {
+                return new ExpandResult(false, List.copyOf(conflictSet),
+                        "Expansion requires confirmation: " + conflictSet.size() + " occupied cell(s) in capture area",
+                        true);
+            }
         }
 
         // Snapshot pre-existing attachment IDs inside the capture volume (including air cells) and prior states
@@ -507,6 +548,17 @@ public final class CarriageAssemblyBench {
             }
 
             BlockSpaceOps.runAtomic(worldSpace, WriteMode.STRUCTURE_RAW, tx -> {
+                if (allowOverwrite) {
+                    // Replace attachments only on cells overwritten by the incoming carriage; keep non-overlapping attachments intact.
+                    Set<Cell> overwrittenCells = new LinkedHashSet<>(targetWorldBlocks.keySet());
+                    overwrittenCells.addAll(extraParticipantTargetBlocks.keySet());
+                    for (Cell wc : overwrittenCells) {
+                        List<AttachmentData> existingAtts = List.copyOf(worldSpace.attachmentsAt(wc));
+                        for (AttachmentData att : existingAtts) {
+                            tx.removeAttachment(wc, att.attachmentId());
+                        }
+                    }
+                }
                 tx.installTwoPhase(targetWorldBlocks);
                 ArchiveParticipant.ExpandContext expandCtx = new ArchiveParticipant.ExpandContext(
                         worldSpace, origin, rotSteps, WriteMode.STRUCTURE_RAW, true);

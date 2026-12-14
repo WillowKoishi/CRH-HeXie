@@ -217,9 +217,18 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
 
     public CarriageAssemblyBench bench() { return bench; }
 
-    public record FloppyOpResult(boolean success, String message, ItemStack floppy, int conflictCount) {
+    public record FloppyOpResult(
+            boolean success,
+            String message,
+            ItemStack floppy,
+            int conflictCount,
+            boolean requiresOverwriteConfirm) {
         public FloppyOpResult(boolean success, String message, ItemStack floppy) {
-            this(success, message, floppy, 0);
+            this(success, message, floppy, 0, false);
+        }
+
+        public FloppyOpResult(boolean success, String message, ItemStack floppy, int conflictCount) {
+            this(success, message, floppy, conflictCount, false);
         }
     }
 
@@ -254,6 +263,10 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     }
 
     public FloppyOpResult insertFloppyStack(Level level, ItemStack stack) {
+        return insertFloppyStack(level, stack, false);
+    }
+
+    public FloppyOpResult insertFloppyStack(Level level, ItemStack stack, boolean allowOverwrite) {
         if (stack == null || stack.isEmpty() || !(stack.getItem() instanceof HarmonyMediaItem mediaItem)) {
             return new FloppyOpResult(false, "Requires a Harmony Floppy", ItemStack.EMPTY);
         }
@@ -283,17 +296,20 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                 }
             }
             var res = bench.insertAndExpand(
-                    ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives());
+                    ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives(), allowOverwrite);
             if (res.success()) {
                 insertedStack = shellOf(stack);
                 NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
             }
-            syncToClients();
+            if (!res.requiresOverwriteConfirm()) {
+                syncToClients();
+            }
             return new FloppyOpResult(
                     res.success(),
                     res.message(),
                     res.success() ? mirrorFloppyStack() : ItemStack.EMPTY,
-                    res.conflictingWorldCells().size());
+                    res.conflictingWorldCells().size(),
+                    res.requiresOverwriteConfirm());
         } catch (IOException e) {
             return new FloppyOpResult(false, "Bench error: " + e.getMessage(), ItemStack.EMPTY);
         }
