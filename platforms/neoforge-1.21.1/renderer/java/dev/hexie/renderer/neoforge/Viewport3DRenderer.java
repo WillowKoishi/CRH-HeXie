@@ -230,7 +230,8 @@ public final class Viewport3DRenderer {
     private static final Matrix4f SCRATCH_MODEL = new Matrix4f();
     private static final Matrix4f SCRATCH_MV = new Matrix4f();
     private static final Matrix3f SCRATCH_NORMAL = new Matrix3f();
-    private static final float[] SCRATCH_MAT16 = new float[16];
+    private static final float[] SCRATCH_VIEW_PROJ16 = new float[16];
+    private static final float[] SCRATCH_MODEL16 = new float[16];
     private static final float[] SCRATCH_MAT9 = new float[9];
     private static final float[] SCRATCH_NORM9 = new float[9];
 
@@ -428,7 +429,7 @@ public final class Viewport3DRenderer {
             }
 
             SCRATCH_VIEW_PROJ.set(projection).mul(view);
-            SCRATCH_VIEW_PROJ.get(SCRATCH_MAT16);
+            SCRATCH_VIEW_PROJ.get(SCRATCH_VIEW_PROJ16);
             // Standard OpenGL RH-eye -> LH-NDC has det(proj * view) < 0; positive det indicates an extra reflection
             // (e.g. mirrored off-hand held-item matrix in renderWithMatrices).
             boolean vpFlipsWinding = SCRATCH_VIEW_PROJ.determinant() > 0.0f;
@@ -651,7 +652,7 @@ public final class Viewport3DRenderer {
     private static void executeOpaquePass(int lightingMode, boolean vpFlipsWinding,
                                           boolean forceNoCull, boolean forceOpaqueAlpha) {
         GlStateManager._glUseProgram(program);
-        glUniformMatrix4fv(locViewProj, false, SCRATCH_MAT16);
+        glUniformMatrix4fv(locViewProj, false, SCRATCH_VIEW_PROJ16);
         glUniform1i(locTex, 0);
         glUniform1i(locLightingMode, lightingMode);
         GlStateManager._glBindVertexArray(vao);
@@ -707,7 +708,7 @@ public final class Viewport3DRenderer {
         sortTranslucentBackToFront();
 
         GlStateManager._glUseProgram(program);
-        glUniformMatrix4fv(locViewProj, false, SCRATCH_MAT16);
+        glUniformMatrix4fv(locViewProj, false, SCRATCH_VIEW_PROJ16);
         glUniform1i(locTex, 0);
         glUniform1i(locLightingMode, lightingMode);
         GlStateManager._glBindVertexArray(vao);
@@ -1042,9 +1043,9 @@ public final class Viewport3DRenderer {
 
     private static void uploadDrawUniforms(DrawItem item, boolean forceOpaqueAlpha) {
         writePoseMatrices(item.pose, SCRATCH_MODEL, SCRATCH_NORMAL);
-        SCRATCH_MODEL.get(SCRATCH_MAT16);
+        SCRATCH_MODEL.get(SCRATCH_MODEL16);
         SCRATCH_NORMAL.get(SCRATCH_NORM9);
-        glUniformMatrix4fv(locModel, false, SCRATCH_MAT16);
+        glUniformMatrix4fv(locModel, false, SCRATCH_MODEL16);
         glUniformMatrix3fv(locNormalMat, false, SCRATCH_NORM9);
 
         InstanceStyle st = item.style;
