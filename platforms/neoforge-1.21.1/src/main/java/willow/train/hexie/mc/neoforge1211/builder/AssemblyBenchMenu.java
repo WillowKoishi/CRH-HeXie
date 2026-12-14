@@ -1,9 +1,11 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import java.util.Objects;
+import java.util.Optional;
 import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.ContainerListener;
 import net.minecraft.world.SimpleContainer;
@@ -14,10 +16,12 @@ import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.ContainerLevelAccess;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
 import willow.train.hexie.consist.model.TrainName;
+import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 
 /**
  * MC 1.21.1 container menu for the Carriage Assembly Bench (造车台) with live Harmony Floppy slot
@@ -37,11 +41,23 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
 
     private enum PendingInsertSource { CARRIED, MENU_SLOT, HOTBAR, OFFHAND }
 
+    private enum PendingInsertKind {
+        FLOPPY_OVERWRITE,
+        CREATE_CONVERT_CONFIRM,
+        CREATE_OVERWRITE_CONFIRM
+    }
+
     private record PendingInsert(
             int requestId,
+            PendingInsertKind kind,
             PendingInsertSource source,
             int sourceIndex,
-            ItemStack expectedSnapshot) {}
+            ItemStack expectedSnapshot,
+            @Nullable CreateSchematicBridge.ConversionResult conversionResult,
+            int prevWidthX,
+            int prevHeightY,
+            int prevLengthZ,
+            boolean hasSavedBounds) {}
 
     private final BlockPos benchPos;
     private ContainerLevelAccess access;
@@ -108,7 +124,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         addSlot(new Slot(floppyContainer, 0, FLOPPY_SLOT_X, FLOPPY_SLOT_Y) {
             @Override
             public boolean mayPlace(ItemStack stack) {
-                return isHarmonyFloppy(stack);
+                return isAcceptedDriveItem(stack);
             }
 
             @Override
@@ -133,6 +149,10 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         return stack != null && !stack.isEmpty()
                 && stack.getItem() instanceof HarmonyMediaItem media
                 && media.mediaKind() == StorageMediaRef.MediaKind.FLOPPY;
+    }
+
+    public static boolean isAcceptedDriveItem(ItemStack stack) {
+        return isHarmonyFloppy(stack) || CreateSchematicBridge.isCreateSchematic(stack);
     }
 
     public static boolean isXAxis(Face facing) {
@@ -212,7 +232,7 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     @Override
     public void clicked(int slotId, int button, ClickType clickType, Player player) {
         if (player != null && !player.level().isClientSide) {
-            this.pendingInsert = null;
+            cancelPendingInsert(player);
         }
         if (slotId == 0) {
             if (player == null || player.level().isClientSide) {
@@ -224,14 +244,18 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
 
         if (clickType == ClickType.QUICK_MOVE && slotId >= 1 && slotId < slots.size()) {
             Slot src = slots.get(slotId);
-            if (src.hasItem() && isHarmonyFloppy(src.getItem())) {
+            if (src.hasItem() && isAcceptedDriveItem(src.getItem())) {
                 if (player == null || player.level().isClientSide) {
                     return;
                 }
                 CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(player);
                 if (be != null && be.bench().slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING
                         && player instanceof ServerPlayer sp) {
-                    tryInsertFromSource(sp, be, PendingInsertSource.MENU_SLOT, slotId, src.getItem(), false);
+                    if (CreateSchematicBridge.isCreateSchematic(src.getItem())) {
+                        tryStartCreateSchematicInsert(sp, be, PendingInsertSource.MENU_SLOT, slotId, src.getItem());
+                    } else {
+                        tryInsertFromSource(sp, be, PendingInsertSource.MENU_SLOT, slotId, src.getItem(), false);
+                    }
                     return;
                 }
             }
@@ -258,6 +282,11 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                     if (isHarmonyFloppy(carried)) {
                         tryInsertFromSource(sp, be, PendingInsertSource.CARRIED, -1, carried, false);
                         return;
+                    } else if (CreateSchematicBridge.isCreateSchematic(carried)) {
+                        tryStartCreateSchematicInsert(sp, be, PendingInsertSource.CARRIED, -1, carried);
+                        return;
+                    } else if (CreateSchematicBridge.isEmptyCreateSchematic(carried)) {
+                        BuilderNetworkHandlers.sendStatusKey(sp, false, "message.hexie.builder.create_schematic_empty");
                     } else if (!carried.isEmpty() && carried.getItem() instanceof HarmonyMediaItem) {
                         BuilderNetworkHandlers.sendStatus(sp, false,
                                 "Assembly Bench accepts Harmony Floppy only (use Blueprint Table for Magneto-Optical Disc)");
@@ -307,16 +336,28 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                     ItemStack invStack = offhand
                             ? sp.getInventory().offhand.get(0)
                             : sp.getInventory().getItem(button);
-                    if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING && isHarmonyFloppy(invStack)) {
-                        tryInsertFromSource(
-                                sp,
-                                be,
-                                offhand ? PendingInsertSource.OFFHAND : PendingInsertSource.HOTBAR,
-                                offhand ? 0 : button,
-                                invStack,
-                                false);
-                        return;
-                    } else if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING && invStack.isEmpty()) {
+                    if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+                        if (isHarmonyFloppy(invStack)) {
+                            tryInsertFromSource(
+                                    sp,
+                                    be,
+                                    offhand ? PendingInsertSource.OFFHAND : PendingInsertSource.HOTBAR,
+                                    offhand ? 0 : button,
+                                    invStack,
+                                    false);
+                            return;
+                        } else if (CreateSchematicBridge.isCreateSchematic(invStack)) {
+                            tryStartCreateSchematicInsert(
+                                    sp,
+                                    be,
+                                    offhand ? PendingInsertSource.OFFHAND : PendingInsertSource.HOTBAR,
+                                    offhand ? 0 : button,
+                                    invStack);
+                            return;
+                        } else if (CreateSchematicBridge.isEmptyCreateSchematic(invStack)) {
+                            BuilderNetworkHandlers.sendStatusKey(sp, false, "message.hexie.builder.create_schematic_empty");
+                        }
+                    } else if (invStack.isEmpty()) {
                         var res = be.extractFloppyStack(sp.level(), sp.getGameProfile().getName());
                         if (res.success() && !res.floppy().isEmpty()) {
                             if (offhand) sp.getInventory().offhand.set(0, res.floppy());
@@ -349,9 +390,21 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         var res = be.insertFloppyStack(sp.level(), srcStack, allowOverwrite);
         if (res.requiresOverwriteConfirm() && !allowOverwrite) {
             int reqId = nextConfirmRequestId++;
-            this.pendingInsert = new PendingInsert(reqId, source, sourceIndex, srcStack.copyWithCount(1));
+            this.pendingInsert = new PendingInsert(
+                    reqId,
+                    PendingInsertKind.FLOPPY_OVERWRITE,
+                    source,
+                    sourceIndex,
+                    srcStack.copyWithCount(1),
+                    null,
+                    0,
+                    0,
+                    0,
+                    false);
             syncFloppySlotFromBench();
-            BuilderNetworkHandlers.sendBenchOverwriteConfirm(sp, containerId, benchPos, reqId, res.conflictCount());
+            BuilderNetworkHandlers.sendBenchOverwriteConfirm(
+                    sp, containerId, benchPos, reqId, res.conflictCount(),
+                    BuilderNetworkHandlers.CONFIRM_KIND_OVERWRITE_TWO_CLICK);
             broadcastFullState();
             return;
         }
@@ -389,14 +442,73 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         broadcastFullState();
     }
 
+    private void tryStartCreateSchematicInsert(
+            ServerPlayer sp,
+            CarriageAssemblyBenchBlockEntity be,
+            PendingInsertSource source,
+            int sourceIndex,
+            ItemStack srcStack) {
+        if (!(sp.level() instanceof ServerLevel sl)) {
+            broadcastFullState();
+            return;
+        }
+        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
+        if (storeOpt.isEmpty()) {
+            BuilderNetworkHandlers.sendStatus(sp, false, "Asset store unavailable");
+            broadcastFullState();
+            return;
+        }
+        CreateSchematicBridge.ConversionResult conv =
+                CreateSchematicBridge.inspectAndConvert(sl, srcStack, storeOpt.get());
+        if (conv == null || !conv.success() || conv.floppyRef() == null) {
+            if (conv != null && !conv.retainedAssets().isEmpty()) {
+                storeOpt.get().releaseAll(conv.retainedAssets());
+            }
+            String errKey = (conv != null && conv.errorKey() != null && !conv.errorKey().isBlank())
+                    ? conv.errorKey()
+                    : "message.hexie.builder.create_schematic_file_not_found";
+            if (conv != null && conv.errorArg() != null && !conv.errorArg().isEmpty()) {
+                BuilderNetworkHandlers.sendStatusKey(sp, false, errKey, conv.errorArg());
+            } else {
+                BuilderNetworkHandlers.sendStatusKey(sp, false, errKey);
+            }
+            syncFloppySlotFromBench();
+            broadcastFullState();
+            return;
+        }
+        int reqId = nextConfirmRequestId++;
+        this.pendingInsert = new PendingInsert(
+                reqId,
+                PendingInsertKind.CREATE_CONVERT_CONFIRM,
+                source,
+                sourceIndex,
+                srcStack.copyWithCount(1),
+                conv,
+                0,
+                0,
+                0,
+                false);
+        syncFloppySlotFromBench();
+        BuilderNetworkHandlers.sendBenchOverwriteConfirm(
+                sp, containerId, benchPos, reqId, 0,
+                BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT);
+        broadcastFullState();
+    }
+
     void handleOverwriteResponse(ServerPlayer sp, int requestId, boolean confirmed) {
         PendingInsert pending = this.pendingInsert;
         this.pendingInsert = null;
-        if (pending == null || pending.requestId() != requestId || !confirmed) {
+        if (pending == null) {
+            return;
+        }
+        if (pending.requestId() != requestId || !confirmed) {
+            cleanupAbortedPending(sp, pending);
+            broadcastFullState();
             return;
         }
         CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(sp);
         if (be == null || be.bench().slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+            cleanupAbortedPending(sp, pending);
             broadcastFullState();
             return;
         }
@@ -410,17 +522,148 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                     : ItemStack.EMPTY;
             case OFFHAND -> sp.getInventory().offhand.get(0);
         };
-        if (liveStack.isEmpty() || !isHarmonyFloppy(liveStack)
+        boolean itemTypeValid = pending.kind() == PendingInsertKind.FLOPPY_OVERWRITE
+                ? isHarmonyFloppy(liveStack)
+                : CreateSchematicBridge.isCreateSchematic(liveStack);
+        if (liveStack.isEmpty() || !itemTypeValid
                 || !ItemStack.isSameItemSameComponents(liveStack, pending.expectedSnapshot())) {
+            cleanupAbortedPending(sp, pending);
             broadcastFullState();
             return;
         }
-        tryInsertFromSource(sp, be, pending.source(), pending.sourceIndex(), liveStack, true);
+
+        switch (pending.kind()) {
+            case FLOPPY_OVERWRITE ->
+                    tryInsertFromSource(sp, be, pending.source(), pending.sourceIndex(), liveStack, true);
+            case CREATE_CONVERT_CONFIRM -> {
+                CreateSchematicBridge.ConversionResult conv = pending.conversionResult();
+                if (conv == null || conv.floppyRef() == null) {
+                    cleanupAbortedPending(sp, pending);
+                    broadcastFullState();
+                    return;
+                }
+                CarriageAssemblyBench bench = be.bench();
+                int prevW = bench.widthX();
+                int prevH = bench.heightY();
+                int prevL = bench.lengthZ();
+                int envW = clamp(conv.envelopeWidthX(),
+                        CarriageAssemblyBench.MIN_WIDTH_X, CarriageAssemblyBench.MAX_WIDTH_X);
+                int envH = clamp(conv.envelopeHeightY(),
+                        CarriageAssemblyBench.MIN_HEIGHT_Y, CarriageAssemblyBench.MAX_HEIGHT_Y);
+                int envL = clamp(conv.envelopeLengthZ(),
+                        CarriageAssemblyBench.MIN_LENGTH_Z, CarriageAssemblyBench.MAX_LENGTH_Z);
+                bench.setCaptureBounds(envW, envH, envL);
+                var res = be.insertConvertedFloppyRef(sp.level(), conv.floppyRef(), false);
+                if (res.requiresOverwriteConfirm()) {
+                    int nextReqId = nextConfirmRequestId++;
+                    this.pendingInsert = new PendingInsert(
+                            nextReqId,
+                            PendingInsertKind.CREATE_OVERWRITE_CONFIRM,
+                            pending.source(),
+                            pending.sourceIndex(),
+                            pending.expectedSnapshot(),
+                            conv,
+                            prevW,
+                            prevH,
+                            prevL,
+                            true);
+                    be.syncToClients();
+                    syncFloppySlotFromBench();
+                    BuilderNetworkHandlers.sendBenchState(sp, bench);
+                    BuilderNetworkHandlers.sendBenchOverwriteConfirm(
+                            sp, containerId, benchPos, nextReqId, res.conflictCount(),
+                            BuilderNetworkHandlers.CONFIRM_KIND_OVERWRITE_TWO_CLICK);
+                    broadcastFullState();
+                    return;
+                }
+                if (res.success()) {
+                    completeCreateSchematicSuccess(sp, be, pending, liveStack, res);
+                } else {
+                    bench.setCaptureBounds(prevW, prevH, prevL);
+                    if (!conv.retainedAssets().isEmpty()) {
+                        NeoForgeHexieServerState.assetStore()
+                                .ifPresent(store -> store.releaseAll(conv.retainedAssets()));
+                    }
+                    be.syncToClients();
+                    syncFloppySlotFromBench();
+                    BuilderNetworkHandlers.sendBenchState(sp, bench);
+                    sendInsertStatus(sp, res);
+                    broadcastFullState();
+                }
+            }
+            case CREATE_OVERWRITE_CONFIRM -> {
+                CreateSchematicBridge.ConversionResult conv = pending.conversionResult();
+                if (conv == null || conv.floppyRef() == null) {
+                    cleanupAbortedPending(sp, pending);
+                    broadcastFullState();
+                    return;
+                }
+                var res = be.insertConvertedFloppyRef(sp.level(), conv.floppyRef(), true);
+                if (res.success()) {
+                    completeCreateSchematicSuccess(sp, be, pending, liveStack, res);
+                } else {
+                    cleanupAbortedPending(sp, pending);
+                    syncFloppySlotFromBench();
+                    sendInsertStatus(sp, res);
+                    broadcastFullState();
+                }
+            }
+        }
+    }
+
+    private void completeCreateSchematicSuccess(
+            ServerPlayer sp,
+            CarriageAssemblyBenchBlockEntity be,
+            PendingInsert pending,
+            ItemStack liveStack,
+            CarriageAssemblyBenchBlockEntity.FloppyOpResult res) {
+        if (pending.source() == PendingInsertSource.CARRIED) {
+            liveStack.shrink(1);
+            if (liveStack.isEmpty()) {
+                setCarried(ItemStack.EMPTY);
+            }
+            ItemStack returned = pending.expectedSnapshot().copyWithCount(1);
+            if (!sp.getInventory().add(returned)) {
+                sp.drop(returned, false);
+            }
+        }
+        syncFloppySlotFromBench();
+        BuilderNetworkHandlers.sendBenchState(sp, be.bench());
+        sendInsertStatus(sp, res);
+        broadcastFullState();
+        BuilderNetworkHandlers.sendBenchCreateMorph(sp, containerId, benchPos);
+    }
+
+    private void cancelPendingInsert(@Nullable Player player) {
+        PendingInsert pending = this.pendingInsert;
+        this.pendingInsert = null;
+        if (pending != null) {
+            cleanupAbortedPending(player, pending);
+        }
+    }
+
+    private void cleanupAbortedPending(@Nullable Player player, PendingInsert pending) {
+        if (pending.hasSavedBounds()) {
+            CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(player);
+            if (be != null && be.bench().slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+                be.bench().setCaptureBounds(pending.prevWidthX(), pending.prevHeightY(), pending.prevLengthZ());
+                be.syncToClients();
+                if (player instanceof ServerPlayer sp) {
+                    BuilderNetworkHandlers.sendBenchState(sp, be.bench());
+                }
+            }
+        }
+        if (pending.conversionResult() != null && !pending.conversionResult().retainedAssets().isEmpty()) {
+            NeoForgeHexieServerState.assetStore()
+                    .ifPresent(store -> store.releaseAll(pending.conversionResult().retainedAssets()));
+        }
     }
 
     @Override
     public void removed(Player player) {
-        this.pendingInsert = null;
+        if (player == null || !player.level().isClientSide) {
+            cancelPendingInsert(player);
+        }
         super.removed(player);
     }
 

@@ -16,6 +16,7 @@ import willow.train.hexie.compat.create.blocks.SemaphoreEntityInit;
 import willow.train.hexie.compat.create.blocks.SignalPlacementFacingPacket;
 import willow.train.hexie.compat.create.blocks.StandardTrackPavingDataInit;
 import willow.train.hexie.compat.create.blocks.TrackBallastPacket;
+import willow.train.hexie.compat.create.builder.CreateSchematicConverter;
 import willow.train.hexie.compat.create.client.CreateCompatClientInit;
 import willow.train.hexie.compat.create.shadow.CreateConsoleTimetableBridge;
 import willow.train.hexie.compat.create.shadow.CreateShadowTrainManager;
@@ -23,6 +24,7 @@ import willow.train.hexie.compat.create.shadow.ShadowCarriageEntityInit;
 import willow.train.hexie.compat.create.signal.CreateOccupancyBridge;
 import willow.train.hexie.compat.create.signal.CreateSignalDispatchBridge;
 import willow.train.hexie.compat.create.track.CreateTrackGraphBridge;
+import willow.train.hexie.mc.neoforge1211.builder.CreateSchematicBridge;
 import willow.train.hexie.mc.neoforge1211.itrains.NeoForgeITrainsBridge;
 import willow.train.hexie.mc.neoforge1211.packs.NeoForgeCreativeTabs;
 
@@ -90,6 +92,7 @@ public final class HexieCreateCompatBootstrap {
             CreateConsoleTimetableBridge.register();
             CreateSignalDispatchBridge.register();
             CreateOccupancyBridge.register();
+            CreateSchematicBridge.register(new CreateSchematicConverter());
         });
     }
 }

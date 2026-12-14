@@ -315,6 +315,39 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         }
     }
 
+    public FloppyOpResult insertConvertedFloppyRef(Level level, StorageMediaRef ref, boolean allowOverwrite) {
+        if (ref == null || !ref.isLoaded() || ref.mediaKind() != StorageMediaRef.MediaKind.FLOPPY) {
+            return new FloppyOpResult(false, "Requires a loaded Harmony Floppy reference", ItemStack.EMPTY);
+        }
+        if (bench.slotState() == CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+            return new FloppyOpResult(false, "Bench already holds an active floppy", ItemStack.EMPTY);
+        }
+        Optional<ContentAssetStore> storeOpt = NeoForgeHexieServerState.assetStore();
+        if (storeOpt.isEmpty()) {
+            return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
+        }
+        ContentAssetStore assetStore = storeOpt.get();
+        try {
+            var res = bench.insertAndExpand(
+                    ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives(), allowOverwrite);
+            if (res.success()) {
+                insertedStack = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
+                NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
+            }
+            if (!res.requiresOverwriteConfirm()) {
+                syncToClients();
+            }
+            return new FloppyOpResult(
+                    res.success(),
+                    res.message(),
+                    res.success() ? mirrorFloppyStack() : ItemStack.EMPTY,
+                    res.conflictingWorldCells().size(),
+                    res.requiresOverwriteConfirm());
+        } catch (IOException e) {
+            return new FloppyOpResult(false, "Bench error: " + e.getMessage(), ItemStack.EMPTY);
+        }
+    }
+
     public FloppyOpResult extractFloppyStack(Level level, String authorName) {
         if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
             return new FloppyOpResult(false, "No active floppy inserted in Assembly Bench", ItemStack.EMPTY);

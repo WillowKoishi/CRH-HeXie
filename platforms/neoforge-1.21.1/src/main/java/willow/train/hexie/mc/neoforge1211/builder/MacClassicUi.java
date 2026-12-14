@@ -1,6 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -249,6 +250,17 @@ final class MacClassicUi {
     static void renderMacStatusFace(GuiGraphics gui, Font font, int x, int y,
                                     FaceMood mood, String caption, String sadHexCode, long sadStartedMs,
                                     FloppyDriveAnimator drive) {
+        renderMacStatusFace(gui, font, x, y, mood, caption, sadHexCode, sadStartedMs, drive, null);
+    }
+
+    /**
+     * Renders the left CRT companion card, optionally playing a 6-style Create-schematic-to-floppy
+     * morph animation in place of the static media/face icon while active.
+     */
+    static void renderMacStatusFace(GuiGraphics gui, Font font, int x, int y,
+                                    FaceMood mood, String caption, String sadHexCode, long sadStartedMs,
+                                    FloppyDriveAnimator drive,
+                                    @Nullable CreateToFloppyMorphAnimator morphAnim) {
         int boxX = x + STATUS_BOX_X;
         int boxY = y + STATUS_BOX_Y;
         int centerX = boxX + STATUS_BOX_W / 2;
@@ -272,9 +284,12 @@ final class MacClassicUi {
 
         int artX = centerX - 18 + shakeX;
         int artY = boxY + 6;
+        boolean morphActive = mood != FaceMood.SAD && morphAnim != null && morphAnim.isActive();
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-        if (mood != FaceMood.SAD && drive.hasPreview()) {
+        if (morphActive) {
+            morphAnim.renderInStatusBox(gui, font, x, y);
+        } else if (mood != FaceMood.SAD && drive.hasPreview()) {
             drive.medium.draw(gui, centerX - 24, boxY + 1, 48);
         } else {
             gui.blit(WIDGETS_TEX, artX, artY, spriteU, 0, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
@@ -288,7 +303,14 @@ final class MacClassicUi {
         } else {
             String cap = font.plainSubstrByWidth(caption == null ? "" : caption, STATUS_BOX_W - 6);
             int capCol = mood == FaceMood.HAPPY ? COL_OK_GREEN : COL_MUTED_INK;
-            gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 52, capCol, false);
+            if (morphActive) {
+                gui.pose().pushPose();
+                gui.pose().translate(0.0f, 0.0f, 195.0f);
+                gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 52, capCol, false);
+                gui.pose().popPose();
+            } else {
+                gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 52, capCol, false);
+            }
         }
     }
 

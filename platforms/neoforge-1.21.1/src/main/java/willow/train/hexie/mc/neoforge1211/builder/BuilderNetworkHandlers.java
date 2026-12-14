@@ -122,7 +122,11 @@ public final class BuilderNetworkHandlers {
     public static final PacketId BENCH_STATE_S2C = new PacketId(HexieCore.MOD_ID, "builder/bench_state_s2c");
     public static final PacketId BENCH_OVERWRITE_CONFIRM_S2C = new PacketId(HexieCore.MOD_ID, "builder/bench_overwrite_confirm_s2c");
     public static final PacketId BENCH_OVERWRITE_RESPONSE_C2S = new PacketId(HexieCore.MOD_ID, "builder/bench_overwrite_response_c2s");
+    public static final PacketId BENCH_CREATE_MORPH_S2C = new PacketId(HexieCore.MOD_ID, "builder/bench_create_morph_s2c");
     public static final PacketId MEDIA_FLIP_DEPLOY_C2S = new PacketId(HexieCore.MOD_ID, "builder/media_flip_deploy_c2s");
+
+    public static final int CONFIRM_KIND_OVERWRITE_TWO_CLICK = 0;
+    public static final int CONFIRM_KIND_CREATE_CONVERT = 1;
 
     /** 256 KiB per streaming chunk (4x below NetworkChannel 1 MiB frame limit, ~10.6x fewer packets than 24 KiB). */
     public static final int STREAM_CHUNK_BYTES = 256 * 1024;
@@ -143,6 +147,11 @@ public final class BuilderNetworkHandlers {
                                   String title, int floorHeight, int widthX, int heightY, int lengthZ,
                                   boolean xAxis, String trainName) {}
         default void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount) {}
+        default void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount,
+                                             int confirmKind) {
+            onBenchOverwriteConfirm(containerId, benchPos, requestId, occupiedCount);
+        }
+        default void onBenchCreateMorph(int containerId, BlockPos benchPos) {}
     }
 
     /** Server-side incoming C2S upload stream or client-side incoming S2C download stream (backed by temp file + incremental SHA-256). */
@@ -445,9 +454,19 @@ public final class BuilderNetworkHandlers {
                 BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
                 int requestId = in.readInt();
                 int occupiedCount = Math.max(0, in.readInt());
-                clientSink.onBenchOverwriteConfirm(containerId, pos, requestId, occupiedCount);
+                int confirmKind = in.available() > 0 ? in.readUnsignedByte() : CONFIRM_KIND_OVERWRITE_TWO_CLICK;
+                clientSink.onBenchOverwriteConfirm(containerId, pos, requestId, occupiedCount, confirmKind);
             } catch (IOException ex) {
                 LOGGER.debug("Failed to decode bench overwrite confirm payload", ex);
+            }
+        });
+        HexieCore.network().register(PacketDirection.S2C, BENCH_CREATE_MORPH_S2C, (ctx, payload) -> {
+            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+                int containerId = in.readInt();
+                BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
+                clientSink.onBenchCreateMorph(containerId, pos);
+            } catch (IOException ex) {
+                LOGGER.debug("Failed to decode bench create morph payload", ex);
             }
         });
 
@@ -1836,7 +1855,12 @@ public final class BuilderNetworkHandlers {
 
     static void sendBenchOverwriteConfirm(
             ServerPlayer player, int containerId, BlockPos pos, int requestId, int occupiedCount) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(32);
+        sendBenchOverwriteConfirm(player, containerId, pos, requestId, occupiedCount, CONFIRM_KIND_OVERWRITE_TWO_CLICK);
+    }
+
+    static void sendBenchOverwriteConfirm(
+            ServerPlayer player, int containerId, BlockPos pos, int requestId, int occupiedCount, int confirmKind) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(36);
         try (DataOutputStream out = new DataOutputStream(baos)) {
             out.writeInt(containerId);
             out.writeInt(pos.getX());
@@ -1844,11 +1868,26 @@ public final class BuilderNetworkHandlers {
             out.writeInt(pos.getZ());
             out.writeInt(requestId);
             out.writeInt(Math.max(0, occupiedCount));
+            out.writeByte(confirmKind & 0xFF);
         } catch (IOException ex) {
             LOGGER.debug("Failed to encode bench overwrite confirm", ex);
             return;
         }
         HexieCore.network().sendToPlayer(player.getUUID(), BENCH_OVERWRITE_CONFIRM_S2C, baos.toByteArray());
+    }
+
+    static void sendBenchCreateMorph(ServerPlayer player, int containerId, BlockPos pos) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(20);
+        try (DataOutputStream out = new DataOutputStream(baos)) {
+            out.writeInt(containerId);
+            out.writeInt(pos.getX());
+            out.writeInt(pos.getY());
+            out.writeInt(pos.getZ());
+        } catch (IOException ex) {
+            LOGGER.debug("Failed to encode bench create morph", ex);
+            return;
+        }
+        HexieCore.network().sendToPlayer(player.getUUID(), BENCH_CREATE_MORPH_S2C, baos.toByteArray());
     }
 
     static void sendBenchState(ServerPlayer player, CarriageAssemblyBench bench) {

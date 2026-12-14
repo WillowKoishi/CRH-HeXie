@@ -41,10 +41,12 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     private boolean overwriteConfirmOpen;
     private int overwriteConfirmRequestId;
     private int overwriteConfirmClicks;
+    private int overwriteConfirmKind;
 
     private StorageMediaRef mediaSummary;
     private boolean prefab;
     private final MacClassicUi.FloppyDriveAnimator driveAnim = new MacClassicUi.FloppyDriveAnimator();
+    private final CreateToFloppyMorphAnimator createMorphAnim = new CreateToFloppyMorphAnimator();
 
     private EditBox titleBox;
     private EditBox trainNameBox;
@@ -239,16 +241,29 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
             }
 
             @Override
-            public void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount) {
+            public void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount,
+                                                int confirmKind) {
                 if (containerId != menu.containerId || !menu.benchPos().equals(benchPos)) {
                     return;
                 }
                 overwriteConfirmOpen = true;
                 overwriteConfirmRequestId = requestId;
                 overwriteConfirmClicks = 0;
+                overwriteConfirmKind = confirmKind;
                 if (titleBox != null) titleBox.setFocused(false);
                 if (trainNameBox != null) trainNameBox.setFocused(false);
                 setFocused(null);
+            }
+
+            @Override
+            public void onBenchCreateMorph(int containerId, BlockPos benchPos) {
+                if (containerId != menu.containerId || !menu.benchPos().equals(benchPos)) {
+                    return;
+                }
+                ItemStack floppyIcon = menu.floppyStack().isEmpty()
+                        ? new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get())
+                        : menu.floppyStack().copyWithCount(1);
+                createMorphAnim.startRandom(CreateSchematicBridge.createDisplaySchematicIcon(), floppyIcon);
             }
         };
         BuilderNetworkHandlers.setClientSink(sink);
@@ -338,7 +353,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                 ConfirmDialogLayout layout = computeConfirmDialogLayout();
                 if (isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H)) {
                     playUiClickSound();
-                    if (++overwriteConfirmClicks >= 2) {
+                    int requiredClicks = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT ? 1 : 2;
+                    if (++overwriteConfirmClicks >= requiredClicks) {
                         resolveOverwriteConfirm(true);
                     }
                 } else if (isInRect(mouseX, mouseY, layout.noX(), layout.btnY(), CONFIRM_NO_BTN_W, CONFIRM_BTN_H)) {
@@ -366,7 +382,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
         if ((overDriveSlot || overDriveArea) && (button == 0 || button == 1)) {
             ItemStack carried = menu.getCarried();
-            if (!carried.isEmpty() && !AssemblyBenchMenu.isHarmonyFloppy(carried)) {
+            if (!carried.isEmpty() && !AssemblyBenchMenu.isAcceptedDriveItem(carried)
+                    && !CreateSchematicBridge.isEmptyCreateSchematic(carried)) {
                 rejectUnsupportedItem(carried);
                 return true;
             }
@@ -416,7 +433,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
             if (minecraft != null && minecraft.player != null) {
                 if (minecraft.options.keySwapOffhand.matches(keyCode, scanCode)) {
                     ItemStack offhand = minecraft.player.getOffhandItem();
-                    if (!offhand.isEmpty() && !AssemblyBenchMenu.isHarmonyFloppy(offhand)) {
+                    if (!offhand.isEmpty() && !AssemblyBenchMenu.isAcceptedDriveItem(offhand)
+                            && !CreateSchematicBridge.isEmptyCreateSchematic(offhand)) {
                         rejectUnsupportedItem(offhand);
                         return true;
                     }
@@ -424,7 +442,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                 for (int i = 0; i < 9; i++) {
                     if (minecraft.options.keyHotbarSlots[i].matches(keyCode, scanCode)) {
                         ItemStack hot = minecraft.player.getInventory().getItem(i);
-                        if (!hot.isEmpty() && !AssemblyBenchMenu.isHarmonyFloppy(hot)) {
+                        if (!hot.isEmpty() && !AssemblyBenchMenu.isAcceptedDriveItem(hot)
+                                && !CreateSchematicBridge.isEmptyCreateSchematic(hot)) {
                             rejectUnsupportedItem(hot);
                             return true;
                         }
@@ -488,6 +507,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         overwriteConfirmOpen = false;
         overwriteConfirmRequestId = 0;
         overwriteConfirmClicks = 0;
+        overwriteConfirmKind = 0;
+        createMorphAnim.stop();
         super.removed();
         BuilderNetworkHandlers.clearClientSink(sink);
     }
@@ -498,6 +519,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         overwriteConfirmOpen = false;
         overwriteConfirmRequestId = 0;
         overwriteConfirmClicks = 0;
+        overwriteConfirmKind = 0;
         BuilderNetworkHandlers.sendBenchOverwriteResponse(menu.containerId, menu.benchPos(), reqId, confirmed);
     }
 
@@ -517,7 +539,10 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
             int textStartY, int yesX, int noX, int btnY) {}
 
     private ConfirmDialogLayout computeConfirmDialogLayout() {
-        Component msg = Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_message");
+        Component msg = Component.translatable(
+                overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT
+                        ? "gui.hexie.assembly_bench.create_confirm_message"
+                        : "gui.hexie.assembly_bench.overwrite_confirm_message");
         List<FormattedCharSequence> lines = font.split(msg, CONFIRM_DIALOG_W - 24);
         int textHeight = Math.max(1, lines.size()) * 11;
         int dh = Math.max(76, 16 + textHeight + 12 + CONFIRM_BTN_H + 12);
@@ -557,9 +582,11 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
             boolean yesHovered = isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H);
             boolean noHovered = isInRect(mouseX, mouseY, layout.noX(), layout.btnY(), CONFIRM_NO_BTN_W, CONFIRM_BTN_H);
-            Component yesLabel = Component.translatable(overwriteConfirmClicks == 0
-                    ? "gui.hexie.assembly_bench.overwrite_confirm_yes_2"
-                    : "gui.hexie.assembly_bench.overwrite_confirm_yes_1");
+            Component yesLabel = overwriteConfirmKind == BuilderNetworkHandlers.CONFIRM_KIND_CREATE_CONVERT
+                    ? Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_yes")
+                    : Component.translatable(overwriteConfirmClicks == 0
+                            ? "gui.hexie.assembly_bench.overwrite_confirm_yes_2"
+                            : "gui.hexie.assembly_bench.overwrite_confirm_yes_1");
 
             MacClassicUi.drawMacButton(gui, font,
                     layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H,
@@ -619,7 +646,7 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
         MacClassicUi.drawValueBox(gui, x + RIGHT_VAL_X, y + 62, VAL_BOX_W, STEP_H);
         MacClassicUi.drawValueBox(gui, x + RIGHT_VAL_X, y + 80, VAL_BOX_W, STEP_H);
 
-        // Left CRT companion: inserted media or the idle/error face
+        // Left CRT companion: inserted media, morph animation, or the idle/error face
         MacClassicUi.FaceMood mood = sadActive ? MacClassicUi.FaceMood.SAD
                 : (hasMedia ? MacClassicUi.FaceMood.HAPPY : MacClassicUi.FaceMood.IDLE);
         String faceCaption = driveAnim.isSadActive()
@@ -630,7 +657,8 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                 : (hasMedia ? Component.translatable("gui.hexie.assembly_bench.badge_editing").getString()
                 : Component.translatable("gui.hexie.mac.insert_disk").getString()))));
         String sadCode = driveAnim.isSadActive() ? driveAnim.sadHexCode() : "0F00C0";
-        MacClassicUi.renderMacStatusFace(gui, font, x, y, mood, faceCaption, sadCode, driveAnim.sadStartMs(), driveAnim);
+        MacClassicUi.renderMacStatusFace(
+                gui, font, x, y, mood, faceCaption, sadCode, driveAnim.sadStartMs(), driveAnim, createMorphAnim);
     }
 
     @Override
