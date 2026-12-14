@@ -48,7 +48,7 @@ public class FreePaintRoofBlock extends BaseEntityBlock {
     public static final BooleanProperty OPEN = BlockStateProperties.OPEN;
 
     public FreePaintRoofBlock(Properties properties) {
-        super(properties.noOcclusion().dynamicShape());
+        super(properties.noOcclusion().dynamicShape().forceSolidOn());
         registerDefaultState(stateDefinition.any()
                 .setValue(FACING, Direction.NORTH)
                 .setValue(OPEN, false));

@@ -41,27 +41,27 @@ public final class NeoForgeCustomRegistries {
 
     public static final DeferredBlock<FreePlaceBlock> FREE_PLACE = BLOCKS.register(
             "free_place", () -> new FreePlaceBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.NONE).strength(1.5f, 3.0f).sound(SoundType.STONE).noOcclusion().dynamicShape()));
+                    .mapColor(MapColor.NONE).strength(1.5f, 3.0f).sound(SoundType.STONE).noOcclusion().dynamicShape().forceSolidOn()));
 
     public static final DeferredBlock<FreePaintPanelBlock> FREE_PAINT_PANEL = BLOCKS.register(
             "free_paint_panel", () -> new FreePaintPanelBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape()));
+                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn()));
 
     public static final DeferredBlock<FreePaintRoofBlock> FREE_PAINT_ROOF = BLOCKS.register(
             "free_paint_roof", () -> new FreePaintRoofBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape()));
+                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn()));
 
     public static final DeferredBlock<FreePaintOmniBlock> FREE_PAINT_OMNI = BLOCKS.register(
             "free_paint_omni", () -> new FreePaintOmniBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape()));
+                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn()));
 
     public static final DeferredBlock<ModelWorkbenchBlock> MODEL_WORKBENCH = BLOCKS.register(
             "model_workbench", () -> new ModelWorkbenchBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape()));
+                    .mapColor(MapColor.METAL).strength(1.5f, 3.0f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn()));
 
     public static final DeferredBlock<ModelWorkbenchColliderBlock> MODEL_WORKBENCH_COLLIDER = BLOCKS.register(
             "model_workbench_collider", () -> new ModelWorkbenchColliderBlock(BlockBehaviour.Properties.of()
-                    .mapColor(MapColor.NONE).strength(-1.0f, 3600000.0f).noOcclusion().noLootTable().dynamicShape()));
+                    .mapColor(MapColor.NONE).strength(-1.0f, 3600000.0f).noOcclusion().noLootTable().dynamicShape().forceSolidOn()));
 
     // ---- Z9 + Z0-iTrains Items ----
 

@@ -11,6 +11,7 @@ java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(17)
     }
+    withSourcesJar()
 }
 
 legacyForge {
@@ -181,6 +182,7 @@ tasks.named('processResources', ProcessResources).configure {
             mod_name           : mod_name,
             mod_version        : mod_version,
             mod_license        : mod_license,
+            mod_main_license   : mod_main_license,
             minecraft_version  : mc_1_20_1_version,
             forge_version_range: '[47,)'
     ]
@@ -208,8 +210,39 @@ tasks.named('processResources', ProcessResources).configure {
     from(rootProject.ext.hexieMergedCreativeCatalogDir)
 }
 
-tasks.named('jar', Jar).configure {
-    dependsOn(':core:classes')
-    from(project(':core').sourceSets.main.output)
+rootProject.ext.hexieConfigureComplianceJars(project)
+
+def fontsJar = tasks.register('fontsJar', Jar) {
+    rootProject.ext.hexieConfigureFontsJar(
+            delegate,
+            mc_1_20_1_version,
+            'Forge',
+            rootProject.file('resources/fonts/forge-1.20.1'),
+            'META-INF/mods.toml'
+    )
+}
+
+def artSourcesZip = tasks.register('artSourcesZip', Zip) {
+    rootProject.ext.hexieConfigureArtSourcesZip(delegate)
+}
+
+tasks.named('sourcesJar', Jar).configure {
+    destinationDirectory = layout.buildDirectory.dir('sources')
+    from(project(':core').sourceSets.main.allJava)
+    from(rootProject.file('resources/fonts/common/META-INF/THIRD_PARTY_NOTICES.txt')) {
+        into 'META-INF/licenses/sign-fonts'
+    }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.named('jar', Jar).configure {
+    dependsOn(':core:classes', fontsJar)
+    from(project(':core').sourceSets.main.output)
+    exclude rootProject.ext.hexieFontResourcePatterns
+    exclude 'META-INF/licenses/willowtracker/**'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+tasks.named('assemble').configure {
+    dependsOn(fontsJar, artSourcesZip)
 }

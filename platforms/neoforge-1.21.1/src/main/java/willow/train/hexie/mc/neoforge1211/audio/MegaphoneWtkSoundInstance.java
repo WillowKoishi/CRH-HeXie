@@ -3,6 +3,7 @@ package willow.train.hexie.mc.neoforge1211.audio;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -38,8 +39,9 @@ import willow.train.hexie.station.facilities.StationFacilities;
  *       {@link SoundSource#MASTER} buses.</li>
  *   <li>Uses {@link Attenuation#LINEAR} with a 64-block spatial falloff radius centered on the megaphone block
  *       while keeping {@code volume = 1.0F} so the Records slider scales linearly across 0%–100%.</li>
- *   <li>Overrides NeoForge's {@link #getStream} to decode/compile the {@code .wtk} asynchronously on
- *       {@link Util#backgroundExecutor()} and stream mono PCM16 via {@link WillowTrackerAudioStream}.</li>
+ *   <li>Overrides NeoForge's {@link #getStream} to decode/compile the {@code .wtk} and pre-render
+ *       progressive startup buffers on a dedicated background audio executor so OpenAL's
+ *       {@code Sound engine} thread never stalls during {@code attachBufferStream} or {@code updateStream}.</li>
  *   <li>Stops automatically if the megaphone block is removed, the chunk unloads, or the track finishes.</li>
  * </ul>
  */
@@ -54,7 +56,9 @@ public final class MegaphoneWtkSoundInstance extends AbstractTickableSoundInstan
     private final BlockPos pos;
     private final ResourceLocation trackLocation;
     private final WtkModuleRepository repository;
+    private final Executor audioRenderExecutor;
     private final Runnable onStopped;
+    private final AtomicBoolean cancelled = new AtomicBoolean(false);
     private final AtomicBoolean stopCallbackFired = new AtomicBoolean(false);
     private volatile WillowTrackerAudioStream activeStream;
     private int tickCounter;
@@ -64,10 +68,20 @@ public final class MegaphoneWtkSoundInstance extends AbstractTickableSoundInstan
             ResourceLocation trackLocation,
             WtkModuleRepository repository,
             Runnable onStopped) {
+        this(pos, trackLocation, repository, Util.backgroundExecutor(), onStopped);
+    }
+
+    public MegaphoneWtkSoundInstance(
+            BlockPos pos,
+            ResourceLocation trackLocation,
+            WtkModuleRepository repository,
+            Executor audioRenderExecutor,
+            Runnable onStopped) {
         super(SOUND_EVENT, SoundSource.RECORDS, SoundInstance.createUnseededRandom());
         this.pos = Objects.requireNonNull(pos, "pos").immutable();
         this.trackLocation = Objects.requireNonNull(trackLocation, "trackLocation");
         this.repository = Objects.requireNonNull(repository, "repository");
+        this.audioRenderExecutor = Objects.requireNonNull(audioRenderExecutor, "audioRenderExecutor");
         this.onStopped = onStopped;
         this.x = this.pos.getX() + 0.5D;
         this.y = this.pos.getY() + 0.5D;
@@ -105,7 +119,7 @@ public final class MegaphoneWtkSoundInstance extends AbstractTickableSoundInstan
             SoundBufferLibrary soundBuffers,
             Sound sound,
             boolean looping) {
-        if (this.isStopped()) {
+        if (isCancelledOrStopped()) {
             return CompletableFuture.completedFuture(WillowTrackerAudioStream.EMPTY);
         }
         Minecraft mc = Minecraft.getInstance();
@@ -116,24 +130,31 @@ public final class MegaphoneWtkSoundInstance extends AbstractTickableSoundInstan
                 .build();
 
         return CompletableFuture.supplyAsync(() -> {
-            if (this.isStopped()) {
+            if (isCancelledOrStopped()) {
                 return WillowTrackerAudioStream.EMPTY;
             }
             Optional<CompiledModule> compiledOpt = repository.loadBlocking(
                     resourceManager, trackLocation, runtimeConfig);
-            if (compiledOpt.isEmpty() || this.isStopped()) {
+            if (compiledOpt.isEmpty() || isCancelledOrStopped()) {
                 stopPlayback();
                 return WillowTrackerAudioStream.EMPTY;
             }
             TrackerPlayer player = TrackerEngine.create(compiledOpt.get(), runtimeConfig);
-            WillowTrackerAudioStream stream = new WillowTrackerAudioStream(player, false);
-            if (this.isStopped()) {
+            WillowTrackerAudioStream stream = new WillowTrackerAudioStream(player, false, audioRenderExecutor);
+            this.activeStream = stream;
+            if (isCancelledOrStopped()) {
+                this.activeStream = null;
                 stream.close();
                 return WillowTrackerAudioStream.EMPTY;
             }
-            this.activeStream = stream;
+            stream.prefillInitialBuffers(this::isCancelledOrStopped);
+            if (isCancelledOrStopped()) {
+                this.activeStream = null;
+                stream.close();
+                return WillowTrackerAudioStream.EMPTY;
+            }
             return stream;
-        }, Util.backgroundExecutor());
+        }, audioRenderExecutor);
     }
 
     @Override
@@ -168,6 +189,7 @@ public final class MegaphoneWtkSoundInstance extends AbstractTickableSoundInstan
     }
 
     public void stopPlayback() {
+        cancelled.set(true);
         this.stop();
         WillowTrackerAudioStream stream = this.activeStream;
         this.activeStream = null;
@@ -179,7 +201,11 @@ public final class MegaphoneWtkSoundInstance extends AbstractTickableSoundInstan
         }
     }
 
-    private static int detectOpenAlSampleRate() {
+    private boolean isCancelledOrStopped() {
+        return cancelled.get() || this.isStopped();
+    }
+
+    static int detectOpenAlSampleRate() {
         try {
             long ctx = ALC10.alcGetCurrentContext();
             if (ctx != 0L) {

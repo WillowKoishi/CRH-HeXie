@@ -15,6 +15,7 @@ subprojects {
 }
 
 apply from: file('gradle/resources.gradle')
+apply from: file('gradle/compliance.gradle')
 
 // =============================================================================
 // Root Entry Tasks — Categorized by Platform (Standard Mod Projects)
@@ -48,10 +49,31 @@ def sourcePackages1211 = tasks.register('sourcePackages1211', Sync) {
     into layout.buildDirectory.dir('sources')
 }
 
+def verifyCompliance1211 = tasks.register('verifyCompliance1211') {
+    group = 'verification'
+    description = 'Verifies compliance metadata and packaged notices in 1.21.1 NeoForge release and source artifacts.'
+    dependsOn 'verifyCompliance',
+            ':platforms:neoforge-1.21.1:jar',
+            ':platforms:neoforge-1.21.1:fontsJar',
+            ':platforms:neoforge-1.21.1:sourcesJar',
+            ':platforms:neoforge-1.21.1:artSourcesZip'
+    doLast {
+        def nf = project(':platforms:neoforge-1.21.1')
+        rootProject.ext.hexieVerifyPlatformArtifacts([
+                mainJar       : nf.tasks.named('jar').get().archiveFile.get().asFile,
+                fontsJar      : nf.tasks.named('fontsJar').get().archiveFile.get().asFile,
+                sourcesJar    : nf.tasks.named('sourcesJar').get().archiveFile.get().asFile,
+                artSourcesZip : nf.tasks.named('artSourcesZip').get().archiveFile.get().asFile,
+                descriptorPath: 'META-INF/neoforge.mods.toml',
+                isNeoForge    : true
+        ])
+    }
+}
+
 tasks.register('build1211') {
     group = 'hexie - 1.21.1 neoforge'
     description = "Builds unified 1.21.1 NeoForge mod (with bundled Create compat & migration), fonts, and source packages (${mod_version})."
-    dependsOn releasePackages1211, sourcePackages1211
+    dependsOn releasePackages1211, sourcePackages1211, verifyCompliance1211
 }
 
 tasks.register('runClient1211') {
@@ -73,12 +95,49 @@ tasks.register('compile1201') {
     dependsOn ':core:compileJava', ':platforms:forge-1.20.1:compileJava'
 }
 
-tasks.register('build1201', Copy) {
+def releasePackages1201 = tasks.register('releasePackages1201', Sync) {
     group = 'hexie - 1.20.1 forge'
-    description = "Builds Hexie-${mc_1_20_1_version}-Forge-${mod_version}.jar into build/libs."
-    dependsOn ':platforms:forge-1.20.1:jar'
+    description = 'Syncs 1.20.1 Forge main mod and HeXie Fonts into build/release-1.20.1.'
+    dependsOn ':platforms:forge-1.20.1:jar', ':platforms:forge-1.20.1:fontsJar'
     from project(':platforms:forge-1.20.1').tasks.named('jar')
-    into layout.buildDirectory.dir('libs')
+    from project(':platforms:forge-1.20.1').tasks.named('fontsJar')
+    into layout.buildDirectory.dir('release-1.20.1')
+}
+
+def sourcePackages1201 = tasks.register('sourcePackages1201', Sync) {
+    group = 'hexie - 1.20.1 forge'
+    description = 'Syncs 1.20.1 Forge sources and art-sources archives into build/sources-1.20.1.'
+    dependsOn ':platforms:forge-1.20.1:sourcesJar', ':platforms:forge-1.20.1:artSourcesZip'
+    from project(':platforms:forge-1.20.1').tasks.named('sourcesJar')
+    from project(':platforms:forge-1.20.1').tasks.named('artSourcesZip')
+    into layout.buildDirectory.dir('sources-1.20.1')
+}
+
+def verifyCompliance1201 = tasks.register('verifyCompliance1201') {
+    group = 'verification'
+    description = 'Verifies compliance metadata and packaged notices in 1.20.1 Forge release and source artifacts.'
+    dependsOn 'verifyCompliance',
+            ':platforms:forge-1.20.1:jar',
+            ':platforms:forge-1.20.1:fontsJar',
+            ':platforms:forge-1.20.1:sourcesJar',
+            ':platforms:forge-1.20.1:artSourcesZip'
+    doLast {
+        def fg = project(':platforms:forge-1.20.1')
+        rootProject.ext.hexieVerifyPlatformArtifacts([
+                mainJar       : fg.tasks.named('jar').get().archiveFile.get().asFile,
+                fontsJar      : fg.tasks.named('fontsJar').get().archiveFile.get().asFile,
+                sourcesJar    : fg.tasks.named('sourcesJar').get().archiveFile.get().asFile,
+                artSourcesZip : fg.tasks.named('artSourcesZip').get().archiveFile.get().asFile,
+                descriptorPath: 'META-INF/mods.toml',
+                isNeoForge    : false
+        ])
+    }
+}
+
+tasks.register('build1201') {
+    group = 'hexie - 1.20.1 forge'
+    description = "Builds 1.20.1 Forge main mod, fonts, and source packages (${mod_version})."
+    dependsOn releasePackages1201, sourcePackages1201, verifyCompliance1201
 }
 
 tasks.register('runClient1201') {
@@ -98,6 +157,12 @@ tasks.register('build') {
     group = 'hexie'
     description = 'Builds the primary 1.21.1 NeoForge release and source packages.'
     dependsOn 'build1211'
+}
+
+tasks.register('check') {
+    group = 'verification'
+    description = 'Runs repository-wide compliance verification.'
+    dependsOn 'verifyCompliance'
 }
 
 tasks.register('buildAll') {

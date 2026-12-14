@@ -320,6 +320,7 @@ tasks.named('processResources', ProcessResources).configure {
             mod_name               : mod_name,
             mod_version            : mod_version,
             mod_license            : mod_license,
+            mod_main_license       : mod_main_license,
             minecraft_version      : mc_1_21_1_version,
             neo_version            : neoforge_1_21_1_version,
             neoforge_version_range : '[21.1,)'
@@ -380,27 +381,7 @@ tasks.named('processMtrCompatResources', ProcessResources).configure {
     }
 }
 
-tasks.withType(Jar).configureEach {
-    if (name != 'willowTrackerRuntimeJar') {
-        archiveVersion = artifactArchiveVersion
-    }
-    if (name != 'fontsJar' && name != 'willowTrackerRuntimeJar') {
-        if (rootProject.file('LICENSE.txt').isFile()) {
-            from(rootProject.file('LICENSE.txt')) { into 'META-INF' }
-        }
-    }
-    if (name == 'jar' || name == 'sourcesJar') {
-        if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
-            from(rootProject.file('THIRD_PARTY_NOTICES.txt')) { into 'META-INF' }
-        }
-        if (rootProject.file('art_assets').isDirectory()) {
-            from(rootProject.file('art_assets')) {
-                include 'LICENSE.txt', 'README.md'
-                into 'META-INF/licenses/hexie-art'
-            }
-        }
-    }
-}
+rootProject.ext.hexieConfigureComplianceJars(project)
 
 def createCompatJar = tasks.register('createCompatJar', Jar) {
     group = 'build'
@@ -494,52 +475,21 @@ def generateJarJarMetadata = tasks.register('generateJarJarMetadata') {
 }
 
 def fontsJar = tasks.register('fontsJar', Jar) {
-    group = 'build'
-    description = 'Packages sign fonts and their licenses into a separate HeXie Fonts mod jar.'
-    archiveBaseName = "Hexie-Fonts-${mc_1_21_1_version}-${artifactLoaderName}"
-    archiveVersion = artifactArchiveVersion
-    destinationDirectory = layout.buildDirectory.dir('libs')
-    duplicatesStrategy = DuplicatesStrategy.FAIL
-
-    def fontPatterns = rootProject.ext.hexieFontResourcePatterns
-    rootProject.ext.hexieSharedResourceDirs().each { dir ->
-        from(dir) { include fontPatterns }
-    }
-    from(rootProject.file('resources/fonts/common'))
-    from(rootProject.file('resources/fonts/neoforge-1.21.1')) {
-        filesMatching('META-INF/neoforge.mods.toml') {
-            expand(mod_version: mod_version, minecraft_version: mc_1_21_1_version)
-        }
-    }
-    inputs.property('mod_version', mod_version)
-    inputs.property('minecraft_version', mc_1_21_1_version)
+    rootProject.ext.hexieConfigureFontsJar(
+            delegate,
+            mc_1_21_1_version,
+            artifactLoaderName,
+            rootProject.file('resources/fonts/neoforge-1.21.1'),
+            'META-INF/neoforge.mods.toml'
+    )
 }
 
 def artSourcesZip = tasks.register('artSourcesZip', Zip) {
-    group = 'build'
-    description = 'Packages editable artwork sources alongside release artifacts.'
-    archiveBaseName = base.archivesName
-    archiveVersion = artifactArchiveVersion
-    archiveClassifier = 'art-sources'
+    rootProject.ext.hexieConfigureArtSourcesZip(delegate)
     from(mediaArt) { into 'media-art' }
     from(mediaSources) {
         include 'item/harmony_floppy.png', 'item/harmony_magneto_optical_disc.png', 'gui/builder/*_widgets.png'
         into 'media-art/textures'
-    }
-    destinationDirectory = layout.buildDirectory.dir('sources')
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    if (rootProject.file('art_assets').isDirectory()) {
-        from(rootProject.file('art_assets')) { into 'art_assets' }
-    }
-    if (rootProject.file('LICENSE.txt').isFile()) {
-        from(rootProject.file('LICENSE.txt'))
-    }
-    if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
-        from(rootProject.file('THIRD_PARTY_NOTICES.txt'))
-    }
-    from(rootProject.file('resources/core-main/META-INF/licenses')) {
-        exclude 'sign-fonts/**', 'tex-gyre/**'
-        into 'META-INF/licenses'
     }
 }
 

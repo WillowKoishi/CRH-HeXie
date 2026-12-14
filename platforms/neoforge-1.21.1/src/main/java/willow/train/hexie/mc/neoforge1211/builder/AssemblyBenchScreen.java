@@ -4,11 +4,16 @@ import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import org.lwjgl.glfw.GLFW;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
@@ -27,6 +32,15 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     private static final int VAL_BOX_W = 22;
     private static final int STEP_H = 14;
+    private static final int CONFIRM_DIALOG_W = 248;
+    private static final int CONFIRM_YES_BTN_W = 88;
+    private static final int CONFIRM_NO_BTN_W = 64;
+    private static final int CONFIRM_BTN_H = 16;
+    private static final int CONFIRM_BTN_GAP = 16;
+
+    private boolean overwriteConfirmOpen;
+    private int overwriteConfirmRequestId;
+    private int overwriteConfirmClicks;
 
     private StorageMediaRef mediaSummary;
     private boolean prefab;
@@ -223,6 +237,19 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
                 }
                 refreshActionButtons();
             }
+
+            @Override
+            public void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount) {
+                if (containerId != menu.containerId || !menu.benchPos().equals(benchPos)) {
+                    return;
+                }
+                overwriteConfirmOpen = true;
+                overwriteConfirmRequestId = requestId;
+                overwriteConfirmClicks = 0;
+                if (titleBox != null) titleBox.setFocused(false);
+                if (trainNameBox != null) trainNameBox.setFocused(false);
+                setFocused(null);
+            }
         };
         BuilderNetworkHandlers.setClientSink(sink);
     }
@@ -306,6 +333,22 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (overwriteConfirmOpen) {
+            if (button == 0) {
+                ConfirmDialogLayout layout = computeConfirmDialogLayout();
+                if (isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H)) {
+                    playUiClickSound();
+                    if (++overwriteConfirmClicks >= 2) {
+                        resolveOverwriteConfirm(true);
+                    }
+                } else if (isInRect(mouseX, mouseY, layout.noX(), layout.btnY(), CONFIRM_NO_BTN_W, CONFIRM_BTN_H)) {
+                    playUiClickSound();
+                    resolveOverwriteConfirm(false);
+                }
+            }
+            return true;
+        }
+
         double relX = mouseX - leftPos;
         double relY = mouseY - topPos;
 
@@ -340,7 +383,33 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     }
 
     @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (overwriteConfirmOpen) {
+            return true;
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (overwriteConfirmOpen) {
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+    }
+
+    @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (overwriteConfirmOpen) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE
+                    || keyCode == GLFW.GLFW_KEY_ENTER
+                    || keyCode == GLFW.GLFW_KEY_KP_ENTER) {
+                playUiClickSound();
+                resolveOverwriteConfirm(false);
+            }
+            return true;
+        }
+
         if ((titleBox == null || !titleBox.isFocused())
                 && (trainNameBox == null || !trainNameBox.isFocused())
                 && hoveredSlot != null && hoveredSlot.index == 0) {
@@ -370,7 +439,18 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     }
 
     @Override
+    public boolean charTyped(char codePoint, int modifiers) {
+        if (overwriteConfirmOpen) {
+            return true;
+        }
+        return super.charTyped(codePoint, modifiers);
+    }
+
+    @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (overwriteConfirmOpen) {
+            return true;
+        }
         int dir = scrollY > 0 ? 1 : (scrollY < 0 ? -1 : 0);
         if (dir != 0) {
             double rx = mouseX - leftPos;
@@ -405,8 +485,93 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
 
     @Override
     public void removed() {
+        overwriteConfirmOpen = false;
+        overwriteConfirmRequestId = 0;
+        overwriteConfirmClicks = 0;
         super.removed();
         BuilderNetworkHandlers.clearClientSink(sink);
+    }
+
+    private void resolveOverwriteConfirm(boolean confirmed) {
+        if (!overwriteConfirmOpen) return;
+        int reqId = overwriteConfirmRequestId;
+        overwriteConfirmOpen = false;
+        overwriteConfirmRequestId = 0;
+        overwriteConfirmClicks = 0;
+        BuilderNetworkHandlers.sendBenchOverwriteResponse(menu.containerId, menu.benchPos(), reqId, confirmed);
+    }
+
+    private void playUiClickSound() {
+        if (minecraft != null) {
+            minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0f));
+        }
+    }
+
+    private static boolean isInRect(double mx, double my, int x, int y, int w, int h) {
+        return mx >= x && mx < x + w && my >= y && my < y + h;
+    }
+
+    private record ConfirmDialogLayout(
+            int dx, int dy, int dw, int dh,
+            List<FormattedCharSequence> lines,
+            int textStartY, int yesX, int noX, int btnY) {}
+
+    private ConfirmDialogLayout computeConfirmDialogLayout() {
+        Component msg = Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_message");
+        List<FormattedCharSequence> lines = font.split(msg, CONFIRM_DIALOG_W - 24);
+        int textHeight = Math.max(1, lines.size()) * 11;
+        int dh = Math.max(76, 16 + textHeight + 12 + CONFIRM_BTN_H + 12);
+        int dx = leftPos + MacClassicUi.SCREEN_X + (MacClassicUi.SCREEN_W - CONFIRM_DIALOG_W) / 2;
+        int dy = topPos + MacClassicUi.SCREEN_Y + (MacClassicUi.SCREEN_H - dh) / 2;
+        int textStartY = dy + 16;
+        int btnY = dy + dh - CONFIRM_BTN_H - 11;
+        int totalBtnW = CONFIRM_YES_BTN_W + CONFIRM_BTN_GAP + CONFIRM_NO_BTN_W;
+        int yesX = dx + (CONFIRM_DIALOG_W - totalBtnW) / 2;
+        int noX = yesX + CONFIRM_YES_BTN_W + CONFIRM_BTN_GAP;
+        return new ConfirmDialogLayout(dx, dy, CONFIRM_DIALOG_W, dh, lines, textStartY, yesX, noX, btnY);
+    }
+
+    private void renderOverwriteConfirmDialog(GuiGraphics gui, int mouseX, int mouseY) {
+        ConfirmDialogLayout layout = computeConfirmDialogLayout();
+        gui.pose().pushPose();
+        gui.pose().translate(0.0f, 0.0f, 400.0f);
+        try {
+            gui.fill(0, 0, width, height, 0x88000000);
+
+            int dx = layout.dx();
+            int dy = layout.dy();
+            int dw = layout.dw();
+            int dh = layout.dh();
+
+            gui.fill(dx + 3, dy + 3, dx + dw + 3, dy + dh + 3, 0xA0000000);
+            gui.fill(dx, dy, dx + dw, dy + dh, MacClassicUi.COL_WINDOW_BG);
+            gui.renderOutline(dx, dy, dw, dh, MacClassicUi.COL_INK);
+            gui.renderOutline(dx + 2, dy + 2, dw - 4, dh - 4, MacClassicUi.COL_INK);
+
+            int ty = layout.textStartY();
+            for (FormattedCharSequence line : layout.lines()) {
+                int lw = font.width(line);
+                gui.drawString(font, line, dx + (dw - lw) / 2, ty, MacClassicUi.COL_INK, false);
+                ty += 11;
+            }
+
+            boolean yesHovered = isInRect(mouseX, mouseY, layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H);
+            boolean noHovered = isInRect(mouseX, mouseY, layout.noX(), layout.btnY(), CONFIRM_NO_BTN_W, CONFIRM_BTN_H);
+            Component yesLabel = Component.translatable(overwriteConfirmClicks == 0
+                    ? "gui.hexie.assembly_bench.overwrite_confirm_yes_2"
+                    : "gui.hexie.assembly_bench.overwrite_confirm_yes_1");
+
+            MacClassicUi.drawMacButton(gui, font,
+                    layout.yesX(), layout.btnY(), CONFIRM_YES_BTN_W, CONFIRM_BTN_H,
+                    yesLabel,
+                    true, yesHovered, false);
+            MacClassicUi.drawMacButton(gui, font,
+                    layout.noX(), layout.btnY(), CONFIRM_NO_BTN_W, CONFIRM_BTN_H,
+                    Component.translatable("gui.hexie.assembly_bench.overwrite_confirm_no"),
+                    true, noHovered, true);
+        } finally {
+            gui.pose().popPose();
+        }
     }
 
     @Override
@@ -550,12 +715,18 @@ public final class AssemblyBenchScreen extends TextInputScreen<AssemblyBenchMenu
     @Override
     public void render(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
         if (driveAnim.hasPreview()) driveAnim.medium.sample();
-        super.render(gui, mouseX, mouseY, partialTick);
+        int bgMouseX = overwriteConfirmOpen ? -1 : mouseX;
+        int bgMouseY = overwriteConfirmOpen ? -1 : mouseY;
+        super.render(gui, bgMouseX, bgMouseY, partialTick);
         MacClassicUi.renderFloppyAnimation(gui, leftPos, topPos, driveAnim);
         if (driveAnim.isSadActive() && !driveAnim.sadMessage().getString().isEmpty()) {
             MacClassicUi.renderSadMacBanner(gui, font, leftPos, topPos,
                     driveAnim.sadMessage(), driveAnim.sadHexCode());
         }
-        renderTooltip(gui, mouseX, mouseY);
+        if (overwriteConfirmOpen) {
+            renderOverwriteConfirmDialog(gui, mouseX, mouseY);
+        } else {
+            renderTooltip(gui, mouseX, mouseY);
+        }
     }
 }

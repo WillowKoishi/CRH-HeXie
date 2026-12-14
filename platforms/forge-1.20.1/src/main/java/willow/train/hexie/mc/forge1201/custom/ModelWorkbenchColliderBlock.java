@@ -30,7 +30,7 @@ public class ModelWorkbenchColliderBlock extends Block implements EntityBlock {
 
     public ModelWorkbenchColliderBlock(Properties properties) {
         // Ensure every collider cell is breakable in survival with the same strength/sound as ModelWorkbenchBlock.
-        super(properties.strength(2.5f).sound(SoundType.METAL));
+        super(properties.strength(2.5f).sound(SoundType.METAL).noOcclusion().dynamicShape().forceSolidOn());
         this.registerDefaultState(this.stateDefinition.any().setValue(OPEN, false));
     }
 

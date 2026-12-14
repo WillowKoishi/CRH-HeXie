@@ -57,7 +57,7 @@ public class FreePlaceBlock extends BaseEntityBlock implements FreePlaceBlockTyp
     }
 
     protected FreePlaceBlock(Properties properties, String fixedModelId) {
-        super(properties.noOcclusion().dynamicShape());
+        super(properties.noOcclusion().dynamicShape().forceSolidOn());
         this.fixedModelId = fixedModelId;
     }
 
