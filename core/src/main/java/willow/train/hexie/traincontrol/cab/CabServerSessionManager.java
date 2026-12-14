@@ -381,7 +381,7 @@ public final class CabServerSessionManager {
     private static final class ActiveSession {
         final UUID playerId;
         final ConsoleKey key;
-        final UUID trainId;
+        UUID trainId;
         final ConsoleKind kind;
         final BlockId blockId;
         final boolean seated;
@@ -431,7 +431,7 @@ public final class CabServerSessionManager {
     private static final class ActiveDrag {
         final UUID playerId;
         final ConsoleKey key;
-        final UUID trainId;
+        UUID trainId;
         final ConsoleKind kind;
         final BlockId blockId;
         final boolean seated;
@@ -1233,6 +1233,35 @@ public final class CabServerSessionManager {
                         trainId, rec.key.targetId(), rec.key.cell(), synced, rec.kind));
             }
             return List.copyOf(broadcasts);
+        }
+    }
+
+    /** Move controls with their carriage before either half evaluates its next driving command. */
+    public void onConsistSplit(ConsistTopology head, ConsistTopology tail) {
+        synchronized (lock) {
+            var desks = trainDesks.get(head.trainId());
+            if (desks == null) return;
+            var iterator = desks.values().iterator();
+            while (iterator.hasNext()) {
+                ConsoleRecord desk = iterator.next();
+                if (head.containsCarriage(desk.key.targetId())) continue;
+                iterator.remove();
+                // An interior pickup can also remove a desk entirely.
+                if (tail.containsCarriage(desk.key.targetId())) {
+                    desk.trainId = tail.trainId();
+                    trainDesks.computeIfAbsent(tail.trainId(), k -> new LinkedHashMap<>()).put(desk.key, desk);
+                }
+            }
+            for (ActiveSession session : activeSessions.values()) {
+                if (head.trainId().equals(session.trainId) && tail.containsCarriage(session.key.targetId())) {
+                    session.trainId = tail.trainId();
+                }
+            }
+            for (ActiveDrag drag : activeDrags.values()) {
+                if (head.trainId().equals(drag.trainId) && tail.containsCarriage(drag.key.targetId())) {
+                    drag.trainId = tail.trainId();
+                }
+            }
         }
     }
 

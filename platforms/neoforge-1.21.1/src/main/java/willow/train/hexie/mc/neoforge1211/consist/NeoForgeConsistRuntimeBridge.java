@@ -84,6 +84,7 @@ public final class NeoForgeConsistRuntimeBridge {
 
         @Override
         public void onConsistSplit(UUID originalTrainId, ConsistTopology head, ConsistTopology tail) {
+            willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge.sessionManager().onConsistSplit(head, tail);
             // Rebind surviving head & tail carriages in place WITHOUT premature entity discard or Interest retraction.
             rebindConsistEntities(head);
             rebindConsistEntities(tail);

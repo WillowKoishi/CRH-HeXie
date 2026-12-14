@@ -508,6 +508,23 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
     }
 
     @Override
+    public AABB getBoundingBoxForCulling() {
+        Contraption c = getContraption();
+        if (!level().isClientSide() || c == null || c.bounds == null) return super.getBoundingBoxForCulling();
+
+        // Use the same two playback poses as applyLocalTransforms, even before the entity ticks.
+        AABB actors = ShadowRenderBounds.forActors(c.bounds);
+        UUID id = hexieCarriageId().orElse(null);
+        var current = NeoForgeConsistClientBridge.currentSupportFrame(id).orElse(null);
+        if (current == null) {
+            // Until the first pose arrives, allow any orientation around the spawn position.
+            return new AABB(xOld, yOld, zOld, getX(), getY(), getZ()).inflate(ShadowRenderBounds.radius(actors));
+        }
+        var previous = NeoForgeConsistClientBridge.previousSupportFrame(id).orElse(current);
+        return ShadowRenderBounds.swept(actors, previous, current);
+    }
+
+    @Override
     public void applyLocalTransforms(PoseStack matrixStack, float partialTicks) {
         if (level().isClientSide()) {
             Optional<RenderPose> rpOpt = hexieCarriageId()

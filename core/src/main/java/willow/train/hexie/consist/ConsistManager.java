@@ -72,6 +72,8 @@ public final class ConsistManager {
         default void onConsistCreated(ConsistTopology topology) {}
         default void onConsistChanged(ConsistTopology topology) {}
         default void onTrainNameChanged(UUID trainId, String trainName) {}
+        /** Release shared simulation state while the original consist still owns all its carriages. */
+        default void beforeCarriagesDetached(UUID trainId) {}
         default void onConsistSplit(UUID originalTrainId, ConsistTopology head, ConsistTopology tail) {}
         default void onConsistRemoved(UUID trainId) {}
     }
@@ -962,12 +964,18 @@ public final class ConsistManager {
         return merged;
     }
 
+    private void prepareDetach(UUID trainId) {
+        for (LifecycleListener listener : List.copyOf(listeners)) {
+            listener.beforeCarriagesDetached(trainId);
+        }
+    }
+
     /**
      * Atomically splits a multi-carriage consist right after {@code splitAfterIndex} (0-based),
      * producing a new trailing consist while preserving {@code dimensionId}, splitting
      * {@link DerailState} cleanly via {@link DerailState#subsetForCarriages}, keeping all
      * {@link CarriageBlockSpace}s and canonical definitions intact, and firing
-     * {@link LifecycleListener#onConsistSplit} ONLY (never premature {@code onConsistChanged}).
+     * {@link LifecycleListener#onConsistSplit} after both halves are ready.
      */
     public ConsistTopology splitConsistAfter(UUID trainId, int splitAfterIndex) {
         Entry a = requireEntry(trainId);
@@ -1001,6 +1009,10 @@ public final class ConsistManager {
         DerailState tailDerail = originalDerail.isAtTrackEnd()
                 ? DerailState.ON_TRACK : originalDerail.subsetForCarriages(tailCars);
 
+        prepareDetach(trainId);
+        // The controlling desk may be on either side. Drop the old train-wide traction demand.
+        resetThrottlePreservingMaxBrake(headCars);
+        resetThrottlePreservingMaxBrake(tailCars);
         a.orderedCarriages.clear();
         a.orderedCarriages.addAll(headCars);
         a.reversed.clear();
@@ -1067,7 +1079,7 @@ public final class ConsistManager {
      *   <li>If interior carriage ({@code 0 < idx < n - 1}): atomically splits remaining
      *       {@code [0..idx-1]} and {@code [idx+1..n-1]} into two independent consists preserving
      *       {@code dimensionId} and splitting {@link DerailState} via {@link DerailState#subsetForCarriages},
-     *       firing {@link LifecycleListener#onConsistSplit} ONLY.</li>
+     *       firing {@link LifecycleListener#onConsistSplit} after both halves are ready.</li>
      * </ul>
      */
     public RemovalOutcome removeCarriageSplitting(UUID carriageId) {
@@ -1083,6 +1095,7 @@ public final class ConsistManager {
         }
         int total = entry.orderedCarriages.size();
 
+        prepareDetach(trainId);
         if (total == 1) {
             // Retire from SyncServerTracker BEFORE dropping space content so membership deltas read valid revisions.
             syncTracker.retire(carriageId).ifPresent(pendingCompositions::add);
@@ -1139,6 +1152,8 @@ public final class ConsistManager {
         DerailState headDerail = originalDerail.subsetForCarriages(headCars);
         DerailState tailDerail = originalDerail.subsetForCarriages(tailCars);
 
+        resetThrottlePreservingMaxBrake(headCars);
+        resetThrottlePreservingMaxBrake(tailCars);
         entry.orderedCarriages.clear();
         entry.orderedCarriages.addAll(headCars);
         entry.reversed.clear();

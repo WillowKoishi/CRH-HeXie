@@ -250,7 +250,7 @@ public final class TrainSimulationWorld {
     private final List<ActiveApproach> activeApproaches = new ArrayList<>();
     private final Map<UUID, Double> pendingCouplingCabResets = new LinkedHashMap<>();
 
-    /** Drains coupled consist IDs and minimum coupling brake demands awaiting cab desk synchronization. */
+    /** Drains merged or split consist IDs and minimum brake demands awaiting cab desk synchronization. */
     public Map<UUID, Double> drainPendingCouplingCabResets() {
         if (pendingCouplingCabResets.isEmpty()) {
             return Map.of();
@@ -363,14 +363,21 @@ public final class TrainSimulationWorld {
             }
 
             @Override
-            public void onConsistSplit(UUID originalTrainId, ConsistTopology head, ConsistTopology tail) {
-                ActiveApproach active = findApproachForTrain(originalTrainId);
+            public void beforeCarriagesDetached(UUID trainId) {
+                // Once the manager publishes the head, taking its subset would cut the still-live junction.
+                ActiveApproach active = findApproachForTrain(trainId);
                 if (active != null) {
                     separateApproachRuntimes(active);
                 }
+            }
+
+            @Override
+            public void onConsistSplit(UUID originalTrainId, ConsistTopology head, ConsistTopology tail) {
                 if (runtimes.containsKey(originalTrainId)) {
                     splitConsistRuntime(originalTrainId, head, tail);
                 }
+                pendingCouplingCabResets.merge(head.trainId(), head.readings().brake(), Math::max);
+                pendingCouplingCabResets.merge(tail.trainId(), tail.readings().brake(), Math::max);
                 feedbackSinks.onConsistChanged(head);
                 feedbackSinks.onConsistCreated(tail);
             }
@@ -990,6 +997,8 @@ public final class TrainSimulationWorld {
 
         ConsistStateCodec.TrackAnchor headAnchor = trackAnchorForCarriage(prev, headTopo.orderedCarriages().get(0)).orElse(null);
         ConsistStateCodec.TrackAnchor tailAnchor = trackAnchorForCarriage(prev, tailTopo.orderedCarriages().get(0)).orElse(null);
+        VehicleRuntime headRt;
+        VehicleRuntime tailRt;
         try {
             // Sever any connection or approach crossing out of headIds or tailIds (split junction or
             // removed interior carriage) before subsetPreservingPlacement so live placement is preserved.
@@ -1011,30 +1020,37 @@ public final class TrainSimulationWorld {
                     prev.runtime.cancelCoupling(approach.first());
                 }
             }
-            VehicleRuntime headRt = prev.runtime.subsetPreservingPlacement(headIds);
-            VehicleRuntime tailRt = prev.runtime.subsetPreservingPlacement(tailIds);
-            ConsistState headState = new ConsistState(headTopo.trainId(), prev.dimensionId, headRt, prev.routeBinding, solvers);
-            ConsistState tailState = new ConsistState(tailTopo.trainId(), prev.dimensionId, tailRt, prev.routeBinding, solvers);
-            headState.metaRevision = prev.metaRevision + 1L;
-            headState.routeRevision = prev.routeRevision;
-            headState.lastOrderedCarriages = List.copyOf(headTopo.orderedCarriages());
-            headState.lastReversed = List.copyOf(headTopo.reversed());
-            headState.lastMetaDefinitions = headTopo.definitions();
-            tailState.lastOrderedCarriages = List.copyOf(tailTopo.orderedCarriages());
-            tailState.lastReversed = List.copyOf(tailTopo.reversed());
-            tailState.lastMetaDefinitions = tailTopo.definitions();
-            headState.solverId = prev.solverId;
-            tailState.solverId = prev.solverId;
-            runtimes.put(headTopo.trainId(), headState);
-            runtimes.put(tailTopo.trainId(), tailState);
-            syncCarriageSpacesAndFrames(headTopo, headState);
-            syncCarriageSpacesAndFrames(tailTopo, tailState);
+            headRt = prev.runtime.subsetPreservingPlacement(headIds);
+            tailRt = prev.runtime.subsetPreservingPlacement(tailIds);
         } catch (RuntimeException ex) {
             TrackNetwork net = prev.routeBinding != null ? prev.routeBinding.network() : null;
-            ConsistState headState = restoreConsistRuntime(headTopo, prev.dimensionId, net, headAnchor);
-            ConsistState tailState = restoreConsistRuntime(tailTopo, prev.dimensionId, net, tailAnchor);
-            headState.solverId = prev.solverId;
-            tailState.solverId = prev.solverId;
+            inheritSplitMotion(headTopo, restoreConsistRuntime(headTopo, prev.dimensionId, net, headAnchor), prev);
+            inheritSplitMotion(tailTopo, restoreConsistRuntime(tailTopo, prev.dimensionId, net, tailAnchor), prev);
+            return;
+        }
+        ConsistState headState = new ConsistState(headTopo.trainId(), prev.dimensionId, headRt, prev.routeBinding, solvers);
+        ConsistState tailState = new ConsistState(tailTopo.trainId(), prev.dimensionId, tailRt, prev.routeBinding, solvers);
+        headState.metaRevision = prev.metaRevision + 1L;
+        headState.routeRevision = prev.routeRevision;
+        inheritSplitMotion(headTopo, headState, prev);
+        inheritSplitMotion(tailTopo, tailState, prev);
+        runtimes.put(headTopo.trainId(), headState);
+        runtimes.put(tailTopo.trainId(), tailState);
+        syncCarriageSpacesAndFrames(headTopo, headState);
+        syncCarriageSpacesAndFrames(tailTopo, tailState);
+    }
+
+    private void inheritSplitMotion(ConsistTopology topology, ConsistState state, ConsistState previous) {
+        state.lastOrderedCarriages = List.copyOf(topology.orderedCarriages());
+        state.lastReversed = List.copyOf(topology.reversed());
+        state.lastMetaDefinitions = topology.definitions();
+        state.solverId = previous.solverId;
+        // The next tick differentiates against this sample, including for a newly assigned train ID.
+        state.lastSpeedMps = topology.derailState().isDerailed()
+                ? topology.speedMps() : state.runtime.speed(topology.frontCarriageId());
+        state.lastAccelMps2 = previous.lastAccelMps2;
+        for (UUID cid : topology.orderedCarriages()) {
+            state.runtime.controls(cid, consists.commandForCarriage(cid));
         }
     }
 
@@ -1523,75 +1539,51 @@ public final class TrainSimulationWorld {
             activeApproaches.remove(aa);
             return;
         }
-        if (!aa.autoContact && isApproachStillPending(combined, aa)) {
-            combined.cancelCoupling(aa.firstEndpoint);
-        }
-
+        ConsistTopology topoA = consists.consist(aa.trainA).orElse(null);
         ConsistTopology topoB = consists.consist(aa.trainB).orElse(null);
-        Set<UUID> carsB = topoB != null ? Set.copyOf(topoB.orderedCarriages()) : Set.of();
-        boolean hasAllCarsB = stateB != null && topoB != null
-                && combined.placement().bodyPoses().keySet().containsAll(carsB);
-        ConsistStateCodec.TrackAnchor anchorB = null;
-        TrackNetwork netB = null;
-        boolean reverseFallbackSynced = false;
-        if (hasAllCarsB && aa.reverseSecond) {
-            anchorB = topoB.orderedCarriages().isEmpty()
-                    ? null
-                    : trackAnchorForCarriage(stateB, topoB.orderedCarriages().get(0)).orElse(null);
-            netB = stateB.routeBinding != null ? stateB.routeBinding.network() : null;
-            if (anchorB == null || netB == null || !netB.hasEdge(anchorB.edgeId())) {
-                // Sync topoB while aa is still active so reverseSecond un-flips combined poses
-                // before activeApproaches.remove(aa) and restoreConsistRuntime(..., null).
-                syncCarriageSpacesAndFrames(topoB, stateB);
-                reverseFallbackSynced = true;
+        // Build both independent runtimes before releasing the shared one. The subset operation
+        // drops the cross-train approach and preserves connections within each original train.
+        Set<UUID> placed = combined.placement().bodyPoses().keySet();
+        VehicleRuntime rtA = stateA != null && topoA != null && placed.containsAll(topoA.orderedCarriages())
+                ? combined.subsetPreservingPlacement(Set.copyOf(topoA.orderedCarriages())) : null;
+        VehicleRuntime rtB = null;
+        RouteBinding bindingB = stateB != null ? stateB.routeBinding : null;
+        if (stateB != null && topoB != null && placed.containsAll(topoB.orderedCarriages())) {
+            Set<UUID> carsB = Set.copyOf(topoB.orderedCarriages());
+            if (!aa.reverseSecond) {
+                rtB = combined.subsetPreservingPlacement(carsB);
+            } else if (bindingB != null) {
+                // Invert the merge on the actual route, including the chosen branch at turnouts.
+                TrackRoute reversed = bindingB.route().reversed();
+                List<DirectedEdge> edges = new ArrayList<>(bindingB.edges().size());
+                for (int i = bindingB.edges().size() - 1; i >= 0; i--) {
+                    edges.add(bindingB.edges().get(i).reverse());
+                }
+                rtB = combined.reversedSubset(carsB, reversed, reversed.length());
+                bindingB = new RouteBinding(bindingB.dimensionId(), reversed, edges, bindingB.network());
+            } else {
+                TrackPath path = combined.path();
+                rtB = combined.reversedSubset(carsB, distance -> TrackRoute.reverse(path.sample(-distance)), 0.0);
             }
         }
 
         activeApproaches.remove(aa);
-
-        ConsistTopology topoA = consists.consist(aa.trainA).orElse(null);
-        if (stateA != null && topoA != null) {
-            Set<UUID> carsA = Set.copyOf(topoA.orderedCarriages());
-            if (combined.placement().bodyPoses().keySet().containsAll(carsA)) {
-                VehicleRuntime rtA = combined.subsetPreservingPlacement(carsA);
-                rtA.collisionEnabled(true);
-                stateA.runtime = rtA;
-                stateA.currentPlacement = rtA.placement();
-                stateA.previousPlacement = stateA.currentPlacement;
-                syncCarriageSpacesAndFrames(topoA, stateA);
+        if (rtA != null) {
+            rtA.collisionEnabled(true);
+            stateA.runtime = rtA;
+            stateA.currentPlacement = stateA.previousPlacement = rtA.placement();
+        }
+        if (rtB != null) {
+            rtB.collisionEnabled(true);
+            stateB.runtime = rtB;
+            stateB.currentPlacement = stateB.previousPlacement = rtB.placement();
+            if (aa.reverseSecond) {
+                stateB.setRouteBinding(bindingB);
+                stateB.metaRevision++;
             }
         }
-
-        if (hasAllCarsB) {
-            if (!aa.reverseSecond) {
-                VehicleRuntime rtB = combined.subsetPreservingPlacement(carsB);
-                rtB.collisionEnabled(true);
-                stateB.runtime = rtB;
-                stateB.currentPlacement = rtB.placement();
-                stateB.previousPlacement = stateB.currentPlacement;
-                syncCarriageSpacesAndFrames(topoB, stateB);
-            } else if (!reverseFallbackSynced && anchorB != null && netB != null && netB.hasEdge(anchorB.edgeId())) {
-                double edgeLen = netB.arcLength(anchorB.edgeId()).length();
-                double flippedOffset = Math.max(0.0, Math.min(edgeLen, edgeLen - anchorB.arcOffsetMeters()));
-                ConsistStateCodec.TrackAnchor flippedAnchor = new ConsistStateCodec.TrackAnchor(
-                        anchorB.dimensionId(), anchorB.edgeId(), !anchorB.backward(), flippedOffset);
-                ConsistState restoredB = restoreConsistRuntime(topoB, stateB.dimensionId, netB, flippedAnchor);
-                restoredB.solverId = stateB.solverId;
-                if (!topoB.orderedCarriages().isEmpty()) {
-                    UUID leadCarB = topoB.orderedCarriages().get(0);
-                    double speedB = normalizeZero(-combined.speed(leadCarB));
-                    restoredB.runtime.speedForConsist(leadCarB, speedB);
-                }
-            } else {
-                ConsistState restoredB = restoreConsistRuntime(topoB, stateB.dimensionId, netB, null);
-                restoredB.solverId = stateB.solverId;
-                if (!topoB.orderedCarriages().isEmpty()) {
-                    UUID leadCarB = topoB.orderedCarriages().get(0);
-                    double speedB = normalizeZero(-combined.speed(leadCarB));
-                    restoredB.runtime.speedForConsist(leadCarB, speedB);
-                }
-            }
-        }
+        if (rtA != null) syncCarriageSpacesAndFrames(topoA, stateA);
+        if (rtB != null) syncCarriageSpacesAndFrames(topoB, stateB);
     }
 
     private MergeDomain resolveMergeDomain(

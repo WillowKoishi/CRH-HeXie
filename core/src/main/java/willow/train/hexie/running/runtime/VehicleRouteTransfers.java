@@ -217,7 +217,16 @@ final class VehicleRouteTransfers {
     }
 
     VehicleRuntime subsetPreservingPlacement(Set<UUID> carriageIds) {
-        var copied = VehicleRuntime.restoreSavedState(VehicleRuntime.subsetCheckpoint(runtime.checkpoint(), carriageIds), runtime.path);
+        return restoreSubset(VehicleRuntime.subsetCheckpoint(runtime.checkpoint(), carriageIds), runtime.path);
+    }
+
+    VehicleRuntime reversedSubset(Set<UUID> carriageIds, TrackPath reversedPath, double offset) {
+        var subset = VehicleRuntime.subsetCheckpoint(runtime.checkpoint(), carriageIds);
+        return restoreSubset(remapCheckpoint(subset, offset, true), reversedPath);
+    }
+
+    private VehicleRuntime restoreSubset(Checkpoint subset, TrackPath path) {
+        var copied = VehicleRuntime.restoreSavedState(subset, path);
         copied.dynamics.collisionEnabled = runtime.dynamics.collisionEnabled;
         copied.dynamicsMultipliers(runtime.dynamics.accelerationMultiplier, runtime.dynamics.brakingMultiplier);
         copied.consistRevision = runtime.consistRevision;
