@@ -91,6 +91,9 @@ public final class CarriageAssemblyBench {
     public static final int MAX_LENGTH_Z = 48;
     public static final int DEFAULT_LENGTH_Z = 24;
 
+    public static final int MIN_OFFSET = -16;
+    public static final int MAX_OFFSET = 16;
+
     public enum SlotState { EMPTY, LOADED_EDITING, CONFLICT_BLOCKED }
 
     public record ExpandResult(
@@ -116,6 +119,10 @@ public final class CarriageAssemblyBench {
     private int widthX = DEFAULT_WIDTH_X;
     private int heightY = DEFAULT_HEIGHT_Y;
     private int lengthZ = DEFAULT_LENGTH_Z;
+    private int offsetX = 0;
+    private int offsetY = 0;
+    private int offsetZ = 0;
+    private boolean voidHelperActive = false;
     private String carriageTitle = "";
     private String trainName = "";
     private SlotState slotState = SlotState.EMPTY;
@@ -139,15 +146,53 @@ public final class CarriageAssemblyBench {
     public int widthX() { return widthX; }
     public int heightY() { return heightY; }
     public int lengthZ() { return lengthZ; }
+    public int offsetX() { return offsetX; }
+    public int offsetY() { return offsetY; }
+    public int offsetZ() { return offsetZ; }
+    public boolean voidHelperActive() { return voidHelperActive; }
+    public void setVoidHelperActive(boolean active) { this.voidHelperActive = active; }
     public String carriageTitle() { return carriageTitle; }
     public String trainName() { return trainName; }
     public SlotState slotState() { return slotState; }
     public Optional<StorageMediaRef> insertedFloppy() { return Optional.ofNullable(insertedFloppy); }
     public List<Cell> lastConflicts() { return lastConflicts; }
 
-    /** World origin of local cell (0, 0, 0) in the elevated capture box ({@code benchPos.y + ELEVATION_Y}). */
+    /**
+     * World origin of local cell (0, 0, 0) in the elevated capture box, shifted by the bench-local
+     * {@code (offsetX, offsetY, offsetZ)} rotated with {@link #benchFacing()}.
+     */
     public Cell captureOrigin() {
-        return new Cell(benchPos.x(), benchPos.y() + ELEVATION_Y, benchPos.z());
+        Cell base = new Cell(benchPos.x(), benchPos.y() + ELEVATION_Y, benchPos.z());
+        int rotSteps = BlockStateRotator.cwStepsFromNorth(benchFacing);
+        return BlockStateRotator.toWorldCell(base, new Cell(offsetX, offsetY, offsetZ), rotSteps);
+    }
+
+    /** Returns {@code true} if the current capture box includes {@link #benchPos()}. */
+    public boolean containsBenchPos() {
+        return wouldContainBenchPos(benchFacing, widthX, heightY, lengthZ, offsetX, offsetY, offsetZ);
+    }
+
+    /** Returns {@code true} if a capture box with the given parameters would include {@link #benchPos()}. */
+    public boolean wouldContainBenchPos(Face facing, int w, int h, int l, int ox, int oy, int oz) {
+        Face resolvedFacing = (facing == null || facing == Face.UP || facing == Face.DOWN) ? benchFacing : facing;
+        Cell base = new Cell(benchPos.x(), benchPos.y() + ELEVATION_Y, benchPos.z());
+        int rotSteps = BlockStateRotator.cwStepsFromNorth(resolvedFacing);
+        Cell origin = BlockStateRotator.toWorldCell(base, new Cell(ox, oy, oz), rotSteps);
+        int minX = -(w / 2);
+        int maxX = minX + w - 1;
+        int minZ = -(l / 2);
+        int maxZ = minZ + l - 1;
+        Cell c0 = BlockStateRotator.toWorldCell(origin, new Cell(minX, 0, minZ), rotSteps);
+        Cell c1 = BlockStateRotator.toWorldCell(origin, new Cell(maxX, h - 1, maxZ), rotSteps);
+        int worldMinX = Math.min(c0.x(), c1.x());
+        int worldMaxX = Math.max(c0.x(), c1.x());
+        int worldMinY = Math.min(c0.y(), c1.y());
+        int worldMaxY = Math.max(c0.y(), c1.y());
+        int worldMinZ = Math.min(c0.z(), c1.z());
+        int worldMaxZ = Math.max(c0.z(), c1.z());
+        return benchPos.x() >= worldMinX && benchPos.x() <= worldMaxX
+                && benchPos.y() >= worldMinY && benchPos.y() <= worldMaxY
+                && benchPos.z() >= worldMinZ && benchPos.z() <= worldMaxZ;
     }
 
     /** Inclusive minimum world cell of the elevated capture box. */
@@ -195,6 +240,34 @@ public final class CarriageAssemblyBench {
         this.lengthZ = lengthZ;
     }
 
+    public void setCaptureOffset(int offsetX, int offsetY, int offsetZ) {
+        if (offsetX < MIN_OFFSET || offsetX > MAX_OFFSET) throw new IllegalArgumentException("offsetX out of range");
+        if (offsetY < MIN_OFFSET || offsetY > MAX_OFFSET) throw new IllegalArgumentException("offsetY out of range");
+        if (offsetZ < MIN_OFFSET || offsetZ > MAX_OFFSET) throw new IllegalArgumentException("offsetZ out of range");
+        if (wouldContainBenchPos(benchFacing, widthX, heightY, lengthZ, offsetX, offsetY, offsetZ)) {
+            throw new IllegalArgumentException("Capture area cannot overlap the Assembly Bench block");
+        }
+        this.offsetX = offsetX;
+        this.offsetY = offsetY;
+        this.offsetZ = offsetZ;
+    }
+
+    /** Restores persisted/copied offset safely (clamped, falling back to 0,0,0 if it would overlap the bench). */
+    public void restoreCaptureOffset(int offsetX, int offsetY, int offsetZ) {
+        int cx = Math.max(MIN_OFFSET, Math.min(MAX_OFFSET, offsetX));
+        int cy = Math.max(MIN_OFFSET, Math.min(MAX_OFFSET, offsetY));
+        int cz = Math.max(MIN_OFFSET, Math.min(MAX_OFFSET, offsetZ));
+        if (wouldContainBenchPos(benchFacing, widthX, heightY, lengthZ, cx, cy, cz)) {
+            this.offsetX = 0;
+            this.offsetY = 0;
+            this.offsetZ = 0;
+        } else {
+            this.offsetX = cx;
+            this.offsetY = cy;
+            this.offsetZ = cz;
+        }
+    }
+
     public void setCarriageTitle(String title) {
         this.carriageTitle = title == null ? "" : title.trim();
     }
@@ -205,15 +278,31 @@ public final class CarriageAssemblyBench {
 
     /** Atomically validates and updates carriage title, floor height, and capture box dimensions. */
     public void configure(String title, int floorHeight, int widthX, int heightY, int lengthZ) {
+        configure(title, floorHeight, widthX, heightY, lengthZ, this.offsetX, this.offsetY, this.offsetZ);
+    }
+
+    /** Atomically validates and updates carriage title, floor height, capture box dimensions, and bench-local offset. */
+    public void configure(
+            String title, int floorHeight, int widthX, int heightY, int lengthZ,
+            int offsetX, int offsetY, int offsetZ) {
         if (floorHeight < MIN_FLOOR_HEIGHT || floorHeight > MAX_FLOOR_HEIGHT) {
             throw new IllegalArgumentException("floorHeight outside [" + MIN_FLOOR_HEIGHT + ", " + MAX_FLOOR_HEIGHT + "]");
         }
         if (widthX < MIN_WIDTH_X || widthX > MAX_WIDTH_X) throw new IllegalArgumentException("widthX out of range");
         if (heightY < MIN_HEIGHT_Y || heightY > MAX_HEIGHT_Y) throw new IllegalArgumentException("heightY out of range");
         if (lengthZ < MIN_LENGTH_Z || lengthZ > MAX_LENGTH_Z) throw new IllegalArgumentException("lengthZ out of range");
+        if (offsetX < MIN_OFFSET || offsetX > MAX_OFFSET) throw new IllegalArgumentException("offsetX out of range");
+        if (offsetY < MIN_OFFSET || offsetY > MAX_OFFSET) throw new IllegalArgumentException("offsetY out of range");
+        if (offsetZ < MIN_OFFSET || offsetZ > MAX_OFFSET) throw new IllegalArgumentException("offsetZ out of range");
+        if (wouldContainBenchPos(benchFacing, widthX, heightY, lengthZ, offsetX, offsetY, offsetZ)) {
+            throw new IllegalArgumentException("Capture area cannot overlap the Assembly Bench block");
+        }
         setCarriageTitle(title);
         setFloorHeight(floorHeight);
         setCaptureBounds(widthX, heightY, lengthZ);
+        this.offsetX = offsetX;
+        this.offsetY = offsetY;
+        this.offsetZ = offsetZ;
     }
 
     public void setConfiguredBogeys(List<CrhArchive.BogeySnapshot> bogeys) {
@@ -284,6 +373,9 @@ public final class CarriageAssemblyBench {
         }
         if (slotState == SlotState.LOADED_EDITING) {
             return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
+        }
+        if (containsBenchPos()) {
+            return new ExpandResult(false, List.of(benchPos), "Capture area cannot overlap the Assembly Bench block");
         }
         if (!floppy.title().isBlank()) setCarriageTitle(floppy.title());
         if (!floppy.trainName().isBlank()) setTrainName(floppy.trainName());
@@ -375,6 +467,9 @@ public final class CarriageAssemblyBench {
         if (slotState == SlotState.LOADED_EDITING) {
             return new ExpandResult(false, List.of(), "Bench already holds an active floppy");
         }
+        if (containsBenchPos()) {
+            return new ExpandResult(false, List.of(benchPos), "Capture area cannot overlap the Assembly Bench block");
+        }
 
         Optional<byte[]> rawOpt = assetStore.get(floppy.archiveHash());
         if (rawOpt.isEmpty()) {
@@ -427,6 +522,13 @@ public final class CarriageAssemblyBench {
                     "Expansion rejected: carriage bounds (" + neededW + "x" + neededH + "x" + neededL
                             + ", minY=" + minLy + ") exceed bench limits ("
                             + MAX_WIDTH_X + "x" + MAX_HEIGHT_Y + "x" + MAX_LENGTH_Z + ")");
+        }
+        int finalW = Math.min(MAX_WIDTH_X, Math.max(widthX, neededW));
+        int finalH = Math.min(MAX_HEIGHT_Y, Math.max(heightY, neededH));
+        int finalL = Math.min(MAX_LENGTH_Z, Math.max(lengthZ, neededL));
+        if (wouldContainBenchPos(benchFacing, finalW, finalH, finalL, offsetX, offsetY, offsetZ)) {
+            return new ExpandResult(false, List.of(benchPos),
+                    "Capture area cannot overlap the Assembly Bench block");
         }
 
         // 2. Rotate every canonical NORTH blockstate + strong-typed CellPayload to benchFacing via BlockStateRotator
@@ -681,6 +783,9 @@ public final class CarriageAssemblyBench {
 
         if (slotState != SlotState.LOADED_EDITING || insertedFloppy == null) {
             return new ExtractResult(false, null, null, "No active floppy loaded on Assembly Bench");
+        }
+        if (containsBenchPos()) {
+            return new ExtractResult(false, null, null, "Capture area cannot overlap the Assembly Bench block");
         }
 
         Cell origin = captureOrigin();
@@ -952,6 +1057,25 @@ public final class CarriageAssemblyBench {
         Vec boxMaxVec = new Vec(mx.x() + 1.0, mx.y() + 1.0, mx.z() + 1.0);
         int frameColor = slotState == SlotState.CONFLICT_BLOCKED ? 0xFFFF3333 : 0xCC33CCFF;
         prims.add(GizmoOverlaySubmission.GizmoPrimitive.wireframeBox(boxMinVec, boxMaxVec, frameColor, 2.0f, true));
+
+        if (voidHelperActive && slotState != SlotState.CONFLICT_BLOCKED) {
+            double planeY = mn.y() + 1.0;
+            double lineY = mn.y() + 1.02;
+            double minX = mn.x();
+            double maxX = mx.x() + 1.0;
+            double minZ = mn.z();
+            double maxZ = mx.z() + 1.0;
+            prims.add(GizmoOverlaySubmission.GizmoPrimitive.filledBox(
+                    new Vec(minX, planeY, minZ), new Vec(maxX, planeY + 0.04, maxZ), 0x2233CCFF, true));
+            prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                    new Vec(minX, lineY, minZ), new Vec(maxX, lineY, minZ), 0x8855DDFF, 1.5f, true));
+            prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                    new Vec(maxX, lineY, minZ), new Vec(maxX, lineY, maxZ), 0x8855DDFF, 1.5f, true));
+            prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                    new Vec(maxX, lineY, maxZ), new Vec(minX, lineY, maxZ), 0x8855DDFF, 1.5f, true));
+            prims.add(GizmoOverlaySubmission.GizmoPrimitive.line(
+                    new Vec(minX, lineY, maxZ), new Vec(minX, lineY, minZ), 0x8855DDFF, 1.5f, true));
+        }
 
         // Red highlight boxes on every pre-expand conflict cell
         for (Cell conflict : lastConflicts) {

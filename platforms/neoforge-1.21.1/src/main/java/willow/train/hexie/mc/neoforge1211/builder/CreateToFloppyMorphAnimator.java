@@ -24,7 +24,7 @@ import net.minecraft.world.item.Items;
  * transformation from {@code create:schematic} to {@code hexie:harmony_floppy}.</p>
  */
 public final class CreateToFloppyMorphAnimator {
-    private static final float BASE_ITEM_SCALE = 2.25f;
+    private static final float BASE_ITEM_SCALE = 2.0f;
     private static final int[] ENDER_PALETTE = {0xCC44FF, 0x9B28E8, 0xE678FF, 0x6E1CB8, 0xF3B0FF};
 
     public enum Style {
@@ -146,9 +146,9 @@ public final class CreateToFloppyMorphAnimator {
         int maxX = boxX + MacClassicUi.STATUS_BOX_W - 1;
         int maxY = boxY + MacClassicUi.STATUS_BOX_H - 1;
 
-        // Art stage centered above the y = boxY + 52 caption line
+        // Art stage centered above the y = boxY + 47 caption line inside 78x60 STATUS_BOX
         float cx = boxX + MacClassicUi.STATUS_BOX_W * 0.5f;
-        float cy = boxY + 25.0f;
+        float cy = boxY + 23.0f;
 
         gui.flush();
         gui.enableScissor(minX, minY, maxX, maxY);
@@ -353,10 +353,10 @@ public final class CreateToFloppyMorphAnimator {
 
     private void renderCornerStepIn(GuiGraphics gui, float cx, float cy, float t) {
         float[][] corners = {
-                {cx - 14.0f, cy - 9.0f},
-                {cx + 14.0f, cy - 9.0f},
-                {cx + 14.0f, cy + 9.0f},
-                {cx - 14.0f, cy + 9.0f}
+                {cx - 17.0f, cy - 8.0f},
+                {cx + 17.0f, cy - 8.0f},
+                {cx + 17.0f, cy + 8.0f},
+                {cx - 17.0f, cy + 8.0f}
         };
         int dir = spinDir >= 0.0f ? 1 : 3; // +1 CW, +3 (mod 4) CCW
         float[][] waypoints = new float[6][2];

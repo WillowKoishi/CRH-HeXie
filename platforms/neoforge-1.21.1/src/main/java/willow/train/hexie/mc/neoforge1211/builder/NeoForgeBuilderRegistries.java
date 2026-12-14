@@ -51,6 +51,8 @@ public final class NeoForgeBuilderRegistries {
                             .noOcclusion()));
     public static final DeferredItem<BlockItem> CARRIAGE_ASSEMBLY_BENCH_ITEM =
             ITEMS.registerSimpleBlockItem(CARRIAGE_ASSEMBLY_BENCH);
+    public static final DeferredBlock<BenchVoidHelperBlock> BENCH_VOID_HELPER =
+            BLOCKS.register("bench_void_helper", BenchVoidHelperBlock::new);
 
     public static final DeferredBlock<McIntosh128KBlock> MCINTOSH128K =
             BLOCKS.register("mcintosh128k", () -> new McIntosh128KBlock(

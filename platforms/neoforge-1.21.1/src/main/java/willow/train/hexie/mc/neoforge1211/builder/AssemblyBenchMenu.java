@@ -33,9 +33,10 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     public static final int GUI_HEIGHT = 264;
     public static final int FLOPPY_SLOT_X = 245;
     public static final int FLOPPY_SLOT_Y = 227;
-    public static final int INV_START_X = 93;
-    public static final int INV_START_Y = 134;
-    public static final int HOTBAR_OFFSET_Y = 56;
+    public static final int INV_START_X = 107;
+    public static final int INV_START_Y = 145;
+    public static final int INV_SLOT_STEP = 15;
+    public static final int HOTBAR_OFFSET_Y = 47;
 
     static final int MAX_TITLE_LENGTH = willow.train.hexie.builder.archive.CrhArchiveCodec.MAX_TITLE_BYTES;
 
@@ -57,6 +58,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
             int prevWidthX,
             int prevHeightY,
             int prevLengthZ,
+            int prevOffsetX,
+            int prevOffsetY,
+            int prevOffsetZ,
             boolean hasSavedBounds) {}
 
     private final BlockPos benchPos;
@@ -74,6 +78,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     private final int initialWidthX;
     private final int initialHeightY;
     private final int initialLengthZ;
+    private final int initialOffsetX;
+    private final int initialOffsetY;
+    private final int initialOffsetZ;
     private final boolean initialXAxis;
     private final CarriageAssemblyBench.SlotState initialSlotState;
     private final int initialConflictCount;
@@ -97,6 +104,12 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         this.initialSlotState = buf.readEnum(CarriageAssemblyBench.SlotState.class);
         this.initialConflictCount = Math.max(0, buf.readVarInt());
         this.initialTrainName = buf.isReadable() ? buf.readUtf(TrainName.MAX_LENGTH) : "";
+        this.initialOffsetX = buf.isReadable()
+                ? clamp(buf.readVarInt(), CarriageAssemblyBench.MIN_OFFSET, CarriageAssemblyBench.MAX_OFFSET) : 0;
+        this.initialOffsetY = buf.isReadable()
+                ? clamp(buf.readVarInt(), CarriageAssemblyBench.MIN_OFFSET, CarriageAssemblyBench.MAX_OFFSET) : 0;
+        this.initialOffsetZ = buf.isReadable()
+                ? clamp(buf.readVarInt(), CarriageAssemblyBench.MIN_OFFSET, CarriageAssemblyBench.MAX_OFFSET) : 0;
         addSlots(playerInv);
     }
 
@@ -113,6 +126,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         this.initialWidthX = bench.widthX();
         this.initialHeightY = bench.heightY();
         this.initialLengthZ = bench.lengthZ();
+        this.initialOffsetX = bench.offsetX();
+        this.initialOffsetY = bench.offsetY();
+        this.initialOffsetZ = bench.offsetZ();
         this.initialXAxis = isXAxis(bench.benchFacing());
         this.initialSlotState = bench.slotState();
         this.initialConflictCount = bench.lastConflicts().size();
@@ -136,11 +152,13 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         if (playerInv != null) {
             for (int row = 0; row < 3; row++) {
                 for (int col = 0; col < 9; col++) {
-                    addSlot(new Slot(playerInv, col + row * 9 + 9, INV_START_X + col * 18, INV_START_Y + row * 18));
+                    addSlot(new Slot(playerInv, col + row * 9 + 9,
+                            INV_START_X + col * INV_SLOT_STEP, INV_START_Y + row * INV_SLOT_STEP));
                 }
             }
             for (int col = 0; col < 9; col++) {
-                addSlot(new Slot(playerInv, col, INV_START_X + col * 18, INV_START_Y + HOTBAR_OFFSET_Y));
+                addSlot(new Slot(playerInv, col,
+                        INV_START_X + col * INV_SLOT_STEP, INV_START_Y + HOTBAR_OFFSET_Y));
             }
         }
     }
@@ -170,6 +188,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         buf.writeEnum(bench.slotState());
         buf.writeVarInt(bench.lastConflicts().size());
         buf.writeUtf(bench.trainName(), TrainName.MAX_LENGTH);
+        buf.writeVarInt(bench.offsetX());
+        buf.writeVarInt(bench.offsetY());
+        buf.writeVarInt(bench.offsetZ());
     }
 
     private static String clampTitle(String raw) {
@@ -188,6 +209,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
     public int initialWidthX() { return initialWidthX; }
     public int initialHeightY() { return initialHeightY; }
     public int initialLengthZ() { return initialLengthZ; }
+    public int initialOffsetX() { return initialOffsetX; }
+    public int initialOffsetY() { return initialOffsetY; }
+    public int initialOffsetZ() { return initialOffsetZ; }
     public boolean initialXAxis() { return initialXAxis; }
     public CarriageAssemblyBench.SlotState initialSlotState() { return initialSlotState; }
     public int initialConflictCount() { return initialConflictCount; }
@@ -400,6 +424,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                     0,
                     0,
                     0,
+                    0,
+                    0,
+                    0,
                     false);
             syncFloppySlotFromBench();
             BuilderNetworkHandlers.sendBenchOverwriteConfirm(
@@ -487,6 +514,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                 0,
                 0,
                 0,
+                0,
+                0,
+                0,
                 false);
         syncFloppySlotFromBench();
         BuilderNetworkHandlers.sendBenchOverwriteConfirm(
@@ -546,15 +576,23 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                 int prevW = bench.widthX();
                 int prevH = bench.heightY();
                 int prevL = bench.lengthZ();
+                int prevOffX = bench.offsetX();
+                int prevOffY = bench.offsetY();
+                int prevOffZ = bench.offsetZ();
                 int envW = clamp(conv.envelopeWidthX(),
                         CarriageAssemblyBench.MIN_WIDTH_X, CarriageAssemblyBench.MAX_WIDTH_X);
                 int envH = clamp(conv.envelopeHeightY(),
                         CarriageAssemblyBench.MIN_HEIGHT_Y, CarriageAssemblyBench.MAX_HEIGHT_Y);
                 int envL = clamp(conv.envelopeLengthZ(),
                         CarriageAssemblyBench.MIN_LENGTH_Z, CarriageAssemblyBench.MAX_LENGTH_Z);
+                be.snapshotVoidHelpersBeforeGeometryChange(sp.level());
+                if (bench.wouldContainBenchPos(bench.benchFacing(), envW, envH, envL, prevOffX, prevOffY, prevOffZ)) {
+                    bench.restoreCaptureOffset(0, 0, 0);
+                }
                 bench.setCaptureBounds(envW, envH, envL);
                 var res = be.insertConvertedFloppyRef(sp.level(), conv.floppyRef(), false);
                 if (res.requiresOverwriteConfirm()) {
+                    be.reconcileVoidHelpers(sp.level(), false);
                     int nextReqId = nextConfirmRequestId++;
                     this.pendingInsert = new PendingInsert(
                             nextReqId,
@@ -566,6 +604,9 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                             prevW,
                             prevH,
                             prevL,
+                            prevOffX,
+                            prevOffY,
+                            prevOffZ,
                             true);
                     be.syncToClients();
                     syncFloppySlotFromBench();
@@ -580,6 +621,8 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
                     completeCreateSchematicSuccess(sp, be, pending, liveStack, res);
                 } else {
                     bench.setCaptureBounds(prevW, prevH, prevL);
+                    bench.restoreCaptureOffset(prevOffX, prevOffY, prevOffZ);
+                    be.reconcileVoidHelpers(sp.level(), false);
                     if (!conv.retainedAssets().isEmpty()) {
                         NeoForgeHexieServerState.assetStore()
                                 .ifPresent(store -> store.releaseAll(conv.retainedAssets()));
@@ -646,7 +689,15 @@ public final class AssemblyBenchMenu extends AbstractContainerMenu {
         if (pending.hasSavedBounds()) {
             CarriageAssemblyBenchBlockEntity be = resolveBenchEntity(player);
             if (be != null && be.bench().slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
+                var benchLevel = be.getLevel() != null ? be.getLevel() : (player != null ? player.level() : null);
+                if (benchLevel != null && !benchLevel.isClientSide) {
+                    be.snapshotVoidHelpersBeforeGeometryChange(benchLevel);
+                }
                 be.bench().setCaptureBounds(pending.prevWidthX(), pending.prevHeightY(), pending.prevLengthZ());
+                be.bench().restoreCaptureOffset(pending.prevOffsetX(), pending.prevOffsetY(), pending.prevOffsetZ());
+                if (benchLevel != null && !benchLevel.isClientSide) {
+                    be.reconcileVoidHelpers(benchLevel, false);
+                }
                 be.syncToClients();
                 if (player instanceof ServerPlayer sp) {
                     BuilderNetworkHandlers.sendBenchState(sp, be.bench());

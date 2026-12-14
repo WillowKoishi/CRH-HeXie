@@ -42,6 +42,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
@@ -54,6 +55,7 @@ import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
@@ -146,6 +148,11 @@ public final class BuilderNetworkHandlers {
         default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
                                   String title, int floorHeight, int widthX, int heightY, int lengthZ,
                                   boolean xAxis, String trainName) {}
+        default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
+                                  String title, int floorHeight, int widthX, int heightY, int lengthZ,
+                                  boolean xAxis, String trainName, int offsetX, int offsetY, int offsetZ) {
+            onBenchState(slotState, conflictCount, title, floorHeight, widthX, heightY, lengthZ, xAxis, trainName);
+        }
         default void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount) {}
         default void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount,
                                              int confirmKind) {
@@ -443,7 +450,15 @@ public final class BuilderNetworkHandlers {
                 int lz = in.readInt();
                 boolean xAxis = in.available() > 0 && in.readBoolean();
                 String trainName = in.available() > 0 ? TrainName.normalize(in.readUTF()) : "";
-                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis, trainName);
+                int ox = 0;
+                int oy = 0;
+                int oz = 0;
+                if (in.available() >= 12) {
+                    ox = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                    oy = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                    oz = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                }
+                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis, trainName, ox, oy, oz);
             } catch (IOException ex) {
                 LOGGER.debug("Failed to decode bench state payload", ex);
             }
@@ -499,6 +514,19 @@ public final class BuilderNetworkHandlers {
         });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent ev) -> clearAllServerUploadStaging());
         NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post ev) -> tickServerTransfers());
+        NeoForge.EVENT_BUS.addListener((BlockEvent.BreakEvent ev) -> {
+            if (!ev.isCanceled() && ev.getLevel() instanceof net.minecraft.server.level.ServerLevel sl) {
+                BlockPos pos = ev.getPos().immutable();
+                sl.getServer().execute(() -> CarriageAssemblyBenchBlockEntity.reconcileBenchesAt(sl, pos));
+            }
+        });
+        NeoForge.EVENT_BUS.addListener((BlockEvent.EntityPlaceEvent ev) -> {
+            if (!ev.isCanceled()
+                    && ev.getLevel() instanceof net.minecraft.server.level.ServerLevel sl
+                    && !ev.getPlacedBlock().is(NeoForgeBuilderRegistries.BENCH_VOID_HELPER.get())) {
+                CarriageAssemblyBenchBlockEntity.onRealBlockPlaced(sl, ev.getPos());
+            }
+        });
         if (FMLEnvironment.dist == Dist.CLIENT) {
             ClientSideHooks.installClientHooks();
         }
@@ -827,6 +855,15 @@ public final class BuilderNetworkHandlers {
     public static void sendBenchConfig(int containerId, BlockPos pos, String title,
                                        int floorHeight, int widthX, int heightY, int lengthZ,
                                        boolean xAxis, String trainName) {
+        sendBenchConfig(containerId, pos, title, floorHeight, widthX, heightY, lengthZ,
+                xAxis, trainName, 0, 0, 0, false);
+    }
+
+    public static void sendBenchConfig(int containerId, BlockPos pos, String title,
+                                       int floorHeight, int widthX, int heightY, int lengthZ,
+                                       boolean xAxis, String trainName,
+                                       int offsetX, int offsetY, int offsetZ,
+                                       boolean immediateOffsetOnly) {
         sendToServer(BENCH_CONFIG_C2S, out -> {
             out.writeInt(containerId);
             out.writeInt(pos.getX());
@@ -839,6 +876,10 @@ public final class BuilderNetworkHandlers {
             out.writeInt(lengthZ);
             out.writeBoolean(xAxis);
             out.writeUTF(TrainName.normalize(trainName));
+            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetX)));
+            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetY)));
+            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetZ)));
+            out.writeBoolean(immediateOffsetOnly);
         });
     }
 
@@ -1768,20 +1809,56 @@ public final class BuilderNetworkHandlers {
                     Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, in.readInt()));
             Boolean requestedXAxis = in.available() > 0 ? in.readBoolean() : null;
             String trainName = in.available() > 0 ? in.readUTF() : null;
+            Integer requestedOffsetX = null;
+            Integer requestedOffsetY = null;
+            Integer requestedOffsetZ = null;
+            if (in.available() >= 12) {
+                requestedOffsetX = Math.max(CarriageAssemblyBench.MIN_OFFSET,
+                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                requestedOffsetY = Math.max(CarriageAssemblyBench.MIN_OFFSET,
+                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                requestedOffsetZ = Math.max(CarriageAssemblyBench.MIN_OFFSET,
+                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+            }
+            boolean immediateOffsetOnly = in.available() > 0 && in.readBoolean();
             if (in.available() != 0 || (trainName != null && !trainName.strip().equals(TrainName.normalize(trainName)))) return;
 
             if (!(player.level().getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) return;
+            CarriageAssemblyBench currentBench = be.bench();
+            int ox = requestedOffsetX != null ? requestedOffsetX : currentBench.offsetX();
+            int oy = requestedOffsetY != null ? requestedOffsetY : currentBench.offsetY();
+            int oz = requestedOffsetZ != null ? requestedOffsetZ : currentBench.offsetZ();
+            Direction curDir = be.facing();
+            Direction nextDir = curDir;
+            if (requestedXAxis != null) {
+                Direction.Axis targetAxis = requestedXAxis ? Direction.Axis.X : Direction.Axis.Z;
+                if (curDir.getAxis() != targetAxis) {
+                    nextDir = targetAxis == Direction.Axis.X
+                            ? (curDir == Direction.SOUTH ? Direction.WEST : Direction.EAST)
+                            : (curDir == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
+                }
+            }
+            Face targetFace = NeoForgeLevelBlockSpace.toFace(nextDir);
+            if (currentBench.wouldContainBenchPos(targetFace, widthX, heightY, lengthZ, ox, oy, oz)) {
+                sendBenchState(player, currentBench);
+                sendStatusKey(player, false, "message.hexie.builder.bench_offset_self_overlap");
+                return;
+            }
+            be.snapshotVoidHelpersBeforeGeometryChange(player.level());
             if (requestedXAxis != null) {
                 be.setAxis(player.level(), requestedXAxis ? Direction.Axis.X : Direction.Axis.Z);
             }
             CarriageAssemblyBench bench = be.bench();
-            bench.configure(title, floorH, widthX, heightY, lengthZ);
+            bench.configure(title, floorH, widthX, heightY, lengthZ, ox, oy, oz);
             if (trainName != null) bench.setTrainName(trainName);
             be.alignBogeysInBox(player.level());
+            be.reconcileVoidHelpers(player.level(), false);
             be.syncToClients();
             sendBenchState(player, bench);
-            sendStatusKey(player, true, "message.hexie.builder.bench_saved",
-                    Integer.toString(widthX), Integer.toString(heightY), Integer.toString(lengthZ), Integer.toString(floorH));
+            if (!immediateOffsetOnly) {
+                sendStatusKey(player, true, "message.hexie.builder.bench_saved",
+                        Integer.toString(widthX), Integer.toString(heightY), Integer.toString(lengthZ), Integer.toString(floorH));
+            }
         } catch (Exception ex) {
             LOGGER.warn("Invalid bench config packet from {}", player.getGameProfile().getName(), ex);
             sendStatusKey(player, false, "message.hexie.builder.save_failed", safeMsg(ex));
@@ -1902,6 +1979,9 @@ public final class BuilderNetworkHandlers {
             out.writeInt(bench.lengthZ());
             out.writeBoolean(AssemblyBenchMenu.isXAxis(bench.benchFacing()));
             out.writeUTF(bench.trainName());
+            out.writeInt(bench.offsetX());
+            out.writeInt(bench.offsetY());
+            out.writeInt(bench.offsetZ());
         } catch (IOException ex) {
             LOGGER.debug("Failed to encode bench state update", ex);
             return;

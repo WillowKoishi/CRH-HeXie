@@ -3,6 +3,7 @@ package willow.train.hexie.mc.neoforge1211.builder;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -20,6 +21,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import willow.train.hexie.HexieCore;
@@ -48,9 +50,14 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
     private static final Map<Level, Set<BlockPos>> LOADED_BENCHES =
             Collections.synchronizedMap(new WeakHashMap<>());
 
+    private static final int VOID_HELPER_SET_FLAGS =
+            Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE | Block.UPDATE_SUPPRESS_DROPS;
+
     private CarriageAssemblyBench bench;
     // Snapshot changes only on successful insertion/extraction and chunk load.
     private ItemStack insertedStack = ItemStack.EMPTY;
+    // Transient server-side set of void-helper block positions managed by this bench.
+    private final Set<BlockPos> activeVoidHelpers = new LinkedHashSet<>();
 
     public CarriageAssemblyBenchBlockEntity(BlockPos pos, BlockState state) {
         super(NeoForgeBuilderRegistries.CARRIAGE_ASSEMBLY_BENCH_BE.get(), pos, state);
@@ -125,6 +132,158 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                 && pos.getZ() >= min.z() && pos.getZ() <= max.z();
     }
 
+    public boolean isInLayer1(BlockPos pos) {
+        if (pos == null) return false;
+        Cell min = bench.boxMin();
+        Cell max = bench.boxMax();
+        return pos.getY() == min.y() + 1
+                && pos.getX() >= min.x() && pos.getX() <= max.x()
+                && pos.getZ() >= min.z() && pos.getZ() <= max.z();
+    }
+
+    /**
+     * Captures any existing {@link BenchVoidHelperBlock} positions on the current {@code ly = 1} layer
+     * into {@link #activeVoidHelpers} before bounds/offset/axis changes so reload-persisted helpers are
+     * cleanly removed during the subsequent {@link #reconcileVoidHelpers(Level)} diff.
+     */
+    public void snapshotVoidHelpersBeforeGeometryChange(Level level) {
+        if (level == null || level.isClientSide) return;
+        Block helperBlock = NeoForgeBuilderRegistries.BENCH_VOID_HELPER.get();
+        Cell min = bench.boxMin();
+        Cell max = bench.boxMax();
+        int layerY = min.y() + 1;
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int x = min.x(); x <= max.x(); x++) {
+            for (int z = min.z(); z <= max.z(); z++) {
+                cursor.set(x, layerY, z);
+                if (!level.isInWorldBounds(cursor) || !level.isLoaded(cursor)) continue;
+                if (level.getBlockState(cursor).is(helperBlock)) {
+                    activeVoidHelpers.add(cursor.immutable());
+                }
+            }
+        }
+    }
+
+    public void reconcileVoidHelpers(Level level) {
+        reconcileVoidHelpers(level, true);
+    }
+
+    public void reconcileVoidHelpers(Level level, boolean syncIfChanged) {
+        if (level == null || level.isClientSide) return;
+        Block helperBlock = NeoForgeBuilderRegistries.BENCH_VOID_HELPER.get();
+        Cell min = bench.boxMin();
+        Cell max = bench.boxMax();
+        int layerY = min.y() + 1;
+
+        boolean hasRealBlockOnLayer1 = false;
+        Set<BlockPos> foundExistingOnLayer1 = new LinkedHashSet<>();
+        Set<BlockPos> candidates = new LinkedHashSet<>();
+        for (int x = min.x(); x <= max.x(); x++) {
+            for (int z = min.z(); z <= max.z(); z++) {
+                BlockPos p = new BlockPos(x, layerY, z);
+                if (p.equals(worldPosition) || !level.isInWorldBounds(p) || !level.isLoaded(p)) continue;
+                BlockState bs = level.getBlockState(p);
+                if (bs.is(helperBlock)) {
+                    foundExistingOnLayer1.add(p);
+                    candidates.add(p);
+                } else if (bs.isAir()) {
+                    candidates.add(p);
+                } else {
+                    hasRealBlockOnLayer1 = true;
+                }
+            }
+        }
+
+        Set<BlockPos> desiredHelpers = (hasRealBlockOnLayer1 || isRemoved()) ? Set.of() : candidates;
+        Set<BlockPos> existingToCheck = new LinkedHashSet<>(activeVoidHelpers);
+        existingToCheck.addAll(foundExistingOnLayer1);
+
+        boolean nextActive = !desiredHelpers.isEmpty();
+        boolean changedActive = bench.voidHelperActive() != nextActive;
+        bench.setVoidHelperActive(nextActive);
+
+        BlockState helperState = helperBlock.defaultBlockState();
+        BlockState airState = Blocks.AIR.defaultBlockState();
+        BenchVoidHelperBlock.runSuppressingOnRemove(() -> {
+            for (BlockPos oldPos : existingToCheck) {
+                if (desiredHelpers.contains(oldPos)) continue;
+                if (!level.isInWorldBounds(oldPos) || !level.isLoaded(oldPos)) continue;
+                if (!level.getBlockState(oldPos).is(helperBlock)) continue;
+                if (isClaimedByOtherActiveBench(level, oldPos)) continue;
+                level.setBlock(oldPos, airState, VOID_HELPER_SET_FLAGS);
+            }
+            for (BlockPos newPos : desiredHelpers) {
+                if (!level.isInWorldBounds(newPos) || !level.isLoaded(newPos)) continue;
+                if (level.getBlockState(newPos).isAir()) {
+                    level.setBlock(newPos, helperState, VOID_HELPER_SET_FLAGS);
+                }
+            }
+        });
+
+        activeVoidHelpers.clear();
+        activeVoidHelpers.addAll(desiredHelpers);
+        if (changedActive && syncIfChanged) {
+            syncToClients();
+        }
+    }
+
+    public void clearAllVoidHelpers(Level level) {
+        if (level == null || level.isClientSide) return;
+        snapshotVoidHelpersBeforeGeometryChange(level);
+        bench.setVoidHelperActive(false);
+        Block helperBlock = NeoForgeBuilderRegistries.BENCH_VOID_HELPER.get();
+        BlockState airState = Blocks.AIR.defaultBlockState();
+        BenchVoidHelperBlock.runSuppressingOnRemove(() -> {
+            for (BlockPos oldPos : activeVoidHelpers) {
+                if (!level.isInWorldBounds(oldPos) || !level.isLoaded(oldPos)) continue;
+                if (!level.getBlockState(oldPos).is(helperBlock)) continue;
+                if (isClaimedByOtherActiveBench(level, oldPos)) continue;
+                level.setBlock(oldPos, airState, VOID_HELPER_SET_FLAGS);
+            }
+        });
+        activeVoidHelpers.clear();
+    }
+
+    private boolean isClaimedByOtherActiveBench(Level level, BlockPos pos) {
+        Set<BlockPos> positions = LOADED_BENCHES.get(level);
+        if (positions == null || positions.isEmpty()) return false;
+        for (BlockPos otherPos : positions) {
+            if (otherPos.equals(worldPosition) || !level.isLoaded(otherPos)) continue;
+            if (!(level.getBlockEntity(otherPos) instanceof CarriageAssemblyBenchBlockEntity other)) continue;
+            if (other.isRemoved()) continue;
+            if (other.bench.voidHelperActive() && other.isInLayer1(pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void onRealBlockPlaced(Level level, BlockPos pos) {
+        reconcileBenchesAt(level, pos);
+    }
+
+    public static void reconcileBenchesAt(Level level, BlockPos pos) {
+        if (level == null || level.isClientSide || pos == null) return;
+        Set<BlockPos> positions = LOADED_BENCHES.get(level);
+        if (positions == null || positions.isEmpty()) return;
+        for (BlockPos benchPos : new ArrayList<>(positions)) {
+            if (!level.isLoaded(benchPos)) continue;
+            if (!(level.getBlockEntity(benchPos) instanceof CarriageAssemblyBenchBlockEntity be)) continue;
+            if (be.isRemoved() || !be.isInLayer1(pos)) continue;
+            be.reconcileVoidHelpers(level);
+        }
+    }
+
+    public static void scheduleReconcileForAffectedBenches(Level level, BlockPos pos) {
+        if (level == null || level.isClientSide || pos == null) return;
+        if (level instanceof ServerLevel sl) {
+            BlockPos immutable = pos.immutable();
+            sl.getServer().execute(() -> reconcileBenchesAt(sl, immutable));
+        } else {
+            reconcileBenchesAt(level, pos);
+        }
+    }
+
     public Direction.Axis carriageAxis() {
         Face f = bench.benchFacing();
         return (f == Face.EAST || f == Face.WEST) ? Direction.Axis.X : Direction.Axis.Z;
@@ -136,6 +295,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         if (!state.hasProperty(CarriageAssemblyBenchBlock.FACING)) return;
         Direction cur = state.getValue(CarriageAssemblyBenchBlock.FACING);
         if (cur.getAxis() == targetAxis) return;
+        snapshotVoidHelpersBeforeGeometryChange(level);
         Direction next = targetAxis == Direction.Axis.X
                 ? (cur == Direction.SOUTH ? Direction.WEST : Direction.EAST)
                 : (cur == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
@@ -295,11 +455,13 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                     return new FloppyOpResult(false, "Invalid prefab carriage schematic", ItemStack.EMPTY);
                 }
             }
-            var res = bench.insertAndExpand(
-                    ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives(), allowOverwrite);
+            snapshotVoidHelpersBeforeGeometryChange(level);
+            CarriageAssemblyBench.ExpandResult res = runExpandSuppressingVoidHelpers(
+                    ref, level, assetStore, allowOverwrite);
             if (res.success()) {
                 insertedStack = shellOf(stack);
                 NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
+                reconcileVoidHelpers(level, false);
             }
             if (!res.requiresOverwriteConfirm()) {
                 syncToClients();
@@ -328,11 +490,13 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         }
         ContentAssetStore assetStore = storeOpt.get();
         try {
-            var res = bench.insertAndExpand(
-                    ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives(), allowOverwrite);
+            snapshotVoidHelpersBeforeGeometryChange(level);
+            CarriageAssemblyBench.ExpandResult res = runExpandSuppressingVoidHelpers(
+                    ref, level, assetStore, allowOverwrite);
             if (res.success()) {
                 insertedStack = new ItemStack(NeoForgeBuilderRegistries.HARMONY_FLOPPY.get());
                 NeoForgeMediaItemCodec.write(insertedStack, bench.insertedFloppy().orElseThrow());
+                reconcileVoidHelpers(level, false);
             }
             if (!res.requiresOverwriteConfirm()) {
                 syncToClients();
@@ -348,6 +512,24 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         }
     }
 
+    private CarriageAssemblyBench.ExpandResult runExpandSuppressingVoidHelpers(
+            StorageMediaRef ref, Level level, ContentAssetStore assetStore, boolean allowOverwrite) throws IOException {
+        CarriageAssemblyBench.ExpandResult[] holder = new CarriageAssemblyBench.ExpandResult[1];
+        IOException[] err = new IOException[1];
+        BenchVoidHelperBlock.runSuppressingOnRemove(() -> {
+            try {
+                holder[0] = bench.insertAndExpand(
+                        ref, new NeoForgeLevelBlockSpace(level), assetStore, HexieCore.archives(), allowOverwrite);
+            } catch (IOException e) {
+                err[0] = e;
+            }
+        });
+        if (err[0] != null) {
+            throw err[0];
+        }
+        return holder[0];
+    }
+
     public FloppyOpResult extractFloppyStack(Level level, String authorName) {
         if (bench.slotState() != CarriageAssemblyBench.SlotState.LOADED_EDITING) {
             return new FloppyOpResult(false, "No active floppy inserted in Assembly Bench", ItemStack.EMPTY);
@@ -356,14 +538,16 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         if (storeOpt.isEmpty()) {
             return new FloppyOpResult(false, "Asset store unavailable", ItemStack.EMPTY);
         }
-        var res = bench.extractPackAndClear(
+        CarriageAssemblyBench.ExtractResult[] holder = new CarriageAssemblyBench.ExtractResult[1];
+        BenchVoidHelperBlock.runSuppressingOnRemove(() -> holder[0] = bench.extractPackAndClear(
                 new NeoForgeLevelBlockSpace(level),
                 storeOpt.get(),
                 HexieCore.archives(),
                 HexieCore.couplers(),
                 authorName,
                 System.currentTimeMillis(),
-                "3.0.0");
+                "3.0.0"));
+        var res = holder[0];
         if (res.success() && res.floppyRef() != null) {
             ItemStack out = shellOf(insertedStack);
             StorageMediaRef packed = res.floppyRef();
@@ -373,6 +557,7 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
             }
             NeoForgeMediaItemCodec.write(out, packed);
             insertedStack = ItemStack.EMPTY;
+            reconcileVoidHelpers(level, false);
             syncToClients();
             return new FloppyOpResult(true, res.message(), out);
         }
@@ -399,6 +584,8 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                     NeoForgeLevelBlockSpace.toCell(getBlockPos()), newFace);
             rebuilt.setFloorHeight(this.bench.floorHeight());
             rebuilt.setCaptureBounds(this.bench.widthX(), this.bench.heightY(), this.bench.lengthZ());
+            rebuilt.restoreCaptureOffset(this.bench.offsetX(), this.bench.offsetY(), this.bench.offsetZ());
+            rebuilt.setVoidHelperActive(this.bench.voidHelperActive());
             rebuilt.setCarriageTitle(this.bench.carriageTitle());
             rebuilt.setTrainName(this.bench.trainName());
             rebuilt.restoreSlotState(this.bench.insertedFloppy().orElse(null), this.bench.slotState());
@@ -416,6 +603,10 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
         tag.putInt("WidthX", bench.widthX());
         tag.putInt("HeightY", bench.heightY());
         tag.putInt("LengthZ", bench.lengthZ());
+        tag.putInt("OffsetX", bench.offsetX());
+        tag.putInt("OffsetY", bench.offsetY());
+        tag.putInt("OffsetZ", bench.offsetZ());
+        tag.putBoolean("VoidHelperActive", bench.voidHelperActive());
         tag.putString("CarriageTitle", bench.carriageTitle());
         tag.putString("TrainName", bench.trainName());
         tag.putString("SlotState", bench.slotState().name());
@@ -452,6 +643,11 @@ public final class CarriageAssemblyBenchBlockEntity extends BlockEntity {
                     Math.max(CarriageAssemblyBench.MIN_HEIGHT_Y, Math.min(CarriageAssemblyBench.MAX_HEIGHT_Y, tag.getInt("HeightY"))),
                     Math.max(CarriageAssemblyBench.MIN_LENGTH_Z, Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, tag.getInt("LengthZ"))));
         }
+        int offsetX = tag.contains("OffsetX", Tag.TAG_ANY_NUMERIC) ? tag.getInt("OffsetX") : 0;
+        int offsetY = tag.contains("OffsetY", Tag.TAG_ANY_NUMERIC) ? tag.getInt("OffsetY") : 0;
+        int offsetZ = tag.contains("OffsetZ", Tag.TAG_ANY_NUMERIC) ? tag.getInt("OffsetZ") : 0;
+        restored.restoreCaptureOffset(offsetX, offsetY, offsetZ);
+        restored.setVoidHelperActive(tag.getBoolean("VoidHelperActive"));
         if (tag.contains("CarriageTitle", Tag.TAG_STRING)) {
             restored.setCarriageTitle(tag.getString("CarriageTitle"));
         }
