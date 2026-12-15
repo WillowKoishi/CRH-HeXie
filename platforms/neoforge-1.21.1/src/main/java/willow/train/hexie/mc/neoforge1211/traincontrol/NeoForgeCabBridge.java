@@ -213,10 +213,12 @@ public final class NeoForgeCabBridge {
         BlockStateData existing = space.getBlock(cell);
         if (!CabServerSessionManager.isDrivingConsoleBlock(existing)) return false;
         ConsoleKey key = ConsoleKey.carriage(dimensionId, carriageId, cell);
-        ConsoleCellData updated = SESSIONS.updatePendingTimetable(key, opaqueBytes)
-                .orElseGet(() -> existing.payloadAs(ConsoleCellData.class)
-                        .orElse(ConsoleCellData.NEUTRAL)
-                        .withPendingTimetableOpaque(opaqueBytes));
+        // Timetable progress must not persist a keyboard-only desk's runtime mode over a saved choice.
+        var live = SESSIONS.updatePendingTimetable(key, opaqueBytes);
+        ConsoleCellData updated = existing.payloadAs(ConsoleCellData.class)
+                .or(() -> live)
+                .orElse(ConsoleCellData.NEUTRAL)
+                .withPendingTimetableOpaque(opaqueBytes);
         if (space.setBlock(cell, existing.withPayload(updated))) {
             NeoForgeHexieServerState.markSavedDirty();
         }

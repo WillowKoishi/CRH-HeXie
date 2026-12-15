@@ -53,11 +53,11 @@ public final class TrackRailSurface {
         this.surfaceHeight = surfaceHeight;
         this.start = endpoint(curve, true, surfaceHeight);
         this.end = endpoint(curve, false, surfaceHeight);
-        this.startCorrection = residual(curve, start, curve.starts.getFirst(), true);
-        this.endCorrection = residual(curve, end, curve.starts.getSecond(), false);
         double handle = curve.getHandleLength();
         this.control1 = curve.starts.getFirst().add(curve.axes.getFirst().normalize().scale(handle));
         this.control2 = curve.starts.getSecond().add(curve.axes.getSecond().normalize().scale(handle));
+        this.startCorrection = residual(start, curve.starts.getFirst(), 0.0);
+        this.endCorrection = residual(end, curve.starts.getSecond(), 1.0);
         int count = Math.max(1, curve.getSegmentCount());
         this.parameters = new double[count + 1];
         this.sections = new Section[count + 1];
@@ -281,8 +281,7 @@ public final class TrackRailSurface {
         Vec3 second = v.lerp(w, t);
         Vec3 tangentRaw = second.subtract(first);
         Vec3 tangent = tangentRaw.lengthSqr() >= 1e-12 ? tangentRaw.normalize() : b.subtract(a).normalize();
-        Vec3 normalRaw = curve.getNormal(t);
-        Vec3 normal = normalRaw.lengthSqr() >= 1e-12 ? normalRaw.normalize() : UP;
+        Vec3 normal = normalAt(t);
         Vec3 sideRaw = normal.cross(tangent);
         if (sideRaw.lengthSqr() < 1e-12) {
             sideRaw = UP.cross(tangent);
@@ -298,13 +297,20 @@ public final class TrackRailSurface {
         return new Section(first.lerp(second, t).add(offset).add(correction), side, normal);
     }
 
-    private Vec3 residual(BezierConnection curve, Section section, Vec3 base, boolean first) {
-        Vec3 normal = curve.getNormal(first ? 0.0 : 1.0);
-        if (normal.lengthSqr() < 1e-12) {
-            normal = UP;
-        } else {
-            normal = normal.normalize();
+    private Vec3 normalAt(double t) {
+        Vec3 normal = curve.getNormal(t);
+        // Create's float slerp can return NaN for nearly parallel endpoint normals.
+        // Keep the authored bank and project it onto the actual curve cross-section.
+        if (!Double.isFinite(normal.lengthSqr())) {
+            Vec3 face = curve.normals.getFirst().lerp(curve.normals.getSecond(), t);
+            Vec3 tangent = analyticTangent(t);
+            normal = tangent.cross(face.cross(tangent));
         }
+        return normal.lengthSqr() >= 1e-12 ? normal.normalize() : UP;
+    }
+
+    private Vec3 residual(Section section, Vec3 base, double t) {
+        Vec3 normal = normalAt(t);
         return section.center
                 .subtract(base)
                 .subtract(normal.scale(surfaceHeight - PIVOT))

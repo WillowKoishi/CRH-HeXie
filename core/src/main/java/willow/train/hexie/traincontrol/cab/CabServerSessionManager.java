@@ -1681,10 +1681,8 @@ public final class CabServerSessionManager {
         if (!occupied || automaticFlipped) {
             nextMask[0] = 0;
             if (automaticFlipped) {
+                // The panel changes automatic control only. TOGGLE_SIMPLE selects keyboard or handles.
                 working[0] = working[0].withApproach(false);
-                if (working[0].automatic() && working[0].simple()) {
-                    working[0] = working[0].withSimple(false);
-                }
             }
             keyboardUpdated[0] = true;
         } else if (simpleFlipped) {
