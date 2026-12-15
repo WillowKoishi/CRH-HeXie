@@ -45,6 +45,7 @@ import willow.train.hexie.consist.ConsistStateCodec;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.MountType;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
@@ -80,7 +81,10 @@ public final class CrhArchiveCodec {
     public static final int FLAG_TYPED_V31 = 0x04;
     /** Picked-up consists carry exact endpoint geometry and the indices of each connected pair. */
     public static final int FLAG_EXACT_COUPLERS = 0x08;
-    private static final int KNOWN_FLAGS_MASK = FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | FLAG_EXACT_COUPLERS;
+    /** Optional name following the two credits. Unnamed archives keep the old layout. */
+    public static final int FLAG_TRAIN_NAME = 0x10;
+    private static final int KNOWN_FLAGS_MASK = FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | FLAG_EXACT_COUPLERS
+            | FLAG_TRAIN_NAME;
 
     /** Marker {@link OpaqueNbtFallback#blockEntityTypeId()} identifying legacy v3.0 UTF-8 block-entity bytes. */
     public static final String LEGACY_V30_BE_MARKER = "hexie:legacy_v3_be";
@@ -113,7 +117,12 @@ public final class CrhArchiveCodec {
     private static final int HXMB_MAX_BLOB_BYTES = AssetKind.WORKBENCH_MESH.maxBytes();
 
     /** Lightweight header metadata extracted without decompressing the full archive body. */
-    public record HeaderSummary(CrhArchive.Kind kind, String title, String author, int carriageCount, int floorHeight) {}
+    public record HeaderSummary(CrhArchive.Kind kind, String title, String author, String trainName,
+                                int carriageCount, int floorHeight) {
+        public HeaderSummary(CrhArchive.Kind kind, String title, String author, int carriageCount, int floorHeight) {
+            this(kind, title, author, "", carriageCount, floorHeight);
+        }
+    }
 
     private CrhArchiveCodec() {}
 
@@ -210,7 +219,8 @@ public final class CrhArchiveCodec {
         ByteArrayOutputStream frame = new ByteArrayOutputStream(compressed.length + 14);
         frame.write(MAGIC);
         frame.write(FORMAT_VERSION);
-        frame.write(FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | (exact ? FLAG_EXACT_COUPLERS : 0));
+        frame.write(FLAG_GZIP | FLAG_CRC32 | FLAG_TYPED_V31 | (exact ? FLAG_EXACT_COUPLERS : 0)
+                | (archive.trainName().isEmpty() ? 0 : FLAG_TRAIN_NAME));
         try (DataOutputStream headerOut = new DataOutputStream(frame)) {
             headerOut.writeInt(compressed.length);
             headerOut.write(compressed);
@@ -233,6 +243,7 @@ public final class CrhArchiveCodec {
         out.writeByte(archive.kind().wireId());
         writeUtf(out, archive.title(), MAX_TITLE_BYTES);
         writeUtf(out, archive.author(), MAX_AUTHOR_BYTES);
+        if (!archive.trainName().isEmpty()) writeUtf(out, archive.trainName(), TrainName.MAX_UTF8_BYTES);
         out.writeLong(archive.createdAtMs());
         writeUtf(out, archive.modVersion(), MAX_MOD_VERSION_BYTES);
         out.writeInt(archive.floorHeight());
@@ -311,6 +322,7 @@ public final class CrhArchiveCodec {
                 CrhArchive.Kind kind = CrhArchive.Kind.fromWireId(in.readUnsignedByte());
                 String title = readUtf(in, MAX_TITLE_BYTES);
                 String author = readUtf(in, MAX_AUTHOR_BYTES);
+                String trainName = readTrainName(in, flags);
                 in.readLong();
                 readUtf(in, MAX_MOD_VERSION_BYTES);
                 int headerFloorHeight = in.readInt();
@@ -321,7 +333,7 @@ public final class CrhArchiveCodec {
                 if (carriageCount < 1) {
                     throw new IOException("Invalid carriage count in .crh archive: " + carriageCount);
                 }
-                return new HeaderSummary(kind, title, author, carriageCount, CrhArchive.clampFloorHeight(headerFloorHeight));
+                return new HeaderSummary(kind, title, author, trainName, carriageCount, CrhArchive.clampFloorHeight(headerFloorHeight));
             }
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid .crh archive header: " + e.getMessage(), e);
@@ -445,21 +457,36 @@ public final class CrhArchiveCodec {
      * The caller publishes the result only after the normal full decoder accepts it.
      */
     public static CrhArchive copyWithCredits(Path source, Path temporary, String title, String author) throws IOException {
+        return copyWithMetadata(source, temporary, title, author, null);
+    }
+
+    private static String readTrainName(DataInputStream in, int flags) throws IOException {
+        return (flags & FLAG_TRAIN_NAME) == 0 ? "" : TrainName.normalize(readUtf(in, TrainName.MAX_UTF8_BYTES));
+    }
+
+    /** A null name preserves the existing value, while an empty one explicitly clears it. */
+    public static CrhArchive copyWithMetadata(Path source, Path temporary, String title, String author,
+                                               String trainName) throws IOException {
         if (Files.isSameFile(source, temporary)) throw new IOException("Cannot overwrite a source archive");
         FileFrame frame = verifyFrame(source);
         try (InputStream raw = new BufferedInputStream(Files.newInputStream(source), STREAM_BUFFER_BYTES);
              DataInputStream in = openBody(raw, frame);
              DataOutputStream header = new DataOutputStream(Files.newOutputStream(temporary))) {
+            int kind = in.readUnsignedByte();
+            readUtf(in, MAX_TITLE_BYTES);
+            readUtf(in, MAX_AUTHOR_BYTES);
+            String originalName = readTrainName(in, frame.flags());
+            String name = trainName == null ? originalName : TrainName.normalize(trainName);
+            int flags = (frame.flags() & ~FLAG_TRAIN_NAME) | (name.isEmpty() ? 0 : FLAG_TRAIN_NAME);
             header.write(MAGIC);
             header.writeByte(FORMAT_VERSION);
-            header.writeByte(frame.flags() | FLAG_GZIP | FLAG_CRC32);
+            header.writeByte(flags | FLAG_GZIP | FLAG_CRC32);
             header.writeInt(0); // Backfill the compressed length once the gzip footer is complete.
             try (DataOutputStream body = new DataOutputStream(new GZIPOutputStream(header, STREAM_BUFFER_BYTES))) {
-                body.writeByte(in.readUnsignedByte());
-                readUtf(in, MAX_TITLE_BYTES);
-                readUtf(in, MAX_AUTHOR_BYTES);
+                body.writeByte(kind);
                 writeUtf(body, title, MAX_TITLE_BYTES);
                 writeUtf(body, author, MAX_AUTHOR_BYTES);
+                if (!name.isEmpty()) writeUtf(body, name, TrainName.MAX_UTF8_BYTES);
                 in.transferTo(body);
             }
         }
@@ -534,6 +561,7 @@ public final class CrhArchiveCodec {
             CrhArchive.Kind kind = CrhArchive.Kind.fromWireId(in.readUnsignedByte());
             String title = readUtf(in, MAX_TITLE_BYTES);
             String author = readUtf(in, MAX_AUTHOR_BYTES);
+            String trainName = readTrainName(in, flags);
             long createdAt = in.readLong();
             String modVersion = readUtf(in, MAX_MOD_VERSION_BYTES);
             int headerFloorHeight = in.readInt();
@@ -589,7 +617,7 @@ public final class CrhArchiveCodec {
             }
 
             return new CrhArchive(
-                    kind, title, author, createdAt, modVersion,
+                    kind, title, author, trainName, createdAt, modVersion,
                     carriages.get(0).floorHeight(), carriages, couplings, assets);
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid .crh archive structure: " + e.getMessage(), e);

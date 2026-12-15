@@ -119,13 +119,13 @@ public final class NeoForgeRunningRegistries {
     public static final DeferredItem<BogeyToolItem> BOGEY_TOOL =
             ITEMS.register("bogey_tool", () -> new BogeyToolItem(new Item.Properties().stacksTo(1)));
 
-    // --- Harmony Wrench (with original AllItemsInit weapon attributes: +7.0 damage, -2.8 speed) ---
+    // --- Harmony Wrench (weapon attributes: 6.5 total attack damage = 1.0 base + 5.5 bonus, -2.8 speed) ---
     public static final DeferredItem<HarmonyWrenchItem> HARMONY_WRENCH =
             ITEMS.register("harmony_wrench", () -> new HarmonyWrenchItem(new Item.Properties()
                     .stacksTo(1)
                     .attributes(ItemAttributeModifiers.builder()
                             .add(Attributes.ATTACK_DAMAGE,
-                                    new AttributeModifier(Item.BASE_ATTACK_DAMAGE_ID, 7.0,
+                                    new AttributeModifier(Item.BASE_ATTACK_DAMAGE_ID, 5.5,
                                             AttributeModifier.Operation.ADD_VALUE),
                                     EquipmentSlotGroup.MAINHAND)
                             .add(Attributes.ATTACK_SPEED,

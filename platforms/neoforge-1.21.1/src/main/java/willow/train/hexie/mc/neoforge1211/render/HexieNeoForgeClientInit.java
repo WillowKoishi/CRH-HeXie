@@ -104,7 +104,7 @@ public final class HexieNeoForgeClientInit {
         HexieWillowAudioManager.install();
         modBus.addListener(
                 net.neoforged.neoforge.client.event.sound.SoundEngineLoadEvent.class,
-                event -> HexieWillowAudioManager.instance().stopAll());
+                event -> HexieWillowAudioManager.instance().onSoundEngineLoaded());
         modBus.addListener(HexieNeoForgeClientInit::registerEntityRenderers);
         modBus.addListener(HexieNeoForgeClientInit::registerScreens);
         modBus.addListener(HexieNeoForgeClientInit::registerAdditionalModels);
@@ -238,13 +238,14 @@ public final class HexieNeoForgeClientInit {
 
     private static void registerReloadListeners(RegisterClientReloadListenersEvent event) {
         event.registerReloadListener((ResourceManagerReloadListener) manager -> {
-            HexieWillowAudioManager.instance().onResourceReload();
+            HexieWillowAudioManager.instance().onResourceReload(manager);
             if (consumer != null) {
                 consumer.onResourceReload();
             }
             if (worldRenderBridge != null) {
                 worldRenderBridge.onResourceReload();
             }
+            NeoForgeConsistClientBridge.onResourceReload();
             willow.train.hexie.mc.neoforge1211.builder.McIntosh128KClientRenderer.onResourceReload();
             willow.train.hexie.mc.neoforge1211.custom.client.ModelWorkbenchItemRenderer.clearCache();
         });

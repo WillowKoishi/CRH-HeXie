@@ -14,9 +14,10 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
-import willow.train.hexie.signage.SignageToolService;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.signage.SignageToolService.SignageEditorKind;
 import willow.train.hexie.signage.SignageToolService.SignageTool;
+import willow.train.hexie.signage.SignageToolService;
 
 /**
  * The Harmony Wrench edits the local electronic carriage-number screen on display-capable panels.
@@ -53,6 +54,7 @@ public final class CarriageNumberInteraction {
         PartStructures.Root root = PartStructures.resolve(level, event.getPos());
         if (root == null || !PassengerDisplayPanel.supports(root.state().getBlock())
                 || !PanelDisplayMount.get(root.state()).hasNumber()) {
+            if (NeoForgeRayPickBridge.currentPick(event.getPos()) != null) return;
             var eye = player.getEyePosition();
             var look = player.getLookAngle();
             var overhang = PanelAttachmentSurface.pickNearbyOverhang(level, event.getPos(), eye, eye.add(look.scale(6.0)));

@@ -44,7 +44,7 @@ public class FreePaintOmniBlock extends BaseEntityBlock {
     public static final DirectionProperty FACING = BlockStateProperties.HORIZONTAL_FACING;
 
     public FreePaintOmniBlock(Properties properties) {
-        super(properties.noOcclusion().dynamicShape());
+        super(properties.noOcclusion().dynamicShape().forceSolidOn());
         registerDefaultState(stateDefinition.any().setValue(FACING, Direction.NORTH));
     }
 

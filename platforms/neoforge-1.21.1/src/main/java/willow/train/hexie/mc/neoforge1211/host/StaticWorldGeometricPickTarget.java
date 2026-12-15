@@ -1,5 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.host;
 
+import willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit;
+import willow.train.hexie.animation.emitter.MovingPartRay;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -30,23 +32,25 @@ import willow.train.hexie.base.collision.CarriageCollisionShapeCatalog;
 import willow.train.hexie.base.picking.ControlInputLayout;
 import willow.train.hexie.base.picking.ControlState;
 import willow.train.hexie.base.picking.ControlStepRepeater;
+import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.payload.CouplerCellData;
+import willow.train.hexie.base.spatial.RayIndex;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.CouplerAdapterRules;
 import willow.train.hexie.carbody.geometry.EmuDoorKinematics;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
-import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
-import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
+import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorEntity;
 import willow.train.hexie.mc.neoforge1211.carbody.OBJRenderableEndFaceBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.PartMemberBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.Train25EndFaceBlock;
+import willow.train.hexie.mc.neoforge1211.compat.SableCompatHooks;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlock;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlock;
@@ -56,6 +60,9 @@ import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackHeadCollisionGeometry;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlock;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlockEntity;
+import willow.train.hexie.mc.neoforge1211.signage.ColoredBrushItem;
+import willow.train.hexie.mc.neoforge1211.signage.HeadNumberMenu;
+import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentSurface;
 import willow.train.hexie.mc.neoforge1211.signage.PanelDisplayMount;
 import willow.train.hexie.mc.neoforge1211.signage.PassengerDisplayPanel;
 import willow.train.hexie.mc.neoforge1211.station.ElectricFenceDoor;
@@ -103,10 +110,21 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             Direction face,
             Vec3 hitLocation,
             String kind,
-            CabConsoleGeometry.ControlHit consoleHit
+            CabConsoleGeometry.ControlHit consoleHit,
+            PickSubPart part,
+            CouplerAdapterRules.SurfacePart surface,
+            int adapterIndex
     ) {
         public StaticHitPayload(BlockPos targetPos, Direction face, Vec3 hitLocation, String kind) {
-            this(targetPos, face, hitLocation, kind, null);
+            this(targetPos, face, hitLocation, kind, null, switch (kind) {
+                case "door" -> PickSubPart.DOOR_LEAF;
+                case "carriage25g_door" -> PickSubPart.ENDFACE_DOOR;
+                case "carriage25g_floor", "endface_floor" -> PickSubPart.COUPLER_FLOOR;
+                case "carriage25g_adapter" -> PickSubPart.COUPLER_ADAPTER;
+                case "carriage25g_coupler", "ss7d_coupler", "endface_coupler" -> PickSubPart.COUPLER_HEAD;
+                case "ss7d_plate", "crh2a_number", "display_panel" -> PickSubPart.SIGNAGE_SURFACE;
+                default -> PickSubPart.DEFAULT;
+            }, null, -1);
         }
 
         public BlockHitResult toBlockHitResult() {
@@ -158,7 +176,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     /**
      * Returns {@code true} when {@code hit} should take ownership over Minecraft's vanilla {@code HitResult}:
      * for all door hits, client geometric ray picking wins on exact distance ties and same-door hits (only yielding
-     * if an unrelated solid block is strictly closer in front); for non-door targets, preserves strict distance comparison.
+     * if an unrelated solid block is strictly closer in front); an identified subpart also takes precedence over its own block outline.
      */
     public static boolean winsOrOwnsHit(Vec3 eye, StaticHitPayload hit, HitResult vanilla) {
         if (eye == null || hit == null) return false;
@@ -173,7 +191,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
             }
             return eye.distanceToSqr(hitWorld) <= eye.distanceToSqr(vanilla.getLocation()) + 1.0e-4;
         }
-        if ("coupler".equals(hit.kind())
+        if ((hit.part() != PickSubPart.DEFAULT || "coupler".equals(hit.kind()))
                 && vanilla instanceof BlockHitResult bhr
                 && bhr.getBlockPos().equals(hit.targetPos())) {
             return true;
@@ -187,7 +205,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         int dy = Math.abs(vanillaPos.getY() - doorPos.getY());
         int dz = Math.abs(vanillaPos.getZ() - doorPos.getZ());
         if (dy > 1 || (dx + dz) > 1) return false;
-        if (dx == 0 && dz == 0) return true;
+        if (vanillaPos.equals(doorPos)) return true;
         ClientLevel level = Minecraft.getInstance().level;
         if (level == null || !NeoForgeRayPickBridge.isChunkLoaded(level, vanillaPos)) return false;
         Block b = level.getBlockState(vanillaPos).getBlock();
@@ -345,7 +363,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         Vec3 eye = new Vec3(query.eye().x(), query.eye().y(), query.eye().z());
         Vec3 dir = new Vec3(query.unitDirection().x(), query.unitDirection().y(), query.unitDirection().z());
         Vec3 end = eye.add(dir.scale(maxDistance));
-        float partialTick = mc.getTimer().getGameTimeDeltaPartialTick(true);
+        float partialTick = ClientRayPicker.partialTick(mc);
 
         Hit best = raycastRegion(level, eye, dir, maxDistance, partialTick, null);
         double[] bestDistBox = new double[] { best != null ? best.distance() : maxDistance };
@@ -382,406 +400,215 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                               float partialTick, BlockPos[] plotBounds) {
         SurfaceRay surfaceRay = new SurfaceRay(
                 new Vec(eye.x, eye.y, eye.z), new Vec(dir.x, dir.y, dir.z));
-        Vec3 end = eye.add(dir.scale(maxDistance));
+        return TARGETS.nearest(surfaceRay, maxDistance, (cursor, limit) -> {
+            if (plotBounds != null && plotBounds.length >= 2 &&
+                    (cursor.getX() < plotBounds[0].getX() || cursor.getX() > plotBounds[1].getX()
+                    || cursor.getY() < plotBounds[0].getY() || cursor.getY() > plotBounds[1].getY()
+                    || cursor.getZ() < plotBounds[0].getZ() || cursor.getZ() > plotBounds[1].getZ())) return null;
+            if (!NeoForgeRayPickBridge.isChunkLoaded(level, cursor)) return null;
+            return intersect(level, cursor, level.getBlockState(cursor), eye, dir, surfaceRay, limit, partialTick);
+        }, Hit::distance);
+    }
 
-        // Inflate sweep to 8.5m horizontally so CRH2A's 8-block nose root is always discovered.
-        AABB sweep = new AABB(eye, end).inflate(8.5, 4.5, 8.5);
-        int minX = (int) Math.floor(sweep.minX), maxX = (int) Math.floor(sweep.maxX);
-        int minY = Math.max(level.getMinBuildHeight(), (int) Math.floor(sweep.minY));
-        int maxY = Math.min(level.getMaxBuildHeight() - 1, (int) Math.floor(sweep.maxY));
-        int minZ = (int) Math.floor(sweep.minZ), maxZ = (int) Math.floor(sweep.maxZ);
-        if (plotBounds != null && plotBounds.length >= 2) {
-            minX = Math.max(minX, plotBounds[0].getX());
-            maxX = Math.min(maxX, plotBounds[1].getX());
-            minY = Math.max(minY, plotBounds[0].getY());
-            maxY = Math.min(maxY, plotBounds[1].getY());
-            minZ = Math.max(minZ, plotBounds[0].getZ());
-            maxZ = Math.min(maxZ, plotBounds[1].getZ());
+    private static RayIndex<BlockPos> TARGETS = new RayIndex<>();
+    private static final java.util.Map<BlockPos, RayIndex<BlockPos>.Entry> ENTRIES = new java.util.HashMap<>();
+
+    static List<BlockPos> consoles(ClientLevel level, SurfaceRay ray, double reach) {
+        var result = new ArrayList<BlockPos>();
+        TARGETS.query(ray, reach, pos -> {
+            if (NeoForgeRayPickBridge.isChunkLoaded(level, pos)
+                    && NeoForgeRayPickBridge.resolveConsoleKind(level.getBlockState(pos)) != null) result.add(pos);
+        });
+        return result;
+    }
+
+    static void clearTargets() {
+        TARGETS = new RayIndex<>();
+        ENTRIES.clear();
+        ClientRayPicker.invalidate();
+    }
+
+    static void removeTarget(BlockPos pos) {
+        var entry = ENTRIES.remove(pos);
+        if (entry != null) {
+            entry.remove();
+            ClientRayPicker.invalidate();
         }
-        if (minX > maxX || minY > maxY || minZ > maxZ) return null;
+    }
 
-        int minCx = minX >> 4, maxCx = maxX >> 4;
-        int minCz = minZ >> 4, maxCz = maxZ >> 4;
-        int minSy = level.getSectionIndex(minY);
-        int maxSy = level.getSectionIndex(maxY);
+    static void addTarget(BlockPos pos, BlockState state) {
+        removeTarget(pos);
+        Block b = state.getBlock();
+        double pad = b instanceof ModelWorkbenchBlock ? 24 :
+                b instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock || b instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock
+                        || HeadNumberMenu.isCrh2aHeadBlock(state)
+                        ? 8.5 : 3;
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        var bounds = new willow.train.hexie.base.spatial.model.AABB(x - pad, y - pad, z - pad,
+                x + 1 + pad, y + 1 + pad, z + 1 + pad);
+        ENTRIES.put(pos, TARGETS.add(bounds, pos));
+        ClientRayPicker.invalidate();
+    }
 
+    private Hit intersect(ClientLevel level, BlockPos cursor, BlockState state, Vec3 eye, Vec3 dir,
+                          SurfaceRay surfaceRay, double maxDistance, float partialTick) {
+        int x = cursor.getX(), y = cursor.getY(), z = cursor.getZ();
         Hit best = null;
         double bestDist = maxDistance;
-        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-
-        // Chunk-section palette pre-filtering (matching H:\hexie WorldInteractionTargets):
-        // skips 99.9% of vanilla/empty chunk sections in O(1) instead of scanning 6,776 blocks!
-        for (int cx = minCx; cx <= maxCx; cx++) {
-            for (int cz = minCz; cz <= maxCz; cz++) {
-                net.minecraft.world.level.chunk.LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
-                if (chunk == null) continue;
-                var sections = chunk.getSections();
-                int x0 = Math.max(minX, cx << 4), x1 = Math.min(maxX, (cx << 4) + 15);
-                int z0 = Math.max(minZ, cz << 4), z1 = Math.min(maxZ, (cz << 4) + 15);
-                for (int sy = minSy; sy <= maxSy; sy++) {
-                    if (sy < 0 || sy >= sections.length) continue;
-                    var sec = sections[sy];
-                    if (sec == null || sec.hasOnlyAir() || !sec.maybeHas(StaticWorldGeometricPickTarget::isGeometricPickCandidate)) {
-                        continue;
+        var leaf = NeoForgeWorldRenderBridge.pickDoor(new Cell(x, y, z), surfaceRay, bestDist, partialTick);
+        if (leaf != null) {
+            Vec3 point = NeoForgeRayPickBridge.toVec3(leaf.point());
+            BlockPos owner = resolveDoorHitPos(state, cursor, point);
+            String kind = "carriage25g_endface_dc600".equals(leaf.path()) ? "carriage25g_door" : "door";
+            var payload = new StaticHitPayload(owner, NeoForgeLevelBlockSpace.toDirection(leaf.face()), point, kind);
+            bestDist = leaf.distance();
+            best = new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, kind, bestDist, leaf.point(), false, payload);
+        }
+        Vec3 end = eye.add(dir.scale(bestDist));
+        // 1. Fine 3D driving-console picking via :core CabConsoleGeometry & ControlSurface (Z4-C06).
+        ConsoleKind consoleKind = NeoForgeRayPickBridge.resolveConsoleKind(state);
+        if (consoleKind != null) {
+            if (consoleKind != ConsoleKind.CRH2A_STANDARD) {
+                Face face = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+                Cell cell = new Cell(x, y, z);
+                var coreBounds = CabConsoleGeometry.worldControlBounds(consoleKind, face, cell);
+                if (coreBounds != null) {
+                    AABB broadphase = toMcAabb(coreBounds).inflate(CabConsoleGeometry.ENTRY_BOUNDS_EPSILON);
+                    if (broadphase.contains(eye) || broadphase.clip(eye, end).isPresent()) {
+                        BlockPos consolePos = cursor.immutable();
+                        ConsolePoseState pose = resolveConsolePose(level, consolePos, state, consoleKind, partialTick);
+                        Optional<CabConsoleGeometry.ControlHit> hitOpt = CabConsoleGeometry.pickWorld(
+                                consoleKind, face, cell, surfaceRay, bestDist, pose.controls(), pose.animation());
+                        if (hitOpt.isPresent() && hitOpt.get().distance() < bestDist) {
+                            CabConsoleGeometry.ControlHit controlHit = hitOpt.get();
+                            bestDist = controlHit.distance();
+                            end = eye.add(dir.scale(bestDist));
+                            Vec3 hitPt = NeoForgeRayPickBridge.toVec3(controlHit.point());
+                            Direction hitFace = NeoForgeLevelBlockSpace.toDirection(controlHit.face());
+                            StaticHitPayload payload = new StaticHitPayload(
+                                    consolePos, hitFace, hitPt, "driving_console", controlHit, PickSubPart.CONSOLE, null, -1);
+                            best = new Hit(
+                                    Category.CARBODY_OPENING,
+                                    STATIC_WORLD_UUID,
+                                    "driving_console:" + controlHit.control().id()
+                                            + "@" + consolePos.getX() + "," + consolePos.getY() + "," + consolePos.getZ(),
+                                    bestDist,
+                                    controlHit.point(),
+                                    false,
+                                    payload);
+                        }
                     }
-                    int secMinY = level.getSectionYFromSectionIndex(sy) << 4;
-                    int y0 = Math.max(minY, secMinY), y1 = Math.min(maxY, secMinY + 15);
-                    for (int y = y0; y <= y1; y++) {
-                        int ly = y & 15;
-                        for (int z = z0; z <= z1; z++) {
-                            int lz = z & 15;
-                            for (int x = x0; x <= x1; x++) {
-                                BlockState state = sec.getBlockState(x & 15, ly, lz);
-                                if (state.isAir() || !isGeometricPickCandidate(state)) continue;
-                                cursor.set(x, y, z);
+                }
+            }
+            return best;
+        }
 
-                    // 1. Fine 3D driving-console picking via :core CabConsoleGeometry & ControlSurface (Z4-C06).
-                    ConsoleKind consoleKind = NeoForgeRayPickBridge.resolveConsoleKind(state);
-                    if (consoleKind != null) {
-                        if (consoleKind != ConsoleKind.CRH2A_STANDARD) {
-                            Face face = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
-                            Cell cell = new Cell(x, y, z);
-                            var coreBounds = CabConsoleGeometry.worldControlBounds(consoleKind, face, cell);
-                            if (coreBounds != null) {
-                                AABB broadphase = toMcAabb(coreBounds).inflate(CabConsoleGeometry.ENTRY_BOUNDS_EPSILON);
-                                if (broadphase.contains(eye) || broadphase.clip(eye, end).isPresent()) {
-                                    BlockPos consolePos = cursor.immutable();
-                                    ConsolePoseState pose = resolveConsolePose(level, consolePos, state, consoleKind, partialTick);
-                                    Optional<CabConsoleGeometry.ControlHit> hitOpt = CabConsoleGeometry.pickWorld(
-                                            consoleKind, face, cell, surfaceRay, bestDist, pose.controls(), pose.animation());
-                                    if (hitOpt.isPresent() && hitOpt.get().distance() < bestDist) {
-                                        CabConsoleGeometry.ControlHit controlHit = hitOpt.get();
-                                        bestDist = controlHit.distance();
-                                        end = eye.add(dir.scale(bestDist));
-                                        Vec3 hitPt = NeoForgeRayPickBridge.toVec3(controlHit.point());
-                                        Direction hitFace = NeoForgeLevelBlockSpace.toDirection(controlHit.face());
-                                        StaticHitPayload payload = new StaticHitPayload(
-                                                consolePos, hitFace, hitPt, "driving_console", controlHit);
-                                        best = new Hit(
-                                                Category.CARBODY_OPENING,
-                                                STATIC_WORLD_UUID,
-                                                "driving_console:" + controlHit.control().id()
-                                                        + "@" + consolePos.getX() + "," + consolePos.getY() + "," + consolePos.getZ(),
-                                                bestDist,
-                                                controlHit.point(),
-                                                false,
-                                                payload);
-                                    }
-                                }
-                            }
-                        }
-                        continue;
+        Block block = state.getBlock();
+
+        if (HeadNumberMenu.isCrh2aHeadBlock(state)) {
+            Player player = Minecraft.getInstance().player;
+            if (player == null || !(player.getMainHandItem().getItem() instanceof ColoredBrushItem
+                    || player.getOffhandItem().getItem() instanceof ColoredBrushItem)) return best;
+            Face facing = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+            for (var box : PackHeadGeometryCatalog.playerShellBoxes(PackHeadGeometryCatalog.HeadShellKind.CRH2A_HEAD, facing)) {
+                AABB shell = toMcAabb(box).move(cursor);
+                var point = shell.clip(eye, end).orElse(null);
+                if (point == null) continue;
+                end = point;
+                var payload = new StaticHitPayload(cursor, nearestFace(shell, point), point, "crh2a_number");
+                best = new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, "crh2a_number", eye.distanceTo(point),
+                        NeoForgeRayPickBridge.toVec(point), false, payload);
+            }
+            return best;
+        }
+
+        // 2. Exact coupler triangle-mesh clipping (UniversalCouplerBlock authored surface mesh + full adapter stack).
+        if (block instanceof UniversalCouplerBlock coupler) {
+            Direction facing = horizontalFacing(state);
+            UniversalCouplerBlockEntity couplerBe = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity be
+                    ? be : null;
+            CouplerAdapterRules.CouplerSurfaceMesh mesh = coupler.couplerSurfaceMesh();
+            if (mesh != null) {
+                float coverProgress = couplerBe != null
+                        ? couplerBe.coverProgress(partialTick)
+                        : (state.hasProperty(UniversalCouplerBlock.OPEN)
+                                && state.getValue(UniversalCouplerBlock.OPEN) ? 1.0f : 0.0f);
+                CouplerCellData.AdapterRecord adapterStack = couplerBe != null ? couplerBe.adapter() : null;
+                float rescueProgress = couplerBe != null ? couplerBe.rescueKnuckleProgress(partialTick) : 0.0f;
+                Vec localEye = new Vec(eye.x - x, eye.y - y, eye.z - z);
+                Vec localEnd = new Vec(end.x - x, end.y - y, end.z - z);
+                CouplerAdapterRules.HitClassification surfaceHit = CouplerAdapterRules.clipLocal(
+                        mesh,
+                        NeoForgeLevelBlockSpace.toFace(facing),
+                        coverProgress,
+                        coupler.defaultCouplerModelId(),
+                        adapterStack,
+                        rescueProgress,
+                        localEye,
+                        localEnd);
+                if (surfaceHit != null) {
+                    Vec3 hitPt = new Vec3(
+                            x + surfaceHit.point().x(),
+                            y + surfaceHit.point().y(),
+                            z + surfaceHit.point().z());
+                    double dist = hitPt.distanceTo(eye);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        end = eye.add(dir.scale(bestDist));
+                        BlockPos pos = cursor.immutable();
+                        Direction hitFace = NeoForgeLevelBlockSpace.toDirection(surfaceHit.face());
+                        StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "coupler", null,
+                                surfaceHit.pickPart(mesh.hasCovers()), surfaceHit.part(), surfaceHit.adapterIndex());
+                        best = new Hit(
+                                Category.CARBODY_OPENING,
+                                STATIC_WORLD_UUID,
+                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                dist,
+                                new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                false,
+                                payload);
                     }
-
-                    Block block = state.getBlock();
-
-                    // 2. Exact coupler triangle-mesh clipping (UniversalCouplerBlock authored surface mesh + full adapter stack).
-                    if (block instanceof UniversalCouplerBlock coupler) {
-                        Direction facing = horizontalFacing(state);
-                        UniversalCouplerBlockEntity couplerBe = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity be
-                                ? be : null;
-                        CouplerAdapterRules.CouplerSurfaceMesh mesh = coupler.couplerSurfaceMesh();
-                        if (mesh != null) {
-                            float coverProgress = couplerBe != null
-                                    ? couplerBe.coverProgress(partialTick)
-                                    : (state.hasProperty(UniversalCouplerBlock.OPEN)
-                                            && state.getValue(UniversalCouplerBlock.OPEN) ? 1.0f : 0.0f);
-                            CouplerCellData.AdapterRecord adapterStack = couplerBe != null ? couplerBe.adapter() : null;
-                            float rescueProgress = couplerBe != null ? couplerBe.rescueKnuckleProgress(partialTick) : 0.0f;
-                            Vec localEye = new Vec(eye.x - x, eye.y - y, eye.z - z);
-                            Vec localEnd = new Vec(end.x - x, end.y - y, end.z - z);
-                            CouplerAdapterRules.HitClassification surfaceHit = CouplerAdapterRules.clipLocal(
-                                    mesh,
-                                    NeoForgeLevelBlockSpace.toFace(facing),
-                                    coverProgress,
-                                    coupler.defaultCouplerModelId(),
-                                    adapterStack,
-                                    rescueProgress,
-                                    localEye,
-                                    localEnd);
-                            if (surfaceHit != null) {
-                                Vec3 hitPt = new Vec3(
-                                        x + surfaceHit.point().x(),
-                                        y + surfaceHit.point().y(),
-                                        z + surfaceHit.point().z());
-                                double dist = hitPt.distanceTo(eye);
-                                if (dist < bestDist) {
-                                    bestDist = dist;
-                                    end = eye.add(dir.scale(bestDist));
-                                    BlockPos pos = cursor.immutable();
-                                    Direction hitFace = NeoForgeLevelBlockSpace.toDirection(surfaceHit.face());
-                                    StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "coupler");
-                                    best = new Hit(
-                                            Category.CARBODY_OPENING,
-                                            STATIC_WORLD_UUID,
-                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                            dist,
-                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                            false,
-                                            payload);
-                                }
-                            }
-                            continue;
-                        }
-                        if (coupler.geometry() != null) {
-                            boolean open = state.hasProperty(UniversalCouplerBlock.OPEN)
-                                    && state.getValue(UniversalCouplerBlock.OPEN);
-                            VoxelShape shape = coupler.geometry().shape(facing, open);
-                            BlockHitResult clip = shape.clip(eye, end, cursor);
-                            if (clip != null) {
-                                Vec3 hitPt = clip.getLocation();
-                                double dist = hitPt.distanceTo(eye);
-                                if (dist < bestDist) {
-                                    bestDist = dist;
-                                    end = eye.add(dir.scale(bestDist));
-                                    BlockPos pos = cursor.immutable();
-                                    StaticHitPayload payload = new StaticHitPayload(pos, clip.getDirection(), hitPt, "coupler");
-                                    best = new Hit(
-                                            Category.CARBODY_OPENING,
-                                            STATIC_WORLD_UUID,
-                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                            dist,
-                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                            false,
-                                            payload);
-                                }
-                            }
-                        } else {
-                            AABB worldBox = rotateBox(new AABB(0.05, 0.15, -0.55, 0.95, 1.05, 1.05), facing).move(x, y, z);
-                            Optional<Vec3> clip = worldBox.clip(eye, end);
-                            if (clip.isPresent()) {
-                                Vec3 hitPt = clip.get();
-                                double dist = hitPt.distanceTo(eye);
-                                if (dist < bestDist) {
-                                    bestDist = dist;
-                                    end = eye.add(dir.scale(bestDist));
-                                    BlockPos pos = cursor.immutable();
-                                    StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(worldBox, hitPt), hitPt, "coupler");
-                                    best = new Hit(
-                                            Category.CARBODY_OPENING,
-                                            STATIC_WORLD_UUID,
-                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                            dist,
-                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                            false,
-                                            payload);
-                                }
-                            }
-                        }
-                        if (couplerBe != null && couplerBe.adapter() != null) {
-                            AABB adapterWorldBox = mountedAdapterWorldBounds(coupler, couplerBe.adapter(), facing, x, y, z);
-                            Optional<Vec3> clip = adapterWorldBox.clip(eye, end);
-                            if (clip.isPresent()) {
-                                Vec3 hitPt = clip.get();
-                                double dist = hitPt.distanceTo(eye);
-                                if (dist < bestDist) {
-                                    bestDist = dist;
-                                    end = eye.add(dir.scale(bestDist));
-                                    BlockPos pos = cursor.immutable();
-                                    StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(adapterWorldBox, hitPt), hitPt, "coupler");
-                                    best = new Hit(
-                                            Category.CARBODY_OPENING,
-                                            STATIC_WORLD_UUID,
-                                            "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                            dist,
-                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                            false,
-                                            payload);
-                                }
-                            }
-                        }
-                        continue;
+                }
+                return best;
+            }
+            if (coupler.geometry() != null) {
+                boolean open = state.hasProperty(UniversalCouplerBlock.OPEN)
+                        && state.getValue(UniversalCouplerBlock.OPEN);
+                VoxelShape shape = coupler.geometry().shape(facing, open);
+                BlockHitResult clip = shape.clip(eye, end, cursor);
+                if (clip != null) {
+                    Vec3 hitPt = clip.getLocation();
+                    double dist = hitPt.distanceTo(eye);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        end = eye.add(dir.scale(bestDist));
+                        BlockPos pos = cursor.immutable();
+                        StaticHitPayload payload = new StaticHitPayload(pos, clip.getDirection(), hitPt, "coupler");
+                        best = new Hit(
+                                Category.CARBODY_OPENING,
+                                STATIC_WORLD_UUID,
+                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                dist,
+                                new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                false,
+                                payload);
                     }
-
-                    // 2b. Exact 25G DC600V end-face picking (protruding coupler, mounted adapter, swinging door & wall).
-                    if (block instanceof PackEndFaceBlocks.Carriage25GEndFaceBlock) {
-                        Direction facing = horizontalFacing(state);
-                        UniversalCouplerBlockEntity be = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity u
-                                ? u : null;
-                        float doorProgress = be != null
-                                ? be.coverProgress(partialTick)
-                                : (state.hasProperty(PackEndFaceBlocks.Carriage25GEndFaceBlock.OPEN)
-                                        && state.getValue(PackEndFaceBlocks.Carriage25GEndFaceBlock.OPEN) ? 1.0f : 0.0f);
-                        boolean hasAdapter = be != null && be.adapter() != null;
-                        Optional<PackHeadGeometryCatalog.RayHit> hitOpt = PackHeadCollisionGeometry.pickCarriage25gEndFace(
-                                cursor, facing, doorProgress, hasAdapter, eye, end);
-                        if (hitOpt.isPresent()) {
-                            PackHeadGeometryCatalog.RayHit h = hitOpt.get();
-                            Vec3 hitPt = new Vec3(x + h.point().x(), y + h.point().y(), z + h.point().z());
-                            double dist = hitPt.distanceTo(eye);
-                            if (dist < bestDist) {
-                                bestDist = dist;
-                                end = eye.add(dir.scale(bestDist));
-                                Direction hitFace = Direction.getNearest(h.normal().x(), h.normal().y(), h.normal().z());
-                                BlockPos pos = cursor.immutable();
-                                String partKind = PackHeadGeometryCatalog.TAG_DOOR.equals(h.partTag())
-                                        ? "carriage25g_door"
-                                        : (PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(h.partTag())
-                                                ? "carriage25g_coupler"
-                                                : "carriage25g_wall");
-                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, partKind);
-                                best = new Hit(
-                                        Category.CARBODY_OPENING,
-                                        STATIC_WORLD_UUID,
-                                        partKind + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                        dist,
-                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                        false,
-                                        payload);
-                            }
-                        }
-                        continue;
-                    }
-
-                    // 2c. Compact protruding coupler/adapter picking for CRH1A/CRH2A end-faces (never a giant end-wall box).
-                    if (block instanceof PackEndFaceBlocks.EndFaceCouplerBlockBase) {
-                        Direction facing = horizontalFacing(state);
-                        boolean hasAdapter = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity u
-                                && u.adapter() != null;
-                        AABB couplerWorld = endFaceCouplerLocalBox(facing, hasAdapter).move(x, y, z);
-                        Optional<Vec3> clip = couplerWorld.clip(eye, end);
-                        if (clip.isPresent()) {
-                            Vec3 hitPt = clip.get();
-                            double dist = hitPt.distanceTo(eye);
-                            if (dist < bestDist) {
-                                bestDist = dist;
-                                end = eye.add(dir.scale(bestDist));
-                                BlockPos pos = cursor.immutable();
-                                StaticHitPayload payload = new StaticHitPayload(
-                                        pos, nearestFace(couplerWorld, hitPt), hitPt, "endface_coupler");
-                                best = new Hit(
-                                        Category.CARBODY_OPENING,
-                                        STATIC_WORLD_UUID,
-                                        "endface_coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                        dist,
-                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                        false,
-                                        payload);
-                            }
-                        }
-                        continue;
-                    }
-
-                    // 2d. Exact CRH1A nose cover & telescoping Scharfenberg coupler picking (never a giant cab box).
-                    if (block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock) {
-                        Direction facing = horizontalFacing(state);
-                        float progress = level.getBlockEntity(cursor) instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlockEntity be
-                                ? be.animationProgress(partialTick)
-                                : (state.hasProperty(Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock.OPEN)
-                                        && state.getValue(Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock.OPEN) ? 1.0f : 0.0f);
-                        PackHeadCollisionGeometry.Crh1aPickHit noseHit =
-                                PackHeadCollisionGeometry.pickCrh1aHead(cursor, facing, progress, eye, end);
-                        if (noseHit.kind() != PackHeadCollisionGeometry.Crh1aHeadPickKind.NONE) {
-                            Vec3 hitPt = noseHit.point();
-                            double dist = hitPt.distanceTo(eye);
-                            if (dist < bestDist) {
-                                bestDist = dist;
-                                end = eye.add(dir.scale(bestDist));
-                                Direction hitFace = Direction.getNearest(
-                                        noseHit.normal().x, noseHit.normal().y, noseHit.normal().z);
-                                BlockPos pos = cursor.immutable();
-                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "crh1_nose");
-                                best = new Hit(
-                                        Category.CARBODY_OPENING,
-                                        STATIC_WORLD_UUID,
-                                        "crh1_nose@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                        dist,
-                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                        false,
-                                        payload);
-                            }
-                        }
-                        continue;
-                    }
-
-                    // 2e. Exact SS7D Janney coupler & number-plate picking (never a giant cab box).
-                    if (block instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock) {
-                        Direction facing = horizontalFacing(state);
-                        boolean sidePlates = level.getBlockEntity(cursor) instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlockEntity be
-                                && be.hasSidePlates();
-                        Optional<PackHeadGeometryCatalog.RayHit> ssHit =
-                                PackHeadCollisionGeometry.pickSs7dHead(cursor, facing, sidePlates, eye, end);
-                        if (ssHit.isPresent()) {
-                            PackHeadGeometryCatalog.RayHit h = ssHit.get();
-                            Vec3 hitPt = new Vec3(x + h.point().x(), y + h.point().y(), z + h.point().z());
-                            double dist = hitPt.distanceTo(eye);
-                            if (dist < bestDist) {
-                                bestDist = dist;
-                                end = eye.add(dir.scale(bestDist));
-                                Direction hitFace = Direction.getNearest(h.normal().x(), h.normal().y(), h.normal().z());
-                                BlockPos pos = cursor.immutable();
-                                String partKind = PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(h.partTag())
-                                        ? "ss7d_coupler"
-                                        : "ss7d_plate";
-                                StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, partKind);
-                                best = new Hit(
-                                        Category.CARBODY_OPENING,
-                                        STATIC_WORLD_UUID,
-                                        partKind + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
-                                        dist,
-                                        new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                        false,
-                                        payload);
-                            }
-                        }
-                        continue;
-                    }
-
-                    // 3. Pure range-based door & OBJ end-face picking (L15945: ZERO VoxelShape collision dependency;
-                    //    shared EmuDoorKinematics / PackShapeCatalog ranges cover protruding open CRH1/CRH2 leaves).
-                    if (isRangePickedDoor(block)) {
-                        DoorPickRange range = resolveDoorPickRange(level, cursor, state, false);
-                        if (range != null && !range.boxes().isEmpty()) {
-                            BlockPos origin = range.origin();
-                            for (willow.train.hexie.base.spatial.model.AABB box : range.boxes()) {
-                                if (box == null) continue;
-                                AABB worldBox = new AABB(
-                                        origin.getX() + box.minX(), origin.getY() + box.minY(), origin.getZ() + box.minZ(),
-                                        origin.getX() + box.maxX(), origin.getY() + box.maxY(), origin.getZ() + box.maxZ());
-                                Optional<Vec3> clip = worldBox.clip(eye, end);
-                                if (clip.isEmpty()) continue;
-                                Vec3 hitPt = clip.get();
-                                double dist = hitPt.distanceTo(eye);
-                                if (dist < bestDist) {
-                                    bestDist = dist;
-                                    end = eye.add(dir.scale(bestDist));
-                                    BlockPos resolvedPos = resolveDoorHitPos(range.rootState(), origin, hitPt);
-                                    Direction hitFace = nearestFace(worldBox, hitPt);
-                                    StaticHitPayload payload = new StaticHitPayload(
-                                            resolvedPos, hitFace, hitPt, "door");
-                                    best = new Hit(
-                                            Category.CARBODY_OPENING,
-                                            STATIC_WORLD_UUID,
-                                            "door@" + resolvedPos.getX() + "," + resolvedPos.getY() + "," + resolvedPos.getZ(),
-                                            dist,
-                                            new Vec(hitPt.x, hitPt.y, hitPt.z),
-                                            false,
-                                            payload);
-                                }
-                            }
-                        }
-                        continue;
-                    }
-
-                    // 4. Mounted passenger display apertures (root panel only).
-                    TargetSpec spec = oversizedBoundsFor(state);
-                    if (spec == null) continue;
-
-                    AABB worldBox = spec.localBounds().move(x, y, z);
-                    Optional<Vec3> clip = worldBox.clip(eye, end);
-                    if (clip.isEmpty()) continue;
+                }
+            } else {
+                AABB worldBox = rotateBox(new AABB(0.05, 0.15, -0.55, 0.95, 1.05, 1.05), facing).move(x, y, z);
+                Optional<Vec3> clip = worldBox.clip(eye, end);
+                if (clip.isPresent()) {
                     Vec3 hitPt = clip.get();
                     double dist = hitPt.distanceTo(eye);
                     if (dist < bestDist) {
                         bestDist = dist;
                         end = eye.add(dir.scale(bestDist));
-                        Direction hitFace = nearestFace(worldBox, hitPt);
                         BlockPos pos = cursor.immutable();
-                        StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, spec.kind());
+                        StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(worldBox, hitPt), hitPt, "coupler");
                         best = new Hit(
                                 Category.CARBODY_OPENING,
                                 STATIC_WORLD_UUID,
-                                spec.kind() + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
                                 dist,
                                 new Vec(hitPt.x, hitPt.y, hitPt.z),
                                 false,
@@ -789,9 +616,206 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                     }
                 }
             }
+            if (couplerBe != null && couplerBe.adapter() != null) {
+                AABB adapterWorldBox = mountedAdapterWorldBounds(coupler, couplerBe.adapter(), facing, x, y, z);
+                Optional<Vec3> clip = adapterWorldBox.clip(eye, end);
+                if (clip.isPresent()) {
+                    Vec3 hitPt = clip.get();
+                    double dist = hitPt.distanceTo(eye);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        end = eye.add(dir.scale(bestDist));
+                        BlockPos pos = cursor.immutable();
+                        StaticHitPayload payload = new StaticHitPayload(pos, nearestFace(adapterWorldBox, hitPt), hitPt, "coupler");
+                        best = new Hit(
+                                Category.CARBODY_OPENING,
+                                STATIC_WORLD_UUID,
+                                "coupler@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                                dist,
+                                new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                false,
+                                payload);
+                    }
+                }
+            }
+            return best;
         }
+
+        // The arm and the fixed installation floor both operate the coupler.
+        if (block instanceof PackEndFaceBlocks.EndFaceCouplerBlockBase) {
+            Direction facing = horizontalFacing(state);
+            Face coreFacing = NeoForgeLevelBlockSpace.toFace(facing);
+            boolean is25g = block instanceof PackEndFaceBlocks.Carriage25GEndFaceBlock;
+            var be = level.getBlockEntity(cursor) instanceof UniversalCouplerBlockEntity u ? u : null;
+            var adapter = be == null ? null : be.adapter();
+            Cell owner = new Cell(x, y, z);
+            var arm = new MovingPartRay(surfaceRay, bestDist, partialTick, HexieNeoForgeClientInit.partTriangleSource());
+            arm.testWorldEndFace(owner, BuiltInRegistries.BLOCK.getKey(block).getPath(), coreFacing, adapter,
+                    be == null ? 1f : be.rescueKnuckleProgress(partialTick));
+            var contact = arm.nearest();
+            if (contact != null) {
+                String kind = !is25g ? "endface_coupler" : contact.part() == PickSubPart.COUPLER_ADAPTER
+                        ? "carriage25g_adapter" : "carriage25g_coupler";
+                end = NeoForgeRayPickBridge.toVec3(contact.point());
+                bestDist = contact.distance();
+                var payload = new StaticHitPayload(cursor, NeoForgeLevelBlockSpace.toDirection(contact.face()), end,
+                        kind, null, contact.part(), null, -1);
+                best = new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, kind, bestDist, contact.point(), false, payload);
+            }
+            if (is25g) {
+                float progress = be != null ? be.coverProgress(partialTick)
+                        : state.getValue(PackEndFaceBlocks.Carriage25GEndFaceBlock.OPEN) ? 1f : 0f;
+                Vec base = new Vec(x, y, z);
+                var h = PackHeadGeometryCatalog.pickCarriage25gEndFace(coreFacing, progress, adapter != null,
+                        surfaceRay.origin().subtract(base), NeoForgeRayPickBridge.toVec(end).subtract(base),
+                        !arm.hasCouplerSurface()).orElse(null);
+                if (h == null || h.distanceSq() >= bestDist * bestDist) return best;
+                String kind = switch (h.partTag()) {
+                    case PackHeadGeometryCatalog.TAG_DOOR -> "carriage25g_door";
+                    case PackHeadGeometryCatalog.TAG_COUPLER_HEAD -> "carriage25g_coupler";
+                    case PackHeadGeometryCatalog.TAG_COUPLER_FLOOR -> "carriage25g_floor";
+                    case PackHeadGeometryCatalog.TAG_COUPLER_ADAPTER -> "carriage25g_adapter";
+                    default -> "carriage25g_wall";
+                };
+                Vec point = base.add(h.point());
+                var payload = new StaticHitPayload(cursor, NeoForgeLevelBlockSpace.toDirection(h.nearestFace()),
+                        NeoForgeRayPickBridge.toVec3(point), kind);
+                return new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, kind, Math.sqrt(h.distanceSq()), point, false, payload);
+            }
+            AABB floor = new AABB(cursor);
+            var floorHit = floor.clip(eye, end).orElse(null);
+            if (floorHit != null) {
+                bestDist = eye.distanceTo(floorHit);
+                end = floorHit;
+                var payload = new StaticHitPayload(cursor, nearestFace(floor, floorHit), floorHit, "endface_floor");
+                best = new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, "endface_floor", bestDist,
+                        NeoForgeRayPickBridge.toVec(floorHit), false, payload);
+            }
+            if (arm.hasCouplerSurface()) return best;
+            AABB box = endFaceCouplerLocalBox(facing, adapter != null).move(x, y, z);
+            var pt = box.clip(eye, end).orElse(null);
+            if (pt == null) return best;
+            var payload = new StaticHitPayload(cursor, nearestFace(box, pt), pt, "endface_coupler");
+            return new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, "endface_coupler", eye.distanceTo(pt),
+                    NeoForgeRayPickBridge.toVec(pt), false, payload);
         }
+
+        // 2d. Exact CRH1A nose cover & telescoping Scharfenberg coupler picking (never a giant cab box).
+        if (block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock) {
+            Direction facing = horizontalFacing(state);
+            float progress = level.getBlockEntity(cursor) instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlockEntity be
+                    ? be.animationProgress(partialTick)
+                    : (state.hasProperty(Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock.OPEN)
+                            && state.getValue(Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock.OPEN) ? 1.0f : 0.0f);
+            PackHeadCollisionGeometry.Crh1aPickHit noseHit =
+                    PackHeadCollisionGeometry.pickCrh1aHead(cursor, facing, progress, eye, end);
+            if (noseHit.kind() != PackHeadCollisionGeometry.Crh1aHeadPickKind.NONE) {
+                Vec3 hitPt = noseHit.point();
+                double dist = hitPt.distanceTo(eye);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    end = eye.add(dir.scale(bestDist));
+                    Direction hitFace = Direction.getNearest(
+                            noseHit.normal().x, noseHit.normal().y, noseHit.normal().z);
+                    BlockPos pos = cursor.immutable();
+                    StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, "crh1_nose", null,
+                            noseHit.kind() == PackHeadCollisionGeometry.Crh1aHeadPickKind.COUPLER_HEAD
+                                    ? PickSubPart.COUPLER_HEAD : PickSubPart.COUPLER_COVER, null, -1);
+                    best = new Hit(
+                            Category.CARBODY_OPENING,
+                            STATIC_WORLD_UUID,
+                            "crh1_nose@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                            dist,
+                            new Vec(hitPt.x, hitPt.y, hitPt.z),
+                            false,
+                            payload);
+                }
+            }
+            return best;
         }
+
+        // 2e. Exact SS7D Janney coupler & number-plate picking (never a giant cab box).
+        if (block instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock) {
+            Direction facing = horizontalFacing(state);
+            boolean sidePlates = level.getBlockEntity(cursor) instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlockEntity be
+                    && be.hasSidePlates();
+            float progress = NeoForgeWorldRenderBridge.ss7dKnuckleProgress(new Cell(x, y, z),
+                    state.getValue(Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock.OPEN), partialTick);
+            Vec base = new Vec(x, y, z);
+            var ssHit = PackHeadGeometryCatalog.pickSs7dHead(NeoForgeLevelBlockSpace.toFace(facing),
+                    sidePlates, progress, surfaceRay.origin().subtract(base), NeoForgeRayPickBridge.toVec(end).subtract(base));
+            if (ssHit.isPresent()) {
+                PackHeadGeometryCatalog.RayHit h = ssHit.get();
+                Vec3 hitPt = new Vec3(x + h.point().x(), y + h.point().y(), z + h.point().z());
+                double dist = hitPt.distanceTo(eye);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    end = eye.add(dir.scale(bestDist));
+                    Direction hitFace = Direction.getNearest(h.normal().x(), h.normal().y(), h.normal().z());
+                    BlockPos pos = cursor.immutable();
+                    String partKind = PackHeadGeometryCatalog.TAG_COUPLER_HEAD.equals(h.partTag())
+                            ? "ss7d_coupler"
+                            : "ss7d_plate";
+                    StaticHitPayload payload = new StaticHitPayload(pos, hitFace, hitPt, partKind);
+                    best = new Hit(
+                            Category.CARBODY_OPENING,
+                            STATIC_WORLD_UUID,
+                            partKind + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ(),
+                            dist,
+                            new Vec(hitPt.x, hitPt.y, hitPt.z),
+                            false,
+                            payload);
+                }
+            }
+            return best;
+        }
+
+        // 3. Pure range-based door & OBJ end-face picking (L15945: ZERO VoxelShape collision dependency;
+        //    shared EmuDoorKinematics / PackShapeCatalog ranges cover protruding open CRH1/CRH2 leaves).
+        if (isRangePickedDoor(block)) {
+            DoorPickRange range = resolveDoorPickRange(level, cursor, state, false);
+            if (range != null && !range.boxes().isEmpty()) {
+                BlockPos origin = range.origin();
+                for (willow.train.hexie.base.spatial.model.AABB box : range.boxes()) {
+                    if (box == null) continue;
+                    AABB worldBox = new AABB(
+                            origin.getX() + box.minX(), origin.getY() + box.minY(), origin.getZ() + box.minZ(),
+                            origin.getX() + box.maxX(), origin.getY() + box.maxY(), origin.getZ() + box.maxZ());
+                    Optional<Vec3> clip = worldBox.clip(eye, end);
+                    if (clip.isEmpty()) continue;
+                    Vec3 hitPt = clip.get();
+                    double dist = hitPt.distanceTo(eye);
+                    if (dist < bestDist) {
+                        bestDist = dist;
+                        end = eye.add(dir.scale(bestDist));
+                        BlockPos resolvedPos = resolveDoorHitPos(range.rootState(), origin, hitPt);
+                        Direction hitFace = nearestFace(worldBox, hitPt);
+                        StaticHitPayload payload = new StaticHitPayload(
+                                resolvedPos, hitFace, hitPt, "door");
+                        best = new Hit(
+                                Category.CARBODY_OPENING,
+                                STATIC_WORLD_UUID,
+                                "door@" + resolvedPos.getX() + "," + resolvedPos.getY() + "," + resolvedPos.getZ(),
+                                dist,
+                                new Vec(hitPt.x, hitPt.y, hitPt.z),
+                                false,
+                                payload);
+                    }
+                }
+            }
+            return best;
+        }
+
+        if (block instanceof PassengerDisplayPanel panel && panel.isDisplayRoot(state)
+                && PanelDisplayMount.get(state) != PanelDisplayMount.NONE) {
+            var surface = PanelAttachmentSurface.pick(level, cursor, state, eye, end);
+            if (surface != null && surface.control() != PanelAttachmentSurface.Control.PANEL) {
+                var hit = surface.hit();
+                var point = hit.getLocation();
+                var payload = new StaticHitPayload(hit.getBlockPos(), hit.getDirection(), point, "display_panel");
+                return new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, "display_panel", eye.distanceTo(point),
+                        NeoForgeRayPickBridge.toVec(point), false, payload);
+            }
         }
         return best;
     }
@@ -799,7 +823,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     private static final java.util.Map<Block, Boolean> GEOMETRIC_CANDIDATE_CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    private static boolean isGeometricPickCandidate(BlockState state) {
+    static boolean isGeometricPickCandidate(BlockState state) {
         if (state == null || state.isAir()) return false;
         return GEOMETRIC_CANDIDATE_CACHE.computeIfAbsent(state.getBlock(), block -> {
             if (block instanceof UniversalCouplerBlock
@@ -807,6 +831,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                     || block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock
                     || block instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock
                     || isRangePickedDoor(block)
+                    || HeadNumberMenu.isCrh2aHeadBlock(block.defaultBlockState())
                     || PassengerDisplayPanel.supports(block)) {
                 return true;
             }
@@ -1025,15 +1050,10 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                         : toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_DOOR_LEAF_NORTH);
                 yield rotateBox(local, facing);
             }
-            case "carriage25g_coupler" -> {
-                boolean hasAdapter = level.getBlockEntity(pos) instanceof UniversalCouplerBlockEntity u
-                        && u.adapter() != null;
-                AABB local = toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_COUPLER_BOX_NORTH);
-                if (hasAdapter) {
-                    local = local.minmax(toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_ADAPTER_BOX_NORTH));
-                }
-                yield rotateBox(local, facing);
-            }
+            case "endface_floor" -> new AABB(0, 0, 0, 1, 1, 1);
+            case "carriage25g_floor" -> toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_FLOOR_BOX_NORTH);
+            case "carriage25g_coupler" -> rotateBox(toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_COUPLER_BOX_NORTH), facing);
+            case "carriage25g_adapter" -> rotateBox(toMcAabb(PackHeadGeometryCatalog.CARRIAGE25G_ADAPTER_BOX_NORTH), facing);
             case "endface_coupler" -> {
                 boolean hasAdapter = level.getBlockEntity(pos) instanceof UniversalCouplerBlockEntity u
                         && u.adapter() != null;

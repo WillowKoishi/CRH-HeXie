@@ -1,5 +1,6 @@
 package willow.train.hexie.carbody;
 
+import willow.train.hexie.base.picking.PickSubPart;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -220,6 +221,12 @@ public final class CouplerAdapterRules {
 
         public boolean isAdapterHit() {
             return adapterIndex >= 0;
+        }
+
+        public PickSubPart pickPart(boolean hasCovers) {
+            if (isAdapterHit()) return PickSubPart.COUPLER_ADAPTER;
+            if (head) return PickSubPart.COUPLER_HEAD;
+            return hasCovers ? PickSubPart.COUPLER_COVER : PickSubPart.DEFAULT;
         }
 
         public boolean isCoverOrBody() {

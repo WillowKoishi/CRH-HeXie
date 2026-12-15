@@ -25,14 +25,15 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.mc.neoforge1211.carbody.PartInstallation;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructure;
 import willow.train.hexie.mc.neoforge1211.carbody.PartStructures;
+import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.signage.PanelAttachmentPicker;
-import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.PanelConversionCatalog.RevertPlan;
-import willow.train.hexie.signage.SignageToolService;
+import willow.train.hexie.signage.PanelConversionCatalog;
 import willow.train.hexie.signage.SignageToolService.ActionKind;
 import willow.train.hexie.signage.SignageToolService.InteractionDecision;
 import willow.train.hexie.signage.SignageToolService.SignageTool;
+import willow.train.hexie.signage.SignageToolService;
 
 /**
  * Selective White Brush removal of one clicked attachment, as an atomic transaction.
@@ -94,7 +95,7 @@ public final class PanelAttachmentRemoval {
         BlockHitResult hit = new BlockHitResult(context.getClickLocation(),
                 context.getClickedFace(), context.getClickedPos(), false);
         PanelAttachmentHit.Target target = PanelAttachmentHit.resolve(level, context.getClickedPos(), hit);
-        if (target.kind() == PanelAttachmentHit.Kind.NONE) {
+        if (target.kind() == PanelAttachmentHit.Kind.NONE && NeoForgeRayPickBridge.currentPick(context.getClickedPos()) == null) {
             var eye = player.getEyePosition();
             var look = player.getLookAngle();
             var overhang = PanelAttachmentSurface.pickNearbyOverhang(

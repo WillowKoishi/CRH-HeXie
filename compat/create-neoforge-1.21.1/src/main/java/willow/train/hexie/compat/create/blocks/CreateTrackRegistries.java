@@ -52,6 +52,7 @@ public final class CreateTrackRegistries {
     public static final ResourceLocation BALLASTLESS_MATERIAL_ID = HexieCreateCompatMod.hexieId("create_ballastless");
     public static final ResourceLocation TIELESS_MATERIAL_ID = HexieCreateCompatMod.hexieId("create_tieless");
 
+    // SimuRail registers its own dimensions and default bogey under this distinct key.
     public static final TrackMaterial.TrackType STANDARD_TRACK_TYPE =
             new TrackMaterial.TrackType(HexieCreateCompatMod.hexieId("standard"), StandardTrackBlock::new);
 
@@ -150,7 +151,8 @@ public final class CreateTrackRegistries {
                 .lang(langName)
                 .block(() -> blockSupplier)
                 .particle(CREATE_PARTICLE)
-                .trackType(STANDARD_TRACK_TYPE)
+                .trackType(TrackMaterial.TrackType.STANDARD)
+                .customBlockFactory(StandardTrackBlock::new)
                 .sleeper(Blocks.ANDESITE_SLAB)
                 .customModels(
                         () -> () -> PartialModel.of(sleeperModel),

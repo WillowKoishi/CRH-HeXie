@@ -42,7 +42,6 @@ import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockStateData;
 import willow.train.hexie.base.space.payload.ConsoleCellData;
 import willow.train.hexie.base.space.payload.DoorCellData;
-import willow.train.hexie.base.spatial.model.AABB;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.base.spatial.model.Pose;
@@ -61,8 +60,9 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
 import willow.train.hexie.running.dynamics.RouteBinding;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
+import willow.train.hexie.signage.PanelDisplayLayout;
 import willow.train.hexie.traincontrol.cab.CabCaptureController;
-import willow.train.hexie.traincontrol.cab.CabControlLayouts;
+import willow.train.hexie.traincontrol.cab.CabDisplayState;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.ActionPhase;
 import willow.train.hexie.traincontrol.cab.CabInteractionProtocol.CaptureActionMsg;
@@ -79,8 +79,10 @@ import willow.train.hexie.traincontrol.cab.CabServerSessionManager.ReleaseEffect
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager.SessionTickCheck;
 import willow.train.hexie.traincontrol.cab.ControlSurface;
 import willow.train.hexie.traincontrol.cab.Crh1CabControls;
+import willow.train.hexie.traincontrol.cab.DmiState;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.ConsoleKind;
 import willow.train.hexie.traincontrol.cab.StationStopControl;
+import willow.train.hexie.traincontrol.cab.TrainDisplayReadings;
 import willow.train.hexie.traincontrol.ctcs2.Ctcs2TrainControlSystem;
 import willow.train.hexie.traincontrol.ctcs2.Z1SignalRouteObserver;
 import willow.train.hexie.traincontrol.spi.ExternalDispatchFeed;
@@ -95,7 +97,7 @@ import willow.train.hexie.traincontrol.spi.TrainControlSystem;
  * <ul>
  *   <li>Strict P0-6 chunk guard ({@code hasChunkAt} + {@code getChunkNow}) BEFORE any static bench block/BE read;</li>
  *   <li>Authoritative server auth ({@code alive}, {@code !spectator}, {@code mayBuild}, {@code mayInteract},
- *       exact dimension, authoritative console bounds reach, and seated {@link HexieSeatEntity} verification);</li>
+ *       exact dimension, and seated {@link HexieSeatEntity} verification);</li>
  *   <li>Static bench consoles strictly {@code speed = 0} (ZERO fake bench physics) with spring-return release;</li>
  *   <li>10 Hz CTCS2-200H DMI &amp; authoritative {@code simple}-mode {@link HandleStateMsg} broadcasts;</li>
  *   <li>Auto/Manual mode switching strictly via 3D {@code Ctcs2Panel.Button.DISPLAY_SWITCH} through
@@ -106,11 +108,8 @@ public final class NeoForgeCabBridge {
     private static final double BENCH_DMI_RADIUS_SQ = 64.0 * 64.0;
     private static final double TRAIN_CAB_AOI_RADIUS_SQ = 128.0 * 128.0;
     private static final int HANDLE_KEEPALIVE_TICKS = 20;
-    private static final double STATIC_REACH_MARGIN = 1.0;
-    private static final double CARRIAGE_REACH_MARGIN = 1.5;
-    private static final double MAX_CARRIAGE_SPEED_REACH_BONUS = 8.0;
 
-    private record SeedStamp(UUID trainId, long topoRevision, long spaceRevision) {}
+    private record SeedStamp(UUID trainId, long topoRevision, long spaceRevision, boolean passengerSign) {}
 
     private static final CabServerSessionManager SESSIONS = new CabServerSessionManager();
     private static final Map<ConsoleKey, HandleStateMsg> LAST_BROADCAST_HANDLES = new ConcurrentHashMap<>();
@@ -214,10 +213,12 @@ public final class NeoForgeCabBridge {
         BlockStateData existing = space.getBlock(cell);
         if (!CabServerSessionManager.isDrivingConsoleBlock(existing)) return false;
         ConsoleKey key = ConsoleKey.carriage(dimensionId, carriageId, cell);
-        ConsoleCellData updated = SESSIONS.updatePendingTimetable(key, opaqueBytes)
-                .orElseGet(() -> existing.payloadAs(ConsoleCellData.class)
-                        .orElse(ConsoleCellData.NEUTRAL)
-                        .withPendingTimetableOpaque(opaqueBytes));
+        // Timetable progress must not persist a keyboard-only desk's runtime mode over a saved choice.
+        var live = SESSIONS.updatePendingTimetable(key, opaqueBytes);
+        ConsoleCellData updated = existing.payloadAs(ConsoleCellData.class)
+                .or(() -> live)
+                .orElse(ConsoleCellData.NEUTRAL)
+                .withPendingTimetableOpaque(opaqueBytes);
         if (space.setBlock(cell, existing.withPayload(updated))) {
             NeoForgeHexieServerState.markSavedDirty();
         }
@@ -405,7 +406,7 @@ public final class NeoForgeCabBridge {
         MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
         long nowTick = currentServerTick(server);
 
-        // 1. Validate active capture sessions (alive/spectator/dimension/chunk/seat/reach) & expire idle timeouts.
+        // 1. Validate active capture sessions (alive/spectator/dimension/chunk/seat/permissions) & expire idle timeouts.
         List<ReleaseEffect> tickEffects = SESSIONS.tick(nowTick,
                 view -> validateActiveSession(server, sim, view));
         applyReleaseEffects(sim, server, tickEffects);
@@ -562,19 +563,9 @@ public final class NeoForgeCabBridge {
             }
         }
 
-        double maxReach = Math.max(player.blockInteractionRange(), ControlSurface.DEFAULT_REACH)
-                + CARRIAGE_REACH_MARGIN
-                + (topo != null ? Math.min(MAX_CARRIAGE_SPEED_REACH_BONUS, Math.abs(topo.speedMps()) * 0.1) : 0.0);
-        double distSq = Double.POSITIVE_INFINITY;
         boolean mayInteract = false;
         if (space != null && target != null) {
             Pose pose = space.worldPose();
-            Vec3 eye = player.getEyePosition();
-            Quat q = pose.rotation();
-            Vec localEye = new Quat(-q.x(), -q.y(), -q.z(), q.w())
-                    .rotate(new Vec(eye.x, eye.y, eye.z).subtract(pose.position()));
-            distSq = distanceSqToConsoleBounds(localEye, cell, target.kind(), target.facing());
-
             Vec consoleCenterLocal = new Vec(cell.x() + 0.5, cell.y() + 0.5, cell.z() + 0.5);
             Vec worldCenter = pose.position().add(pose.rotation().rotate(consoleCenterLocal));
             if (sameDim && isFiniteVec(worldCenter)) {
@@ -594,8 +585,6 @@ public final class NeoForgeCabBridge {
                 mayInteract,
                 sameDim,
                 playerDim,
-                distSq,
-                maxReach * maxReach,
                 seatedOnTarget,
                 seatedTrainId,
                 seatedCarriageId,
@@ -650,12 +639,8 @@ public final class NeoForgeCabBridge {
             }
         }
 
-        double maxReach = Math.max(player.blockInteractionRange(), ControlSurface.DEFAULT_REACH) + STATIC_REACH_MARGIN;
-        double distSq = Double.POSITIVE_INFINITY;
         boolean mayInteract = false;
         if (chunkLoaded && target != null) {
-            Vec3 eye = player.getEyePosition();
-            distSq = distanceSqToConsoleBounds(new Vec(eye.x, eye.y, eye.z), cell, target.kind(), target.facing());
             mayInteract = level.mayInteract(player, pos)
                     && (seatedOnTarget || !isAnotherPlayerSeatedOnStaticBench(level, pos, player.getUUID()));
         }
@@ -669,8 +654,6 @@ public final class NeoForgeCabBridge {
                 mayInteract,
                 true,
                 playerDim,
-                distSq,
-                maxReach * maxReach,
                 seatedOnTarget,
                 seatedTrainId,
                 null,
@@ -890,7 +873,7 @@ public final class NeoForgeCabBridge {
         }
         return seatedRequest
                 ? auth.matchesSeatedTarget(resolved.target().key())
-                : (auth.mayBuild() && auth.withinReachAndPermitted());
+                : (auth.mayBuild() && auth.interactionPermitted());
     }
 
     private static boolean shouldTickConsistThisTick(ConsistTopology topo) {
@@ -923,16 +906,32 @@ public final class NeoForgeCabBridge {
             if (prev != null && prev.topoRevision() == topoRev && prev.spaceRevision() == spaceRev && prev.trainId().equals(trainId)) {
                 continue;
             }
-            SeedStamp stamp = new SeedStamp(trainId, topoRev, spaceRev);
+            boolean passengerSign = false;
             long token = carriageInstanceToken(space);
             for (var entry : space.cells().entrySet()) {
+                if (!passengerSign) passengerSign = isPassengerSign(entry.getValue());
                 if (CabServerSessionManager.isDrivingConsoleBlock(entry.getValue())) {
                     ConsoleTarget.fromCarriage(topo, space, carriageId, entry.getKey(), token)
                             .ifPresent(t -> SESSIONS.seedCarriageDesk(t, null));
                 }
             }
-            LAST_SEEDED_CARRIAGES.put(carriageId, stamp);
+            LAST_SEEDED_CARRIAGES.put(carriageId, new SeedStamp(trainId, topoRev, spaceRev, passengerSign));
         }
+    }
+
+    private static boolean isPassengerSign(BlockStateData block) {
+        if (block.blockId().path().contains("electronic_signage")) return true;
+        String mount = block.properties().get("displays");
+        return mount != null && ("both".equals(mount) || "destination".equals(mount)
+                || PanelDisplayLayout.fromName(mount).hasSign());
+    }
+
+    private static boolean hasPassengerSign(ConsistTopology topo) {
+        for (UUID carriage : topo.orderedCarriages()) {
+            SeedStamp stamp = LAST_SEEDED_CARRIAGES.get(carriage);
+            if (stamp != null && stamp.passengerSign()) return true;
+        }
+        return false;
     }
 
     private static void evaluateAndBroadcast(
@@ -990,6 +989,14 @@ public final class NeoForgeCabBridge {
                 }
                 sim.consists().setCommand(topo.trainId(), cmd);
             }
+            // A passenger sign can be the only display on an externally operated train.
+            if (broadcastDmi && hasPassengerSign(topo)) {
+                var route = routeObs == null ? ExternalDispatchFeed.RouteObservation.UNAVAILABLE : routeObs;
+                var display = TrainDisplayReadings.read(topo.readings(), DmiState.Mode.UNKNOWN,
+                        route.toDisplayRoute(SESSIONS.stationStopState(topo.trainId())),
+                        route.trainNumber(), route.clockTime(), route.kilometerMarker());
+                broadcastDisplays(server, sim, topo, display);
+            }
             return;
         }
 
@@ -1002,39 +1009,47 @@ public final class NeoForgeCabBridge {
         SESSIONS.setStationStopState(topo.trainId(), out.nextStationStop());
         sim.consists().setCommand(topo.trainId(), out.command());
 
-        if (broadcastDmi) {
-            List<ServerPlayer> recipients = recipientsForTrain(server, sim, topo);
-            if (!recipients.isEmpty()) {
-                String originName = "";
-                String destName = "";
-                for (ExternalPassengerDisplaySource pisSrc : EXTERNAL_PASSENGER_DISPLAY_SOURCES) {
-                    var ep = pisSrc.read(topo.trainId());
-                    if (ep.isPresent()) {
-                        originName = ep.get().origin();
-                        destName = ep.get().destination();
-                        break;
-                    }
-                }
-                DmiSnapshotMsg snap = DmiSnapshotMsg.fromDisplayState(
-                        topo.trainId(), out.displayState(), originName, destName);
-                boolean keepalive = (telemetryTickCounter % HANDLE_KEEPALIVE_TICKS) == 0;
-                DmiSnapshotMsg prevDmi = LAST_BROADCAST_DMI.get(topo.trainId());
-                if (keepalive || !snap.equals(prevDmi)) {
-                    LAST_BROADCAST_DMI.put(topo.trainId(), snap);
-                    byte[] dmiBytes = CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap);
-                    for (ServerPlayer sp : recipients) {
-                        HexieCore.network().sendToPlayer(sp.getUUID(), CabInteractionProtocol.DMI_STATE_S2C, dmiBytes);
-                    }
-                }
+        if (broadcastDmi) broadcastDisplays(server, sim, topo, out.displayState());
+    }
 
-                String dim = topo.dimensionId();
-                for (HandleStateMsg hsMsg : SESSIONS.handleStatesForTrain(topo.trainId())) {
-                    ConsoleKey key = ConsoleKey.carriage(dim, hsMsg.carriageId(), hsMsg.cell());
-                    HandleStateMsg prev = LAST_BROADCAST_HANDLES.get(key);
-                    if (keepalive || !hsMsg.equals(prev)) {
-                        sendHandleStateToRecipients(key, hsMsg, recipients);
-                    }
-                }
+    private static DmiSnapshotMsg passengerSnapshot(ConsistTopology topo, CabDisplayState display) {
+        String title = display.dmi().trainNumber();
+        String origin = "";
+        String destination = "";
+        for (ExternalPassengerDisplaySource source : EXTERNAL_PASSENGER_DISPLAY_SOURCES) {
+            var ep = source.read(topo.trainId()).orElse(null);
+            if (ep == null) continue;
+            if (!ep.trainNumber().isBlank()) title = ep.trainNumber();
+            origin = ep.origin();
+            destination = ep.destination();
+            break;
+        }
+        if (title.isBlank()) title = topo.trainName();
+        if (title.isBlank() && hasPassengerSign(topo)) {
+            title = Component.translatable("gui.hexie.media.unnamed_train").getString();
+        }
+        return DmiSnapshotMsg.fromDisplayState(topo.trainId(), display.withTrainNumber(title), origin, destination);
+    }
+
+    private static void broadcastDisplays(MinecraftServer server, TrainSimulationWorld sim,
+                                          ConsistTopology topo, CabDisplayState display) {
+        List<ServerPlayer> recipients = recipientsForTrain(server, sim, topo);
+        if (recipients.isEmpty()) return;
+        DmiSnapshotMsg snap = passengerSnapshot(topo, display);
+        boolean keepalive = (telemetryTickCounter % HANDLE_KEEPALIVE_TICKS) == 0;
+        DmiSnapshotMsg prevDmi = LAST_BROADCAST_DMI.get(topo.trainId());
+        if (keepalive || !snap.equals(prevDmi)) {
+            LAST_BROADCAST_DMI.put(topo.trainId(), snap);
+            byte[] dmiBytes = CabInteractionProtocol.DMI_SNAPSHOT_CODEC.encode(snap);
+            for (ServerPlayer sp : recipients) {
+                HexieCore.network().sendToPlayer(sp.getUUID(), CabInteractionProtocol.DMI_STATE_S2C, dmiBytes);
+            }
+        }
+        for (HandleStateMsg hsMsg : SESSIONS.handleStatesForTrain(topo.trainId())) {
+            ConsoleKey key = ConsoleKey.carriage(topo.dimensionId(), hsMsg.carriageId(), hsMsg.cell());
+            HandleStateMsg prev = LAST_BROADCAST_HANDLES.get(key);
+            if (keepalive || !hsMsg.equals(prev)) {
+                sendHandleStateToRecipients(key, hsMsg, recipients);
             }
         }
     }
@@ -1280,23 +1295,6 @@ public final class NeoForgeCabBridge {
             }
         }
         return false;
-    }
-
-    private static double distanceSqToConsoleBounds(Vec eye, Cell cell, ConsoleKind kind, Face facing) {
-        if (eye == null || cell == null || !isFiniteVec(eye)) {
-            return Double.POSITIVE_INFINITY;
-        }
-        AABB local = kind != null ? CabControlLayouts.controlBounds(kind, facing) : null;
-        double minX = cell.x() + (local != null ? local.minX() : 0.0);
-        double minY = cell.y() + (local != null ? local.minY() : 0.0);
-        double minZ = cell.z() + (local != null ? local.minZ() : 0.0);
-        double maxX = cell.x() + (local != null ? local.maxX() : 1.0);
-        double maxY = cell.y() + (local != null ? local.maxY() : 1.0);
-        double maxZ = cell.z() + (local != null ? local.maxZ() : 1.0);
-        double dx = eye.x() < minX ? minX - eye.x() : (eye.x() > maxX ? eye.x() - maxX : 0.0);
-        double dy = eye.y() < minY ? minY - eye.y() : (eye.y() > maxY ? eye.y() - maxY : 0.0);
-        double dz = eye.z() < minZ ? minZ - eye.z() : (eye.z() > maxZ ? eye.z() - maxZ : 0.0);
-        return dx * dx + dy * dy + dz * dz;
     }
 
     private static long benchInstanceToken(LevelChunk chunk, BlockEntity be) {

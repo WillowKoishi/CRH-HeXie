@@ -494,6 +494,9 @@ public final class VehicleRuntime {
 
     public VehicleRuntime subset(Set<UUID> carriageIds) { return transfers.subset(carriageIds); }
     public VehicleRuntime subsetPreservingPlacement(Set<UUID> carriageIds) { return transfers.subsetPreservingPlacement(carriageIds); }
+    VehicleRuntime reversedSubset(Set<UUID> carriageIds, TrackPath reversedPath, double offset) {
+        return transfers.reversedSubset(carriageIds, reversedPath, offset);
+    }
 
     public VehicleRuntime rearrangeConsist(List<UUID> orderedHighToLow, Set<UUID> flippedCarriages) {
         return consistOps.rearrangeConsist(orderedHighToLow, flippedCarriages);

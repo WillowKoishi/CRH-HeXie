@@ -37,12 +37,13 @@ import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.DerailState;
 import willow.train.hexie.consist.model.MountType;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.consist.model.VehicleKind;
 import willow.train.hexie.consist.sync.BodyCells;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
 
 /**
- * Pure-Java binary persistence codec ({@code HXCS} v4) for Z2 {@link ConsistManager} world SavedData.
+ * Pure-Java binary persistence codec ({@code HXCS} v5, reads v4) for Z2 {@link ConsistManager} world SavedData.
  *
  * <p>Persists authoritative consist topology ({@link ConsistTopology#dimensionId()}, canonical
  * un-flipped {@link CarriageDefinition}s with unshifted {@link CarriageDefinition#baseBogeys()},
@@ -59,7 +60,7 @@ public final class ConsistStateCodec {
     /** Binary envelope magic ({@code "HXCS"}). */
     public static final int MAGIC = 0x48584353;
     /** Binary format version 4 (dimension-aware, canonical SSOT definitions, typed binary payloads). */
-    public static final int FORMAT_VERSION = 4;
+    public static final int FORMAT_VERSION = 5;
 
     public static final int MAX_CONSISTS = 4_096;
     public static final int MAX_CARRIAGES_PER_CONSIST = 256;
@@ -101,6 +102,7 @@ public final class ConsistStateCodec {
     private record DecodedConsist(
             UUID trainId,
             String dimensionId,
+            String trainName,
             VehicleKind kind,
             double speedMps,
             double brakingMultiplier,
@@ -153,6 +155,12 @@ public final class ConsistStateCodec {
 
     public static void decodeInto(byte[] bytes, ConsistManager manager,
                                   Map<UUID, TrackAnchor> outAnchors) throws IOException {
+        decodeInto(bytes, manager, outAnchors, id -> "");
+    }
+
+    /** Only v4 had to get its name from separate data. A v5 empty name is authoritative. */
+    public static void decodeInto(byte[] bytes, ConsistManager manager, Map<UUID, TrackAnchor> outAnchors,
+                                  Function<UUID, String> legacyName) throws IOException {
         Objects.requireNonNull(manager, "manager");
         if (bytes == null || bytes.length == 0) {
             return;
@@ -164,15 +172,15 @@ public final class ConsistStateCodec {
                 throw new IOException("Invalid ConsistStateCodec magic: 0x" + Integer.toHexString(magic));
             }
             int version = in.readInt();
-            if (version != FORMAT_VERSION) {
+            if (version != 4 && version != FORMAT_VERSION) {
                 throw new IOException("Unsupported ConsistStateCodec version: " + version
-                        + " (expected " + FORMAT_VERSION + ")");
+                        + " (expected 4 or " + FORMAT_VERSION + ")");
             }
             int count = readBoundedCount(in, 0, MAX_CONSISTS, MIN_CONSIST_BYTES, "consistCount");
             DecodeBudget budget = new DecodeBudget();
             decoded = new ArrayList<>(Math.min(count, 64));
             for (int i = 0; i < count; i++) {
-                decoded.add(readConsist(in, budget));
+                decoded.add(readConsist(in, budget, version, legacyName));
             }
             if (in.read() != -1) {
                 throw new IOException("Trailing bytes after ConsistStateCodec payload");
@@ -202,7 +210,7 @@ public final class ConsistStateCodec {
                     dc.definitions(),
                     dc.spaces(),
                     dc.connections(),
-                    dc.kind());
+                    dc.kind(), dc.trainName());
             manager.updateMotionState(dc.trainId(), dc.speedMps(), dc.brakingMultiplier(), dc.derailState());
             if (outAnchors != null && dc.anchor() != null) {
                 outAnchors.put(dc.trainId(), dc.anchor());
@@ -218,6 +226,7 @@ public final class ConsistStateCodec {
                                      TrackAnchor anchor) throws IOException {
         writeUuid(out, topo.trainId());
         writeString(out, topo.dimensionId(), MAX_ID_BYTES, "dimensionId");
+        writeString(out, topo.trainName(), TrainName.MAX_UTF8_BYTES, "trainName");
         out.writeByte(topo.kind().ordinal());
         writeFiniteDouble(out, topo.speedMps(), "speedMps");
         writeFiniteDouble(out, topo.readings().brakingMultiplier(), "brakingMultiplier");
@@ -262,12 +271,14 @@ public final class ConsistStateCodec {
         }
     }
 
-    private static DecodedConsist readConsist(DataInputStream in, DecodeBudget budget) throws IOException {
+    private static DecodedConsist readConsist(DataInputStream in, DecodeBudget budget, int version,
+                                               Function<UUID, String> legacyName) throws IOException {
         UUID trainId = readUuid(in);
         if (!budget.seenTrainIds.add(trainId)) {
             throw new IOException("Duplicate trainId in stream: " + trainId);
         }
         String dimensionId = readNonBlankString(in, MAX_ID_BYTES, "dimensionId");
+        String trainName = version == 4 ? legacyName.apply(trainId) : readString(in, TrainName.MAX_UTF8_BYTES, "trainName");
         VehicleKind kind = readEnum(in, VehicleKind.values(), "VehicleKind");
         double speedMps = readFiniteDouble(in, "speedMps");
         double brakingMultiplier = readPositiveFiniteDouble(in, "brakingMultiplier");
@@ -365,7 +376,7 @@ public final class ConsistStateCodec {
                 0.0, initialCaps.massKg(), initialCaps.maximumBrakeForceN(), 0.0, 0.0, 1.0, initialCaps);
         new ConsistTopology(
                 trainId, dimensionId, orderedCarriages, reversed, definitions,
-                connections, DerailState.ON_TRACK, 0.0, initialCaps, initialReadings, 1L, kind);
+                connections, DerailState.ON_TRACK, 0.0, initialCaps, initialReadings, 1L, kind, trainName);
 
         ConsistCapabilities restoredCaps = ConsistCapabilities.fromCarriages(definitions.values(), brakingMultiplier);
         ConsistReadings restoredReadings = new ConsistReadings(
@@ -373,10 +384,10 @@ public final class ConsistStateCodec {
                 0.0, 0.0, brakingMultiplier, restoredCaps);
         new ConsistTopology(
                 trainId, dimensionId, orderedCarriages, reversed, definitions,
-                connections, derailState, speedMps, restoredCaps, restoredReadings, 1L, kind);
+                connections, derailState, speedMps, restoredCaps, restoredReadings, 1L, kind, trainName);
 
         return new DecodedConsist(
-                trainId, dimensionId, kind, speedMps, brakingMultiplier, derailState,
+                trainId, dimensionId, trainName, kind, speedMps, brakingMultiplier, derailState,
                 orderedCarriages, reversed, definitions, spaces, connections, anchor);
     }
 

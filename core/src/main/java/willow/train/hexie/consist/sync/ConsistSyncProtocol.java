@@ -116,19 +116,35 @@ public final class ConsistSyncProtocol {
         }
     }
 
-    /** Sealed track-region synchronization message matching {@code H:\hexie} {@code RegionPayload}. */
+    /** Referenced edges are omitted from the inline geometry and resolved before applying a page. */
     public sealed interface RegionMsg {
-        record Snapshot(RegionSnapshot page, boolean subscribe) implements RegionMsg {
+        RegionKey key();
+        default Map<Long, Long> references() { return Map.of(); }
+        default Map<Long, EdgeGeometry> geometry() { return Map.of(); }
+
+        record Snapshot(RegionSnapshot page, boolean subscribe, Map<Long, Long> references) implements RegionMsg {
+            public Snapshot(RegionSnapshot page, boolean subscribe) {
+                this(page, subscribe, Map.of());
+            }
             public Snapshot {
                 Objects.requireNonNull(page, "page");
+                references = Map.copyOf(references);
             }
+            @Override public RegionKey key() { return page.page().key(); }
+            @Override public Map<Long, EdgeGeometry> geometry() { return page.edges(); }
         }
 
-        record Delta(RegionPatch patch) implements RegionMsg {
+        record Delta(RegionPatch patch, Map<Long, Long> references) implements RegionMsg {
+            public Delta(RegionPatch patch) { this(patch, Map.of()); }
             public Delta {
                 Objects.requireNonNull(patch, "patch");
+                references = Map.copyOf(references);
             }
+            @Override public RegionKey key() { return patch.key(); }
+            @Override public Map<Long, EdgeGeometry> geometry() { return patch.changed(); }
         }
+
+        record Fragment(RegionKey key, int offset, boolean last, byte[] data) implements RegionMsg {}
 
         record Leave(RegionKey key) implements RegionMsg {
             public Leave {
@@ -308,7 +324,7 @@ public final class ConsistSyncProtocol {
             return writeBytes(out -> {
                 out.writeByte(FORMAT_V2);
                 if (msg instanceof RegionMsg.Snapshot s) {
-                    out.writeByte(0);
+                    out.writeByte(s.references().isEmpty() ? 0 : 3);
                     RegionPage page = s.page().page();
                     out.writeBoolean(s.subscribe());
                     writeRegionKey(out, page.key());
@@ -318,8 +334,9 @@ public final class ConsistSyncProtocol {
                     for (long edgeId : page.edgeIds()) out.writeLong(edgeId);
                     writeBoundaryPortList(out, page.boundary());
                     writeEdgeMap(out, s.page().edges());
+                    if (!s.references().isEmpty()) writeReferences(out, s.references());
                 } else if (msg instanceof RegionMsg.Delta d) {
-                    out.writeByte(1);
+                    out.writeByte(d.references().isEmpty() ? 1 : 4);
                     RegionPatch p = d.patch();
                     writeRegionKey(out, p.key());
                     out.writeLong(p.baseRevision());
@@ -332,6 +349,13 @@ public final class ConsistSyncProtocol {
                     if (p.boundary().isPresent()) {
                         writeBoundaryPortList(out, p.boundary().get());
                     }
+                    if (!d.references().isEmpty()) writeReferences(out, d.references());
+                } else if (msg instanceof RegionMsg.Fragment f) {
+                    out.writeByte(5);
+                    writeRegionKey(out, f.key());
+                    out.writeInt(f.offset());
+                    out.writeBoolean(f.last());
+                    out.write(f.data());
                 } else if (msg instanceof RegionMsg.Leave l) {
                     out.writeByte(2);
                     writeRegionKey(out, l.key());
@@ -348,7 +372,7 @@ public final class ConsistSyncProtocol {
                 }
                 int tag = in.readUnsignedByte();
                 return switch (tag) {
-                    case 0 -> {
+                    case 0, 3 -> {
                         boolean subscribe = in.readBoolean();
                         RegionKey key = readRegionKey(in);
                         long regionRev = in.readLong();
@@ -358,9 +382,10 @@ public final class ConsistSyncProtocol {
                         List<BoundaryPort> boundary = readBoundaryPortList(in);
                         Map<Long, EdgeGeometry> edges = readEdgeMap(in);
                         RegionPage page = new RegionPage(key, regionRev, edgeIds, boundary);
-                        yield new RegionMsg.Snapshot(new RegionSnapshot(page, edges), subscribe);
+                        yield new RegionMsg.Snapshot(new RegionSnapshot(page, edges), subscribe,
+                                tag == 3 ? readReferences(in, edges.size()) : Map.of());
                     }
-                    case 1 -> {
+                    case 1, 4 -> {
                         RegionKey key = readRegionKey(in);
                         long baseRev = in.readLong();
                         long newRev = in.readLong();
@@ -374,9 +399,11 @@ public final class ConsistSyncProtocol {
                         Optional<List<BoundaryPort>> boundary = in.readBoolean()
                                 ? Optional.of(readBoundaryPortList(in))
                                 : Optional.empty();
-                        yield new RegionMsg.Delta(new RegionPatch(key, baseRev, newRev, changed, removed, boundary));
+                        yield new RegionMsg.Delta(new RegionPatch(key, baseRev, newRev, changed, removed, boundary),
+                                tag == 4 ? readReferences(in, changed.size()) : Map.of());
                     }
                     case 2 -> new RegionMsg.Leave(readRegionKey(in));
+                    case 5 -> new RegionMsg.Fragment(readRegionKey(in), in.readInt(), in.readBoolean(), in.readAllBytes());
                     default -> throw new IOException("Unknown RegionMsg tag: " + tag);
                 };
             });
@@ -505,6 +532,22 @@ public final class ConsistSyncProtocol {
             ports.add(new BoundaryPort(in.readLong(), readRegionKey(in)));
         }
         return ports;
+    }
+
+    private static void writeReferences(DataOutputStream out, Map<Long, Long> refs) throws IOException {
+        requireEncodeCount(refs.size(), MAX_REGION_EDGES, "referenceCount");
+        out.writeInt(refs.size());
+        for (var entry : refs.entrySet()) {
+            out.writeLong(entry.getKey());
+            out.writeLong(entry.getValue());
+        }
+    }
+
+    private static Map<Long, Long> readReferences(DataInputStream in, int inline) throws IOException {
+        int count = requireBounded(in.readInt(), MAX_REGION_EDGES - inline, "referenceCount");
+        Map<Long, Long> refs = new LinkedHashMap<>();
+        for (int i = 0; i < count; i++) refs.put(in.readLong(), in.readLong());
+        return refs;
     }
 
     private static void writeEdgeMap(DataOutputStream out, Map<Long, EdgeGeometry> edges) throws IOException {

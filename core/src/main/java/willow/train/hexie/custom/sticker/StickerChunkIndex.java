@@ -9,6 +9,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -40,6 +41,7 @@ public final class StickerChunkIndex {
     private final Map<Cell, Set<AnchorKey>> reverseIndex = new HashMap<>();
     private final Map<Long, Set<AnchorKey>> chunkIndex = new HashMap<>();
     private final Map<AnchorKey, Long> entryChunkKeys = new HashMap<>();
+    private final Map<String, Integer> decalReferences = new HashMap<>();
 
     /** Packs integer chunk coordinates into a single deterministic 64-bit key. */
     public static long packChunk(int chunkX, int chunkZ) {
@@ -314,6 +316,7 @@ public final class StickerChunkIndex {
         reverseIndex.clear();
         chunkIndex.clear();
         entryChunkKeys.clear();
+        decalReferences.clear();
         if (next != null) {
             for (StickerEntry e : next) {
                 if (e == null) continue;
@@ -365,6 +368,7 @@ public final class StickerChunkIndex {
         reverseIndex.clear();
         chunkIndex.clear();
         entryChunkKeys.clear();
+        decalReferences.clear();
         return previous;
     }
 
@@ -378,6 +382,10 @@ public final class StickerChunkIndex {
 
     public synchronized int chunkCount() {
         return chunkIndex.size();
+    }
+
+    public synchronized boolean referencesDecal(String hash) {
+        return hash != null && decalReferences.containsKey(hash.toLowerCase(Locale.ROOT));
     }
 
     /** Returns all distinct non-empty decal image hashes referenced by {@link StickerMode#DECAL} entries. */
@@ -420,6 +428,9 @@ public final class StickerChunkIndex {
     }
 
     private void indexReverseAndChunk(StickerEntry entry, long ck) {
+        if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()) {
+            decalReferences.merge(entry.decal().imageHash().toLowerCase(Locale.ROOT), 1, Integer::sum);
+        }
         AnchorKey key = entry.anchorKey();
         reverseIndex.computeIfAbsent(entry.anchorCell(), c -> new LinkedHashSet<>()).add(key);
         for (Cell affected : entry.affectedCells()) {
@@ -443,6 +454,10 @@ public final class StickerChunkIndex {
     }
 
     private void unindexReverseOnly(StickerEntry entry) {
+        if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()) {
+            decalReferences.computeIfPresent(entry.decal().imageHash().toLowerCase(Locale.ROOT),
+                    (hash, count) -> count == 1 ? null : count - 1);
+        }
         AnchorKey key = entry.anchorKey();
         removeReverse(entry.anchorCell(), key);
         for (Cell affected : entry.affectedCells()) {

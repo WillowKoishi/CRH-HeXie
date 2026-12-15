@@ -63,6 +63,7 @@ public final class CustomNetOps {
     public static final byte OP_PAINT_MISSING           = 0x0D;
     public static final byte OP_PAINT_RESTORE           = 0x0E;
     public static final byte OP_PAINT_MANIFEST_REQUEST  = 0x0F;
+    public static final byte OP_PAINT_EDIT_CHUNK        = 0x10;
 
     // Group 2: FreeSticker world & image sync (8 ops)
     public static final byte OP_STICKER_UPSERT          = 0x11;
@@ -78,11 +79,12 @@ public final class CustomNetOps {
     public static final byte OP_FREE_PLACE_PLACE        = 0x21;
     public static final byte OP_FREE_PLACE_UPDATE       = 0x22;
 
-    // Group 4: ModelWorkbench & chunked asset transfer (4 ops)
+    // Group 4: ModelWorkbench & chunked asset transfer (5 ops)
     public static final byte OP_WORKBENCH_APPLY         = 0x31;
     public static final byte OP_ASSET_CHUNK_UP          = 0x32;
     public static final byte OP_ASSET_CHUNK_DN          = 0x33;
     public static final byte OP_ASSET_REQUEST           = 0x34;
+    public static final byte OP_ASSET_STORED            = 0x35;
 
     // Group 5: Moving-carriage custom authoring operations (Dir #6)
     /** Unified moving-carriage FreePaint panel-or-roof C2S apply. */
@@ -125,6 +127,7 @@ public final class CustomNetOps {
     public static final PacketId PAINT_BATCH_DATA_S2C           = PacketId.hexie("custom/paint_batch_data");
     public static final PacketId PAINT_MISSING_S2C              = PacketId.hexie("custom/paint_missing");
     public static final PacketId PAINT_RESTORE_C2S              = PacketId.hexie("custom/paint_restore");
+    public static final PacketId PAINT_EDIT_CHUNK_C2S          = PacketId.hexie("custom/paint_edit_chunk");
 
     public static final PacketId STICKER_UPSERT_C2S             = PacketId.hexie("custom/sticker_upsert");
     public static final PacketId STICKER_REMOVE_C2S             = PacketId.hexie("custom/sticker_remove");
@@ -142,6 +145,7 @@ public final class CustomNetOps {
     public static final PacketId ASSET_CHUNK_UP_C2S             = PacketId.hexie("custom/asset_chunk_up");
     public static final PacketId ASSET_CHUNK_DN_S2C             = PacketId.hexie("custom/asset_chunk_dn");
     public static final PacketId ASSET_REQUEST_C2S              = PacketId.hexie("custom/asset_request");
+    public static final PacketId ASSET_STORED_S2C               = PacketId.hexie("custom/asset_stored");
 
     public static final PacketId CARRIAGE_PAINT_APPLY_C2S       = PacketId.hexie("custom/carriage_paint_apply");
     public static final PacketId CARRIAGE_PAINT_APPLY_PANEL_C2S = PacketId.hexie("custom/carriage_paint_panel_apply");
@@ -319,6 +323,8 @@ public final class CustomNetOps {
                 PAINT_RESTORE_C2S, PacketDirection.C2S, false, Double.POSITIVE_INFINITY);
         registerSpec(byOp, byId, OP_PAINT_MANIFEST_REQUEST, "OP_PAINT_MANIFEST_REQUEST",
                 PAINT_MANIFEST_REQUEST_C2S, PacketDirection.C2S, false, Double.POSITIVE_INFINITY);
+        registerSpec(byOp, byId, OP_PAINT_EDIT_CHUNK, "OP_PAINT_EDIT_CHUNK",
+                PAINT_EDIT_CHUNK_C2S, PacketDirection.C2S, true, Double.POSITIVE_INFINITY);
 
         registerSpec(byOp, byId, OP_STICKER_UPSERT, "OP_STICKER_UPSERT",
                 STICKER_UPSERT_C2S, PacketDirection.C2S, true, REACH_STICKER_EDIT_SQ);
@@ -350,6 +356,8 @@ public final class CustomNetOps {
                 ASSET_CHUNK_DN_S2C, PacketDirection.S2C, false, Double.POSITIVE_INFINITY);
         registerSpec(byOp, byId, OP_ASSET_REQUEST, "OP_ASSET_REQUEST",
                 ASSET_REQUEST_C2S, PacketDirection.C2S, false, Double.POSITIVE_INFINITY);
+        registerSpec(byOp, byId, OP_ASSET_STORED, "OP_ASSET_STORED",
+                ASSET_STORED_S2C, PacketDirection.S2C, false, Double.POSITIVE_INFINITY);
 
         registerSpec(byOp, byId, OP_PAINT_CARRIAGE_APPLY, "OP_PAINT_CARRIAGE_APPLY",
                 CARRIAGE_PAINT_APPLY_C2S, PacketDirection.C2S, true, REACH_CARRIAGE_APPLY_SQ);
@@ -868,6 +876,9 @@ public final class CustomNetOps {
             return 31 * Objects.hash(hash, chunkIndex, totalChunks) + Arrays.hashCode(data);
         }
     }
+
+    /** Acknowledged only after hash verification and persistence on the server. */
+    public record AssetStoredMsg(AssetKind kind, String hash) {}
 
     /** {@link #OP_ASSET_REQUEST} (C2S): request a missing workbench/custom asset blob by SHA-256 hash. */
     public record AssetRequestMsg(String hash) {

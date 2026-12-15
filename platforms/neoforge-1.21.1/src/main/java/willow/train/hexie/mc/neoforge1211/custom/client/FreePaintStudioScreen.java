@@ -293,8 +293,7 @@ public final class FreePaintStudioScreen extends Screen {
                     CustomClientAssetCache::serverKnowsHash,
                     CustomClientAssetCache::putLocalBlob);
             for (Map.Entry<String, byte[]> entry : exported.dirtyPngBlobs().entrySet()) {
-                CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, entry.getKey(), entry.getValue());
-                CustomClientAssetCache.markServerKnowsHash(entry.getKey());
+                if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, entry.getKey(), entry.getValue())) return;
             }
             PanelConfig result = exported.config();
             CustomClientAssetCache.setActiveBrushPanelConfig(result);

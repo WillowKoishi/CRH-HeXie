@@ -42,6 +42,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.server.ServerLifecycleHooks;
@@ -54,6 +55,7 @@ import willow.train.hexie.base.asset.ContentAssetStore;
 import willow.train.hexie.base.network.NetworkChannel;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
+import willow.train.hexie.base.spatial.model.Face;
 import willow.train.hexie.builder.archive.CrhArchive;
 import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.bench.CarriageAssemblyBench;
@@ -61,6 +63,7 @@ import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
 import willow.train.hexie.builder.carrier.DeploymentRoute;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
@@ -119,7 +122,13 @@ public final class BuilderNetworkHandlers {
     public static final PacketId BENCH_EJECT_C2S = new PacketId(HexieCore.MOD_ID, "builder/bench_eject_c2s");
     public static final PacketId BENCH_CLEAR_CONFLICTS_C2S = new PacketId(HexieCore.MOD_ID, "builder/bench_clear_conflicts_c2s");
     public static final PacketId BENCH_STATE_S2C = new PacketId(HexieCore.MOD_ID, "builder/bench_state_s2c");
+    public static final PacketId BENCH_OVERWRITE_CONFIRM_S2C = new PacketId(HexieCore.MOD_ID, "builder/bench_overwrite_confirm_s2c");
+    public static final PacketId BENCH_OVERWRITE_RESPONSE_C2S = new PacketId(HexieCore.MOD_ID, "builder/bench_overwrite_response_c2s");
+    public static final PacketId BENCH_CREATE_MORPH_S2C = new PacketId(HexieCore.MOD_ID, "builder/bench_create_morph_s2c");
     public static final PacketId MEDIA_FLIP_DEPLOY_C2S = new PacketId(HexieCore.MOD_ID, "builder/media_flip_deploy_c2s");
+
+    public static final int CONFIRM_KIND_OVERWRITE_TWO_CLICK = 0;
+    public static final int CONFIRM_KIND_CREATE_CONVERT = 1;
 
     /** 256 KiB per streaming chunk (4x below NetworkChannel 1 MiB frame limit, ~10.6x fewer packets than 24 KiB). */
     public static final int STREAM_CHUNK_BYTES = 256 * 1024;
@@ -138,7 +147,18 @@ public final class BuilderNetworkHandlers {
         default void onServerBlueprintPreviewReady(String fileName, Path file) {}
         default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
                                   String title, int floorHeight, int widthX, int heightY, int lengthZ,
-                                  boolean xAxis) {}
+                                  boolean xAxis, String trainName) {}
+        default void onBenchState(CarriageAssemblyBench.SlotState slotState, int conflictCount,
+                                  String title, int floorHeight, int widthX, int heightY, int lengthZ,
+                                  boolean xAxis, String trainName, int offsetX, int offsetY, int offsetZ) {
+            onBenchState(slotState, conflictCount, title, floorHeight, widthX, heightY, lengthZ, xAxis, trainName);
+        }
+        default void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount) {}
+        default void onBenchOverwriteConfirm(int containerId, BlockPos benchPos, int requestId, int occupiedCount,
+                                             int confirmKind) {
+            onBenchOverwriteConfirm(containerId, benchPos, requestId, occupiedCount);
+        }
+        default void onBenchCreateMorph(int containerId, BlockPos benchPos) {}
     }
 
     /** Server-side incoming C2S upload stream or client-side incoming S2C download stream (backed by temp file + incremental SHA-256). */
@@ -379,12 +399,14 @@ public final class BuilderNetworkHandlers {
         registerC2S(BLUEPRINT_UPLOAD_INIT_C2S, BuilderNetworkHandlers::handleBlueprintUploadInit);
         registerC2S(BLUEPRINT_UPLOAD_CHUNK_C2S, BuilderNetworkHandlers::handleBlueprintUploadChunk);
         registerC2S(BLUEPRINT_TRANSFER_ACK_C2S, BuilderNetworkHandlers::handleDownloadAckFromClient);
-        registerC2S(BLUEPRINT_PICK_BLOCK_C2S, BuilderNetworkHandlers::handleBlueprintPickBlock);
+        registerC2S(BLUEPRINT_PICK_BLOCK_C2S, (player, payload) ->
+                CustomNetworkHandlers.afterPlayerUploads(player, payload.length, () -> handleBlueprintPickBlock(player, payload)));
         registerC2S(BLUEPRINT_DISCARD_CARRIED_C2S, BuilderNetworkHandlers::handleBlueprintDiscardCarried);
         registerC2S(BLUEPRINT_PREVIEW_REQ_C2S, BuilderNetworkHandlers::handleBlueprintPreviewReq);
         registerC2S(BENCH_CONFIG_C2S, BuilderNetworkHandlers::handleBenchConfig);
         registerC2S(BENCH_EJECT_C2S, BuilderNetworkHandlers::handleBenchEject);
         registerC2S(BENCH_CLEAR_CONFLICTS_C2S, BuilderNetworkHandlers::handleBenchClearConflicts);
+        registerC2S(BENCH_OVERWRITE_RESPONSE_C2S, BuilderNetworkHandlers::handleBenchOverwriteResponse);
 
         HexieCore.network().register(PacketDirection.S2C, BLUEPRINT_LIST_S2C, (ctx, payload) -> {
             List<BlueprintEntry> entries = decodeBlueprintList(payload);
@@ -427,9 +449,39 @@ public final class BuilderNetworkHandlers {
                 int hy = in.readInt();
                 int lz = in.readInt();
                 boolean xAxis = in.available() > 0 && in.readBoolean();
-                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis);
+                String trainName = in.available() > 0 ? TrainName.normalize(in.readUTF()) : "";
+                int ox = 0;
+                int oy = 0;
+                int oz = 0;
+                if (in.available() >= 12) {
+                    ox = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                    oy = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                    oz = Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                }
+                clientSink.onBenchState(st, conflicts, title, floorH, wx, hy, lz, xAxis, trainName, ox, oy, oz);
             } catch (IOException ex) {
                 LOGGER.debug("Failed to decode bench state payload", ex);
+            }
+        });
+        HexieCore.network().register(PacketDirection.S2C, BENCH_OVERWRITE_CONFIRM_S2C, (ctx, payload) -> {
+            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+                int containerId = in.readInt();
+                BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
+                int requestId = in.readInt();
+                int occupiedCount = Math.max(0, in.readInt());
+                int confirmKind = in.available() > 0 ? in.readUnsignedByte() : CONFIRM_KIND_OVERWRITE_TWO_CLICK;
+                clientSink.onBenchOverwriteConfirm(containerId, pos, requestId, occupiedCount, confirmKind);
+            } catch (IOException ex) {
+                LOGGER.debug("Failed to decode bench overwrite confirm payload", ex);
+            }
+        });
+        HexieCore.network().register(PacketDirection.S2C, BENCH_CREATE_MORPH_S2C, (ctx, payload) -> {
+            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+                int containerId = in.readInt();
+                BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
+                clientSink.onBenchCreateMorph(containerId, pos);
+            } catch (IOException ex) {
+                LOGGER.debug("Failed to decode bench create morph payload", ex);
             }
         });
 
@@ -462,6 +514,19 @@ public final class BuilderNetworkHandlers {
         });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent ev) -> clearAllServerUploadStaging());
         NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post ev) -> tickServerTransfers());
+        NeoForge.EVENT_BUS.addListener((BlockEvent.BreakEvent ev) -> {
+            if (!ev.isCanceled() && ev.getLevel() instanceof net.minecraft.server.level.ServerLevel sl) {
+                BlockPos pos = ev.getPos().immutable();
+                sl.getServer().execute(() -> CarriageAssemblyBenchBlockEntity.reconcileBenchesAt(sl, pos));
+            }
+        });
+        NeoForge.EVENT_BUS.addListener((BlockEvent.EntityPlaceEvent ev) -> {
+            if (!ev.isCanceled()
+                    && ev.getLevel() instanceof net.minecraft.server.level.ServerLevel sl
+                    && !ev.getPlacedBlock().is(NeoForgeBuilderRegistries.BENCH_VOID_HELPER.get())) {
+                CarriageAssemblyBenchBlockEntity.onRealBlockPlaced(sl, ev.getPos());
+            }
+        });
         if (FMLEnvironment.dist == Dist.CLIENT) {
             ClientSideHooks.installClientHooks();
         }
@@ -624,12 +689,10 @@ public final class BuilderNetworkHandlers {
         ResourceLocation id = BuiltInRegistries.ITEM.getKey(item);
         if (id == null) return;
 
-        if (FMLEnvironment.dist == Dist.CLIENT) {
-            ClientSideHooks.ensurePickedItemAssetsUploaded(stack);
-        }
+        if (FMLEnvironment.dist == Dist.CLIENT && !ClientSideHooks.ensurePickedItemAssetsUploaded(stack)) return;
 
         byte[] compressedNbt = encodeWhitelistedPickCustomData(stack);
-        sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
+        CustomNetworkHandlers.afterAssetUploads(() -> sendToServer(BLUEPRINT_PICK_BLOCK_C2S, out -> {
             out.writeInt(containerId);
             out.writeUTF(id.toString());
             out.writeBoolean(fullStack);
@@ -639,7 +702,7 @@ public final class BuilderNetworkHandlers {
             } else {
                 out.writeInt(0);
             }
-        });
+        }));
     }
 
     private static byte[] encodeWhitelistedPickCustomData(ItemStack stack) {
@@ -769,6 +832,7 @@ public final class BuilderNetworkHandlers {
             out.writeByte(edit.shell());
             out.writeByte(edit.surface());
             out.writeByte(edit.accent());
+            if (edit.trainName() != null) out.writeUTF(edit.trainName());
         });
     }
 
@@ -779,7 +843,8 @@ public final class BuilderNetworkHandlers {
             if (payload.length > 2048 || !menu.stillValid(player) || in.readInt() != menu.containerId
                     || in.readLong() != menu.tablePos().asLong()) return;
             var edit = new McIntosh128KMenu.MediaEdit(in.readUnsignedShort(), in.readUTF(), in.readBoolean(),
-                    in.readUTF(), in.readUTF(), in.readByte(), in.readByte(), in.readByte());
+                    in.readUTF(), in.readUTF(), in.readByte(), in.readByte(), in.readByte(),
+                    in.available() > 0 ? in.readUTF() : null);
             saved = in.available() == 0 && menu.applyMediaEdit(player, edit);
         } catch (IOException | RuntimeException ex) {
             LOGGER.debug("Could not apply media edit", ex);
@@ -789,7 +854,16 @@ public final class BuilderNetworkHandlers {
 
     public static void sendBenchConfig(int containerId, BlockPos pos, String title,
                                        int floorHeight, int widthX, int heightY, int lengthZ,
-                                       boolean xAxis) {
+                                       boolean xAxis, String trainName) {
+        sendBenchConfig(containerId, pos, title, floorHeight, widthX, heightY, lengthZ,
+                xAxis, trainName, 0, 0, 0, false);
+    }
+
+    public static void sendBenchConfig(int containerId, BlockPos pos, String title,
+                                       int floorHeight, int widthX, int heightY, int lengthZ,
+                                       boolean xAxis, String trainName,
+                                       int offsetX, int offsetY, int offsetZ,
+                                       boolean immediateOffsetOnly) {
         sendToServer(BENCH_CONFIG_C2S, out -> {
             out.writeInt(containerId);
             out.writeInt(pos.getX());
@@ -801,6 +875,11 @@ public final class BuilderNetworkHandlers {
             out.writeInt(heightY);
             out.writeInt(lengthZ);
             out.writeBoolean(xAxis);
+            out.writeUTF(TrainName.normalize(trainName));
+            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetX)));
+            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetY)));
+            out.writeInt(Math.max(CarriageAssemblyBench.MIN_OFFSET, Math.min(CarriageAssemblyBench.MAX_OFFSET, offsetZ)));
+            out.writeBoolean(immediateOffsetOnly);
         });
     }
 
@@ -819,6 +898,17 @@ public final class BuilderNetworkHandlers {
             out.writeInt(pos.getX());
             out.writeInt(pos.getY());
             out.writeInt(pos.getZ());
+        });
+    }
+
+    public static void sendBenchOverwriteResponse(int containerId, BlockPos pos, int requestId, boolean confirmed) {
+        sendToServer(BENCH_OVERWRITE_RESPONSE_C2S, out -> {
+            out.writeInt(containerId);
+            out.writeInt(pos.getX());
+            out.writeInt(pos.getY());
+            out.writeInt(pos.getZ());
+            out.writeInt(requestId);
+            out.writeBoolean(confirmed);
         });
     }
 
@@ -1718,18 +1808,57 @@ public final class BuilderNetworkHandlers {
             int lengthZ = Math.max(CarriageAssemblyBench.MIN_LENGTH_Z,
                     Math.min(CarriageAssemblyBench.MAX_LENGTH_Z, in.readInt()));
             Boolean requestedXAxis = in.available() > 0 ? in.readBoolean() : null;
+            String trainName = in.available() > 0 ? in.readUTF() : null;
+            Integer requestedOffsetX = null;
+            Integer requestedOffsetY = null;
+            Integer requestedOffsetZ = null;
+            if (in.available() >= 12) {
+                requestedOffsetX = Math.max(CarriageAssemblyBench.MIN_OFFSET,
+                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                requestedOffsetY = Math.max(CarriageAssemblyBench.MIN_OFFSET,
+                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+                requestedOffsetZ = Math.max(CarriageAssemblyBench.MIN_OFFSET,
+                        Math.min(CarriageAssemblyBench.MAX_OFFSET, in.readInt()));
+            }
+            boolean immediateOffsetOnly = in.available() > 0 && in.readBoolean();
+            if (in.available() != 0 || (trainName != null && !trainName.strip().equals(TrainName.normalize(trainName)))) return;
 
             if (!(player.level().getBlockEntity(pos) instanceof CarriageAssemblyBenchBlockEntity be)) return;
+            CarriageAssemblyBench currentBench = be.bench();
+            int ox = requestedOffsetX != null ? requestedOffsetX : currentBench.offsetX();
+            int oy = requestedOffsetY != null ? requestedOffsetY : currentBench.offsetY();
+            int oz = requestedOffsetZ != null ? requestedOffsetZ : currentBench.offsetZ();
+            Direction curDir = be.facing();
+            Direction nextDir = curDir;
+            if (requestedXAxis != null) {
+                Direction.Axis targetAxis = requestedXAxis ? Direction.Axis.X : Direction.Axis.Z;
+                if (curDir.getAxis() != targetAxis) {
+                    nextDir = targetAxis == Direction.Axis.X
+                            ? (curDir == Direction.SOUTH ? Direction.WEST : Direction.EAST)
+                            : (curDir == Direction.WEST ? Direction.SOUTH : Direction.NORTH);
+                }
+            }
+            Face targetFace = NeoForgeLevelBlockSpace.toFace(nextDir);
+            if (currentBench.wouldContainBenchPos(targetFace, widthX, heightY, lengthZ, ox, oy, oz)) {
+                sendBenchState(player, currentBench);
+                sendStatusKey(player, false, "message.hexie.builder.bench_offset_self_overlap");
+                return;
+            }
+            be.snapshotVoidHelpersBeforeGeometryChange(player.level());
             if (requestedXAxis != null) {
                 be.setAxis(player.level(), requestedXAxis ? Direction.Axis.X : Direction.Axis.Z);
             }
             CarriageAssemblyBench bench = be.bench();
-            bench.configure(title, floorH, widthX, heightY, lengthZ);
+            bench.configure(title, floorH, widthX, heightY, lengthZ, ox, oy, oz);
+            if (trainName != null) bench.setTrainName(trainName);
             be.alignBogeysInBox(player.level());
+            be.reconcileVoidHelpers(player.level(), false);
             be.syncToClients();
             sendBenchState(player, bench);
-            sendStatusKey(player, true, "message.hexie.builder.bench_saved",
-                    Integer.toString(widthX), Integer.toString(heightY), Integer.toString(lengthZ), Integer.toString(floorH));
+            if (!immediateOffsetOnly) {
+                sendStatusKey(player, true, "message.hexie.builder.bench_saved",
+                        Integer.toString(widthX), Integer.toString(heightY), Integer.toString(lengthZ), Integer.toString(floorH));
+            }
         } catch (Exception ex) {
             LOGGER.warn("Invalid bench config packet from {}", player.getGameProfile().getName(), ex);
             sendStatusKey(player, false, "message.hexie.builder.save_failed", safeMsg(ex));
@@ -1786,6 +1915,58 @@ public final class BuilderNetworkHandlers {
         }
     }
 
+    private static void handleBenchOverwriteResponse(ServerPlayer player, byte[] payload) {
+        if (requireBenchMenu(player) == null) return;
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(payload))) {
+            int containerId = in.readInt();
+            BlockPos pos = new BlockPos(in.readInt(), in.readInt(), in.readInt());
+            AssemblyBenchMenu menu = requireBenchMenu(player, containerId, pos);
+            if (menu == null) return;
+            int requestId = in.readInt();
+            boolean confirmed = in.readBoolean();
+            menu.handleOverwriteResponse(player, requestId, confirmed);
+        } catch (Exception ex) {
+            LOGGER.debug("Invalid bench overwrite response packet from {}", player.getGameProfile().getName(), ex);
+        }
+    }
+
+    static void sendBenchOverwriteConfirm(
+            ServerPlayer player, int containerId, BlockPos pos, int requestId, int occupiedCount) {
+        sendBenchOverwriteConfirm(player, containerId, pos, requestId, occupiedCount, CONFIRM_KIND_OVERWRITE_TWO_CLICK);
+    }
+
+    static void sendBenchOverwriteConfirm(
+            ServerPlayer player, int containerId, BlockPos pos, int requestId, int occupiedCount, int confirmKind) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(36);
+        try (DataOutputStream out = new DataOutputStream(baos)) {
+            out.writeInt(containerId);
+            out.writeInt(pos.getX());
+            out.writeInt(pos.getY());
+            out.writeInt(pos.getZ());
+            out.writeInt(requestId);
+            out.writeInt(Math.max(0, occupiedCount));
+            out.writeByte(confirmKind & 0xFF);
+        } catch (IOException ex) {
+            LOGGER.debug("Failed to encode bench overwrite confirm", ex);
+            return;
+        }
+        HexieCore.network().sendToPlayer(player.getUUID(), BENCH_OVERWRITE_CONFIRM_S2C, baos.toByteArray());
+    }
+
+    static void sendBenchCreateMorph(ServerPlayer player, int containerId, BlockPos pos) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(20);
+        try (DataOutputStream out = new DataOutputStream(baos)) {
+            out.writeInt(containerId);
+            out.writeInt(pos.getX());
+            out.writeInt(pos.getY());
+            out.writeInt(pos.getZ());
+        } catch (IOException ex) {
+            LOGGER.debug("Failed to encode bench create morph", ex);
+            return;
+        }
+        HexieCore.network().sendToPlayer(player.getUUID(), BENCH_CREATE_MORPH_S2C, baos.toByteArray());
+    }
+
     static void sendBenchState(ServerPlayer player, CarriageAssemblyBench bench) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (DataOutputStream out = new DataOutputStream(baos)) {
@@ -1797,6 +1978,10 @@ public final class BuilderNetworkHandlers {
             out.writeInt(bench.heightY());
             out.writeInt(bench.lengthZ());
             out.writeBoolean(AssemblyBenchMenu.isXAxis(bench.benchFacing()));
+            out.writeUTF(bench.trainName());
+            out.writeInt(bench.offsetX());
+            out.writeInt(bench.offsetY());
+            out.writeInt(bench.offsetZ());
         } catch (IOException ex) {
             LOGGER.debug("Failed to encode bench state update", ex);
             return;
@@ -1921,7 +2106,6 @@ public final class BuilderNetworkHandlers {
      */
     private static final class ClientSideHooks {
         private static final Map<AssetHash, Path> PREVIEW_CACHE = new ConcurrentHashMap<>();
-        private static final Set<String> UPLOADED_PICK_ASSETS = ConcurrentHashMap.newKeySet();
 
         private ClientSideHooks() {}
 
@@ -1953,27 +2137,23 @@ public final class BuilderNetworkHandlers {
          * Ensures any client-cached ModelWorkbench (.hxmb + nested .png) or FreePaint (.png) blobs
          * referenced by a picked CarriageFlow item are uploaded to the server before placement.
          */
-        static void ensurePickedItemAssetsUploaded(ItemStack stack) {
-            if (stack == null || stack.isEmpty()) return;
+        static boolean ensurePickedItemAssetsUploaded(ItemStack stack) {
+            if (stack == null || stack.isEmpty()) return true;
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-            if (mc == null || mc.player == null || !mc.player.isCreative()) return;
+            if (mc == null || mc.player == null || !mc.player.isCreative()) return true;
 
             Item item = stack.getItem();
             if (item instanceof ModelWorkbenchItem && ModelWorkbenchItem.hasCopiedScene(stack)) {
                 SceneConfig cfg = ModelWorkbenchItem.readCopiedScene(stack);
-                if (cfg == null || cfg.isEmpty()) return;
+                if (cfg == null || cfg.isEmpty()) return true;
                 for (String hash : cfg.referencedAssetHashes()) {
                     if (hash == null || hash.isEmpty()) continue;
                     byte[] bytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
                     if (bytes == null || bytes.length == 0) continue;
                     if (isPngMagic(bytes)) {
-                        if (UPLOADED_PICK_ASSETS.add(hash)) {
-                            CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, hash, bytes);
-                        }
+                        if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, hash, bytes)) return false;
                     } else {
-                        if (UPLOADED_PICK_ASSETS.add(hash)) {
-                            CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_MESH, hash, bytes);
-                        }
+                        if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_MESH, hash, bytes)) return false;
                         if (isGzipMagic(bytes)) {
                             try {
                                 WorkbenchMeshData mesh = WorkbenchMeshData.decodeGzip(bytes);
@@ -1981,8 +2161,9 @@ public final class BuilderNetworkHandlers {
                                     if (texHash == null || texHash.isEmpty()) continue;
                                     byte[] texBytes = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache
                                             .getCachedBlob(texHash);
-                                    if (texBytes != null && texBytes.length > 0 && UPLOADED_PICK_ASSETS.add(texHash)) {
-                                        CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, texHash, texBytes);
+                                    if (texBytes != null && texBytes.length > 0
+                                            && !CustomNetworkHandlers.sendAssetUpload(AssetKind.WORKBENCH_PNG, texHash, texBytes)) {
+                                        return false;
                                     }
                                 }
                             } catch (Exception ex) {
@@ -1991,7 +2172,7 @@ public final class BuilderNetworkHandlers {
                         }
                     }
                 }
-                return;
+                return true;
             }
 
             Set<String> paintHashes = null;
@@ -2022,11 +2203,11 @@ public final class BuilderNetworkHandlers {
                     if (png == null) {
                         png = willow.train.hexie.mc.neoforge1211.custom.client.CustomClientAssetCache.getCachedBlob(hash);
                     }
-                    if (png != null && png.length > 0 && UPLOADED_PICK_ASSETS.add(hash)) {
-                        CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, hash, png);
-                    }
+                    if (png != null && png.length > 0
+                            && !CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, hash, png)) return false;
                 }
             }
+            return true;
         }
 
         private static BlueprintTableService localService() {
@@ -2072,7 +2253,6 @@ public final class BuilderNetworkHandlers {
                 } catch (IOException ignored) {}
             }
             PREVIEW_CACHE.clear();
-            UPLOADED_PICK_ASSETS.clear();
         }
 
         static boolean hasMatchingLocalBlueprint(String fileName, long expectedSize, AssetHash expectedHash) {

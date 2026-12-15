@@ -79,6 +79,10 @@ import willow.train.hexie.render.ProceduralMeshSpec;
 public final class StickerClientController {
     private static final StickerEditorController CORE =
             new StickerEditorController(StickerToolState.shared(), new StickerChunkIndex());
+    static void onDecalStored(String hash) {
+        CORE.state().markHashUploaded(hash);
+    }
+
     private static final Map<Long, Long> CHUNK_REVISIONS = new ConcurrentHashMap<>();
     private static volatile String activeDimensionId;
 
@@ -185,18 +189,17 @@ public final class StickerClientController {
                 yield true;
             }
             case InteractionOutcome.PlaceWindow pw -> {
-                applyOptimisticLocalEntry(pw.entry());
-                CustomNetworkHandlers.sendStickerUpsert(pw.entry());
+                if (CustomNetworkHandlers.sendStickerUpsert(pw.entry())) applyOptimisticLocalEntry(pw.entry());
                 yield true;
             }
             case InteractionOutcome.PlaceDecal pd -> {
                 CustomClientAssetCache.putLocalBlob(AssetKind.STICKER_PNG, pd.imageHash(), pd.pngBytes());
                 if (!pd.alreadyUploadedInSession() && mc.getConnection() != null) {
-                    CustomNetworkHandlers.sendStickerImageUpload(pd.pngBytes());
-                    CORE.state().markHashUploaded(pd.imageHash());
+                    if (!CustomNetworkHandlers.sendAssetUpload(AssetKind.STICKER_PNG, pd.imageHash(), pd.pngBytes())) {
+                        yield true;
+                    }
                 }
-                applyOptimisticLocalEntry(pd.entry());
-                CustomNetworkHandlers.sendStickerUpsert(pd.entry());
+                if (CustomNetworkHandlers.sendStickerUpsert(pd.entry())) applyOptimisticLocalEntry(pd.entry());
                 yield true;
             }
             case InteractionOutcome.RequireLocalImage req -> {
@@ -350,7 +353,9 @@ public final class StickerClientController {
 
     public static void onChunkSync(ChunkPos cpos, List<StickerEntry> entries) {
         if (cpos == null) return;
+        List<StickerEntry> previous = CORE.index().entriesInChunk(cpos.x, cpos.z);
         CORE.onChunkSync(cpos.x, cpos.z, entries);
+        cancelUnreferencedDecals(previous);
         rebuildChannelFOpenings();
         enqueueMissingDecalImages(entries);
     }
@@ -379,19 +384,19 @@ public final class StickerClientController {
             }
             CHUNK_REVISIONS.put(chunkKey, revision);
         }
-        CORE.onChunkSync(cpos.x, cpos.z, entries);
-        rebuildChannelFOpenings();
-        enqueueMissingDecalImages(entries);
+        onChunkSync(cpos, entries);
     }
 
     public static boolean isKnownDecalHash(String hash) {
-        if (hash == null || hash.isEmpty()) return false;
-        for (StickerEntry entry : CORE.allDecals()) {
-            if (hash.equalsIgnoreCase(entry.decal().imageHash())) {
-                return true;
-            }
+        return CORE.index().referencesDecal(hash);
+    }
+
+    private static void cancelUnreferencedDecals(List<StickerEntry> removed) {
+        for (StickerEntry entry : removed) {
+            if (entry.mode() != StickerMode.DECAL || !entry.decal().hasImage()) continue;
+            String hash = entry.decal().imageHash();
+            if (!isKnownDecalHash(hash)) CustomClientAssetCache.manager().cancelQueuedSticker(hash);
         }
-        return false;
     }
 
     private static void enqueueMissingDecalImages(List<StickerEntry> entries) {
@@ -414,6 +419,9 @@ public final class StickerClientController {
         synchronized (CHUNK_REVISIONS) {
             CHUNK_REVISIONS.clear();
             activeDimensionId = null;
+        }
+        for (String hash : CORE.index().allReferencedHashes()) {
+            CustomClientAssetCache.manager().cancelQueuedSticker(hash);
         }
         CORE.clearAll();
         CORE.state().clearSessionUploads();
@@ -589,7 +597,9 @@ public final class StickerClientController {
             CHUNK_REVISIONS.remove(ChunkPos.asLong(pos.x, pos.z));
         }
         // Clean up client-side display state for unloaded chunk only; never touch persistent disk blobs.
+        List<StickerEntry> previous = CORE.index().entriesInChunk(pos.x, pos.z);
         if (CORE.onChunkUnload(pos.x, pos.z)) {
+            cancelUnreferencedDecals(previous);
             rebuildChannelFOpenings();
         }
     }

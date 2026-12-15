@@ -18,6 +18,7 @@ import willow.train.hexie.builder.archive.CrhArchiveCodec;
 import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.carrier.MediaAppearanceResolver;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 
 /**
@@ -130,7 +131,8 @@ public final class McIntosh128KMenu extends MediaSlotMenu {
             String author,
             int shell,
             int surface,
-            int accent
+            int accent,
+            String trainName
     ) {}
 
     public static String suffixKey(StorageMediaRef.MediaKind kind) {
@@ -196,6 +198,8 @@ public final class McIntosh128KMenu extends MediaSlotMenu {
         String name = clean(edit.name(), 256);
         String title = clean(edit.title(), CrhArchiveCodec.MAX_TITLE_BYTES);
         String author = clean(edit.author(), CrhArchiveCodec.MAX_AUTHOR_BYTES);
+        String trainName = edit.trainName() == null ? ref.trainName() : TrainName.normalize(edit.trainName());
+        if (edit.trainName() != null && !edit.trainName().strip().equals(trainName)) return false;
         if (author.isBlank()) author = player.getGameProfile().getName();
         byte style = MediaAppearanceResolver.edit(item.mediaKind(), NeoForgeMediaItemCodec.style(stack),
                 edit.shell(), edit.surface(), edit.accent());
@@ -208,12 +212,12 @@ public final class McIntosh128KMenu extends MediaSlotMenu {
             }
         }
         NeoForgeMediaItemCodec.setStyle(next, ref, style);
-        if (!title.equals(ref.title()) || !author.equals(ref.author())) {
+        if (!title.equals(ref.title()) || !author.equals(ref.author()) || !trainName.equals(ref.trainName())) {
             if (ref.isEmpty()) {
-                NeoForgeMediaItemCodec.writeSummary(next, StorageMediaRef.draft(ref.mediaKind(), title, author));
+                NeoForgeMediaItemCodec.writeSummary(next, StorageMediaRef.draft(ref.mediaKind(), title, author, trainName));
             } else {
                 var store = NeoForgeHexieServerState.assetStore().orElseThrow();
-                StorageMediaRef updated = BlueprintTableService.editCredits(ref, title, author, store);
+                StorageMediaRef updated = BlueprintTableService.editMetadata(ref, title, author, trainName, store);
                 NeoForgeMediaItemCodec.writeSummary(next, updated);
                 if (!updated.archiveHash().equals(ref.archiveHash())) {
                     store.retain(updated.archiveHash());

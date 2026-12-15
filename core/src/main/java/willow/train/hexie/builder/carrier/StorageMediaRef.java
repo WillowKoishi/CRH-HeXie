@@ -3,6 +3,7 @@ package willow.train.hexie.builder.carrier;
 import java.util.Objects;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.builder.archive.CrhArchive;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
@@ -17,6 +18,7 @@ public record StorageMediaRef(
         AssetHash archiveHash,
         String title,
         String author,
+        String trainName,
         int carriageCount,
         int blockCount,
         double totalLengthMeters,
@@ -37,6 +39,7 @@ public record StorageMediaRef(
         Objects.requireNonNull(mediaKind, "mediaKind");
         title = title == null ? "" : title.trim();
         author = author == null ? "" : author.trim();
+        trainName = TrainName.normalize(trainName);
         if (carriageCount < 0 || blockCount < 0 || !Double.isFinite(totalLengthMeters) || totalLengthMeters < 0.0) {
             throw new IllegalArgumentException("Invalid StorageMediaRef metrics");
         }
@@ -55,7 +58,16 @@ public record StorageMediaRef(
 
     /** A blank disk can be labelled before the first pickup or packing operation. */
     public static StorageMediaRef draft(MediaKind kind, String title, String author) {
-        return new StorageMediaRef(kind, null, title, author, 0, 0, 0.0, BogeyTuning.DEFAULT_HEIGHT);
+        return draft(kind, title, author, "");
+    }
+
+    public static StorageMediaRef draft(MediaKind kind, String title, String author, String trainName) {
+        return new StorageMediaRef(kind, null, title, author, trainName, 0, 0, 0.0, BogeyTuning.DEFAULT_HEIGHT);
+    }
+
+    public StorageMediaRef(MediaKind kind, AssetHash hash, String title, String author,
+                           int cars, int blocks, double length, int floor) {
+        this(kind, hash, title, author, "", cars, blocks, length, floor);
     }
 
     public StorageMediaRef(MediaKind kind, AssetHash hash, String title, int cars, int blocks, double length, int floor) {
@@ -73,6 +85,7 @@ public record StorageMediaRef(
                 archiveHash,
                 archive.title(),
                 archive.author(),
+                archive.trainName(),
                 archive.carriages().size(),
                 archive.totalBlockCount(),
                 archive.totalLengthMeters(),

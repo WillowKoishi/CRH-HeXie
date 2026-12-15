@@ -21,6 +21,7 @@ import willow.train.hexie.consist.model.CouplingEndpoint;
 import willow.train.hexie.consist.model.CouplingFacing;
 import willow.train.hexie.consist.model.CouplingKind;
 import willow.train.hexie.consist.model.MountType;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
@@ -50,6 +51,7 @@ public record CrhArchive(
         Kind kind,
         String title,
         String author,
+        String trainName,
         long createdAtMs,
         String modVersion,
         int floorHeight,
@@ -363,10 +365,17 @@ public record CrhArchive(
                 carriages, couplings, embeddedAssets);
     }
 
+    public CrhArchive(Kind kind, String title, String author, long createdAtMs, String modVersion,
+                      int floorHeight, List<CarriageEntry> carriages, List<CouplingSpec> couplings,
+                      Map<AssetHash, EmbeddedAsset> embeddedAssets) {
+        this(kind, title, author, "", createdAtMs, modVersion, floorHeight, carriages, couplings, embeddedAssets);
+    }
+
     public CrhArchive {
         Objects.requireNonNull(kind, "kind");
         title = title == null ? "" : title.trim();
         author = author == null ? "" : author.trim();
+        trainName = TrainName.normalize(trainName);
         modVersion = modVersion == null ? "3.0.0" : modVersion.trim();
         carriages = List.copyOf(Objects.requireNonNull(carriages, "carriages"));
         couplings = List.copyOf(Objects.requireNonNull(couplings, "couplings"));

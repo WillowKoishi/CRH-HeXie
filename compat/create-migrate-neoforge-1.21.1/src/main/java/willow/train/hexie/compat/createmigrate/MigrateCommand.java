@@ -62,7 +62,7 @@ public final class MigrateCommand {
                 "hexie_create_migrate.cmd.run",
                 result.trainsMigrated(),
                 result.assetsMigrated(), LegacyCreateTrainMigrator.pending(source.getServer()),
-                assets.missingPaints(), assets.failed()), true);
+                assets.missingPaints(), assets.failed()), false);
         return Math.max(1, result.trainsMigrated() + result.assetsMigrated());
     }
 
@@ -73,7 +73,7 @@ public final class MigrateCommand {
         source.sendSuccess(() -> Component.translatable(
                 "hexie_create_migrate.cmd.world_bogeys",
                 converted,
-                radius), true);
+                radius), false);
         return converted;
     }
 }

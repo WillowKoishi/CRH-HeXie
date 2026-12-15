@@ -310,7 +310,7 @@ public final class NeoForgeITrainsBridge {
                 validClicked,
                 hand == InteractionHand.OFF_HAND,
                 itemTemplate,
-                trainNameResolver.apply(topo.trainId()),
+                topo.trainName().isEmpty() ? trainNameResolver.apply(topo.trainId()) : topo.trainName(),
                 sim,
                 cid -> extractRunningCells(sim, cid),
                 cid -> resolveRunningRenderPose(sim, cid),

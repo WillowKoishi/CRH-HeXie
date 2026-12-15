@@ -1,0 +1,424 @@
+// =============================================================================
+// Shared Compliance Packaging & Verification (NeoForge 1.21.1 + Forge 1.20.1)
+// =============================================================================
+
+import java.util.zip.ZipFile
+
+def hexieArtNoticeFiles = ['LICENSE.txt', 'README.md', 'ASSET_MAP.md', 'MANIFEST.json']
+ext.hexieArtNoticeFiles = hexieArtNoticeFiles
+
+ext.hexieConfigureComplianceJars = { Project platformProject ->
+    platformProject.tasks.withType(Jar).configureEach {
+        if (name != 'willowTrackerRuntimeJar') {
+            archiveVersion = rootProject.ext.hexieArtifactArchiveVersion
+        }
+        if (name == 'willowTrackerRuntimeJar') {
+            def wtLicense = rootProject.file('resources/core-main/META-INF/licenses/willowtracker/MIT.txt')
+            if (wtLicense.isFile()) {
+                from(wtLicense) {
+                    rename { 'LICENSE.txt' }
+                    into 'META-INF'
+                }
+            }
+        }
+        if (name != 'fontsJar' && name != 'willowTrackerRuntimeJar') {
+            if (rootProject.file('LICENSE.txt').isFile()) {
+                from(rootProject.file('LICENSE.txt')) { into 'META-INF' }
+            }
+        }
+        if (name == 'jar' || name == 'sourcesJar' || name == 'createCompatJar') {
+            if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
+                from(rootProject.file('THIRD_PARTY_NOTICES.txt')) { into 'META-INF' }
+            }
+        }
+        if (name == 'jar' || name == 'sourcesJar') {
+            if (rootProject.file('art_assets').isDirectory()) {
+                from(rootProject.file('art_assets')) {
+                    include hexieArtNoticeFiles
+                    into 'META-INF/licenses/hexie-art'
+                }
+            }
+        }
+    }
+}
+
+ext.hexieConfigureFontsJar = { Jar fontsTask, String mcVersion, String loaderName, File platformDescriptorDir, String descriptorPath ->
+    fontsTask.group = 'build'
+    fontsTask.description = "Packages sign fonts and their licenses into a separate HeXie Fonts mod jar (${mcVersion} ${loaderName})."
+    fontsTask.archiveBaseName = "Hexie-Fonts-${mcVersion}-${loaderName}"
+    fontsTask.archiveVersion = rootProject.ext.hexieArtifactArchiveVersion
+    fontsTask.destinationDirectory = fontsTask.project.layout.buildDirectory.dir('libs')
+    fontsTask.duplicatesStrategy = DuplicatesStrategy.FAIL
+
+    def fontPatterns = rootProject.ext.hexieFontResourcePatterns
+    rootProject.ext.hexieSharedResourceDirs().each { dir ->
+        fontsTask.from(dir) { include fontPatterns }
+    }
+    fontsTask.from(rootProject.file('resources/fonts/common'))
+    fontsTask.from(platformDescriptorDir) {
+        filesMatching(descriptorPath) {
+            expand(mod_version: rootProject.property('mod_version'), minecraft_version: mcVersion)
+        }
+    }
+    fontsTask.inputs.property('mod_version', rootProject.property('mod_version'))
+    fontsTask.inputs.property('minecraft_version', mcVersion)
+}
+
+ext.hexieConfigureArtSourcesZip = { Zip zipTask ->
+    zipTask.group = 'build'
+    zipTask.description = 'Packages editable artwork sources alongside release artifacts.'
+    zipTask.archiveBaseName = zipTask.project.base.archivesName
+    zipTask.archiveVersion = rootProject.ext.hexieArtifactArchiveVersion
+    zipTask.archiveClassifier = 'art-sources'
+    zipTask.destinationDirectory = zipTask.project.layout.buildDirectory.dir('sources')
+    zipTask.duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    if (rootProject.file('art_assets').isDirectory()) {
+        zipTask.from(rootProject.file('art_assets')) { into 'art_assets' }
+    }
+    if (rootProject.file('LICENSE.txt').isFile()) {
+        zipTask.from(rootProject.file('LICENSE.txt'))
+    }
+    if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
+        zipTask.from(rootProject.file('THIRD_PARTY_NOTICES.txt'))
+    }
+    zipTask.from(rootProject.file('resources/core-main/META-INF/licenses')) {
+        exclude 'sign-fonts/**', 'tex-gyre/**'
+        into 'META-INF/licenses'
+    }
+}
+
+// =============================================================================
+// Static Compliance Verification Task (notices, paths, metadata, art manifest)
+// =============================================================================
+
+def verifyCompliance = tasks.register('verifyCompliance') {
+    group = 'verification'
+    description = 'Verifies mod license metadata, THIRD_PARTY_NOTICES/LICENSE paths, and art_assets/MANIFEST.json coverage.'
+
+    inputs.file(file('gradle.properties'))
+    inputs.file(file('LICENSE.txt'))
+    inputs.file(file('THIRD_PARTY_NOTICES.txt'))
+    inputs.file(file('art_assets/MANIFEST.json'))
+    inputs.file(file('art_assets/ASSET_MAP.md'))
+    inputs.file(file('art_assets/README.md'))
+    inputs.file(file('art_assets/LICENSE.txt'))
+    inputs.file(file('platforms/neoforge-1.21.1/src/main/resources/META-INF/neoforge.mods.toml'))
+    inputs.file(file('platforms/forge-1.20.1/src/main/resources/META-INF/mods.toml'))
+    inputs.file(file('resources/fonts/neoforge-1.21.1/META-INF/neoforge.mods.toml'))
+    inputs.file(file('resources/fonts/forge-1.20.1/META-INF/mods.toml'))
+
+    doLast {
+        def errors = []
+
+        // 1. Check mod_main_license and main platform descriptors
+        def mainLicense = rootProject.findProperty('mod_main_license')?.toString() ?: ''
+        if (!mainLicense.contains('MIT') || !mainLicense.contains('GPL-3.0-only')) {
+            errors << "gradle.properties mod_main_license must disclose both MIT and GPL-3.0-only (found: '${mainLicense}')"
+        }
+        [
+                'platforms/neoforge-1.21.1/src/main/resources/META-INF/neoforge.mods.toml',
+                'platforms/forge-1.20.1/src/main/resources/META-INF/mods.toml'
+        ].each { rel ->
+            def f = file(rel)
+            if (!f.isFile()) {
+                errors << "Missing main mod descriptor: ${rel}"
+            } else {
+                def txt = f.getText('UTF-8')
+                if (!txt.contains('license="${mod_main_license}"')) {
+                    errors << "${rel} must use license=\"\${mod_main_license}\" to disclose GPL-3.0-only art assets."
+                }
+            }
+        }
+        [
+                'resources/fonts/neoforge-1.21.1/META-INF/neoforge.mods.toml',
+                'resources/fonts/forge-1.20.1/META-INF/mods.toml'
+        ].each { rel ->
+            def f = file(rel)
+            if (!f.isFile()) {
+                errors << "Missing HeXie Fonts descriptor: ${rel}"
+            } else {
+                def txt = f.getText('UTF-8')
+                if (!txt.contains('OFL-1.1') || !txt.contains('LPPL-1.3c')) {
+                    errors << "${rel} must declare OFL-1.1 and LPPL-1.3c font licenses."
+                }
+            }
+        }
+
+        // 2. Check LICENSE.txt and THIRD_PARTY_NOTICES.txt for stale pre-refactor paths
+        ['LICENSE.txt', 'THIRD_PARTY_NOTICES.txt'].each { rel ->
+            def txt = file(rel).getText('UTF-8')
+            if ((txt =~ /(?<![A-Za-z0-9_\/-])src\/main\/(?:resources|java)\//).find()) {
+                errors << "${rel} still contains stale pre-refactor root src/main/... path references."
+            }
+            def matcher = (txt =~ /(?<![A-Za-z0-9_\/-])((?:compat|core|platforms|resources|art_assets)\/[A-Za-z0-9_.\-\/]+)/)
+            matcher.each { match ->
+                def candidate = match[1].replaceAll(/[.,;:)\]]+$/, '')
+                if (candidate.endsWith('/')) {
+                    def dir = file(candidate)
+                    if (!dir.isDirectory()) {
+                        errors << "${rel} references missing directory: ${candidate}"
+                    }
+                } else {
+                    def target = file(candidate)
+                    if (!target.exists()) {
+                        errors << "${rel} references missing path: ${candidate}"
+                    }
+                }
+            }
+        }
+
+        // 3. Validate art_assets/MANIFEST.json
+        def manifestFile = file('art_assets/MANIFEST.json')
+        if (!manifestFile.isFile()) {
+            errors << 'Missing art_assets/MANIFEST.json'
+        } else {
+            def manifest = new groovy.json.JsonSlurper().parse(manifestFile, 'UTF-8')
+            if (!(manifest instanceof Map) || manifest.schema_version != 1 || !(manifest.entries instanceof List)) {
+                errors << 'art_assets/MANIFEST.json has invalid schema_version or missing entries list.'
+            } else {
+                def exactSources = new HashSet<String>()
+                def globPrefixes = []
+                manifest.entries.eachWithIndex { entry, idx ->
+                    String src = entry.source?.toString()
+                    if (!src) {
+                        errors << "art_assets/MANIFEST.json entry #${idx} missing source"
+                        return
+                    }
+                    if (!entry.license || !entry.status) {
+                        errors << "art_assets/MANIFEST.json entry '${src}' missing license or status"
+                    }
+                    if (src.endsWith('/**')) {
+                        def prefix = src.substring(0, src.length() - 2)
+                        globPrefixes << prefix
+                        if (!file(prefix).isDirectory()) {
+                            errors << "art_assets/MANIFEST.json directory glob does not exist: ${src}"
+                        }
+                    } else {
+                        if (!exactSources.add(src)) {
+                            errors << "Duplicate source entry in art_assets/MANIFEST.json: ${src}"
+                        }
+                        if (!file(src).isFile()) {
+                            errors << "art_assets/MANIFEST.json source file does not exist: ${src}"
+                        }
+                    }
+                    (entry.exports ?: []).each { exp ->
+                        String expPath = exp.toString()
+                        if (!file(expPath).exists()) {
+                            errors << "art_assets/MANIFEST.json export path does not exist for '${src}': ${expPath}"
+                        }
+                    }
+                }
+                (manifest.build_generated_art ?: []).each { gen ->
+                    if (gen.source && !file(gen.source.toString()).isFile()) {
+                        errors << "art_assets/MANIFEST.json build_generated_art source missing: ${gen.source}"
+                    }
+                    (gen.input_textures ?: []).each { inp ->
+                        if (!file(inp.toString()).isFile()) {
+                            errors << "art_assets/MANIFEST.json build_generated_art input_texture missing: ${inp}"
+                        }
+                    }
+                }
+
+                // Verify all git-tracked files under art_assets/ are covered by MANIFEST.json
+                def trackedArt = []
+                if (file('.git').exists()) {
+                    def proc = new ProcessBuilder('git', '-c', 'core.quotePath=false', 'ls-files', 'art_assets/')
+                            .directory(rootProject.projectDir)
+                            .redirectErrorStream(true)
+                            .start()
+                    proc.inputStream.eachLine('UTF-8') { line ->
+                        def trimmed = line.trim()
+                        if (trimmed) trackedArt << trimmed
+                    }
+                    proc.waitFor()
+                }
+                if (trackedArt.isEmpty()) {
+                    fileTree('art_assets') { exclude '**/__pycache__/**' }.each { f ->
+                        trackedArt << rootProject.projectDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
+                    }
+                }
+                def uncovered = []
+                trackedArt.each { artPath ->
+                    if (!exactSources.contains(artPath) && !globPrefixes.any { artPath.startsWith(it) }) {
+                        uncovered << artPath
+                    }
+                }
+                if (!uncovered.isEmpty()) {
+                    errors << "Uncovered art_assets/ files missing from MANIFEST.json (${uncovered.size()}): " +
+                            uncovered.take(10).join(', ')
+                }
+            }
+        }
+
+        if (!errors.isEmpty()) {
+            throw new GradleException("Compliance verification failed:\n - " + errors.join('\n - '))
+        }
+        logger.lifecycle('verifyCompliance: passed (metadata, notices, paths, and art_assets/MANIFEST.json verified).')
+    }
+}
+
+// =============================================================================
+// Built Artifact Compliance Inspector (invoked by platform verify tasks)
+// =============================================================================
+
+ext.hexieVerifyPlatformArtifacts = { Map cfg ->
+    def errors = []
+    def listZipEntries = { File f ->
+        def names = new LinkedHashSet<String>()
+        def zf = new ZipFile(f)
+        try {
+            zf.entries().each { names << it.name }
+        } finally {
+            zf.close()
+        }
+        return names
+    }
+    def readZipText = { File f, String entryName ->
+        def zf = new ZipFile(f)
+        try {
+            def e = zf.getEntry(entryName)
+            return e == null ? null : zf.getInputStream(e).getText('UTF-8')
+        } finally {
+            zf.close()
+        }
+    }
+
+    File mainJar = cfg.mainJar as File
+    File fontsJar = cfg.fontsJar as File
+    File sourcesJar = cfg.sourcesJar as File
+    File artZip = cfg.artSourcesZip as File
+    String descriptorPath = cfg.descriptorPath as String
+    boolean isNeoForge = (cfg.isNeoForge ?: false) as boolean
+
+    if (!mainJar.isFile()) {
+        errors << "Missing built main JAR: ${mainJar}"
+    } else {
+        def entries = listZipEntries(mainJar)
+        [
+                'META-INF/LICENSE.txt',
+                'META-INF/THIRD_PARTY_NOTICES.txt',
+                'META-INF/licenses/hexie-art/LICENSE.txt',
+                'META-INF/licenses/hexie-art/README.md',
+                'META-INF/licenses/hexie-art/ASSET_MAP.md',
+                'META-INF/licenses/hexie-art/MANIFEST.json',
+                'META-INF/licenses/kuayue/MIT.txt',
+                'META-INF/licenses/simurail/MIT.txt',
+                descriptorPath
+        ].each { req ->
+            if (!entries.contains(req)) {
+                errors << "${mainJar.name} missing required entry: ${req}"
+            }
+        }
+        def desc = readZipText(mainJar, descriptorPath) ?: ''
+        if (!desc.contains('GPL-3.0-only') || !desc.contains('MIT') || desc.contains('${')) {
+            errors << "${mainJar.name}:${descriptorPath} does not properly declare MIT + GPL-3.0-only license."
+        }
+        def leakedFonts = entries.findAll {
+            it.startsWith('assets/hexie/sign_fonts/') ||
+                    it.startsWith('META-INF/licenses/sign-fonts/') ||
+                    it.startsWith('META-INF/licenses/tex-gyre/')
+        }
+        if (!leakedFonts.isEmpty()) {
+            errors << "${mainJar.name} must not bundle separated font resources (found ${leakedFonts.size()}, e.g. ${leakedFonts.first()})."
+        }
+        if (isNeoForge) {
+            if (!entries.contains('META-INF/licenses/willowtracker/MIT.txt')) {
+                errors << "${mainJar.name} missing META-INF/licenses/willowtracker/MIT.txt"
+            }
+            def zf = new ZipFile(mainJar)
+            try {
+                def wtEntry = zf.entries().find { it.name.startsWith('META-INF/jarjar/willowtracker-runtime-') && it.name.endsWith('.jar') }
+                if (wtEntry == null) {
+                    errors << "${mainJar.name} missing bundled willowtracker-runtime Jar-in-Jar"
+                } else {
+                    def tmpWt = File.createTempFile('wt-check', '.jar')
+                    try {
+                        tmpWt.bytes = zf.getInputStream(wtEntry).bytes
+                        if (!listZipEntries(tmpWt).contains('META-INF/LICENSE.txt')) {
+                            errors << "${wtEntry.name} missing META-INF/LICENSE.txt"
+                        }
+                    } finally {
+                        tmpWt.delete()
+                    }
+                }
+                def createEntry = zf.entries().find { it.name.startsWith('META-INF/jarjar/Hexie-Create-') && !it.name.contains('Migrate') && it.name.endsWith('.jar') }
+                if (createEntry != null) {
+                    def tmpCreate = File.createTempFile('create-compat-check', '.jar')
+                    try {
+                        tmpCreate.bytes = zf.getInputStream(createEntry).bytes
+                        def ce = listZipEntries(tmpCreate)
+                        if (!ce.contains('META-INF/LICENSE.txt') || !ce.contains('META-INF/THIRD_PARTY_NOTICES.txt')) {
+                            errors << "${createEntry.name} missing META-INF/LICENSE.txt or META-INF/THIRD_PARTY_NOTICES.txt"
+                        }
+                    } finally {
+                        tmpCreate.delete()
+                    }
+                }
+            } finally {
+                zf.close()
+            }
+        }
+    }
+
+    if (!fontsJar.isFile()) {
+        errors << "Missing built fonts JAR: ${fontsJar}"
+    } else {
+        def entries = listZipEntries(fontsJar)
+        [
+                'META-INF/THIRD_PARTY_NOTICES.txt',
+                'META-INF/licenses/sign-fonts/OFL.txt',
+                'META-INF/licenses/tex-gyre/tex-gyre-original.zip',
+                'assets/hexie/sign_fonts/noto_sans_cjk_sc_regular.otf',
+                descriptorPath
+        ].each { req ->
+            if (!entries.contains(req)) {
+                errors << "${fontsJar.name} missing required entry: ${req}"
+            }
+        }
+    }
+
+    if (!sourcesJar.isFile()) {
+        errors << "Missing built sources JAR: ${sourcesJar}"
+    } else {
+        def entries = listZipEntries(sourcesJar)
+        [
+                'META-INF/LICENSE.txt',
+                'META-INF/THIRD_PARTY_NOTICES.txt',
+                'META-INF/licenses/hexie-art/LICENSE.txt',
+                'META-INF/licenses/hexie-art/ASSET_MAP.md',
+                'META-INF/licenses/hexie-art/MANIFEST.json',
+                'META-INF/licenses/sign-fonts/THIRD_PARTY_NOTICES.txt'
+        ].each { req ->
+            if (!entries.contains(req)) {
+                errors << "${sourcesJar.name} missing required entry: ${req}"
+            }
+        }
+    }
+
+    if (!artZip.isFile()) {
+        errors << "Missing built art-sources ZIP: ${artZip}"
+    } else {
+        def entries = listZipEntries(artZip)
+        [
+                'LICENSE.txt',
+                'THIRD_PARTY_NOTICES.txt',
+                'art_assets/LICENSE.txt',
+                'art_assets/README.md',
+                'art_assets/ASSET_MAP.md',
+                'art_assets/MANIFEST.json',
+                'META-INF/licenses/kuayue/MIT.txt',
+                'META-INF/licenses/simurail/MIT.txt'
+        ].each { req ->
+            if (!entries.contains(req)) {
+                errors << "${artZip.name} missing required entry: ${req}"
+            }
+        }
+    }
+
+    if (!errors.isEmpty()) {
+        throw new GradleException("Built artifact compliance verification failed:\n - " + errors.join('\n - '))
+    }
+    logger.lifecycle("Verified compliance packaging for ${mainJar.name}, ${fontsJar.name}, ${sourcesJar.name}, ${artZip.name}.")
+}
+
+ext.hexieVerifyComplianceTask = verifyCompliance

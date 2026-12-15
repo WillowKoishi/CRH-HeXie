@@ -1,5 +1,6 @@
 package willow.train.hexie.compat.create.blocks;
 
+import com.simibubi.create.content.trains.station.StationBlockEntity;
 import com.simibubi.create.content.trains.track.TrackBlock;
 import com.simibubi.create.content.trains.track.TrackBlockEntity;
 import com.simibubi.create.content.trains.track.TrackTargetingBlockItem;
@@ -54,6 +55,12 @@ public final class TrackBallast {
             return false;
         }
         if (!level.isClientSide && level.mayInteract(player, pos)) {
+            // Let TrackBlock handle station clicks, including creative placement with any held block.
+            for (var area : StationBlockEntity.assemblyAreas.get(level).values()) {
+                if (area.isInside(pos)) {
+                    return false;
+                }
+            }
             if (!state.getValue(TrackBlock.HAS_BE)) {
                 level.setBlockAndUpdate(pos, state.setValue(TrackBlock.HAS_BE, true));
             }

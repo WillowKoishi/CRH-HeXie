@@ -122,7 +122,7 @@ public final class RescueCouplerItem extends Item {
         Level level = context.getLevel();
         BlockPos pos = context.getClickedPos();
         BlockState state = level.getBlockState(pos);
-        if (!(state.getBlock() instanceof AdapterMountableCoupler coupler)) {
+        if (!(state.getBlock() instanceof AdapterMountableCoupler coupler) || !coupler.acceptsCouplerHit(pos)) {
             return InteractionResult.PASS;
         }
         Player player = context.getPlayer();

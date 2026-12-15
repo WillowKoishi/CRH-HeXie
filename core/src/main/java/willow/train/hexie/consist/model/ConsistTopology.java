@@ -35,9 +35,18 @@ public record ConsistTopology(
         ConsistCapabilities capabilities,
         ConsistReadings readings,
         long revision,
-        VehicleKind kind
+        VehicleKind kind,
+        String trainName
 ) {
     public static final String DEFAULT_DIMENSION_ID = "minecraft:overworld";
+
+    public ConsistTopology(UUID trainId, String dimensionId, List<UUID> orderedCarriages, List<Boolean> reversed,
+                           Map<UUID, CarriageDefinition> definitions, List<CouplingConnection> connections,
+                           DerailState derailState, double speedMps, ConsistCapabilities capabilities,
+                           ConsistReadings readings, long revision, VehicleKind kind) {
+        this(trainId, dimensionId, orderedCarriages, reversed, definitions, connections,
+                derailState, speedMps, capabilities, readings, revision, kind, "");
+    }
 
     /** Backward-compatible constructor defaulting {@link #dimensionId()} to {@link #DEFAULT_DIMENSION_ID}. */
     public ConsistTopology(
@@ -62,6 +71,7 @@ public record ConsistTopology(
             throw new IllegalArgumentException("dimensionId must be non-blank");
         }
         dimensionId = dimensionId.trim();
+        trainName = TrainName.normalize(trainName);
         orderedCarriages = List.copyOf(orderedCarriages);
         reversed = List.copyOf(reversed);
         definitions = Map.copyOf(definitions);

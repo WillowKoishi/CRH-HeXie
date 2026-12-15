@@ -1,6 +1,7 @@
 package willow.train.hexie.mc.neoforge1211.builder;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import javax.annotation.Nullable;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -44,34 +45,36 @@ final class MacClassicUi {
     // System 7.6 Menu Bar (top of CRT screen)
     static final int MENUBAR_H = 12;
 
-    // Upper application window inside CRT screen
+    // Upper application window inside CRT screen (expanded to fit 5-row controls incl. offset row)
     static final int APP_WIN_X = 20;
     static final int APP_WIN_Y = 29;
     static final int APP_WIN_W = 308;
-    static final int APP_WIN_H = 92;
+    static final int APP_WIN_H = 104;
 
-    // Lower Finder / Inventory window inside CRT screen
+    // Lower Finder / Inventory window inside CRT screen (compact 15px slot grid)
     static final int INV_WIN_X = 20;
-    static final int INV_WIN_Y = 123;
+    static final int INV_WIN_Y = 135;
     static final int INV_WIN_W = 308;
-    static final int INV_WIN_H = 85;
+    static final int INV_WIN_H = 73;
 
-    // Player inventory grid centered inside the CRT Finder window
-    static final int INV_START_X = 93;
-    static final int INV_START_Y = 134;
-    static final int HOTBAR_OFFSET_Y = 56;
+    // Compact player inventory grid centered inside the CRT Finder window
+    static final int INV_START_X = AssemblyBenchMenu.INV_START_X;
+    static final int INV_START_Y = AssemblyBenchMenu.INV_START_Y;
+    static final int INV_SLOT_STEP = AssemblyBenchMenu.INV_SLOT_STEP;
+    static final int INV_SLOT_INNER = 13;
+    static final int HOTBAR_OFFSET_Y = AssemblyBenchMenu.HOTBAR_OFFSET_Y;
 
-    // Status companion (Happy / Idle / Sad Mac) on left of inventory inside CRT
+    // Status companion (Happy / Idle / Sad Mac / Morph) on left of inventory inside CRT
     static final int STATUS_BOX_X = 24;
-    static final int STATUS_BOX_Y = 134;
-    static final int STATUS_BOX_W = 65;
-    static final int STATUS_BOX_H = 71;
+    static final int STATUS_BOX_Y = 145;
+    static final int STATUS_BOX_W = 78;
+    static final int STATUS_BOX_H = 60;
 
     // Media readout box on right of inventory inside CRT
-    static final int INFO_BOX_X = 259;
-    static final int INFO_BOX_Y = 134;
-    static final int INFO_BOX_W = 65;
-    static final int INFO_BOX_H = 71;
+    static final int INFO_BOX_X = 246;
+    static final int INFO_BOX_Y = 145;
+    static final int INFO_BOX_W = 78;
+    static final int INFO_BOX_H = 60;
 
     // Lower front chin 3.5" Floppy Drive Bay (classic Macintosh 128K front-right drive)
     static final int DRIVE_BAY_X = 168;
@@ -161,8 +164,13 @@ final class MacClassicUi {
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
 
-        // 1. Blit full Macintosh 128K chassis + System 7.6 desktop texture
+        // 1. Blit full Macintosh 128K chassis + System 7.6 desktop texture (outer chassis, menu bar,
+        //    APP_WIN title bar y=29..40, rainbow badge, and lower 3.5" drive bay stay verbatim)
         gui.blit(CHASSIS_TEX, x, y, 0, 0, GUI_WIDTH, GUI_HEIGHT, CHASSIS_TEX_W, CHASSIS_TEX_H);
+
+        // 1b. Dynamically repaint CRT interior below APP_WIN title bar (y=41..209) with taller APP_WIN,
+        //     compact INV_WIN, 15px recessed inventory slots, and wider STATUS_BOX / INFO_BOX cards
+        renderDynamicCrtWindows(gui, x, y, sadActive);
 
         // 2. Dynamic System 7.6 Menu Bar labels
         int sx = x + SCREEN_X;
@@ -178,16 +186,9 @@ final class MacClassicUi {
                     sx + SCREEN_W - font.width(rightMenuStatus) - 5, sy + 2, statusCol, false);
         }
 
-        // 3. Window title text knockouts centered cleanly over the baked pinstripes
+        // 3. Window title text knockouts centered cleanly over the pinstripes
         drawWindowTitleOverlay(gui, font, x + APP_WIN_X, y + APP_WIN_Y, APP_WIN_W, 11, appWindowTitle);
-        drawWindowTitleOverlay(gui, font, x + INV_WIN_X, y + INV_WIN_Y, INV_WIN_W, 9, invWindowTitle);
-
-        // 4. Dark CRT backdrop inside left companion card when Sad Mac is active
-        if (sadActive) {
-            gui.fill(x + STATUS_BOX_X + 1, y + STATUS_BOX_Y + 1,
-                    x + STATUS_BOX_X + STATUS_BOX_W - 1, y + STATUS_BOX_Y + STATUS_BOX_H - 1,
-                    0xFF1A1616);
-        }
+        drawWindowTitleOverlay(gui, font, x + INV_WIN_X, y + INV_WIN_Y, INV_WIN_W, 8, invWindowTitle);
 
         // 5. Lower-left nameplate text beside baked rainbow badge
         gui.drawString(font, "McIntosh", x + 42, y + 226, 0xFF4A473F, false);
@@ -225,6 +226,74 @@ final class MacClassicUi {
                 pinU, 26, EJECT_PIN_W, EJECT_PIN_H, WIDGETS_TEX_W, WIDGETS_TEX_H);
     }
 
+    private static void renderDynamicCrtWindows(GuiGraphics gui, int x, int y, boolean sadActive) {
+        // Tile exact 2px dithered System 7 desktop strip (y=27..28 in CHASSIS_TEX) across y=41..209
+        int desktopEndY = SCREEN_Y + SCREEN_H; // 210 (exclusive -> covers y=41..209)
+        for (int rowY = 41; rowY < desktopEndY; rowY += 2) {
+            int h = Math.min(2, desktopEndY - rowY);
+            gui.blit(CHASSIS_TEX, x + SCREEN_X, y + rowY, SCREEN_X, 27, SCREEN_W, h, CHASSIS_TEX_W, CHASSIS_TEX_H);
+        }
+
+        // Extended APP_WIN body (title bar y=29..40 stays verbatim from CHASSIS_TEX)
+        int appX = x + APP_WIN_X;
+        int appBottomY = y + APP_WIN_Y + APP_WIN_H; // 133 exclusive -> bottom border at 132
+        gui.fill(appX + APP_WIN_W, y + 41, appX + APP_WIN_W + 1, appBottomY + 1, 0xFF777774);
+        gui.fill(appX + 1, appBottomY, appX + APP_WIN_W + 1, appBottomY + 1, 0xFF777774);
+        gui.fill(appX + 1, y + 41, appX + APP_WIN_W - 1, appBottomY - 1, COL_WINDOW_BG);
+        gui.fill(appX, y + 41, appX + 1, appBottomY, COL_INK);
+        gui.fill(appX + APP_WIN_W - 1, y + 41, appX + APP_WIN_W, appBottomY, COL_INK);
+        gui.fill(appX, appBottomY - 1, appX + APP_WIN_W, appBottomY, COL_INK);
+
+        // Compact lower INV_WIN (y=135..207, 1px drop shadow at x=328 and y=208)
+        int invX = x + INV_WIN_X;
+        int invY = y + INV_WIN_Y;
+        gui.fill(invX + INV_WIN_W, invY + 1, invX + INV_WIN_W + 1, invY + INV_WIN_H + 1, 0xFF777774);
+        gui.fill(invX + 1, invY + INV_WIN_H, invX + INV_WIN_W + 1, invY + INV_WIN_H + 1, 0xFF777774);
+        gui.fill(invX + 1, invY + 1, invX + INV_WIN_W - 1, invY + INV_WIN_H - 1, COL_WINDOW_BG);
+        gui.renderOutline(invX, invY, INV_WIN_W, INV_WIN_H, COL_INK);
+        // Sleek 3-pinstripe Finder title bar (y=136..142) + bottom divider at y=143
+        gui.fill(invX + 3, invY + 2, invX + INV_WIN_W - 3, invY + 3, COL_INK);
+        gui.fill(invX + 3, invY + 4, invX + INV_WIN_W - 3, invY + 5, COL_INK);
+        gui.fill(invX + 3, invY + 6, invX + INV_WIN_W - 3, invY + 7, COL_INK);
+        gui.fill(invX, invY + 8, invX + INV_WIN_W, invY + 9, COL_INK);
+
+        // Left STATUS_BOX companion card
+        int sbX = x + STATUS_BOX_X;
+        int sbY = y + STATUS_BOX_Y;
+        gui.fill(sbX + 1, sbY + 1, sbX + STATUS_BOX_W - 1, sbY + STATUS_BOX_H - 1,
+                sadActive ? 0xFF1A1616 : 0xFFFFFFFF);
+        gui.renderOutline(sbX, sbY, STATUS_BOX_W, STATUS_BOX_H, COL_INK);
+
+        // Right INFO_BOX media summary card
+        int ibX = x + INFO_BOX_X;
+        int ibY = y + INFO_BOX_Y;
+        gui.fill(ibX + 1, ibY + 1, ibX + INFO_BOX_W - 1, ibY + INFO_BOX_H - 1, 0xFFF2F2EE);
+        gui.renderOutline(ibX, ibY, INFO_BOX_W, INFO_BOX_H, COL_INK);
+
+        // Compact 9x3 + 9 recessed 15x15 (13x13 inner) inventory slots
+        for (int row = 0; row < 3; row++) {
+            int slotY = y + INV_START_Y + row * INV_SLOT_STEP;
+            for (int col = 0; col < 9; col++) {
+                drawCompactInvSlot(gui, x + INV_START_X + col * INV_SLOT_STEP, slotY);
+            }
+        }
+        int hotbarY = y + INV_START_Y + HOTBAR_OFFSET_Y;
+        for (int col = 0; col < 9; col++) {
+            drawCompactInvSlot(gui, x + INV_START_X + col * INV_SLOT_STEP, hotbarY);
+        }
+    }
+
+    private static void drawCompactInvSlot(GuiGraphics gui, int slotX, int slotY) {
+        int inner = INV_SLOT_INNER;
+        gui.fill(slotX - 1, slotY - 1, slotX + inner, slotY, 0xFF8E8E8A);
+        gui.fill(slotX - 1, slotY, slotX, slotY + inner, 0xFF8E8E8A);
+        gui.fill(slotX, slotY, slotX + inner, slotY + inner, 0xFFE6E6E2);
+        gui.fill(slotX + inner, slotY - 1, slotX + inner + 1, slotY, 0xFFE6E6E2);
+        gui.fill(slotX - 1, slotY + inner, slotX, slotY + inner + 1, 0xFFE6E6E2);
+        gui.fill(slotX, slotY + inner, slotX + inner + 1, slotY + inner + 1, 0xFFFFFFFF);
+        gui.fill(slotX + inner, slotY, slotX + inner + 1, slotY + inner, 0xFFFFFFFF);
+    }
+
     private static void drawWindowTitleOverlay(GuiGraphics gui, Font font,
                                                int wx, int wy, int ww, int titleH, Component title) {
         if (title == null || title.getString().isEmpty()) return;
@@ -249,6 +318,17 @@ final class MacClassicUi {
     static void renderMacStatusFace(GuiGraphics gui, Font font, int x, int y,
                                     FaceMood mood, String caption, String sadHexCode, long sadStartedMs,
                                     FloppyDriveAnimator drive) {
+        renderMacStatusFace(gui, font, x, y, mood, caption, sadHexCode, sadStartedMs, drive, null);
+    }
+
+    /**
+     * Renders the left CRT companion card, optionally playing a 6-style Create-schematic-to-floppy
+     * morph animation in place of the static media/face icon while active.
+     */
+    static void renderMacStatusFace(GuiGraphics gui, Font font, int x, int y,
+                                    FaceMood mood, String caption, String sadHexCode, long sadStartedMs,
+                                    FloppyDriveAnimator drive,
+                                    @Nullable CreateToFloppyMorphAnimator morphAnim) {
         int boxX = x + STATUS_BOX_X;
         int boxY = y + STATUS_BOX_Y;
         int centerX = boxX + STATUS_BOX_W / 2;
@@ -271,24 +351,34 @@ final class MacClassicUi {
         }
 
         int artX = centerX - 18 + shakeX;
-        int artY = boxY + 6;
+        int artY = mood == FaceMood.SAD ? boxY + 2 : boxY + 5;
+        boolean morphActive = mood != FaceMood.SAD && morphAnim != null && morphAnim.isActive();
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-        if (mood != FaceMood.SAD && drive.hasPreview()) {
-            drive.medium.draw(gui, centerX - 24, boxY + 1, 48);
+        if (morphActive) {
+            morphAnim.renderInStatusBox(gui, font, x, y);
+        } else if (mood != FaceMood.SAD && drive.hasPreview()) {
+            drive.medium.draw(gui, centerX - 21, boxY + 2, 42);
         } else {
             gui.blit(WIDGETS_TEX, artX, artY, spriteU, 0, 36, 36, WIDGETS_TEX_W, WIDGETS_TEX_H);
         }
 
         if (mood == FaceMood.SAD) {
             String code = (sadHexCode == null || sadHexCode.isBlank()) ? "0F0003" : sadHexCode;
-            gui.drawString(font, code, centerX - font.width(code) / 2, boxY + 46, 0xFFFF7A7A, false);
+            gui.drawString(font, code, centerX - font.width(code) / 2, boxY + 39, 0xFFFF7A7A, false);
             String cap = font.plainSubstrByWidth(caption == null ? "SAD MAC" : caption, STATUS_BOX_W - 6);
-            gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 57, 0xFFF2ECEC, false);
+            gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 49, 0xFFF2ECEC, false);
         } else {
             String cap = font.plainSubstrByWidth(caption == null ? "" : caption, STATUS_BOX_W - 6);
             int capCol = mood == FaceMood.HAPPY ? COL_OK_GREEN : COL_MUTED_INK;
-            gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 52, capCol, false);
+            if (morphActive) {
+                gui.pose().pushPose();
+                gui.pose().translate(0.0f, 0.0f, 195.0f);
+                gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 47, capCol, false);
+                gui.pose().popPose();
+            } else {
+                gui.drawString(font, cap, centerX - font.width(cap) / 2, boxY + 47, capCol, false);
+            }
         }
     }
 
@@ -518,6 +608,26 @@ final class MacClassicUi {
         }
     }
 
+    static void drawMacButton(GuiGraphics gui, Font font, int bx, int by, int bw, int bh,
+                              Component message, boolean active, boolean hovered, boolean defaultRing) {
+        if (defaultRing) {
+            blitNineSlice(gui, WIDGETS_TEX,
+                    bx - 2, by - 2, bw + 4, bh + 4,
+                    active ? 0 : 40, 48, 36, 20, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
+        }
+
+        int btnV = !active ? 32 : (hovered ? 16 : 0);
+        blitNineSlice(gui, WIDGETS_TEX,
+                bx, by, bw, bh,
+                0, btnV, 32, 16, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
+
+        int fg = !active ? 0xFF8C8C88 : (hovered ? 0xFFFFFFFF : COL_INK);
+        String label = font.plainSubstrByWidth(message.getString(), Math.max(4, bw - 6));
+        int tx = bx + (bw - font.width(label)) / 2;
+        int ty = by + (bh - 7) / 2;
+        gui.drawString(font, label, tx, ty, fg, false);
+    }
+
     /** 9-slice textured Mac OS System 7.6 crisp rounded button with optional bold default double-ring. */
     static final class MacButton extends Button {
         private final boolean defaultRing;
@@ -529,33 +639,11 @@ final class MacClassicUi {
 
         @Override
         protected void renderWidget(GuiGraphics gui, int mouseX, int mouseY, float partialTick) {
-            int bx = getX();
-            int by = getY();
-            int bw = getWidth();
-            int bh = getHeight();
-
             boolean active = isActive();
             boolean hovered = active && isHoveredOrFocused();
-
-            // Optional Mac OS bold double-ring texture (36x20 at 0,48 active / 40,48 disabled)
-            if (defaultRing) {
-                blitNineSlice(gui, WIDGETS_TEX,
-                        bx - 2, by - 2, bw + 4, bh + 4,
-                        active ? 0 : 40, 48, 36, 20, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
-            }
-
-            // 9-slice classic button texture (32x16 at 0,0 normal / 0,16 hover / 0,32 disabled)
-            int btnV = !active ? 32 : (hovered ? 16 : 0);
-            blitNineSlice(gui, WIDGETS_TEX,
-                    bx, by, bw, bh,
-                    0, btnV, 32, 16, 3, 3, WIDGETS_TEX_W, WIDGETS_TEX_H);
-
-            int fg = !active ? 0xFF8C8C88 : (hovered ? 0xFFFFFFFF : COL_INK);
-            Font font = Minecraft.getInstance().font;
-            String label = font.plainSubstrByWidth(getMessage().getString(), Math.max(4, bw - 6));
-            int tx = bx + (bw - font.width(label)) / 2;
-            int ty = by + (bh - 7) / 2;
-            gui.drawString(font, label, tx, ty, fg, false);
+            drawMacButton(gui, Minecraft.getInstance().font,
+                    getX(), getY(), getWidth(), getHeight(),
+                    getMessage(), active, hovered, defaultRing);
         }
     }
 }

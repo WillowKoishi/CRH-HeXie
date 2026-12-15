@@ -136,6 +136,11 @@ public final class ClientTrackMotionSolver {
      */
     public Optional<RegionKey> onRegionMsg(ConsistSyncProtocol.RegionMsg msg) {
         Objects.requireNonNull(msg, "msg");
+        var complete = regionCache.assemble(msg);
+        if (complete.isEmpty()) return Optional.empty();
+        var resolved = regionCache.resolveReferences(complete.get());
+        if (resolved.isEmpty()) return Optional.of(msg.key());
+        msg = resolved.get();
         if (msg instanceof ConsistSyncProtocol.RegionMsg.Snapshot s) {
             RegionKey key = s.page().page().key();
             if (s.subscribe()) {
@@ -149,13 +154,14 @@ public final class ClientTrackMotionSolver {
             return Optional.empty();
         }
         if (msg instanceof ConsistSyncProtocol.RegionMsg.Delta d) {
+            RegionKey key = d.key();
+            RegionSnapshot before = regionCache.page(key).orElse(null);
             Optional<RegionKey> missing = regionCache.receive(d.patch());
             if (missing.isPresent()) {
                 return missing;
             }
-            RegionKey key = d.patch().key();
             RegionSnapshot activeSnap = regionCache.page(key).orElse(null);
-            if (activeSnap != null) {
+            if (activeSnap != null && activeSnap != before) {
                 Set<Long> owned = regionEdges.computeIfAbsent(key, ignored -> new HashSet<>());
                 for (long removedId : d.patch().removed()) {
                     owned.remove(removedId);
@@ -166,7 +172,10 @@ public final class ClientTrackMotionSolver {
                 }
                 for (Map.Entry<Long, EdgeGeometry> e : d.patch().changed().entrySet()) {
                     owned.add(e.getKey());
-                    edgeCache.put(e.getKey(), e.getValue());
+                    EdgeGeometry current = edgeCache.get(e.getKey());
+                    if (current == null || current.geometryRevision() <= e.getValue().geometryRevision()) {
+                        edgeCache.put(e.getKey(), e.getValue());
+                    }
                 }
             }
             return Optional.empty();

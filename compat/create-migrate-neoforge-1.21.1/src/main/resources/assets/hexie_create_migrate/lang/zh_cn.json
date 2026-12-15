@@ -1,6 +1,5 @@
 {
   "entity.hexie.create_assembled_carriage": "旧版和谐号车厢（正在迁移）",
-  "hexie_create_migrate.notice.done": "[和谐号存档迁移] 已自动转换旧版机械动力存档数据：%s 列列车，%s 份自定义资源。",
   "hexie_create_migrate.cmd.status": "[和谐号存档迁移] 累计导入 %s 份资源、%s 列列车、%s 个快照编组、%s 个旧实体。机械动力现有 %s 列，待重试 %s 列。随心涂缺图 %s 张，上次导入出错 %s 次。",
   "hexie_create_migrate.cmd.run": "[和谐号存档迁移] 新增 %s 列列车、%s 份资源，待重试 %s 列。随心涂缺图 %s 张，导入出错 %s 次。",
   "hexie_create_migrate.cmd.world_bogeys": "[和谐号存档迁移] 已在半径 %2$s 格内将 %1$s 个旧独立转向架方块转换为附着转向架。"

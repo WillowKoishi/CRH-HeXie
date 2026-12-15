@@ -10,6 +10,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.consist.sync.SyncMessage.Body;
 import willow.train.hexie.consist.sync.SyncMessage.CellPatch;
 import willow.train.hexie.consist.sync.SyncMessage.Composition;
@@ -85,7 +87,7 @@ public final class SyncClientCache<B> {
         if (base.baked().isPresent()) return Optional.of(base);
         B baked = persistentBaked.get(id);
         if (baked == null) return Optional.of(base);
-        CarriageBody<B> merged = new CarriageBody<>(base.contentRevision(), base.cells(), Optional.of(baked));
+        CarriageBody<B> merged = base.withBaked(baked);
         persistentBakedBodies.put(id, merged);
         return Optional.of(merged);
     }
@@ -226,7 +228,13 @@ public final class SyncClientCache<B> {
      * Applies an incremental live {@link CellPatch} strictly into temporary {@code sessionOverlays}
      * without ever mutating or overwriting the append-only {@code persistentBodies}.
      */
-    public synchronized Optional<GetBody> receive(CellPatch patch) {
+    public Optional<GetBody> receive(CellPatch patch) {
+        return receive(patch, PatchImpact.STRUCTURE);
+    }
+
+    public enum PatchImpact { ANIMATION, ANIMATION_AND_COLLISION, STRUCTURE }
+
+    public synchronized Optional<GetBody> receive(CellPatch patch, PatchImpact impact) {
         Objects.requireNonNull(patch, "patch");
         UUID id = patch.carriageId();
         if (!tracking(id, patch.interestSeq())) return Optional.empty();
@@ -236,18 +244,33 @@ public final class SyncClientCache<B> {
             pendingOverlayResync.add(id);
             return Optional.of(new GetBody(id, trackingSeq.get(id), current == null ? 0L : current.contentRevision()));
         }
-        var cells = new HashMap<>(current.cells());
-        for (var change : patch.changes()) {
-            if (change.block().isPresent()) cells.put(change.cell(), change.block().get());
-            else cells.remove(change.cell());
+        Map<Cell, BlockStateData> cells;
+        if (impact == PatchImpact.STRUCTURE) {
+            cells = new HashMap<>(current.cells());
+            for (var change : patch.changes()) {
+                if (change.block().isPresent()) cells.put(change.cell(), change.block().get());
+                else cells.remove(change.cell());
+            }
+        } else {
+            cells = current.withMotion(patch.changes());
         }
         Optional<B> retainedBaked = current.baked().isPresent()
                 ? current.baked()
                 : Optional.ofNullable(persistentBaked.get(id));
-        sessionOverlays.put(id, new CarriageBody<>(patch.newRevision(), cells, retainedBaked));
+        var layout = impact == PatchImpact.STRUCTURE ? null : current.layout();
+        long collisionRevision = impact == PatchImpact.ANIMATION ? current.collisionRevision() : patch.newRevision();
+        sessionOverlays.put(id, new CarriageBody<>(patch.newRevision(), cells, retainedBaked, layout, collisionRevision));
         membership.computeIfPresent(id, (key, member) -> new MemberView(member.trainId(), member.index(),
                 member.reversed(), Math.max(member.contentRevision(), patch.newRevision())));
         return Optional.empty();
+    }
+
+    /** An intervening control input can advance network content without changing collision geometry. */
+    public synchronized boolean installCollision(UUID id, long seq, long collisionRevision, B baked) {
+        if (seq >= 0 && !tracking(id, seq)) return false;
+        var current = body(id).orElse(null);
+        return current != null && current.collisionRevision() == collisionRevision
+                && installBaked(id, current.contentRevision(), baked);
     }
 
     /** The worker captures both versions at submission. Calling this method is the install callback. */
@@ -271,18 +294,18 @@ public final class SyncClientCache<B> {
         CarriageBody<B> overlay = sessionOverlays.get(id);
         if (overlay != null) {
             if (overlay.contentRevision() != contentRevision) return false;
-            sessionOverlays.put(id, new CarriageBody<>(contentRevision, overlay.cells(), Optional.of(baked)));
+            sessionOverlays.put(id, overlay.withBaked(baked));
             return true;
         }
         CarriageBody<B> persistent = persistentBodies.get(id);
         if (persistent == null || persistent.contentRevision() != contentRevision) return false;
         if (persistent.baked().isEmpty() && persistentBaked.putIfAbsent(id, baked) == null) {
             persistentBakedBodies.putIfAbsent(
-                    id, new CarriageBody<>(contentRevision, persistent.cells(), Optional.of(baked)));
+                    id, persistent.withBaked(baked));
             return true;
         }
         // Persistent tier is already sealed -> keep live session re-bake strictly in temporary sessionOverlays!
-        sessionOverlays.put(id, new CarriageBody<>(contentRevision, persistent.cells(), Optional.of(baked)));
+        sessionOverlays.put(id, persistent.withBaked(baked));
         return true;
     }
 

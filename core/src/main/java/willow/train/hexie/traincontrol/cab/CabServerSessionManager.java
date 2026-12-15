@@ -89,7 +89,7 @@ public final class CabServerSessionManager {
 
     /**
      * Authoritative MC server player permission &amp; occupancy snapshot supplied by the thin platform bridge
-     * (never trusting client-claimed reach, dimension, seat occupancy, or loaded chunks).
+     * (never trusting client-claimed dimension, seat occupancy, or loaded chunks).
      */
     public record PlayerAuthContext(
             UUID playerId,
@@ -100,8 +100,6 @@ public final class CabServerSessionManager {
             boolean mayInteract,
             boolean sameDimension,
             String dimensionId,
-            double distanceToTargetSq,
-            double maxReachSq,
             boolean seatedOnTargetConsole,
             UUID seatedTrainId,
             UUID seatedCarriageId,
@@ -123,25 +121,21 @@ public final class CabServerSessionManager {
                 boolean chunkLoaded,
                 boolean mayInteract,
                 boolean sameDimension,
-                double distanceToTargetSq,
-                double maxReachSq,
                 boolean seatedOnTargetConsole,
                 UUID seatedTrainId,
                 UUID seatedCarriageId,
                 Cell seatedConsoleCell) {
             this(playerId, alive, spectator, mayBuild, chunkLoaded, mayInteract, sameDimension,
-                    ConsistTopology.DEFAULT_DIMENSION_ID, distanceToTargetSq, maxReachSq,
+                    ConsistTopology.DEFAULT_DIMENSION_ID,
                     seatedOnTargetConsole, seatedTrainId, seatedCarriageId, seatedConsoleCell, 0L);
         }
 
         public boolean basicAuthorized() {
-            return alive && !spectator && sameDimension
-                    && Double.isFinite(distanceToTargetSq) && distanceToTargetSq >= 0.0
-                    && Double.isFinite(maxReachSq) && maxReachSq >= 0.0;
+            return alive && !spectator && sameDimension;
         }
 
-        public boolean withinReachAndPermitted() {
-            return basicAuthorized() && mayInteract && distanceToTargetSq <= maxReachSq;
+        public boolean interactionPermitted() {
+            return basicAuthorized() && mayInteract;
         }
 
         public boolean matchesSeatedTarget(ConsoleKey key) {
@@ -387,7 +381,7 @@ public final class CabServerSessionManager {
     private static final class ActiveSession {
         final UUID playerId;
         final ConsoleKey key;
-        final UUID trainId;
+        UUID trainId;
         final ConsoleKind kind;
         final BlockId blockId;
         final boolean seated;
@@ -437,7 +431,7 @@ public final class CabServerSessionManager {
     private static final class ActiveDrag {
         final UUID playerId;
         final ConsoleKey key;
-        final UUID trainId;
+        UUID trainId;
         final ConsoleKind kind;
         final BlockId blockId;
         final boolean seated;
@@ -737,7 +731,7 @@ public final class CabServerSessionManager {
                 releaseEffects.add(releaseSessionInternal(previous, prevLive, false));
             }
 
-            // 4. OPEN: validate pointed entry bounds (inflate 1e-5) when unseated and ALWAYS reply CaptureResultMsg.
+            // The client picked the visible control in its displayed pose.
             if (isOpen) {
                 ActiveSession stillOpen = activeSessions.get(playerId);
                 if (stillOpen != null) {
@@ -752,12 +746,8 @@ public final class CabServerSessionManager {
                     }
                 }
                 CabState postReleaseState = peekState(target);
-                ControlInputLayout openLayout = CabControlLayouts.forConsole(target.kind(), target.facing(), postReleaseState.simple());
-                if (!msg.seated()) {
-                    if (!auth.withinReachAndPermitted()
-                            || !CabControlLayouts.canEnter(openLayout, msg.entryKey(), target.key().cell(), msg.hitPoint())) {
-                        return ActionResult.openRejected(msg, postReleaseState.simple(), releaseEffects);
-                    }
+                if (!msg.seated() && !auth.interactionPermitted()) {
+                    return ActionResult.openRejected(msg, postReleaseState.simple(), releaseEffects);
                 }
                 ConsoleRecord rec = ensureRecord(target);
                 ActiveSession created = new ActiveSession(playerId, target, msg, nowTick);
@@ -819,7 +809,7 @@ public final class CabServerSessionManager {
                     if (phase == ActionPhase.BEGIN && !(physical instanceof BlockControl.Handle)) {
                         return ActionResult.rejected(null, releaseEffects);
                     }
-                    if (!msg.seated() && !auth.withinReachAndPermitted()) {
+                    if (!msg.seated() && !auth.interactionPermitted()) {
                         return ActionResult.rejected(null, releaseEffects);
                     }
                     if (phase == ActionPhase.BEGIN
@@ -1042,7 +1032,7 @@ public final class CabServerSessionManager {
 
     /**
      * Sweeps idle capture sessions (&gt; 30 ticks), optional platform-validated active sessions (alive, non-spectator,
-     * still valid target/seat/reach — 1:1 {@code ControlCaptureSessions.tick}), idle drags (&gt; 30 ticks), and
+     * still valid target/seat/permissions — 1:1 {@code ControlCaptureSessions.tick}), idle drags (&gt; 30 ticks), and
      * idle desk held-keyboard masks (&gt; 20 ticks).
      */
     public List<ReleaseEffect> tick(long nowTick, Function<ActiveSessionView, SessionTickCheck> validator) {
@@ -1243,6 +1233,35 @@ public final class CabServerSessionManager {
                         trainId, rec.key.targetId(), rec.key.cell(), synced, rec.kind));
             }
             return List.copyOf(broadcasts);
+        }
+    }
+
+    /** Move controls with their carriage before either half evaluates its next driving command. */
+    public void onConsistSplit(ConsistTopology head, ConsistTopology tail) {
+        synchronized (lock) {
+            var desks = trainDesks.get(head.trainId());
+            if (desks == null) return;
+            var iterator = desks.values().iterator();
+            while (iterator.hasNext()) {
+                ConsoleRecord desk = iterator.next();
+                if (head.containsCarriage(desk.key.targetId())) continue;
+                iterator.remove();
+                // An interior pickup can also remove a desk entirely.
+                if (tail.containsCarriage(desk.key.targetId())) {
+                    desk.trainId = tail.trainId();
+                    trainDesks.computeIfAbsent(tail.trainId(), k -> new LinkedHashMap<>()).put(desk.key, desk);
+                }
+            }
+            for (ActiveSession session : activeSessions.values()) {
+                if (head.trainId().equals(session.trainId) && tail.containsCarriage(session.key.targetId())) {
+                    session.trainId = tail.trainId();
+                }
+            }
+            for (ActiveDrag drag : activeDrags.values()) {
+                if (head.trainId().equals(drag.trainId) && tail.containsCarriage(drag.key.targetId())) {
+                    drag.trainId = tail.trainId();
+                }
+            }
         }
     }
 
@@ -1662,10 +1681,8 @@ public final class CabServerSessionManager {
         if (!occupied || automaticFlipped) {
             nextMask[0] = 0;
             if (automaticFlipped) {
+                // The panel changes automatic control only. TOGGLE_SIMPLE selects keyboard or handles.
                 working[0] = working[0].withApproach(false);
-                if (working[0].automatic() && working[0].simple()) {
-                    working[0] = working[0].withSimple(false);
-                }
             }
             keyboardUpdated[0] = true;
         } else if (simpleFlipped) {
@@ -1902,7 +1919,7 @@ public final class CabServerSessionManager {
         }
         return CaptureSession.allowsCapture(layout, false, auth.mayBuild(),
                 host.allowsWorldControl(), session.entryKey)
-                && auth.withinReachAndPermitted()
+                && auth.interactionPermitted()
                 && !isOccupiedSeatedByOtherPlayer(target.key(), session.playerId, nowTick);
     }
 
@@ -1917,7 +1934,7 @@ public final class CabServerSessionManager {
             return auth.seatedOnTargetConsole() && auth.matchesSeatedTarget(target.key());
         }
         CabControlHost host = hostFor(target.kind());
-        return host.allowsWorldControl() && auth.mayBuild() && auth.withinReachAndPermitted()
+        return host.allowsWorldControl() && auth.mayBuild() && auth.interactionPermitted()
                 && !isOccupiedSeatedByOtherPlayer(target.key(), drag.playerId, nowTick);
     }
 

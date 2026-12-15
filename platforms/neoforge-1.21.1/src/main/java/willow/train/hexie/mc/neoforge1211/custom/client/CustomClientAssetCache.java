@@ -8,7 +8,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import javax.imageio.ImageIO;
 import net.minecraft.client.Minecraft;
@@ -85,6 +84,15 @@ public final class CustomClientAssetCache {
     }
 
     public static void installRecoveryReceivers() {
+        CustomNetworkHandlers.setClientTransferHooks(CustomClientAssetCache::playConnection, MANAGER::onDownloadProgress,
+                MANAGER::onDownloadInterrupted, (kind, hash) -> {
+                    if (kind == AssetKind.PAINT_PNG) MANAGER.markServerKnowsHash(hash);
+                    if (kind == AssetKind.STICKER_PNG) StickerClientController.onDecalStored(hash);
+                }, () -> {
+                    var player = Minecraft.getInstance().player;
+                    if (player != null) player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
+                            CustomNetworkHandlers.MSG_TRANSFER_BUSY), true);
+                });
         CustomNetworkHandlers.setClientRecoveryReceivers(
                 CustomClientAssetCache::onPaintMissing,
                 CustomClientAssetCache::onStickerImageMissing,
@@ -260,7 +268,6 @@ public final class CustomClientAssetCache {
         Map<String, byte[]> blobs = MANAGER.collectVerifiedPaintBlobs(hashes);
         for (var e : blobs.entrySet()) {
             CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, e.getKey(), e.getValue());
-            MANAGER.markServerKnowsHash(e.getKey());
         }
     }
 
@@ -326,14 +333,20 @@ public final class CustomClientAssetCache {
     public static void onPaintBatchReceived(Map<String, byte[]> blobs) {
         if (!acceptPaintPacket()) return;
         ensureConfigured();
-        MANAGER.onPaintBatchReceived(blobs);
+        MANAGER.enqueuePaintBatch(blobs);
+    }
+
+    public static void onAssetDownload(String hash, byte[] bytes) {
+        if (!acceptPaintPacket()) return;
+        ensureConfigured();
+        MANAGER.enqueueDownload(hash, bytes);
     }
 
     public static void onPaintMissing(List<String> missingHashes, boolean requestRecovery) {
         if (!acceptPaintPacket()) return;
         ensureConfigured();
-        MANAGER.onServerReportedMissingPaint(missingHashes, false);
         if (requestRecovery) MANAGER.enqueuePaintRecovery(missingHashes);
+        else MANAGER.onServerReportedMissingPaint(missingHashes, false);
     }
 
     public static void onStickerImageReceived(String hash, byte[] pngBytes) {
@@ -343,16 +356,15 @@ public final class CustomClientAssetCache {
 
     public static void onStickerImageMissing(String hash) {
         ensureConfigured();
-        Optional<byte[]> toRestore = MANAGER.onServerReportedMissingSticker(hash);
-        if (toRestore.isPresent() && canSendToServer()) {
-            CustomNetworkHandlers.sendStickerImageRestore(hash, toRestore.get());
-        }
+        MANAGER.pauseMissingSticker(hash);
+        CustomNetworkHandlers.queueStickerRecovery(hash, MANAGER::getVerifiedStickerBlob);
     }
 
-    /** Drains due exponential-backoff requests for paint, sticker, and generic assets every client tick. */
+    /** Drains image demand and generic asset retries on the active play connection. */
     public static void tickPaintBatchQueue() {
         Connection connection = playConnection();
         var action = MANAGER.tickPaintLogin(connection);
+        CustomNetworkHandlers.tickClientTransfers();
         if (connection == null) return;
         ensureConfigured();
         if (action == CustomClientAssetManager.LoginAction.REQUEST_MANIFEST) {
@@ -367,7 +379,7 @@ public final class CustomClientAssetCache {
                 }
             });
         }
-        List<String> stickerBatch = MANAGER.drainPendingStickerRequests(4);
+        List<String> stickerBatch = MANAGER.drainPendingStickerRequests(1);
         for (String hash : stickerBatch) {
             CustomNetworkHandlers.sendStickerImageRequest(hash);
         }
@@ -442,16 +454,31 @@ public final class CustomClientAssetCache {
                 || !textureId.endsWith(hash)) return null;
         DynamicTextureSpec cached = CACHED_TEXTURE_SPECS.get(textureId);
         if (cached != null && AssetHash.isValidHex(hash)) return cached;
-        DecodedRgba rgba = "paint:".equals(prefix)
-                ? DecodedRgba.from(manager().paintForRender(hash))
-                : rgbaForHash(hash);
+        DecodedRgba rgba = switch (prefix) {
+            case "paint:" -> DecodedRgba.from(manager().paintForRender(hash));
+            case "decal:" -> DecodedRgba.from(manager().stickerForRender(hash));
+            default -> rgbaForHash(hash);
+        };
         if (rgba == null) return null;
         return smooth ? toWorkbenchSmoothTextureSpec(textureId, hash, rgba, translucent)
                 : toTextureSpec(textureId, rgba);
     }
 
+    public static CustomClientAssetManager.AssetChanges changesSince(long previous) {
+        return MANAGER.changesSince(previous);
+    }
+
     public static AssetAvailability renderAssets(Runnable onMissing) {
+        return renderAssets(hash -> onMissing.run(), CustomClientAssetCache::generation);
+    }
+
+    public static AssetAvailability renderAssets(java.util.function.Consumer<String> onMissing,
+                                                  java.util.function.LongSupplier revision) {
         return new AssetAvailability() {
+            @Override public AssetAvailability trackMissing(java.util.function.Consumer<String> missing,
+                                                            java.util.function.LongSupplier version) {
+                return renderAssets(missing, version);
+            }
             @Override public boolean hasTexture(String hash) {
                 return textureSpec("paint:" + hash, hash) != null;
             }
@@ -468,7 +495,7 @@ public final class CustomClientAssetCache {
             @Override public DynamicTextureSpec textureSpec(String id, String hash) {
                 DynamicTextureSpec spec = textureForHash(id, hash);
                 if (spec == null) {
-                    onMissing.run();
+                    onMissing.accept(hash);
                     if (id != null && id.startsWith("decal:") && hash != null && !hash.isEmpty()) {
                         requestMissingStickerHash(hash);
                     }
@@ -478,11 +505,11 @@ public final class CustomClientAssetCache {
 
             @Override public WorkbenchMeshData meshForHash(String hash) {
                 WorkbenchMeshData mesh = CustomClientAssetCache.meshForHash(hash);
-                if (mesh == null || mesh.isEmpty()) onMissing.run();
+                if (mesh == null || mesh.isEmpty()) onMissing.accept(hash);
                 return mesh;
             }
 
-            @Override public long assetGeneration() { return generation(); }
+            @Override public long assetGeneration() { return revision.getAsLong(); }
 
             @Override public Map<String, DynamicTextureSpec> retainedPaintTextures() {
                 var rc = willow.train.hexie.mc.neoforge1211.render.HexieNeoForgeClientInit.renderConsumer();

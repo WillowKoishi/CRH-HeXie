@@ -56,7 +56,8 @@ public final class NeoForgeMediaItemCodec {
         CompoundTag root = cd.copyTag();
         if (!root.contains(TAG_KEY, Tag.TAG_COMPOUND)) {
             CompoundTag draft = root.getCompound(DRAFT);
-            return StorageMediaRef.draft(expectedKind, draft.getString("Title"), draft.getString("Author"));
+            return StorageMediaRef.draft(expectedKind, draft.getString("Title"), draft.getString("Author"),
+                    draft.getString("TrainName"));
         }
         return readTag(root.getCompound(TAG_KEY), expectedKind);
     }
@@ -76,10 +77,11 @@ public final class NeoForgeMediaItemCodec {
         root.remove(DRAFT);
         if (ref == null || ref.isEmpty()) {
             root.remove(TAG_KEY);
-            if (ref != null && (!ref.title().isEmpty() || !ref.author().isEmpty())) {
+            if (ref != null && (!ref.title().isEmpty() || !ref.author().isEmpty() || !ref.trainName().isEmpty())) {
                 CompoundTag draft = new CompoundTag();
                 draft.putString("Title", ref.title());
                 draft.putString("Author", ref.author());
+                if (!ref.trainName().isEmpty()) draft.putString("TrainName", ref.trainName());
                 root.put(DRAFT, draft);
             }
         } else {
@@ -100,7 +102,7 @@ public final class NeoForgeMediaItemCodec {
         String hashHex = tag.contains("ArchiveHash", Tag.TAG_STRING) ? tag.getString("ArchiveHash") : "";
         if (hashHex.isEmpty() || !AssetHash.isValidHex(hashHex)) {
             return tag.getBoolean("Draft")
-                    ? StorageMediaRef.draft(kind, tag.getString("Title"), tag.getString("Author"))
+                    ? StorageMediaRef.draft(kind, tag.getString("Title"), tag.getString("Author"), tag.getString("TrainName"))
                     : StorageMediaRef.empty(kind);
         }
         AssetHash hash = new AssetHash(hashHex);
@@ -113,7 +115,8 @@ public final class NeoForgeMediaItemCodec {
                 ? BogeyTuning.clampHeight(tag.getInt("FloorHeight"))
                 : BogeyTuning.DEFAULT_HEIGHT;
         if (kind == StorageMediaRef.MediaKind.FLOPPY) carriages = 1;
-        return new StorageMediaRef(kind, hash, title, tag.getString("Author"), carriages, blocks, len, floorH);
+        return new StorageMediaRef(kind, hash, title, tag.getString("Author"), tag.getString("TrainName"),
+                carriages, blocks, len, floorH);
     }
 
     public static CompoundTag writeTag(StorageMediaRef ref) {
@@ -126,6 +129,7 @@ public final class NeoForgeMediaItemCodec {
         if (ref.isEmpty()) tag.putBoolean("Draft", true);
         tag.putString("Title", ref.title());
         tag.putString("Author", ref.author());
+        if (!ref.trainName().isEmpty()) tag.putString("TrainName", ref.trainName());
         tag.putInt("CarriageCount", ref.carriageCount());
         tag.putInt("BlockCount", ref.blockCount());
         tag.putDouble("TotalLength", ref.totalLengthMeters());

@@ -1,10 +1,8 @@
 package willow.train.hexie.mc.neoforge1211.custom;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -17,7 +15,6 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.ChunkWatchEvent;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
-import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerTransform;
 import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentRemoval;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
@@ -28,7 +25,7 @@ import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
  *   <li>Routes all sticker upsert/overwrite/remove mutations through {@code :core} owner-keyed lease policy
  *       via {@link FreePaintServerStore#upsertWorldSticker} and {@link FreePaintServerStore#releaseWorldSticker};</li>
  *   <li>NEVER registers {@code ChunkEvent.Unload} eviction or deletes persistent sticker blobs;</li>
- *   <li>Pushes chunk sticker snapshots and referenced decal PNGs on {@link ChunkWatchEvent.Sent};</li>
+ *   <li>Sends only sticker placement data on {@link ChunkWatchEvent.Sent}. Clients request missing PNGs.</li>
  *   <li>Hooks Z8 White Brush removal via {@link PanelAttachmentRemoval#setStickerRemoveHook}.</li>
  * </ul>
  */
@@ -198,18 +195,6 @@ public final class StickerServerStore {
             return;
         }
         CustomNetworkHandlers.sendStickerChunkSync(event.getPlayer(), dim, cpos, revision, entries);
-        {
-            Set<String> sentHashes = new LinkedHashSet<>();
-            for (StickerEntry e : entries) {
-                if (e.mode() == StickerMode.DECAL
-                        && e.decal().hasImage() && sentHashes.add(e.decal().imageHash())) {
-                    String hash = e.decal().imageHash();
-                    loadImage(hash).ifPresentOrElse(
-                            bytes -> CustomNetworkHandlers.sendStickerImageSync(event.getPlayer(), hash, bytes),
-                            () -> CustomNetworkHandlers.requestStickerImageRecovery(level, hash));
-                }
-            }
-        }
     }
 
     private static void syncChunkToAll(ServerLevel level, ChunkPos cpos, long revision, List<StickerEntry> entries) {

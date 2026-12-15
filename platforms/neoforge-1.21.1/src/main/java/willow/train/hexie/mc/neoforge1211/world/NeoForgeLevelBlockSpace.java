@@ -191,7 +191,8 @@ public final class NeoForgeLevelBlockSpace implements BlockSpace {
             return BlockStateData.AIR;
         }
         BlockState state = level.getBlockState(pos);
-        if (state.isAir()) {
+        if (state.isAir()
+                || state.is(willow.train.hexie.mc.neoforge1211.builder.NeoForgeBuilderRegistries.BENCH_VOID_HELPER.get())) {
             return BlockStateData.AIR;
         }
 

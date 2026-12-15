@@ -244,7 +244,6 @@ public final class LegacyCreateTrainMigrator {
             persist(server, ConsistSavedData.DATA_NAME, ConsistSavedData.getOrCreate(server.overworld()));
             replacements.keySet().forEach(inbox::complete);
             data.setDirty();
-            state.recordSessionTrains(migrated);
 
             // HeXie already owns these trains. Import only Create's execution metadata.
             for (var group : replacements.values()) {
@@ -282,7 +281,7 @@ public final class LegacyCreateTrainMigrator {
     }
 
     private record Plan(UUID id, LegacyFormation formation, List<ExtractedCarriage> cars,
-                        TrackPlacement placement, boolean derailed, double speed) {}
+                        TrackPlacement placement, boolean derailed, double speed, String trainName) {}
 
     private static void migrateGroup(
             MinecraftServer server, TrainSimulationWorld sim, LegacyMigrationSavedData state,
@@ -404,7 +403,8 @@ public final class LegacyCreateTrainMigrator {
                 if (!plannedIds.add(id)) throw new IllegalStateException("Duplicate migration target " + id);
             }
             if (sim.consists().consist(id).isPresent()) throw new IllegalStateException("Train ID already in use " + id);
-            plans.add(new Plan(id, formation, extracted, placement, derailed, speed));
+            String trainName = ShadowTrainSavedData.readTrainName(rawTrains.get(lead.trainId()), server.registryAccess());
+            plans.add(new Plan(id, formation, extracted, placement, derailed, speed, trainName));
         }
 
         // Back up the scoped, untouched input before the first change. Failed groups also remain in create_tracks.
@@ -630,7 +630,7 @@ public final class LegacyCreateTrainMigrator {
                 definitions,
                 spaces,
                 connections,
-                VehicleKind.NATIVE);
+                VehicleKind.NATIVE, plan.trainName());
 
         if (forceDerailed) {
             Map<UUID, DerailState.DerailedPose> derailedPoses = new LinkedHashMap<>();

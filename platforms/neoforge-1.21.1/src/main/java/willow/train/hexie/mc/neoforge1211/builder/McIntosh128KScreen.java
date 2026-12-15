@@ -33,6 +33,7 @@ import willow.train.hexie.builder.blueprint.BlueprintTableService;
 import willow.train.hexie.builder.blueprint.BlueprintTableService.BlueprintEntry;
 import willow.train.hexie.builder.carrier.MediaAppearanceResolver;
 import willow.train.hexie.builder.carrier.StorageMediaRef;
+import willow.train.hexie.consist.model.TrainName;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.base.TextInputScreen;
 import willow.train.hexie.mc.neoforge1211.flow.EmbeddedCarriageFlowWidget;
@@ -149,6 +150,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
 
     private MacOs7Ui.Mac7EditBox mediaNameBox;
     private MacOs7Ui.Mac7EditBox mediaWorkBox;
+    private MacOs7Ui.Mac7EditBox mediaTrainNameBox;
     private MacOs7Ui.Mac7EditBox mediaAuthorBox;
     private MacOs7Ui.Mac7Checkbox mediaSuffixBox;
     private MacOs7Ui.Mac7Button mediaResetBtn;
@@ -282,7 +284,10 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         mediaSwatches.clear();
         mediaNameBox = createMediaField("name", 162, 41, 146, 256);
         mediaWorkBox = createMediaField("title", 162, 59, 236, CrhArchiveCodec.MAX_TITLE_BYTES);
-        mediaAuthorBox = createMediaField("author", 162, 77, 236, CrhArchiveCodec.MAX_AUTHOR_BYTES);
+        mediaTrainNameBox = createMediaField("train_name", 168, 77, 91, TrainName.MAX_UTF8_BYTES);
+        mediaTrainNameBox.setMaxLength(TrainName.MAX_LENGTH);
+        mediaTrainNameBox.setHint(mediaText("unnamed_train"));
+        mediaAuthorBox = createMediaField("author", 305, 77, 93, CrhArchiveCodec.MAX_AUTHOR_BYTES);
         mediaAuthorBox.setHint(mediaText("nickname"));
         mediaNameBox.setResponder(val -> updateMediaPreviewName());
 
@@ -419,6 +424,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         if (exportNameBox != null) exportNameBox.setFocused(false);
         if (mediaNameBox != null) mediaNameBox.setFocused(false);
         if (mediaWorkBox != null) mediaWorkBox.setFocused(false);
+        if (mediaTrainNameBox != null) mediaTrainNameBox.setFocused(false);
         if (mediaAuthorBox != null) mediaAuthorBox.setFocused(false);
     }
 
@@ -462,6 +468,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
 
         if (mediaNameBox != null) mediaNameBox.setVisible(isMedia);
         if (mediaWorkBox != null) mediaWorkBox.setVisible(isMedia);
+        if (mediaTrainNameBox != null) mediaTrainNameBox.setVisible(isMedia);
         if (mediaAuthorBox != null) mediaAuthorBox.setVisible(isMedia);
         if (mediaSuffixBox != null) mediaSuffixBox.visible = isMedia;
         if (mediaResetBtn != null) mediaResetBtn.visible = isMedia;
@@ -770,6 +777,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         if (mediaNameBox != null) mediaNameBox.setValue(McIntosh128KMenu.baseName(mediaInput, kind));
         if (mediaAuthorBox != null) mediaAuthorBox.setValue(mediaRef.author());
         if (mediaWorkBox != null) mediaWorkBox.setValue(mediaRef.title());
+        if (mediaTrainNameBox != null) mediaTrainNameBox.setValue(mediaRef.trainName());
         if (mediaSuffixBox != null) mediaSuffixBox.setSelected(McIntosh128KMenu.hasSuffix(mediaInput, kind));
 
         savedStyle = mediaEditable ? NeoForgeMediaItemCodec.style(mediaInput) : 0;
@@ -794,6 +802,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         boolean active = mode == Mode.MEDIA_APPEARANCE && mediaEditable;
         if (mediaNameBox != null) mediaNameBox.active = active;
         if (mediaWorkBox != null) mediaWorkBox.active = active;
+        if (mediaTrainNameBox != null) mediaTrainNameBox.active = active;
         if (mediaAuthorBox != null) mediaAuthorBox.active = active;
         if (mediaSuffixBox != null) mediaSuffixBox.active = active;
         if (mediaApplyBtn != null) mediaApplyBtn.active = active;
@@ -833,7 +842,8 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
                 mediaAuthorBox.getValue(),
                 mediaSelection[0],
                 mediaSelection[1],
-                mediaSelection[2]));
+                mediaSelection[2],
+                mediaTrainNameBox.getValue()));
     }
 
     // =========================================================================
@@ -871,6 +881,7 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         return (exportNameBox != null && exportNameBox.isVisible() && exportNameBox.isFocused())
                 || (mediaNameBox != null && mediaNameBox.isVisible() && mediaNameBox.isFocused())
                 || (mediaWorkBox != null && mediaWorkBox.isVisible() && mediaWorkBox.isFocused())
+                || (mediaTrainNameBox != null && mediaTrainNameBox.isVisible() && mediaTrainNameBox.isFocused())
                 || (mediaAuthorBox != null && mediaAuthorBox.isVisible() && mediaAuthorBox.isFocused());
     }
 
@@ -1353,7 +1364,8 @@ public final class McIntosh128KScreen extends TextInputScreen<McIntosh128KMenu> 
         } else if (mode == Mode.MEDIA_APPEARANCE) {
             gui.drawString(font, mediaText("name"), 112, 44, MacOs7Ui.COL_INK, false);
             gui.drawString(font, mediaText("title"), 112, 62, MacOs7Ui.COL_INK, false);
-            gui.drawString(font, mediaText("author"), 112, 80, MacOs7Ui.COL_INK, false);
+            gui.drawString(font, mediaText("train_name"), 112, 80, MacOs7Ui.COL_INK, false);
+            gui.drawString(font, mediaText("author"), 265, 80, MacOs7Ui.COL_INK, false);
             gui.drawString(font, mediaText("shell"), 112, 98, MacOs7Ui.COL_INK, false);
             gui.drawString(font, mediaText(mediaIsDisc ? "face" : "label"), 112, 115, MacOs7Ui.COL_INK, false);
             gui.drawString(font, mediaText(mediaIsDisc ? "glint" : "shutter"), 112, 132, MacOs7Ui.COL_INK, false);

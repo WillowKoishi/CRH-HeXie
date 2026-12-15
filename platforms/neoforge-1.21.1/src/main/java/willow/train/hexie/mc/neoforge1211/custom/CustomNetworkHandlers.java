@@ -2,6 +2,7 @@ package willow.train.hexie.mc.neoforge1211.custom;
 
 import io.netty.buffer.Unpooled;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -16,6 +17,8 @@ import java.util.function.BiConsumer;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.FriendlyByteBuf;
@@ -42,7 +45,7 @@ import org.slf4j.LoggerFactory;
 import willow.train.hexie.HexieCore;
 import willow.train.hexie.base.asset.AssetHash;
 import willow.train.hexie.base.asset.AssetKind;
-import willow.train.hexie.base.network.NetworkChannel;
+import willow.train.hexie.custom.asset.AssetTransferQueue.Frame;
 import willow.train.hexie.base.network.PacketDirection;
 import willow.train.hexie.base.network.PacketId;
 import willow.train.hexie.base.space.AttachmentData;
@@ -61,6 +64,8 @@ import willow.train.hexie.custom.asset.CustomAssetLifecyclePolicy.PreparedPaintB
 import willow.train.hexie.custom.asset.CustomAssetLifecyclePolicy.SaveBlobResult;
 import willow.train.hexie.custom.asset.CustomAssetLifecyclePolicy.UploadStagingPolicy;
 import willow.train.hexie.custom.asset.CustomAssetSyncPolicy;
+import willow.train.hexie.custom.asset.ImageRecoveryQueue;
+import willow.train.hexie.custom.asset.ImageRecoveryQueue.Image;
 import willow.train.hexie.custom.freeplace.FreePlaceConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PaintPresetEntry;
@@ -150,6 +155,7 @@ public final class CustomNetworkHandlers {
     public static final PacketId STICKER_REMOVE = CustomNetOps.STICKER_REMOVE_C2S;
     public static final PacketId STICKER_CHUNK_SYNC = CustomNetOps.STICKER_CHUNK_SYNC_S2C;
     public static final String MSG_MISSING_IMAGE = "message.hexie.paint.missing_image";
+    public static final String MSG_TRANSFER_BUSY = "message.hexie.asset.transfer_failed";
 
     public static final PacketId STICKER_IMAGE_UP = CustomNetOps.STICKER_IMAGE_UP_C2S;
     public static final PacketId STICKER_IMAGE_REQ = CustomNetOps.STICKER_IMAGE_REQ_C2S;
@@ -182,9 +188,13 @@ public final class CustomNetworkHandlers {
     public static final PacketId CARRIAGE_WORKBENCH_APPLY_C2S = CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S;
 
     private static volatile boolean registered;
-    private static final UploadStagingPolicy CLIENT_DOWNLOAD_STAGING = new UploadStagingPolicy();
+    private static volatile Consumer<String> clientChunkProgress = hash -> {};
+    private static volatile Consumer<String> clientChunkInterrupted = hash -> {};
+    private static volatile BiConsumer<AssetKind, String> clientStored = (kind, hash) -> {};
+    private static final Map<Byte, PlayerHandler> PAINT_EDITS = new LinkedHashMap<>();
     private static final StickerImageRecovery STICKER_RECOVERY = new StickerImageRecovery();
     private static final Map<UUID, PaintLogin> PAINT_LOGINS = new LinkedHashMap<>();
+    private static final ImageRecoveryQueue IMAGE_RECOVERY = new ImageRecoveryQueue();
 
     @FunctionalInterface
     public interface PaintManifestReceiver {
@@ -280,8 +290,48 @@ public final class CustomNetworkHandlers {
         clientCarriageOmniSyncReceiver = omniReceiver != null ? omniReceiver : (id, c, cfg) -> {};
     }
 
+    public static void setClientTransferHooks(Supplier<Object> connection, Consumer<String> progress,
+                                              Consumer<String> interrupted, BiConsumer<AssetKind, String> stored,
+                                              Runnable failed) {
+        ImageTransfers.connection = connection;
+        clientChunkProgress = progress;
+        clientChunkInterrupted = interrupted;
+        clientStored = stored;
+        ImageTransfers.clientFailure = failed;
+    }
+
+    public static void queueStickerRecovery(String hash, Function<String, byte[]> lookup) {
+        var session = ImageTransfers.client();
+        if (session == null) return;
+        session.accept(session.incoming.submit("repair:" + hash, 0, () -> {
+            byte[] png = lookup.apply(hash);
+            return png == null ? Stream.empty() : Stream.of(Frame.action(() -> sendStickerImageRestore(hash, png)));
+        }, session::reject));
+    }
+
+    public static void tickClientTransfers() {
+        var session = ImageTransfers.client();
+        if (session != null) {
+            session.tick();
+            if (session.takeRejection()) ImageTransfers.clientFailure.run();
+        }
+    }
+
     public static void clearClientDownloadStaging() {
-        CLIENT_DOWNLOAD_STAGING.clearAll();
+        clearClientDownloadStaging(null);
+    }
+
+    public static void clearClientDownloadStaging(Object connection) {
+        ImageTransfers.closeClient(connection);
+    }
+
+    public static void afterAssetUploads(Runnable action) {
+        ImageTransfers.afterUploads(action);
+    }
+
+    public static void afterPlayerUploads(ServerPlayer player, int bytes, Runnable action) {
+        var session = ImageTransfers.server(player);
+        session.accept(session.incoming.afterPending(bytes, action, session::reject));
     }
 
     public static boolean clientHasStickerTouching(BlockPos pos, Direction face) {
@@ -293,13 +343,14 @@ public final class CustomNetworkHandlers {
         registered = true;
 
         // Group 1: FreePaint world & preset sync
-        registerC2S(CustomNetOps.PAINT_APPLY_PANEL_C2S, CustomNetworkHandlers::handlePaintPanelApply);
-        registerC2S(CustomNetOps.PAINT_APPLY_ROOF_C2S, CustomNetworkHandlers::handlePaintRoofApply);
-        registerC2S(CustomNetOps.PAINT_APPLY_OMNI_C2S, CustomNetworkHandlers::handlePaintOmniApply);
-        registerC2S(CustomNetOps.PAINT_PRESET_SAVE_PANEL_C2S, CustomNetworkHandlers::handlePaintPresetSavePanel);
-        registerC2S(CustomNetOps.PAINT_PRESET_SAVE_ROOF_C2S, CustomNetworkHandlers::handlePaintPresetSaveRoof);
-        registerC2S(CustomNetOps.PAINT_PRESET_SAVE_OMNI_C2S, CustomNetworkHandlers::handlePaintPresetSaveOmni);
-        registerC2S(CustomNetOps.PAINT_PRESET_DELETE_C2S, CustomNetworkHandlers::handlePaintPresetDelete);
+        registerPaintEdit(CustomNetOps.PAINT_APPLY_PANEL_C2S, CustomNetworkHandlers::handlePaintPanelApply);
+        registerPaintEdit(CustomNetOps.PAINT_APPLY_ROOF_C2S, CustomNetworkHandlers::handlePaintRoofApply);
+        registerPaintEdit(CustomNetOps.PAINT_APPLY_OMNI_C2S, CustomNetworkHandlers::handlePaintOmniApply);
+        registerPaintEdit(CustomNetOps.PAINT_PRESET_SAVE_PANEL_C2S, CustomNetworkHandlers::handlePaintPresetSavePanel);
+        registerPaintEdit(CustomNetOps.PAINT_PRESET_SAVE_ROOF_C2S, CustomNetworkHandlers::handlePaintPresetSaveRoof);
+        registerPaintEdit(CustomNetOps.PAINT_PRESET_SAVE_OMNI_C2S, CustomNetworkHandlers::handlePaintPresetSaveOmni);
+        registerAfterUploads(CustomNetOps.PAINT_PRESET_DELETE_C2S, CustomNetworkHandlers::handlePaintPresetDelete);
+        registerC2S(CustomNetOps.PAINT_EDIT_CHUNK_C2S, CustomNetworkHandlers::handlePaintEditChunk);
         registerC2S(CustomNetOps.PAINT_MANIFEST_REQUEST_C2S, (player, payload) -> {
             if (payload.length == 0) sendPaintManifestToPlayer(player);
         });
@@ -308,8 +359,8 @@ public final class CustomNetworkHandlers {
         registerC2S(CustomNetOps.PAINT_RESTORE_C2S, CustomNetworkHandlers::handlePaintRestore);
 
         // Group 2: FreeSticker world & image sync
-        registerC2S(CustomNetOps.STICKER_UPSERT_C2S, CustomNetworkHandlers::handleStickerUpsert);
-        registerC2S(CustomNetOps.STICKER_REMOVE_C2S, CustomNetworkHandlers::handleStickerRemove);
+        registerAfterUploads(CustomNetOps.STICKER_UPSERT_C2S, CustomNetworkHandlers::handleStickerUpsert);
+        registerAfterUploads(CustomNetOps.STICKER_REMOVE_C2S, CustomNetworkHandlers::handleStickerRemove);
         registerC2S(CustomNetOps.STICKER_IMAGE_UP_C2S, CustomNetworkHandlers::handleStickerImageUpload);
         registerC2S(CustomNetOps.STICKER_IMAGE_REQ_C2S, CustomNetworkHandlers::handleStickerImageRequest);
         registerC2S(CustomNetOps.STICKER_IMAGE_RESTORE_C2S, CustomNetworkHandlers::handleStickerImageRestore);
@@ -319,18 +370,18 @@ public final class CustomNetworkHandlers {
         registerC2S(CustomNetOps.FREE_PLACE_UPDATE_C2S, CustomNetworkHandlers::handleFreePlaceUpdate);
 
         // Group 4: ModelWorkbench & chunked asset transfer
-        registerC2S(CustomNetOps.WORKBENCH_APPLY_C2S, CustomNetworkHandlers::handleWorkbenchApply);
+        registerAfterUploads(CustomNetOps.WORKBENCH_APPLY_C2S, CustomNetworkHandlers::handleWorkbenchApply);
         registerC2S(CustomNetOps.ASSET_CHUNK_UP_C2S, CustomNetworkHandlers::handleAssetUpload);
         registerC2S(CustomNetOps.ASSET_REQUEST_C2S, CustomNetworkHandlers::handleAssetRequest);
 
         // Group 5: Moving-carriage custom authoring operations (Dir #6)
-        registerC2S(CustomNetOps.CARRIAGE_PAINT_APPLY_C2S, CustomNetworkHandlers::handleCarriagePaintApply);
-        registerC2S(CustomNetOps.CARRIAGE_PAINT_APPLY_PANEL_C2S, CustomNetworkHandlers::handleCarriagePaintApplyPanel);
-        registerC2S(CustomNetOps.CARRIAGE_PAINT_APPLY_ROOF_C2S, CustomNetworkHandlers::handleCarriagePaintApplyRoof);
-        registerC2S(CustomNetOps.CARRIAGE_PAINT_APPLY_OMNI_C2S, CustomNetworkHandlers::handleCarriagePaintApplyOmni);
-        registerC2S(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, CustomNetworkHandlers::handleCarriageStickerUpsert);
-        registerC2S(CustomNetOps.CARRIAGE_STICKER_REMOVE_C2S, CustomNetworkHandlers::handleCarriageStickerRemove);
-        registerC2S(CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S, CustomNetworkHandlers::handleCarriageWorkbenchApply);
+        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_C2S, CustomNetworkHandlers::handleCarriagePaintApply);
+        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_PANEL_C2S, CustomNetworkHandlers::handleCarriagePaintApplyPanel);
+        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_ROOF_C2S, CustomNetworkHandlers::handleCarriagePaintApplyRoof);
+        registerPaintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_OMNI_C2S, CustomNetworkHandlers::handleCarriagePaintApplyOmni);
+        registerAfterUploads(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, CustomNetworkHandlers::handleCarriageStickerUpsert);
+        registerAfterUploads(CustomNetOps.CARRIAGE_STICKER_REMOVE_C2S, CustomNetworkHandlers::handleCarriageStickerRemove);
+        registerAfterUploads(CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S, CustomNetworkHandlers::handleCarriageWorkbenchApply);
 
         // S2C client receivers
         registerS2C(CustomNetOps.PAINT_MANIFEST_S2C, CustomNetworkHandlers::handlePaintManifestClient);
@@ -341,6 +392,16 @@ public final class CustomNetworkHandlers {
         registerS2C(CustomNetOps.STICKER_IMAGE_SYNC_S2C, CustomNetworkHandlers::handleStickerImageSyncClient);
         registerS2C(CustomNetOps.STICKER_IMAGE_MISSING_S2C, CustomNetworkHandlers::handleStickerImageMissingClient);
         registerS2C(CustomNetOps.ASSET_CHUNK_DN_S2C, CustomNetworkHandlers::handleAssetChunkDownloadClient);
+        registerS2C(CustomNetOps.ASSET_STORED_S2C, payload -> {
+            var msg = decodeClientSafe("ASSET_STORED_S2C", payload, CustomBinaryCodec::decodeAssetStored);
+            if (msg == null || normalizeHash(msg.hash()) == null) return;
+            var session = ImageTransfers.client();
+            if (session == null) return;
+            if (msg.kind() == AssetKind.WORKBENCH_PNG || msg.kind() == AssetKind.WORKBENCH_MESH) {
+                session.storedWorkbench.add(msg.hash());
+            }
+            clientStored.accept(msg.kind(), msg.hash());
+        });
         registerS2C(CustomNetOps.CARRIAGE_PAINT_SYNC_PANEL_S2C, CustomNetworkHandlers::handleCarriagePaintPanelSyncClient);
         registerS2C(CustomNetOps.CARRIAGE_PAINT_SYNC_ROOF_S2C, CustomNetworkHandlers::handleCarriagePaintRoofSyncClient);
         registerS2C(CustomNetOps.CARRIAGE_PAINT_SYNC_OMNI_S2C, CustomNetworkHandlers::handleCarriagePaintOmniSyncClient);
@@ -352,15 +413,28 @@ public final class CustomNetworkHandlers {
                 FreePaintServerStore.syncPolicy().onPlayerJoin(sp.getUUID());
             }
         });
-        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post ev) -> tickPaintLogins(ev.getServer()));
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post ev) -> {
+            tickPaintLogins(ev.getServer());
+            tickImageRecovery(ev.getServer());
+            ImageTransfers.tickServer(ev.getServer());
+        });
         NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent ev) -> {
             UUID playerId = ev.getEntity().getUUID();
+            if (ev.getEntity() instanceof ServerPlayer player) {
+                ImageTransfers.logout(player);
+                var server = player.getServer();
+                var current = server == null ? null : server.getPlayerList().getPlayer(playerId);
+                if (current != null && current.connection != player.connection) return;
+            }
             PAINT_LOGINS.remove(playerId);
+            IMAGE_RECOVERY.onDisconnect(playerId);
             FreePaintServerStore.lifecycle().ifPresent(l -> l.onPlayerDisconnect(playerId));
             FreePaintServerStore.syncPolicy().onPlayerLogout(playerId);
         });
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent ev) -> {
             PAINT_LOGINS.clear();
+            ImageTransfers.stopServer();
+            IMAGE_RECOVERY.clear();
             FreePaintServerStore.lifecycle().ifPresent(CustomAssetLifecyclePolicy::onServerStopping);
             FreePaintServerStore.syncPolicy().onServerStopping();
             STICKER_RECOVERY.clear();
@@ -380,7 +454,7 @@ public final class CustomNetworkHandlers {
         PanelConfig safeCfg = config != null ? config : PanelConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), newBlobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.PAINT_APPLY_PANEL_C2S, CustomBinaryCodec.encodePaintApplyPanel(
+        ImageTransfers.paintEdit(CustomNetOps.PAINT_APPLY_PANEL_C2S, CustomBinaryCodec.encodePaintApplyPanel(
                 new PaintApplyPanelMsg(NeoForgeLevelBlockSpace.toCell(pos), safeCfg, clean)));
     }
 
@@ -393,7 +467,7 @@ public final class CustomNetworkHandlers {
         RoofConfig safeCfg = config != null ? config : RoofConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), newBlobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.PAINT_APPLY_ROOF_C2S, CustomBinaryCodec.encodePaintApplyRoof(
+        ImageTransfers.paintEdit(CustomNetOps.PAINT_APPLY_ROOF_C2S, CustomBinaryCodec.encodePaintApplyRoof(
                 new PaintApplyRoofMsg(NeoForgeLevelBlockSpace.toCell(pos), safeCfg, clean)));
     }
 
@@ -406,18 +480,25 @@ public final class CustomNetworkHandlers {
         OmniConfig safeCfg = config != null ? config : OmniConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), newBlobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.PAINT_APPLY_OMNI_C2S, CustomBinaryCodec.encodePaintApplyOmni(
+        ImageTransfers.paintEdit(CustomNetOps.PAINT_APPLY_OMNI_C2S, CustomBinaryCodec.encodePaintApplyOmni(
                 new PaintApplyOmniMsg(NeoForgeLevelBlockSpace.toCell(pos), safeCfg, clean)));
     }
 
-    public static void sendAssetUpload(AssetKind kind, String hash, byte[] bytes) {
-        if (kind == null || bytes == null || bytes.length == 0 || bytes.length > kind.maxBytes()) return;
+    public static boolean sendAssetUpload(AssetKind kind, String hash, byte[] bytes) {
+        if (kind == null || bytes == null || bytes.length == 0 || bytes.length > kind.maxBytes()) return false;
+        if (kind != AssetKind.CRH_ARCHIVE) return ImageTransfers.upload(kind, normalizeHash(hash), bytes);
         String resolvedHash = normalizeOrComputeHash(hash, bytes);
         List<CustomAssetSyncPolicy.BlobChunkSlice> slices = CustomAssetSyncPolicy.sliceForUpload(resolvedHash, bytes);
         for (CustomAssetSyncPolicy.BlobChunkSlice slice : slices) {
             sendC2S(CustomNetOps.ASSET_CHUNK_UP_C2S, CustomBinaryCodec.encodeAssetChunkUpload(
                     new AssetChunkUploadMsg(kind, slice.hash(), slice.chunkIndex(), slice.totalChunks(), slice.data())));
         }
+        return true;
+    }
+
+    private static void confirmStored(UUID id, AssetKind kind, String hash) {
+        HexieCore.network().sendToPlayer(id, CustomNetOps.ASSET_STORED_S2C,
+                CustomBinaryCodec.encodeAssetStored(new CustomNetOps.AssetStoredMsg(kind, hash)));
     }
 
     public static void sendAssetRequest(String hash) {
@@ -426,25 +507,20 @@ public final class CustomNetworkHandlers {
         sendC2S(CustomNetOps.ASSET_REQUEST_C2S, CustomBinaryCodec.encodeAssetRequest(new AssetRequestMsg(norm)));
     }
 
-    public static void sendStickerUpsert(StickerEntry entry) {
-        if (entry == null) return;
-        sendC2S(CustomNetOps.STICKER_UPSERT_C2S, CustomBinaryCodec.encodeStickerUpsert(new StickerUpsertMsg(entry)));
+    public static boolean sendStickerUpsert(StickerEntry entry) {
+        if (entry == null) return false;
+        return sendAfterUploads(CustomNetOps.STICKER_UPSERT_C2S, CustomBinaryCodec.encodeStickerUpsert(new StickerUpsertMsg(entry)));
     }
 
     public static void sendStickerRemove(BlockPos pos, Direction face) {
         if (pos == null || face == null) return;
-        sendC2S(CustomNetOps.STICKER_REMOVE_C2S, CustomBinaryCodec.encodeStickerRemove(
+        sendAfterUploads(CustomNetOps.STICKER_REMOVE_C2S, CustomBinaryCodec.encodeStickerRemove(
                 new StickerRemoveMsg(NeoForgeLevelBlockSpace.toCell(pos), NeoForgeLevelBlockSpace.toFace(face))));
     }
 
     public static void sendStickerImageUpload(byte[] pngBytes) {
         if (pngBytes == null || !CustomNetOps.isValidStickerWireSize(pngBytes.length)) return;
-        byte[] encoded = CustomBinaryCodec.encodeStickerImageUpload(new StickerImageUploadMsg(pngBytes));
-        if (encoded.length <= NetworkChannel.MAX_PAYLOAD_BYTES) {
-            sendC2S(CustomNetOps.STICKER_IMAGE_UP_C2S, encoded);
-        } else {
-            sendAssetUpload(AssetKind.STICKER_PNG, AssetHash.ofBytes(pngBytes).hex(), pngBytes);
-        }
+        ImageTransfers.upload(AssetKind.STICKER_PNG, null, pngBytes);
     }
 
     public static void sendStickerImageRequest(String hash) {
@@ -457,12 +533,7 @@ public final class CustomNetworkHandlers {
     public static void sendStickerImageRestore(String hash, byte[] pngBytes) {
         String norm = normalizeHash(hash);
         if (norm == null || pngBytes == null || !CustomNetOps.isValidStickerWireSize(pngBytes.length)) return;
-        byte[] encoded = CustomBinaryCodec.encodeStickerImageRestore(new StickerImageRestoreMsg(norm, pngBytes));
-        if (encoded.length <= NetworkChannel.MAX_PAYLOAD_BYTES) {
-            sendC2S(CustomNetOps.STICKER_IMAGE_RESTORE_C2S, encoded);
-        } else {
-            sendAssetUpload(AssetKind.STICKER_PNG, norm, pngBytes);
-        }
+        ImageTransfers.upload(AssetKind.STICKER_PNG, norm, pngBytes, true);
     }
 
     public static void sendFreePlacePlace(BlockPos placePos, InteractionHand hand, FreePlaceConfig cfg) {
@@ -478,9 +549,9 @@ public final class CustomNetworkHandlers {
                 new FreePlaceUpdateMsg(NeoForgeLevelBlockSpace.toCell(pos), cfg)));
     }
 
-    public static void sendWorkbenchApply(BlockPos pos, SceneConfig cfg) {
-        if (pos == null) return;
-        sendC2S(CustomNetOps.WORKBENCH_APPLY_C2S, CustomBinaryCodec.encodeWorkbenchApply(
+    public static boolean sendWorkbenchApply(BlockPos pos, SceneConfig cfg) {
+        if (pos == null) return false;
+        return sendAfterUploads(CustomNetOps.WORKBENCH_APPLY_C2S, CustomBinaryCodec.encodeWorkbenchApply(
                 new WorkbenchApplyMsg(NeoForgeLevelBlockSpace.toCell(pos), cfg)));
     }
 
@@ -503,15 +574,18 @@ public final class CustomNetworkHandlers {
     public static void sendPaintRestore(String hash, byte[] pngBytes) {
         String norm = normalizeHash(hash);
         if (norm == null || pngBytes == null || !CustomNetOps.isValidPaintBlobSize(pngBytes.length)) return;
-        sendC2S(CustomNetOps.PAINT_RESTORE_C2S, CustomBinaryCodec.encodePaintRestore(
-                new PaintRestoreMsg(norm, pngBytes)));
+        var session = ImageTransfers.client();
+        if (session == null) return;
+        session.accept(session.repairs.submit("repair:" + norm, pngBytes.length, () -> Stream.of(
+                ImageTransfers.toServer(CustomNetOps.PAINT_RESTORE_C2S, CustomBinaryCodec.encodePaintRestore(
+                        new PaintRestoreMsg(norm, pngBytes)))), session::reject));
     }
 
     public static void sendPaintPresetSavePanel(String presetId, String name, PanelConfig cfg, Map<String, byte[]> blobs) {
         PanelConfig safeCfg = cfg != null ? cfg : PanelConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), blobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.PAINT_PRESET_SAVE_PANEL_C2S, CustomBinaryCodec.encodePaintPresetSavePanel(
+        ImageTransfers.paintEdit(CustomNetOps.PAINT_PRESET_SAVE_PANEL_C2S, CustomBinaryCodec.encodePaintPresetSavePanel(
                 new PaintPresetSavePanelMsg(presetId, name, safeCfg, clean)));
     }
 
@@ -519,7 +593,7 @@ public final class CustomNetworkHandlers {
         RoofConfig safeCfg = cfg != null ? cfg : RoofConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), blobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.PAINT_PRESET_SAVE_ROOF_C2S, CustomBinaryCodec.encodePaintPresetSaveRoof(
+        ImageTransfers.paintEdit(CustomNetOps.PAINT_PRESET_SAVE_ROOF_C2S, CustomBinaryCodec.encodePaintPresetSaveRoof(
                 new PaintPresetSaveRoofMsg(presetId, name, safeCfg, clean)));
     }
 
@@ -527,13 +601,13 @@ public final class CustomNetworkHandlers {
         OmniConfig safeCfg = cfg != null ? cfg : OmniConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), blobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.PAINT_PRESET_SAVE_OMNI_C2S, CustomBinaryCodec.encodePaintPresetSaveOmni(
+        ImageTransfers.paintEdit(CustomNetOps.PAINT_PRESET_SAVE_OMNI_C2S, CustomBinaryCodec.encodePaintPresetSaveOmni(
                 new PaintPresetSaveOmniMsg(presetId, name, safeCfg, clean)));
     }
 
     public static void sendPaintPresetDelete(String presetId) {
         if (presetId == null || presetId.isBlank()) return;
-        sendC2S(CustomNetOps.PAINT_PRESET_DELETE_C2S, CustomBinaryCodec.encodePaintPresetDelete(
+        ImageTransfers.paintEdit(CustomNetOps.PAINT_PRESET_DELETE_C2S, CustomBinaryCodec.encodePaintPresetDelete(
                 new PaintPresetDeleteMsg(presetId)));
     }
 
@@ -542,7 +616,7 @@ public final class CustomNetworkHandlers {
         PanelConfig safeCfg = cfg != null ? cfg : PanelConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), blobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.CARRIAGE_PAINT_APPLY_PANEL_C2S, CustomBinaryCodec.encodeCarriagePaintApplyPanel(
+        ImageTransfers.paintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_PANEL_C2S, CustomBinaryCodec.encodeCarriagePaintApplyPanel(
                 new CarriagePaintApplyPanelMsg(carriageId, cell, safeCfg, clean)));
     }
 
@@ -551,7 +625,7 @@ public final class CustomNetworkHandlers {
         RoofConfig safeCfg = cfg != null ? cfg : RoofConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), blobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.CARRIAGE_PAINT_APPLY_ROOF_C2S, CustomBinaryCodec.encodeCarriagePaintApplyRoof(
+        ImageTransfers.paintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_ROOF_C2S, CustomBinaryCodec.encodeCarriagePaintApplyRoof(
                 new CarriagePaintApplyRoofMsg(carriageId, cell, safeCfg, clean)));
     }
 
@@ -560,7 +634,7 @@ public final class CustomNetworkHandlers {
         OmniConfig safeCfg = cfg != null ? cfg : OmniConfig.DEFAULT;
         Map<String, byte[]> clean = enrichOutgoingPaintBlobs(
                 safeCfg.allReferencedHashes(), blobs, CustomNetOps.MAX_INLINE_BLOBS);
-        sendC2S(CustomNetOps.CARRIAGE_PAINT_APPLY_OMNI_C2S, CustomBinaryCodec.encodeCarriagePaintApplyOmni(
+        ImageTransfers.paintEdit(CustomNetOps.CARRIAGE_PAINT_APPLY_OMNI_C2S, CustomBinaryCodec.encodeCarriagePaintApplyOmni(
                 new CarriagePaintApplyOmniMsg(carriageId, cell, safeCfg, clean)));
     }
 
@@ -571,35 +645,28 @@ public final class CustomNetworkHandlers {
                 LOGGER.warn("Dropped oversized carriage sticker decal PNG ({} bytes)", optionalDecalPng.length);
                 return;
             }
-            byte[] encoded = CustomBinaryCodec.encodeCarriageStickerUpsert(
-                    new CarriageStickerUpsertMsg(carriageId, entry, optionalDecalPng));
-            if (encoded.length <= NetworkChannel.MAX_PAYLOAD_BYTES) {
-                sendC2S(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, encoded);
-                return;
-            }
-            // Fallback for 1..2 MiB decals exceeding single NetworkChannel frame: stream 64 KiB chunks first
             String hash = AssetHash.ofBytes(optionalDecalPng).hex();
-            sendAssetUpload(AssetKind.STICKER_PNG, hash, optionalDecalPng);
+            if (!sendAssetUpload(AssetKind.STICKER_PNG, hash, optionalDecalPng)) return;
             StickerEntry resolved = entry.withDecal(new DecalParams(
                     hash, entry.decal().width(), entry.decal().height(),
                     entry.decal().rotationDegrees(), entry.decal().offsetU(), entry.decal().offsetV()));
-            sendC2S(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, CustomBinaryCodec.encodeCarriageStickerUpsert(
+            sendAfterUploads(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, CustomBinaryCodec.encodeCarriageStickerUpsert(
                     new CarriageStickerUpsertMsg(carriageId, resolved, null)));
             return;
         }
-        sendC2S(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, CustomBinaryCodec.encodeCarriageStickerUpsert(
+        sendAfterUploads(CustomNetOps.CARRIAGE_STICKER_UPSERT_C2S, CustomBinaryCodec.encodeCarriageStickerUpsert(
                 new CarriageStickerUpsertMsg(carriageId, entry, null)));
     }
 
     public static void sendCarriageStickerRemove(UUID carriageId, Cell localCell, Face facing) {
         if (carriageId == null || localCell == null || facing == null) return;
-        sendC2S(CustomNetOps.CARRIAGE_STICKER_REMOVE_C2S, CustomBinaryCodec.encodeCarriageStickerRemove(
+        sendAfterUploads(CustomNetOps.CARRIAGE_STICKER_REMOVE_C2S, CustomBinaryCodec.encodeCarriageStickerRemove(
                 new CarriageStickerRemoveMsg(carriageId, localCell, facing)));
     }
 
     public static void sendCarriageWorkbenchApply(UUID carriageId, Cell localCell, SceneConfig config) {
         if (carriageId == null || localCell == null) return;
-        sendC2S(CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S, CustomBinaryCodec.encodeCarriageWorkbenchApply(
+        sendAfterUploads(CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S, CustomBinaryCodec.encodeCarriageWorkbenchApply(
                 new CarriageWorkbenchApplyMsg(carriageId, localCell, config)));
     }
 
@@ -627,16 +694,10 @@ public final class CustomNetworkHandlers {
         HexieCore.network().sendToPlayer(player.getUUID(), CustomNetOps.STICKER_IMAGE_MISSING_S2C, payload);
     }
 
-    /** Bounded server-side missing sticker recovery broadcast to all players in {@code level}. */
-    public static void requestStickerImageRecovery(ServerLevel level, String hash) {
-        String norm = normalizeHash(hash);
-        if (level == null || norm == null) return;
+    private static void requestStickerImageRecovery(ServerLevel level, String hash, UUID requester) {
         String dim = FreePaintServerStore.dimensionId(level);
-        if (!STICKER_RECOVERY.beginRequest(dim, norm)) return;
-        byte[] payload = CustomBinaryCodec.encodeStickerImageMissing(new StickerImageMissingMsg(norm));
-        for (ServerPlayer sp : level.players()) {
-            HexieCore.network().sendToPlayer(sp.getUUID(), CustomNetOps.STICKER_IMAGE_MISSING_S2C, payload);
-        }
+        if (!STICKER_RECOVERY.isExpected(dim, hash) && !STICKER_RECOVERY.beginRequest(dim, hash)) return;
+        IMAGE_RECOVERY.request(new Image(hash, dim), requester, System.currentTimeMillis());
     }
 
     public static void sendPaintMissing(ServerPlayer player, List<String> missingHashes, boolean requestRecovery) {
@@ -645,43 +706,78 @@ public final class CustomNetworkHandlers {
         HexieCore.network().sendToPlayer(player.getUUID(), CustomNetOps.PAINT_MISSING_S2C, payload);
     }
 
-    public static void broadcastPaintMissingRecovery(MinecraftServer server, List<String> missingHashes) {
-        if (server == null || missingHashes == null || missingHashes.isEmpty()) return;
-        byte[] payload = CustomBinaryCodec.encodePaintMissing(new PaintMissingMsg(missingHashes, true));
-        for (ServerPlayer sp : server.getPlayerList().getPlayers()) {
-            HexieCore.network().sendToPlayer(sp.getUUID(), CustomNetOps.PAINT_MISSING_S2C, payload);
-        }
+    private static void requestPaintRecovery(ServerPlayer player, List<String> missing) {
+        requestPaintRecovery(player, missing, false);
     }
 
-    public static void sendStickerImageSync(ServerPlayer player, String hash, byte[] pngBytes) {
-        if (player == null || pngBytes == null || !CustomNetOps.isValidStickerWireSize(pngBytes.length)) return;
-        String resolvedHash = normalizeOrComputeHash(hash, pngBytes);
-        byte[] payload = CustomBinaryCodec.encodeStickerImageSync(new StickerImageSyncMsg(resolvedHash, pngBytes));
-        if (payload.length <= NetworkChannel.MAX_PAYLOAD_BYTES) {
-            HexieCore.network().sendToPlayer(player.getUUID(), CustomNetOps.STICKER_IMAGE_SYNC_S2C, payload);
-        } else {
-            sendAssetResponse(player, resolvedHash, pngBytes);
+    private static void requestPaintRecovery(ServerPlayer player, List<String> missing, boolean editing) {
+        // An editor can own the only surviving copy. A download request already signals a cache miss.
+        if (!editing) sendPaintMissing(player, missing, false);
+        var lifecycle = FreePaintServerStore.lifecycle().orElse(null);
+        if (lifecycle == null) return;
+        long now = System.currentTimeMillis();
+        List<String> editorChecks = new ArrayList<>();
+        for (String hash : missing) {
+            if (lifecycle.isRegisteredPaintHash(hash)) {
+                IMAGE_RECOVERY.request(new Image(hash, null), editing ? null : player.getUUID(), now);
+                if (editing && IMAGE_RECOVERY.queryPaintDirectly(player.getUUID(), hash, now)) {
+                    editorChecks.add(hash);
+                }
+            }
         }
+        if (editing) sendPaintMissing(player, editorChecks, true);
     }
 
-    /** Dir #2 verbatim parity: pushes uploaded decal PNG to all players in the target dimension. */
-    public static void broadcastStickerImageToDimension(ServerLevel level, String hash, byte[] pngBytes) {
-        if (level == null || pngBytes == null || !CustomNetOps.isValidStickerWireSize(pngBytes.length)) return;
-        String resolvedHash = normalizeOrComputeHash(hash, pngBytes);
-        for (ServerPlayer sp : level.players()) {
-            sendStickerImageSync(sp, resolvedHash, pngBytes);
+    private static void tickImageRecovery(MinecraftServer server) {
+        long now = System.currentTimeMillis();
+        IMAGE_RECOVERY.deliver((id, image) -> {
+            var target = server.getPlayerList().getPlayer(id);
+            if (target == null || !target.connection.isAcceptingMessages()) return true;
+            var session = ImageTransfers.server(target);
+            return (image.dimension() == null ? session.paints : session.stickers).offer(image.hash(), now);
+        });
+        if (server.getTickCount() % 2 != 0 || !IMAGE_RECOVERY.shouldPoll(now)) return;
+        Map<UUID, String> online = new LinkedHashMap<>();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            if (player.connection.isAcceptingMessages()) {
+                online.put(player.getUUID(), FreePaintServerStore.dimensionId(player.serverLevel()));
+            }
         }
+        Map<UUID, List<String>> paints = new LinkedHashMap<>();
+        for (var q : IMAGE_RECOVERY.poll(now, online,
+                FreePaintServerStore.syncPolicy()::playerKnowsHash)) {
+            Image image = q.image();
+            if (image.dimension() == null) {
+                paints.computeIfAbsent(q.player(), ignored -> new ArrayList<>()).add(image.hash());
+            } else {
+                sendStickerImageMissing(server.getPlayerList().getPlayer(q.player()), image.hash());
+            }
+        }
+        paints.forEach((id, hashes) -> sendPaintMissing(server.getPlayerList().getPlayer(id), hashes, true));
     }
 
-    public static void sendAssetResponse(ServerPlayer player, String hash, byte[] bytes) {
-        if (player == null || bytes == null || bytes.length == 0) return;
-        String resolvedHash = normalizeOrComputeHash(hash, bytes);
-        List<CustomAssetSyncPolicy.BlobChunkSlice> slices = CustomAssetSyncPolicy.sliceForDownload(resolvedHash, bytes);
-        for (CustomAssetSyncPolicy.BlobChunkSlice slice : slices) {
-            byte[] payload = CustomBinaryCodec.encodeAssetChunkDownload(
-                    new AssetChunkDownloadMsg(slice.hash(), slice.chunkIndex(), slice.totalChunks(), slice.data()));
-            HexieCore.network().sendToPlayer(player.getUUID(), CustomNetOps.ASSET_CHUNK_DN_S2C, payload);
-        }
+    private static void stickerAvailable(ServerPlayer source, String hash) {
+        FreePaintServerStore.syncPolicy().markPlayerKnown(source.getUUID(), hash);
+        confirmStored(source.getUUID(), AssetKind.STICKER_PNG, hash);
+        stickerStored(hash, source.getUUID());
+    }
+
+    // Placed templates send the chunk entries. Only clients missing the image need the PNG.
+    static void templateStickerStored(String hash) {
+        stickerStored(hash, null);
+    }
+
+    private static void stickerStored(String hash, UUID source) {
+        STICKER_RECOVERY.markCompletedEverywhere(hash);
+        ImageTransfers.published(hash, true);
+        IMAGE_RECOVERY.restored(hash, true, source);
+    }
+
+    private static void paintStored(String hash, UUID source) {
+        ImageTransfers.published(hash, false);
+        // A completed repair supersedes a stale negative from an in-flight login check.
+        for (PaintLogin login : PAINT_LOGINS.values()) login.probing.remove(hash);
+        IMAGE_RECOVERY.restored(hash, false, source);
     }
 
     private static final class PaintLogin {
@@ -689,6 +785,7 @@ public final class CustomNetworkHandlers {
         final int startTick;
         final List<String> hashes;
         int checked;
+        final Set<String> probing = new LinkedHashSet<>();
         CompletableFuture<List<String>> probe;
 
         PaintLogin(ServerPlayer player, int tick, Set<String> hashes) {
@@ -731,7 +828,15 @@ public final class CustomNetworkHandlers {
                 if (!login.probe.isDone()) continue;
                 List<String> missing = login.probe.getNow(List.of());
                 login.probe = null;
-                if (!missing.isEmpty()) sendPaintMissing(player, missing, true);
+                if (!missing.isEmpty()) {
+                    long now = System.currentTimeMillis();
+                    List<String> checks = missing.stream()
+                            .filter(login.probing::contains)
+                            .filter(hash -> IMAGE_RECOVERY.queryPaintDirectly(player.getUUID(), hash, now))
+                            .toList();
+                    sendPaintMissing(player, checks, true);
+                }
+                login.probing.clear();
             }
             if (login.checked >= login.hashes.size()) {
                 if (server.getTickCount() - login.startTick >= 60) it.remove();
@@ -740,6 +845,7 @@ public final class CustomNetworkHandlers {
             int end = Math.min(login.checked + CustomNetOps.MAX_BATCH_REQUEST, login.hashes.size());
             List<String> batch = login.hashes.subList(login.checked, end);
             login.checked = end;
+            login.probing.addAll(batch);
             login.probe = CompletableFuture.supplyAsync(() -> lifecycle.missingRegisteredPaints(batch))
                     .exceptionally(error -> {
                         LOGGER.warn("Failed to verify paint files for login", error);
@@ -763,44 +869,27 @@ public final class CustomNetworkHandlers {
                                             List<PaintPresetEntry> upsertedPresets, List<String> removedPresetIds,
                                             Map<String, byte[]> pushedBlobs) {
         if (server == null) return;
-        List<ServerPlayer> players = server.getPlayerList().getPlayers();
-        List<UUID> onlineIds = new ArrayList<>(players.size());
-        for (ServerPlayer sp : players) {
-            onlineIds.add(sp.getUUID());
+        for (String hash : pushedBlobs.keySet()) {
+            paintStored(hash, null);
         }
-        CustomAssetSyncPolicy.BroadcastPlan plan = FreePaintServerStore.syncPolicy().planBroadcastDelta(
-                onlineIds, manifestVersion, addedHashes, removedHashes, upsertedPresets, removedPresetIds, pushedBlobs);
-        CustomAssetSyncPolicy.ManifestDelta d = plan.delta();
+        for (String hash : removedHashes) IMAGE_RECOVERY.forget(new Image(hash, null));
+        var sync = FreePaintServerStore.syncPolicy();
+        sync.onHashesEvicted(removedHashes);
+        var d = new CustomAssetSyncPolicy.ManifestDelta(manifestVersion, addedHashes, removedHashes,
+                upsertedPresets, removedPresetIds);
         byte[] deltaPayload = CustomBinaryCodec.encodePaintManifestDelta(new PaintManifestDeltaMsg(
                 d.manifestVersion(), d.addedHashes(), d.removedHashes(),
                 d.upsertedPresets(), d.removedPresetIds()));
-        for (UUID playerId : onlineIds) {
-            HexieCore.network().sendToPlayer(playerId, CustomNetOps.PAINT_MANIFEST_DELTA_S2C, deltaPayload);
-        }
-        for (var entry : plan.perPlayerPushedBlobs().entrySet()) {
-            sendPaintBatchChunked(entry.getKey(), entry.getValue());
-        }
-    }
-
-    private static void sendPaintBatchChunked(UUID playerId, Map<String, byte[]> blobs) {
-        if (playerId == null || blobs == null || blobs.isEmpty()) return;
-        if (blobs.size() <= CustomNetOps.MAX_BATCH_REQUEST) {
-            byte[] payload = CustomBinaryCodec.encodePaintBatchData(new PaintBatchDataMsg(blobs));
-            HexieCore.network().sendToPlayer(playerId, CustomNetOps.PAINT_BATCH_DATA_S2C, payload);
-            return;
-        }
-        Map<String, byte[]> chunk = new LinkedHashMap<>(CustomNetOps.MAX_BATCH_REQUEST);
-        for (var e : blobs.entrySet()) {
-            chunk.put(e.getKey(), e.getValue());
-            if (chunk.size() >= CustomNetOps.MAX_BATCH_REQUEST) {
-                HexieCore.network().sendToPlayer(playerId, CustomNetOps.PAINT_BATCH_DATA_S2C,
-                        CustomBinaryCodec.encodePaintBatchData(new PaintBatchDataMsg(chunk)));
-                chunk = new LinkedHashMap<>(CustomNetOps.MAX_BATCH_REQUEST);
+        long now = System.currentTimeMillis();
+        for (ServerPlayer player : server.getPlayerList().getPlayers()) {
+            UUID id = player.getUUID();
+            HexieCore.network().sendToPlayer(id, CustomNetOps.PAINT_MANIFEST_DELTA_S2C, deltaPayload);
+            for (String hash : pushedBlobs.keySet()) {
+                if (!sync.playerKnowsHash(id, hash)) {
+                    var session = ImageTransfers.server(player);
+                    session.accept(session.paints.offer(hash, now));
+                }
             }
-        }
-        if (!chunk.isEmpty()) {
-            HexieCore.network().sendToPlayer(playerId, CustomNetOps.PAINT_BATCH_DATA_S2C,
-                    CustomBinaryCodec.encodePaintBatchData(new PaintBatchDataMsg(chunk)));
         }
     }
 
@@ -1037,28 +1126,68 @@ public final class CustomNetworkHandlers {
     }
 
     private static void servePaintBatch(ServerPlayer player, List<String> hashes) {
-        MinecraftServer server = player.getServer();
-        if (server == null || hashes == null || hashes.isEmpty()) return;
-
-        var sync = FreePaintServerStore.syncPolicy();
-        List<String> requested = new ArrayList<>();
-        for (String raw : new LinkedHashSet<>(hashes)) {
-            if (requested.size() >= CustomNetOps.MAX_BATCH_REQUEST) break;
+        if (hashes == null || hashes.isEmpty()) return;
+        var session = ImageTransfers.server(player);
+        long now = System.currentTimeMillis();
+        for (String raw : hashes) {
             String hash = normalizeHash(raw);
-            if (hash != null) requested.add(hash);
+            if (hash != null) session.accept(session.paints.offer(hash, now));
         }
-        Map<String, byte[]> batch = sync.planBatchServe(player.getUUID(), requested,
-                CustomNetOps.MAX_BATCH_REQUEST, FreePaintServerStore::getVerifiedPaintBlob);
-        if (!batch.isEmpty()) sendPaintBatchChunked(player.getUUID(), batch);
-        List<String> missing = requested.stream().filter(hash -> !batch.containsKey(hash)).toList();
-        if (!missing.isEmpty()) {
-            // Explicitly inform requester instead of silent ignore, and request peer recovery for registered hashes.
-            sendPaintMissing(player, missing, false);
-            List<String> toRecover = FreePaintServerStore.beginPaintRecoveryRequests(server, missing);
-            if (!toRecover.isEmpty()) {
-                broadcastPaintMissingRecovery(server, toRecover);
+    }
+
+    /** Hashes stay on the game thread, with one bounded worker read per lane. */
+    static void pumpDownloads(ServerPlayer player, ImageTransfers.Session session) {
+        var lifecycle = FreePaintServerStore.lifecycle().orElse(null);
+        if (lifecycle == null) return;
+        UUID id = player.getUUID();
+        var paints = session.paints;
+        var requested = paints.begin(CustomNetOps.MAX_BATCH_REQUEST);
+        if (!requested.isEmpty() && !session.outgoing.submit(null, 0, () -> {
+            Map<String, byte[]> batch = new LinkedHashMap<>();
+            for (String hash : requested) {
+                lifecycle.getVerifiedPaintPng(hash).ifPresent(bytes -> batch.put(hash, bytes));
             }
-        }
+            return Stream.concat(ImageTransfers.paints(id, batch), Stream.of(Frame.action(() -> {
+                long now = System.currentTimeMillis();
+                List<String> missing = new ArrayList<>();
+                for (String hash : requested) {
+                    boolean sent = batch.containsKey(hash);
+                    if (paints.finish(hash, sent, now) && !sent) missing.add(hash);
+                }
+                FreePaintServerStore.syncPolicy().markPlayerKnown(id, batch.keySet());
+                if (!missing.isEmpty()) requestPaintRecovery(player, missing);
+            })));
+        }, paints::retry)) paints.retry();
+        pumpAsset(player, session, lifecycle, true);
+        pumpAsset(player, session, lifecycle, false);
+    }
+
+    private static void pumpAsset(ServerPlayer player, ImageTransfers.Session session,
+                                  CustomAssetLifecyclePolicy lifecycle, boolean sticker) {
+        var downloads = sticker ? session.stickers : session.assets;
+        var other = sticker ? session.assets : session.stickers;
+        var requested = downloads.begin(1, other);
+        if (requested.isEmpty()) return;
+        String hash = requested.get(0);
+        UUID id = player.getUUID();
+        var lane = sticker ? session.decals : session.bulk;
+        if (!lane.submit(null, 0, () -> {
+            var data = sticker ? lifecycle.getVerifiedStickerPng(hash) : lifecycle.getAsset(hash);
+            var frames = data.isPresent() ? ImageTransfers.download(id, hash, data.get()) : Stream.<Frame>empty();
+            return Stream.concat(frames, Stream.of(Frame.action(() -> {
+                long now = System.currentTimeMillis();
+                if (!downloads.finish(hash, data.isPresent(), now)) return;
+                if (data.isPresent()) {
+                    other.delivered(hash, now);
+                    if (sticker) FreePaintServerStore.syncPolicy().markPlayerKnown(id, hash);
+                } else if (sticker) {
+                    sendStickerImageMissing(player, hash);
+                    requestStickerImageRecovery(player.serverLevel(), hash, id);
+                } else if (lifecycle.isRegisteredPaintHash(hash)) {
+                    requestPaintRecovery(player, List.of(hash));
+                }
+            })));
+        }, downloads::retry)) downloads.retry();
     }
 
     private static void handlePaintRestore(ServerPlayer player, byte[] payload) {
@@ -1073,12 +1202,9 @@ public final class CustomNetworkHandlers {
 
         Optional<SaveBlobResult> restoredOpt = FreePaintServerStore.restorePaintBlob(server, hash, png);
         if (restoredOpt.isEmpty()) return;
-        SaveBlobResult res = restoredOpt.get();
-        // Push restored blob to all waiting online players (excluding redundant push back to restorer).
-        FreePaintServerStore.syncPolicy().onHashesEvicted(List.of(hash));
         FreePaintServerStore.syncPolicy().markPlayerKnown(player.getUUID(), hash);
-        broadcastPaintDelta(server, res.manifestVersion(), List.of(hash), List.of(),
-                List.of(), List.of(), Map.of(hash, png));
+        confirmStored(player.getUUID(), AssetKind.PAINT_PNG, hash);
+        paintStored(hash, player.getUUID());
     }
 
     private static void handleStickerUpsert(ServerPlayer player, byte[] payload) {
@@ -1092,7 +1218,7 @@ public final class CustomNetworkHandlers {
         StickerEntry entry = msg.entry();
         if (entry.mode() == StickerMode.DECAL && entry.decal().hasImage()
                 && !StickerServerStore.hasImage(entry.decal().imageHash())) {
-            requestStickerImageRecovery(player.serverLevel(), entry.decal().imageHash());
+            requestStickerImageRecovery(player.serverLevel(), entry.decal().imageHash(), null);
             player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
             return;
         }
@@ -1127,7 +1253,7 @@ public final class CustomNetworkHandlers {
             player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
             return;
         }
-        broadcastStickerImageToDimension(player.serverLevel(), saved.get(), pngBytes);
+        stickerAvailable(player, saved.get());
     }
 
     private static void handleStickerImageRequest(ServerPlayer player, byte[] payload) {
@@ -1136,9 +1262,8 @@ public final class CustomNetworkHandlers {
         if (msg == null) return;
         String hash = normalizeHash(msg.hash());
         if (hash == null) return;
-        StickerServerStore.loadImage(hash).ifPresentOrElse(
-                bytes -> sendStickerImageSync(player, hash, bytes),
-                () -> requestStickerImageRecovery(player.serverLevel(), hash));
+        var session = ImageTransfers.server(player);
+        session.accept(session.stickers.offer(hash, System.currentTimeMillis()));
     }
 
     private static void handleStickerImageRestore(ServerPlayer player, byte[] payload) {
@@ -1159,8 +1284,7 @@ public final class CustomNetworkHandlers {
         }
         if (!StickerServerStore.hasImage(hash)
                 && StickerServerStore.saveImage(hash, png).filter(hash::equals).isPresent()) {
-            broadcastStickerImageToDimension(level, hash, png);
-            STICKER_RECOVERY.markCompleted(dim, hash);
+            stickerAvailable(player, hash);
         }
     }
 
@@ -1364,9 +1488,42 @@ public final class CustomNetworkHandlers {
             if (msg.kind() == AssetKind.STICKER_PNG && !isHoldingStickerMode(player, StickerMode.DECAL)) return;
         }
 
+        if (msg.kind() == AssetKind.STICKER_PNG || msg.kind() == AssetKind.WORKBENCH_PNG
+                || msg.kind() == AssetKind.WORKBENCH_MESH) {
+            var session = ImageTransfers.server(player);
+            var lifecycle = lifecycleOpt.get();
+            UUID id = player.getUUID();
+            boolean accepted = session.incoming.submit(null, payload.length, () -> {
+                var result = session.staging.acceptChunk(id, msg.kind(), msg.hash(),
+                        msg.chunkIndex(), msg.totalChunks(), msg.data());
+                if (!result.accepted()) return Stream.of(Frame.action(session::reject));
+                if (!result.completed() || session.closed) return Stream.empty();
+                String hash = result.verifiedHash();
+                byte[] png = result.assembled();
+                boolean sticker = msg.kind() == AssetKind.STICKER_PNG;
+                boolean stored = sticker ? lifecycle.saveStickerPng(hash, png).isPresent()
+                        : lifecycle.saveWorkbenchAsset(msg.kind(), hash, png).isPresent();
+                return Stream.of(Frame.action(() -> {
+                    if (!stored) {
+                        LOGGER.warn("Rejected invalid {} upload from {}", msg.kind(), player.getScoreboardName());
+                        if (!stickerRecoveryUpload) player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
+                        return;
+                    }
+                    PaintRegistrySavedData.markDirty(player.serverLevel().getServer());
+                    if (sticker) stickerAvailable(player, hash);
+                    else confirmStored(id, msg.kind(), hash);
+                }));
+            }, session::reject);
+            if (!session.accept(accepted)) return;
+            if (stickerRecoveryUpload) {
+                IMAGE_RECOVERY.progress(new Image(normHash, dim), id, msg.chunkIndex(), System.currentTimeMillis());
+            }
+            return;
+        }
         UploadStagingPolicy.ChunkIngestResult ingest = lifecycleOpt.get().uploadStaging().acceptChunk(
                 player.getUUID(), msg.kind(), msg.hash(), msg.chunkIndex(), msg.totalChunks(), msg.data());
         if (!ingest.accepted()) {
+            ImageTransfers.server(player).reject();
             LOGGER.warn("Rejected {} chunk {}/{} from {}: {}",
                     msg.kind(), msg.chunkIndex(), msg.totalChunks(),
                     player.getScoreboardName(), ingest.rejectReason());
@@ -1382,10 +1539,12 @@ public final class CustomNetworkHandlers {
                 boolean wasMissing = !FreePaintServerStore.hasVerifiedPaintBlob(verifiedHash);
                 Optional<SaveBlobResult> saved = FreePaintServerStore.savePaintBlob(server, verifiedHash, full);
                 if (saved.isEmpty()) {
+                    player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
                     LOGGER.warn("Rejected invalid PAINT_PNG upload from {}", player.getScoreboardName());
                     return;
                 }
                 SaveBlobResult res = saved.get();
+                confirmStored(player.getUUID(), AssetKind.PAINT_PNG, res.hash());
                 if (wasMissing) {
                     FreePaintServerStore.syncPolicy().onHashesEvicted(List.of(res.hash()));
                 }
@@ -1393,29 +1552,6 @@ public final class CustomNetworkHandlers {
                 if ((res.newlyRegistered() || wasMissing) && server != null) {
                     broadcastPaintDelta(server, res.manifestVersion(), List.of(res.hash()), List.of(),
                             List.of(), List.of(), Map.of(res.hash(), full));
-                }
-            }
-            case STICKER_PNG -> {
-                if (stickerRecoveryUpload && StickerServerStore.hasImage(verifiedHash)) {
-                    STICKER_RECOVERY.markCompleted(dim, verifiedHash);
-                    return;
-                }
-                Optional<String> saved = StickerServerStore.saveImage(verifiedHash, full);
-                if (saved.isEmpty()) {
-                    LOGGER.warn("Rejected invalid STICKER_PNG upload from {}", player.getScoreboardName());
-                    if (!stickerRecoveryUpload) {
-                        player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
-                    }
-                    return;
-                }
-                broadcastStickerImageToDimension(player.serverLevel(), saved.get(), full);
-                if (stickerRecoveryUpload) {
-                    STICKER_RECOVERY.markCompleted(dim, verifiedHash);
-                }
-            }
-            case WORKBENCH_MESH, WORKBENCH_PNG -> {
-                if (FreePaintServerStore.saveWorkbenchAsset(msg.kind(), verifiedHash, full).isEmpty()) {
-                    LOGGER.warn("Rejected invalid {} upload from {}", msg.kind(), player.getScoreboardName());
                 }
             }
             case CRH_ARCHIVE -> {
@@ -1431,22 +1567,11 @@ public final class CustomNetworkHandlers {
         if (msg == null) return;
         String hash = normalizeHash(msg.hash());
         if (hash == null) return;
-        Optional<byte[]> bytesOpt = FreePaintServerStore.getAsset(hash);
-        if (bytesOpt.isEmpty()) {
-            bytesOpt = StickerServerStore.loadImage(hash);
-        }
-        if (bytesOpt.isPresent()) {
-            sendAssetResponse(player, hash, bytesOpt.get());
-            return;
-        }
-        MinecraftServer server = player.getServer();
-        if (server != null && FreePaintServerStore.manifestSnapshot(server).activePaintHashes().contains(hash)) {
-            sendPaintMissing(player, List.of(hash), false);
-            List<String> toRecover = FreePaintServerStore.beginPaintRecoveryRequests(server, List.of(hash));
-            if (!toRecover.isEmpty()) {
-                broadcastPaintMissingRecovery(server, toRecover);
-            }
-        }
+        var lifecycle = FreePaintServerStore.lifecycle().orElse(null);
+        if (lifecycle == null) return;
+        var session = ImageTransfers.server(player);
+        var queue = lifecycle.isRegisteredPaintHash(hash) ? session.paints : session.assets;
+        session.accept(queue.offer(hash, System.currentTimeMillis()));
     }
 
     // ---- Group 5: Moving-Carriage Custom Authoring Handlers (Strong-Typed Z0 Payloads, Zero SNBT) ----
@@ -1627,12 +1752,12 @@ public final class CustomNetworkHandlers {
                 entry = entry.withDecal(new DecalParams(
                         hash, entry.decal().width(), entry.decal().height(),
                         entry.decal().rotationDegrees(), entry.decal().offsetU(), entry.decal().offsetV()));
-                broadcastStickerImageToDimension(player.serverLevel(), hash, pngBytes);
+                stickerAvailable(player, hash);
             } else if (entry.decal().hasImage()) {
                 String norm = normalizeHash(entry.decal().imageHash());
                 if (norm == null || !StickerServerStore.hasImage(norm)) {
                     if (norm != null) {
-                        requestStickerImageRecovery(player.serverLevel(), norm);
+                        requestStickerImageRecovery(player.serverLevel(), norm, null);
                     }
                     player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
                     return;
@@ -1744,12 +1869,19 @@ public final class CustomNetworkHandlers {
         AssetChunkDownloadMsg msg = decodeClientSafe(
                 "ASSET_CHUNK_DN_S2C", payload, CustomBinaryCodec::decodeAssetChunkDownload);
         if (msg == null) return;
-        UploadStagingPolicy.ChunkIngestResult res = CLIENT_DOWNLOAD_STAGING.acceptChunk(
-                CLIENT_STAGING_KEY, AssetKind.WORKBENCH_MESH, msg.hash(),
-                msg.chunkIndex(), msg.totalChunks(), msg.data());
-        if (res.accepted() && res.completed() && res.assembled() != null) {
-            clientAssetReceiver.accept(res.verifiedHash(), res.assembled());
-        }
+        var session = ImageTransfers.client();
+        if (session == null) return;
+        Runnable retry = () -> clientChunkInterrupted.accept(msg.hash());
+        boolean accepted = session.incoming.submit(null, payload.length, () -> {
+            var result = session.staging.acceptChunk(CLIENT_STAGING_KEY, AssetKind.WORKBENCH_MESH,
+                    msg.hash(), msg.chunkIndex(), msg.totalChunks(), msg.data());
+            if (!result.accepted()) return Stream.of(Frame.action(retry));
+            if (!result.completed()) return Stream.empty();
+            byte[] bytes = result.assembled();
+            return Stream.of(Frame.action(() -> clientAssetReceiver.accept(result.verifiedHash(), bytes)));
+        }, retry);
+        if (accepted) clientChunkProgress.accept(msg.hash());
+        else retry.run();
     }
 
     private static void handleStickerChunkSyncClient(byte[] payload) {
@@ -1855,11 +1987,7 @@ public final class CustomNetworkHandlers {
                 }
             }
             if (!missing.isEmpty()) {
-                sendPaintMissing(player, missing, false);
-                List<String> toRecover = FreePaintServerStore.beginPaintRecoveryRequests(server, missing);
-                if (!toRecover.isEmpty()) {
-                    broadcastPaintMissingRecovery(server, toRecover);
-                }
+                requestPaintRecovery(player, missing, true);
             }
             player.displayClientMessage(Component.translatable(MSG_MISSING_IMAGE), true);
             return null;
@@ -1957,6 +2085,9 @@ public final class CustomNetworkHandlers {
                 }
             }
         }
+        // The editor may have queued freshly exported pixels before sending the edit.
+        var session = ImageTransfers.client();
+        if (session != null) out.keySet().removeIf(hash -> session.outgoing.contains(AssetKind.PAINT_PNG + ":" + hash));
         return out;
     }
 
@@ -2014,6 +2145,51 @@ public final class CustomNetworkHandlers {
     @FunctionalInterface
     private interface PlayerHandler {
         void handle(ServerPlayer player, byte[] payload);
+    }
+
+    private static void registerPaintEdit(PacketId id, PlayerHandler handler) {
+        PAINT_EDITS.put(CustomNetOps.spec(id).opcode(), handler);
+        registerAfterUploads(id, handler);
+    }
+
+    private static void handlePaintEditChunk(ServerPlayer player, byte[] payload) {
+        if (!canBuild(player) || payload.length > ImageTransfers.FRAME_BYTES) return;
+        var part = decodeSafe(player, "PAINT_EDIT_CHUNK_C2S", payload, CustomBinaryCodec::decodeAssetChunkDownload);
+        if (part == null || part.totalChunks() > 16) return;
+        var session = ImageTransfers.server(player);
+        UUID id = player.getUUID();
+        session.accept(session.incoming.submit(null, payload.length, () -> {
+            var result = session.edits.acceptChunk(id, part.hash(), part.chunkIndex(), part.totalChunks(),
+                    part.data(), System.currentTimeMillis());
+            if (!result.accepted()) return Stream.of(Frame.action(session::reject));
+            if (!result.completed()) return Stream.empty();
+            byte[] edit = result.assembled();
+            if (edit.length <= ImageTransfers.FRAME_BYTES) return Stream.empty();
+            byte[] body = Arrays.copyOfRange(edit, 1, edit.length);
+            return Stream.of(Frame.action(() -> {
+                PlayerHandler handler = PAINT_EDITS.get(edit[0]);
+                if (handler != null) handler.handle(player, body);
+            }));
+        }, session::reject));
+    }
+
+    private static void registerAfterUploads(PacketId id, PlayerHandler handler) {
+        registerC2S(id, (player, bytes) -> afterPlayerUploads(player, bytes.length, () -> handler.handle(player, bytes)));
+    }
+
+    private static boolean sendAfterUploads(PacketId id, byte[] bytes) {
+        var session = ImageTransfers.client();
+        if (session == null) return false;
+        Runnable send = () -> sendC2S(id, bytes);
+        if (id.equals(CustomNetOps.WORKBENCH_APPLY_C2S) || id.equals(CustomNetOps.CARRIAGE_WORKBENCH_APPLY_C2S)) {
+            return session.accept(session.bulk.afterPending(bytes.length, send, session::reject));
+        }
+        if (session.awaitStickerRepair) {
+            return session.accept(session.decals.afterPending(bytes.length,
+                    () -> session.accept(session.repairs.afterPending(bytes.length, send, session::reject)),
+                    session::reject));
+        }
+        return session.accept(session.decals.afterPending(bytes.length, send, session::reject));
     }
 
     private static void registerC2S(PacketId id, PlayerHandler handler) {

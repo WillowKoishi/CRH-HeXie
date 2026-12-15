@@ -9,7 +9,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -71,7 +70,6 @@ public final class CrhPanelStorage {
     public record SaveOutcome(Path file, int byteSize, List<PanelTexturePacker.Codec> chosenCodecs) {}
 
     private static final CrhPanelLibraryService LIBRARY = new CrhPanelLibraryService();
-    private static final Set<String> SESSION_UPLOADED_HASHES = ConcurrentHashMap.newKeySet();
     private static volatile String cachedDirSignature = "";
     private static volatile List<ItemStack> cachedCreativeStacks = List.of();
 
@@ -288,16 +286,14 @@ public final class CrhPanelStorage {
      * receives any referenced blobs cleanly.
      */
     public static void clearSessionUploads() {
-        SESSION_UPLOADED_HASHES.clear();
         cachedDirSignature = "";
         cachedCreativeStacks = List.of();
     }
 
     private static void uploadOncePerSession(String hash, byte[] png) {
         CustomClientAssetCache.putLocalBlob(hash, png);
-        if (!CustomClientAssetCache.serverKnowsHash(hash) && SESSION_UPLOADED_HASHES.add(hash)) {
+        if (!CustomClientAssetCache.serverKnowsHash(hash)) {
             CustomNetworkHandlers.sendAssetUpload(AssetKind.PAINT_PNG, hash, png);
-            CustomClientAssetCache.markServerKnowsHash(hash);
         }
     }
 
