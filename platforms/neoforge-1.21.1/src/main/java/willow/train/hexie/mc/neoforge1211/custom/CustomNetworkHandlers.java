@@ -718,7 +718,7 @@ public final class CustomNetworkHandlers {
         long now = System.currentTimeMillis();
         List<String> editorChecks = new ArrayList<>();
         for (String hash : missing) {
-            if (lifecycle.isRegisteredPaintHash(hash)) {
+            if (lifecycle.isPaintRecoveryCandidate(hash)) {
                 IMAGE_RECOVERY.request(new Image(hash, null), editing ? null : player.getUUID(), now);
                 if (editing && IMAGE_RECOVERY.queryPaintDirectly(player.getUUID(), hash, now)) {
                     editorChecks.add(hash);

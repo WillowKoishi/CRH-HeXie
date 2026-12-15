@@ -19,6 +19,7 @@ import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.FreePlaceCellData;
@@ -533,7 +534,8 @@ public final class ITrainsService {
         }
 
         boolean longitudinalFailed = !bogeyOutcome.failedLongitudinalOwners.isEmpty();
-        boolean attachmentsMutated = plan.attachmentsMutated() || spaceOutcome.attachmentsMutated();
+        boolean attachmentsMutated = spaceOutcome.attachmentsMutated()
+                || effectivePatches.stream().anyMatch(TypedCellPatch::hasAttachmentMutations);
         boolean bogeysMutated = plan.bogeysMutated()
                 && (bogeyOutcome.physicsMutated || (!longitudinalFailed && !effectivePatches.isEmpty()));
         int affectedCells = effectivePatches.size();
@@ -987,6 +989,21 @@ public final class ITrainsService {
                 continue;
             }
             BogeyEditDelta delta = bogeyDeltas.get(patch.cell());
+            TypedCellSnapshot orig = origByCell.get(patch.cell());
+            if (delta != null && BogeySupportResolver.findBogeyAttachment(patch.attachmentUpserts()) != null) {
+                List<AttachmentData> upserts = new ArrayList<>();
+                for (AttachmentData att : patch.attachmentUpserts()) {
+                    if (att.payload() instanceof BogeyAttachmentPayload bp) {
+                        att = AttachmentData.bogey(bp.withBogey(bp.bogey().withLongitudinal(delta.prevLongitudinal())));
+                        if (orig != null && orig.attachments().contains(att)) continue;
+                    }
+                    upserts.add(att);
+                }
+                TypedCellPatch adjusted = new TypedCellPatch(patch.cell(), patch.propertyUpdates(),
+                        patch.updatedPayload(), patch.clearNonStickerAttachments(), upserts, patch.attachmentRemovals());
+                if (!adjusted.isEmpty()) out.add(adjusted);
+                continue;
+            }
             CellPayload updated = patch.updatedPayloadOrNull();
             if (delta == null || updated == null) {
                 out.add(patch);
@@ -1004,7 +1021,6 @@ public final class ITrainsService {
                 continue;
             }
 
-            TypedCellSnapshot orig = origByCell.get(patch.cell());
             CellPayload baseline = null;
             if (orig != null) {
                 baseline = orig.payloadOrNull();

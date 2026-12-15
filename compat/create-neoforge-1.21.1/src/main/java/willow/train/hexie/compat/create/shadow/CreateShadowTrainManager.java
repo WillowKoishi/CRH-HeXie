@@ -85,6 +85,7 @@ import willow.train.hexie.mc.neoforge1211.consist.ServerCarriagePlayerManager;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabBridge;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
 import willow.train.hexie.running.dynamics.RouteBinding;
+import willow.train.hexie.running.dynamics.TractionPowerSources;
 import willow.train.hexie.running.feedback.ConsistMotionStep;
 import willow.train.hexie.running.feedback.TrainMotionFeedbackSink;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
@@ -118,6 +119,8 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
 
     private static final Map<UUID, ShadowRecord> SHADOWS = new ConcurrentHashMap<>();
+    // Index only active Create-track carriages. The dynamics solver queries by HeXie carriage UUID.
+    private static final Map<UUID, Carriage> SHADOW_CARRIAGES = new ConcurrentHashMap<>();
     // Local assemblies never appear in the Create registry, occupancy reports or schedule queries.
     private static final Map<UUID, ShadowRecord> LOCAL_ASSEMBLIES = new ConcurrentHashMap<>();
 
@@ -231,6 +234,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             return;
         }
         NeoForgeHexieServerState.addMotionFeedbackSink(INSTANCE);
+        if (CeeCompat.isLoaded()) {
+            TractionPowerSources.register((CarriageBlockSpace space) ->
+                    CeeCompat.hasLinePower(SHADOW_CARRIAGES.get(space.spaceId())));
+        }
         ConsistSavedData.setLegacyNameResolver(id ->
                 ShadowTrainSavedData.legacyName(ServerLifecycleHooks.getCurrentServer(), id));
         NeoForgeCarriageInteractionAdapter.addExternalHandler(CreateShadowTrainManager::handleCreateBlockInteraction);
@@ -573,6 +580,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
         }
         for (UUID trainId : List.copyOf(LOCAL_ASSEMBLIES.keySet())) removeLocal(trainId, true);
         SHADOWS.clear();
+        SHADOW_CARRIAGES.clear();
         PENDING_REBUILDS.clear();
     }
 
@@ -771,8 +779,7 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             rec.cachedPlannedHexieEdges = List.of();
         }
 
-        // 8. Probe optional CEE / PAW traction power, sync cached DynamicsSolver cruise speed & update PIS.
-        train.externalTractionPowered = probeExternalTractionPower(rec);
+        // 8. Sync cached DynamicsSolver cruise speed & update PIS.
         train.effectiveThrottle = train.throttle > 0.0 ? Math.clamp(train.throttle, 0.05, 1.0) : 1.0;
         long metaRev = state.metaRevision();
         double resolvedLimitKmh;
@@ -1888,6 +1895,9 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
 
         PENDING_REBUILDS.remove(topo.trainId());
         SHADOWS.put(topo.trainId(), rec);
+        for (var binding : rec.carriages) {
+            SHADOW_CARRIAGES.put(binding.carriageId, binding.createCarriage);
+        }
         CreateOccupancyBridge.onShadowAttached(topo.trainId());
         return rec;
     }
@@ -1948,6 +1958,10 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
     private static void removeShadow(UUID trainId, boolean flushCargo) {
         ShadowRecord rec = SHADOWS.remove(trainId);
         if (rec == null) return;
+        for (var binding : rec.carriages) {
+            // A split or merge may already have published a new binding for this UUID.
+            SHADOW_CARRIAGES.remove(binding.carriageId, binding.createCarriage);
+        }
         if (flushCargo) {
             syncTrainName(NeoForgeHexieServerState.simulationWorld(), rec, false);
             persistRuntimeProgressToConsole(ServerLifecycleHooks.getCurrentServer(),
@@ -2138,10 +2152,6 @@ public final class CreateShadowTrainManager implements TrainMotionFeedbackSink, 
             if (onTrain) count++;
         }
         return count;
-    }
-
-    private static boolean probeExternalTractionPower(ShadowRecord rec) {
-        return rec == null || CeeCompat.hasTractionPower(rec.train);
     }
 
     private static void updatePassengerDisplayCache(HexieShadowTrain train) {

@@ -16,7 +16,9 @@ import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.panel.ITrainsPresets;
 import willow.train.hexie.base.panel.PanelFacet;
 import willow.train.hexie.base.panel.PanelFramework;
+import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockId;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.CouplerCellData;
@@ -952,7 +954,7 @@ public final class ITrainsCarriageFacets {
             if (catMutated) appliedCategories++;
         }
 
-        // 11. BOGEY (bit 10) — P0-2 standalone bogeys + crh2a_head integrated bogeys
+        // 11. BOGEY (bit 10) — standalone, floor attachment or legacy integrated head
         int prevFloorHeight = resolveCurrentFloorHeight(targets.bogeys, running, runningFloorHeight);
         int newFloorHeight = prevFloorHeight;
         boolean bogeysMutated = false;
@@ -974,7 +976,8 @@ public final class ITrainsCarriageFacets {
                     curHead = wc.payloadAs(HeadCellData.Crh2Head.class).orElseGet(() -> defaultCrh2Head(bt.ownerSnapshot));
                     prevBogey = curHead.bogey().withHeadMounted(true);
                 } else {
-                    prevBogey = wc.payloadAs(BogeyCellData.class).orElse(bt.bogeyData);
+                    prevBogey = bt.attachment != null ? bt.bogeyData
+                            : wc.payloadAs(BogeyCellData.class).orElse(bt.bogeyData);
                 }
 
                 int prevCellHeight = prevBogey.floorHeight();
@@ -995,6 +998,11 @@ public final class ITrainsCarriageFacets {
                 if (bt.fromCrh2Head) {
                     HeadCellData.Crh2Head nextHead = curHead.withBogey(true, nextBogey.withHeadMounted(true));
                     cellChanged = wc.setPayload(nextHead);
+                } else if (bt.attachment != null) {
+                    cellChanged = !prevBogey.equals(nextBogey);
+                    if (cellChanged) {
+                        wc.bogeyUpdate = AttachmentData.bogey(bt.attachment.withBogey(nextBogey));
+                    }
                 } else {
                     cellChanged = wc.setPayload(nextBogey);
                 }
@@ -1030,7 +1038,7 @@ public final class ITrainsCarriageFacets {
             TypedCellPatch patch = wc.toPatchIfChanged();
             if (patch != null && !patch.isEmpty()) {
                 patchMap.put(patch.cell(), patch);
-                if (wc.clearedNonStickers) {
+                if (patch.hasAttachmentMutations()) {
                     attachmentsMutated = true;
                 }
             }
@@ -1132,6 +1140,7 @@ public final class ITrainsCarriageFacets {
         final BogeyCellData bogeyData;
         final boolean xAxis;
         final boolean fromCrh2Head;
+        final BogeyAttachmentPayload attachment;
         int runningBogeyIndex = -1;
 
         ResolvedBogeyTarget(
@@ -1140,13 +1149,14 @@ public final class ITrainsCarriageFacets {
                 TypedCellSnapshot ownerSnapshot,
                 BogeyCellData bogeyData,
                 boolean xAxis,
-                boolean fromCrh2Head) {
+                boolean fromCrh2Head, BogeyAttachmentPayload attachment) {
             this.ownerCell = ownerCell;
             this.mountCell = mountCell;
             this.ownerSnapshot = ownerSnapshot;
             this.bogeyData = bogeyData;
             this.xAxis = xAxis;
             this.fromCrh2Head = fromCrh2Head;
+            this.attachment = attachment;
         }
     }
 
@@ -1204,7 +1214,7 @@ public final class ITrainsCarriageFacets {
                 out.ss7dCarports.add(snap);
             }
 
-            // Bogey support detection (standalone bogeys + CRH2A head floor part==17 -> crh2a_head)
+            // Check each mount before deduplicating the multi-block host.
             ResolvedBogeyTarget bogeyTarget = resolveBogeySupportAt(snap, byCell, bogeyRegistry);
             if (bogeyTarget != null) {
                 bogeysByOwner.putIfAbsent(bogeyTarget.ownerCell, bogeyTarget);
@@ -1397,7 +1407,13 @@ public final class ITrainsCarriageFacets {
             boolean headMounted = snap.booleanProperty("head_mounted", raw.headMounted());
             BogeyCellData data = raw.headMounted() == headMounted ? raw : raw.withHeadMounted(headMounted);
             boolean xAxis = "x".equals(snap.propertyOrDefault("axis", "z"));
-            return new ResolvedBogeyTarget(snap.cell(), snap.cell(), snap, data, xAxis, false);
+            return new ResolvedBogeyTarget(snap.cell(), snap.cell(), snap, data, xAxis, false, null);
+        }
+
+        BogeyAttachmentPayload attached = BogeySupportResolver.findBogeyAttachment(snap.attachments());
+        if (attached != null) {
+            return new ResolvedBogeyTarget(snap.cell(), snap.cell(), snap,
+                    attached.bogey(), attached.xAxis(), false, attached);
         }
 
         // 2. CRH2A integrated head bogey via crh2a_head_floor (part == 17)
@@ -1420,7 +1436,7 @@ public final class ITrainsCarriageFacets {
             }
             BogeyCellData bogeyData = headOpt.get().bogey().withHeadMounted(true);
             return new ResolvedBogeyTarget(
-                    rootCell, snap.cell(), owner, bogeyData, BogeyTuning.isXAxis(floorFacing), true);
+                    rootCell, snap.cell(), owner, bogeyData, BogeyTuning.isXAxis(floorFacing), true, null);
         }
 
         return null;
@@ -1447,7 +1463,7 @@ public final class ITrainsCarriageFacets {
         }
         BogeyCellData bogeyData = headOpt.get().bogey().withHeadMounted(true);
         return new ResolvedBogeyTarget(
-                owner.cell(), mountCell, owner, bogeyData, BogeyTuning.isXAxis(normalizedFacing), true);
+                owner.cell(), mountCell, owner, bogeyData, BogeyTuning.isXAxis(normalizedFacing), true, null);
     }
 
     private static void orderBogeyTargets(
@@ -1965,6 +1981,7 @@ public final class ITrainsCarriageFacets {
         Optional<CellPayload> currentPayload;
         boolean payloadWritten;
         boolean clearedNonStickers;
+        AttachmentData bogeyUpdate;
 
         WorkingCell(TypedCellSnapshot original) {
             this.original = original;
@@ -2011,7 +2028,7 @@ public final class ITrainsCarriageFacets {
         TypedCellPatch toPatchIfChanged() {
             boolean propsChanged = !propUpdates.isEmpty();
             boolean payloadChanged = payloadWritten && !currentPayload.equals(original.payload());
-            if (!propsChanged && !payloadChanged && !clearedNonStickers) {
+            if (!propsChanged && !payloadChanged && !clearedNonStickers && bogeyUpdate == null) {
                 return null;
             }
             return new TypedCellPatch(
@@ -2019,7 +2036,7 @@ public final class ITrainsCarriageFacets {
                     propsChanged ? propUpdates : Map.of(),
                     payloadChanged ? currentPayload : Optional.empty(),
                     clearedNonStickers,
-                    List.of(),
+                    bogeyUpdate == null ? List.of() : List.of(bogeyUpdate),
                     Set.of()
             );
         }

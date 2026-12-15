@@ -319,7 +319,8 @@ public final class NeoForgeConsistRuntimeBridge {
     /** Broadcasts an incremental {@link SyncMessage.CellPatch} to every client currently tracking {@code carriageId}. */
     public static void broadcastCarriageCellPatch(UUID carriageId, long baseRevision, long newRevision,
                                                   List<SyncMessage.CellChange> changes) {
-        if (carriageId == null || changes == null || changes.isEmpty() || newRevision <= baseRevision) return;
+        // A revision-only patch keeps the next block edit in sync after an attachment-only edit.
+        if (carriageId == null || changes == null || newRevision <= baseRevision) return;
         for (var entry : SYNC_CLIENTS.entrySet()) {
             UUID playerId = entry.getKey();
             entry.getValue().client.patch(carriageId, baseRevision, newRevision, changes).ifPresent(patch ->

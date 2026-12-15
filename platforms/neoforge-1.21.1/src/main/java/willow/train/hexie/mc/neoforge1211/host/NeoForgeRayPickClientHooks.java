@@ -223,6 +223,9 @@ public final class NeoForgeRayPickClientHooks {
 
         var sp = ClientRayPicker.current(mc).worldHit();
         if (sp == null) return;
+        if ("bogey".equals(sp.kind()) && mc.player.getMainHandItem().isEmpty()) {
+            hand = InteractionHand.OFF_HAND;
+        }
         // Console control hits are handled strictly by unseated directClick (suppressing arm swing).
         if (sp.hasControlHit()) {
             return;

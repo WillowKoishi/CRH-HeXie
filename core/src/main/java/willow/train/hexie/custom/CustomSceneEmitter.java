@@ -772,6 +772,11 @@ public final class CustomSceneEmitter {
         return total > 0 && midAlpha * 4 >= total;
     }
 
+    /** A specular map uses its alpha channel for highlights, so every pixel must pass the cutout test. */
+    public static int workbenchCutoutThreshold(byte[] rgba, int width, int height) {
+        return isSpecularAlphaMapRgba(rgba, width, height) ? 0 : CUTOUT_ALPHA_THRESHOLD_BYTE;
+    }
+
     /**
      * Normalizes raw RGBA8 pixels for ModelWorkbench smooth texture upload verbatim to
      * {@code ModelWorkbenchGroups.ensureSmoothTextureUploaded} (L600-622):
@@ -798,14 +803,13 @@ public final class CustomSceneEmitter {
             System.arraycopy(rawRgba, 0, out, 0, byteCount);
             return out;
         }
-        boolean specularAlphaMap = isSpecularAlphaMapRgba(rawRgba, width, height);
+        int threshold = workbenchCutoutThreshold(rawRgba, width, height);
         for (int i = 0; i < byteCount; i += 4) {
             out[i] = rawRgba[i];
             out[i + 1] = rawRgba[i + 1];
             out[i + 2] = rawRgba[i + 2];
             int a = rawRgba[i + 3] & 0xFF;
-            int outA = specularAlphaMap ? 255 : (a < CUTOUT_ALPHA_THRESHOLD_BYTE ? 0 : 255);
-            out[i + 3] = (byte) outA;
+            out[i + 3] = (byte) (a < threshold ? 0 : 255);
         }
         return out;
     }
@@ -842,9 +846,16 @@ public final class CustomSceneEmitter {
     public static DynamicTextureSpec buildWorkbenchSmoothTextureSpec(String texHash, long revision,
                                                                      int width, int height,
                                                                      byte[] rawRgba, boolean translucent) {
-        byte[] normalized = normalizeWorkbenchSmoothRgba(rawRgba, width, height, translucent);
-        return DynamicTextureSpec.tightTopDown(
-                workbenchSmoothTextureId(texHash, translucent), revision, width, height, normalized);
+        String id = workbenchSmoothTextureId(texHash, translucent);
+        // Decoded images are tightly packed. Let the spec take the only defensive copy, including for cutouts.
+        if (rawRgba != null && width > 0 && height > 0 && rawRgba.length == 4L * width * height) {
+            if (translucent) return DynamicTextureSpec.tightTopDown(id, revision, width, height, rawRgba);
+            int threshold = workbenchCutoutThreshold(rawRgba, width, height);
+            return DynamicTextureSpec.tightTopDownCutout(id, revision, width, height, rawRgba, threshold);
+        }
+        // Preserve validation and trimming for callers supplying a padded buffer.
+        return DynamicTextureSpec.tightTopDown(id, revision, width, height,
+                normalizeWorkbenchSmoothRgba(rawRgba, width, height, translucent));
     }
 
     private record LampBucketKey(WorkbenchModels.LampMode mode, int quantizedIntensity)
@@ -1588,60 +1599,67 @@ public final class CustomSceneEmitter {
         // Verbatim to ModelWorkbenchGroups.java:536: protect legacy v1 non-glass meshes from accidental translucency.
         boolean legacyV1NonGlass = mesh.formatVersion() <= 1 && !ExternalModelImporter.isGlassName(nodeName);
         List<WorkbenchMeshData.MaterialGroup> mats = mesh.materials();
+        // The layer, opacity and texture override are fixed for this node. Share the resolved
+        // material (including its ID string) across consecutive faces of the same group.
+        WorkbenchMeshData.MaterialGroup previous = null;
+        String matId = null;
+        int argb = 0;
+        boolean trans = false;
         for (WorkbenchMeshData.Tri t : mesh.triangles()) {
             WorkbenchMeshData.MaterialGroup mg = (t.materialIndex() >= 0 && t.materialIndex() < mats.size())
                     ? mats.get(t.materialIndex()) : null;
-            // Exact Ref ModelWorkbenchGroups:544: explicit node textureHash ALWAYS overrides mesh material texture!
-            String chosenHash = hasOverride
-                    ? textureOverrideHash
-                    : (mg != null && mg.textureHash() != null ? mg.textureHash() : "");
-            String effectiveHash = (!chosenHash.isEmpty() && hasTexture.test(chosenHash)) ? chosenHash : "";
-            int argb = mg != null ? mg.argb() : 0xFFFFFFFF;
-            boolean autoTrans = mg != null && mg.translucent() && !legacyV1NonGlass;
-            boolean trans;
-            String matId;
-            if (forceFade) {
-                trans = true;
-                int baseAlpha = (argb >>> 24) & 0xFF;
-                if (layer == WorkbenchModels.RenderLayer.OPAQUE) {
-                    baseAlpha = 255;
-                } else if (layer == WorkbenchModels.RenderLayer.GLASS) {
-                    baseAlpha = Math.max(1, Math.min(255, Math.round(baseAlpha * clampedGlass)));
-                }
-                int fadedAlpha = Math.max(1, Math.min(255, Math.round(baseAlpha * opacityMul)));
-                argb = (fadedAlpha << 24) | (argb & 0x00FFFFFF);
-                matId = !effectiveHash.isEmpty()
-                        ? workbenchSmoothMaterialId(effectiveHash, true)
-                        : "hexie:window_glass";
-            } else {
-                switch (layer) {
-                    case OPAQUE -> {
-                        trans = false;
-                        argb = 0xFF000000 | (argb & 0x00FFFFFF);
-                        matId = !effectiveHash.isEmpty()
-                                ? workbenchSmoothTextureId(effectiveHash, false)
-                                : "solid";
+            if (matId == null || mg != previous) {
+                previous = mg;
+                // Exact Ref ModelWorkbenchGroups:544: explicit node textureHash ALWAYS overrides mesh material texture!
+                String chosenHash = hasOverride
+                        ? textureOverrideHash
+                        : (mg != null && mg.textureHash() != null ? mg.textureHash() : "");
+                String effectiveHash = (!chosenHash.isEmpty() && hasTexture.test(chosenHash)) ? chosenHash : "";
+                argb = mg != null ? mg.argb() : 0xFFFFFFFF;
+                boolean autoTrans = mg != null && mg.translucent() && !legacyV1NonGlass;
+                if (forceFade) {
+                    trans = true;
+                    int baseAlpha = (argb >>> 24) & 0xFF;
+                    if (layer == WorkbenchModels.RenderLayer.OPAQUE) {
+                        baseAlpha = 255;
+                    } else if (layer == WorkbenchModels.RenderLayer.GLASS) {
+                        baseAlpha = Math.max(1, Math.min(255, Math.round(baseAlpha * clampedGlass)));
                     }
-                    case CUTOUT -> {
-                        trans = false;
-                        matId = !effectiveHash.isEmpty()
-                                ? workbenchSmoothMaterialId(effectiveHash, false)
-                                : "cutout";
-                    }
-                    case GLASS -> {
-                        trans = true;
-                        int baseAlpha = (argb >>> 24) & 0xFF;
-                        int modulated = Math.max(1, Math.min(255, Math.round(baseAlpha * clampedGlass)));
-                        argb = (modulated << 24) | (argb & 0x00FFFFFF);
-                        matId = !effectiveHash.isEmpty()
-                                ? workbenchSmoothMaterialId(effectiveHash, true)
-                                : "hexie:window_glass";
-                    }
-                    default -> {
-                        trans = autoTrans;
-                        matId = !effectiveHash.isEmpty()
-                                ? workbenchSmoothMaterialId(effectiveHash, trans)
-                                : (trans ? "hexie:window_glass" : "solid");
+                    int fadedAlpha = Math.max(1, Math.min(255, Math.round(baseAlpha * opacityMul)));
+                    argb = (fadedAlpha << 24) | (argb & 0x00FFFFFF);
+                    matId = !effectiveHash.isEmpty()
+                            ? workbenchSmoothMaterialId(effectiveHash, true)
+                            : "hexie:window_glass";
+                } else {
+                    switch (layer) {
+                        case OPAQUE -> {
+                            trans = false;
+                            argb = 0xFF000000 | (argb & 0x00FFFFFF);
+                            matId = !effectiveHash.isEmpty()
+                                    ? workbenchSmoothTextureId(effectiveHash, false)
+                                    : "solid";
+                        }
+                        case CUTOUT -> {
+                            trans = false;
+                            matId = !effectiveHash.isEmpty()
+                                    ? workbenchSmoothMaterialId(effectiveHash, false)
+                                    : "cutout";
+                        }
+                        case GLASS -> {
+                            trans = true;
+                            int baseAlpha = (argb >>> 24) & 0xFF;
+                            int modulated = Math.max(1, Math.min(255, Math.round(baseAlpha * clampedGlass)));
+                            argb = (modulated << 24) | (argb & 0x00FFFFFF);
+                            matId = !effectiveHash.isEmpty()
+                                    ? workbenchSmoothMaterialId(effectiveHash, true)
+                                    : "hexie:window_glass";
+                        }
+                        default -> {
+                            trans = autoTrans;
+                            matId = !effectiveHash.isEmpty()
+                                    ? workbenchSmoothMaterialId(effectiveHash, trans)
+                                    : (trans ? "hexie:window_glass" : "solid");
+                        }
                     }
                 }
             }

@@ -47,14 +47,8 @@ public final class CeeCompat {
         }
     }
 
-    /**
-     * Checks live CEE traction power for {@code train}. Returns {@code true} whenever CEE is absent or
-     * the consist does not mount any CEE electric motor blocks.
-     */
-    public static boolean hasTractionPower(Train train) {
-        if (!isLoaded() || train == null) {
-            return true;
-        }
-        return CeeShadowTrainBridge.hasTractionPower(train);
+    /** Missing line power leaves the carriage at its normal wheel power. */
+    public static boolean hasLinePower(Carriage carriage) {
+        return carriage != null && isLoaded() && CeeShadowTrainBridge.hasLinePower(carriage);
     }
 }

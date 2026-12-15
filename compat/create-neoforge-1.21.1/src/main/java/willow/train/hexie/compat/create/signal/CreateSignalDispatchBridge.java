@@ -650,7 +650,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                 false,
                 !timetableConflict,
                 stationObs,
-                shadowOpt.map(s -> s.externalTractionPowered).orElse(true),
+                true, // CEE adjusts per-carriage wheel power. Base traction stays available.
                 ctcsLineLimitKmh);
     }
 
@@ -828,7 +828,7 @@ public final class CreateSignalDispatchBridge implements ExternalDispatchFeed {
                 shadow.waypointTransitionActive,
                 departurePermitted,
                 stationObs,
-                shadow.externalTractionPowered,
+                true, // Scheduled trains use the same per-carriage CEE boost as manual driving.
                 ctcsLineLimitKmh,
                 navDir);
     }

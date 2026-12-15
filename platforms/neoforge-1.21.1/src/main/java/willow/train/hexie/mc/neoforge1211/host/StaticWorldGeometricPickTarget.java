@@ -35,6 +35,7 @@ import willow.train.hexie.base.picking.ControlStepRepeater;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.PickableTarget;
 import willow.train.hexie.base.picking.SurfaceRay;
+import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.spatial.RayIndex;
 import willow.train.hexie.base.spatial.model.Cell;
@@ -56,9 +57,14 @@ import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchBlockEntity;
 import willow.train.hexie.mc.neoforge1211.custom.ModelWorkbenchColliderBlock;
 import willow.train.hexie.mc.neoforge1211.packs.Crh1AndCrh2DoorBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh1aAndSs7dHeadBlocks;
+import willow.train.hexie.mc.neoforge1211.packs.blocks.Crh2aHeadBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.blocks.PackEndFaceBlocks;
 import willow.train.hexie.mc.neoforge1211.packs.shared.PackHeadCollisionGeometry;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlock;
+import willow.train.hexie.mc.neoforge1211.running.BogeyAttachmentStore;
+import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlock;
+import willow.train.hexie.mc.neoforge1211.running.StandaloneBogeyBlockEntity;
+import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.mc.neoforge1211.running.UniversalCouplerBlockEntity;
 import willow.train.hexie.mc.neoforge1211.signage.ColoredBrushItem;
 import willow.train.hexie.mc.neoforge1211.signage.HeadNumberMenu;
@@ -307,7 +313,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (primitives.isEmpty()) {
             VoxelShape outline = state.getShape(level, pos, CollisionContext.empty());
             Vec3 local = hit.hitLocation().subtract(Vec3.atLowerCornerOf(pos));
-            if (!outline.isEmpty() && outline.bounds().inflate(1e-6).contains(local)) {
+            if (!outline.isEmpty() && ("bogey".equals(hit.kind()) || outline.bounds().inflate(1e-6).contains(local))) {
                 appendShapeBoxes(primitives, outline, pos);
             } else {
                 ConsoleKind kind = NeoForgeRayPickBridge.resolveConsoleKind(state);
@@ -400,14 +406,60 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
                               float partialTick, BlockPos[] plotBounds) {
         SurfaceRay surfaceRay = new SurfaceRay(
                 new Vec(eye.x, eye.y, eye.z), new Vec(dir.x, dir.y, dir.z));
-        return TARGETS.nearest(surfaceRay, maxDistance, (cursor, limit) -> {
-            if (plotBounds != null && plotBounds.length >= 2 &&
-                    (cursor.getX() < plotBounds[0].getX() || cursor.getX() > plotBounds[1].getX()
-                    || cursor.getY() < plotBounds[0].getY() || cursor.getY() > plotBounds[1].getY()
-                    || cursor.getZ() < plotBounds[0].getZ() || cursor.getZ() > plotBounds[1].getZ())) return null;
+        boolean bogeyTool = ClientRayPicker.targetsBogey(false);
+        Hit best = TARGETS.nearest(surfaceRay, maxDistance, (cursor, limit) -> {
+            if (!insidePlot(cursor, plotBounds)) return null;
             if (!NeoForgeRayPickBridge.isChunkLoaded(level, cursor)) return null;
-            return intersect(level, cursor, level.getBlockState(cursor), eye, dir, surfaceRay, limit, partialTick);
+            var state = level.getBlockState(cursor);
+            if (state.getBlock() instanceof StandaloneBogeyBlock) {
+                if (!bogeyTool || !(level.getBlockEntity(cursor) instanceof StandaloneBogeyBlockEntity be)) return null;
+                return pickBogey(cursor, be.bogeyData(),
+                        state.getValue(StandaloneBogeyBlock.HORIZONTAL_AXIS) == Direction.Axis.X, null, surfaceRay, limit);
+            }
+            if (bogeyTool && HeadNumberMenu.isCrh2aHeadBlock(state)
+                    && level.getBlockEntity(cursor) instanceof Crh2aHeadBlocks.Crh2aHeadBlockEntity head
+                    && head.bogeyEnabled()) {
+                var facing = NeoForgeLevelBlockSpace.toFace(horizontalFacing(state));
+                var mount = BogeySupportResolver.crh2aHeadMountCell(NeoForgeLevelBlockSpace.toCell(cursor), facing);
+                return pickBogey(NeoForgeLevelBlockSpace.toBlockPos(mount), head.bogey(), facing.dx() != 0,
+                        facing, surfaceRay, limit);
+            }
+            return intersect(level, cursor, state, eye, dir, surfaceRay, limit, partialTick);
         }, Hit::distance);
+        if (!bogeyTool) return best;
+        // Attachments may live on arbitrary vanilla blocks, outside the special-block index.
+        double range = maxDistance + MovingPartRay.BOGEY_PICK_MARGIN;
+        int maxChunkX = (int) Math.floor(eye.x + range) >> 4;
+        int maxChunkZ = (int) Math.floor(eye.z + range) >> 4;
+        for (int cx = (int) Math.floor(eye.x - range) >> 4; cx <= maxChunkX; cx++) {
+            for (int cz = (int) Math.floor(eye.z - range) >> 4; cz <= maxChunkZ; cz++) {
+                for (var bp : BogeyAttachmentStore.clientEntriesInChunk(cx, cz)) {
+                    BlockPos pos = NeoForgeLevelBlockSpace.toBlockPos(bp.anchorCell());
+                    if (!insidePlot(pos, plotBounds) || eye.distanceToSqr(Vec3.atCenterOf(pos)) > range * range
+                            || !NeoForgeRayPickBridge.isChunkLoaded(level, pos) || level.isEmptyBlock(pos)) continue;
+                    Hit hit = pickBogey(pos, bp.bogey(), bp.xAxis(), null, surfaceRay,
+                            best == null ? maxDistance : best.distance());
+                    if (hit != null) best = hit;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static boolean insidePlot(BlockPos pos, BlockPos[] bounds) {
+        return bounds == null || bounds.length < 2
+                || (pos.getX() >= bounds[0].getX() && pos.getX() <= bounds[1].getX()
+                && pos.getY() >= bounds[0].getY() && pos.getY() <= bounds[1].getY()
+                && pos.getZ() >= bounds[0].getZ() && pos.getZ() <= bounds[1].getZ());
+    }
+
+    private static Hit pickBogey(BlockPos pos, BogeyCellData data, boolean xAxis, Face headFacing,
+                                  SurfaceRay ray, double limit) {
+        var gear = NeoForgeWorldRenderBridge.pickBogey(NeoForgeLevelBlockSpace.toCell(pos), data, xAxis, headFacing, ray, limit);
+        if (gear == null) return null;
+        var payload = new StaticHitPayload(pos, NeoForgeLevelBlockSpace.toDirection(gear.face()),
+                NeoForgeRayPickBridge.toVec3(gear.point()), "bogey");
+        return new Hit(Category.CARBODY_OPENING, STATIC_WORLD_UUID, "bogey", gear.distance(), gear.point(), false, payload);
     }
 
     private static RayIndex<BlockPos> TARGETS = new RayIndex<>();
@@ -439,7 +491,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
     static void addTarget(BlockPos pos, BlockState state) {
         removeTarget(pos);
         Block b = state.getBlock();
-        double pad = b instanceof ModelWorkbenchBlock ? 24 :
+        double pad = b instanceof ModelWorkbenchBlock ? 24 : b instanceof StandaloneBogeyBlock ? MovingPartRay.BOGEY_PICK_MARGIN :
                 b instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock || b instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock
                         || HeadNumberMenu.isCrh2aHeadBlock(state)
                         ? 8.5 : 3;
@@ -827,6 +879,7 @@ public final class StaticWorldGeometricPickTarget implements PickableTarget {
         if (state == null || state.isAir()) return false;
         return GEOMETRIC_CANDIDATE_CACHE.computeIfAbsent(state.getBlock(), block -> {
             if (block instanceof UniversalCouplerBlock
+                    || block instanceof StandaloneBogeyBlock
                     || block instanceof PackEndFaceBlocks.EndFaceCouplerBlockBase
                     || block instanceof Crh1aAndSs7dHeadBlocks.Crh1aHeadBlock
                     || block instanceof Crh1aAndSs7dHeadBlocks.Ss7dHeadBlock

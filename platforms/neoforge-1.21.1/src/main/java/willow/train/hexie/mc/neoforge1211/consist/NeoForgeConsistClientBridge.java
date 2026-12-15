@@ -29,6 +29,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.HitResult;
@@ -55,6 +56,7 @@ import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockId;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.FreePaintOmniCellData;
 import willow.train.hexie.base.space.payload.FreePaintPanelCellData;
 import willow.train.hexie.base.space.payload.FreePaintRoofCellData;
@@ -85,9 +87,11 @@ import willow.train.hexie.custom.sticker.StickerData.StickerEntry;
 import willow.train.hexie.custom.sticker.StickerData.StickerMode;
 import willow.train.hexie.custom.sticker.StickerData.WindowParams;
 import willow.train.hexie.custom.sticker.StickerPlaneMath;
+import willow.train.hexie.interaction.CarriageInteractionEngine;
 import willow.train.hexie.mc.neoforge1211.base.HexieSounds;
 import willow.train.hexie.mc.neoforge1211.base.VehicleConfig;
 import willow.train.hexie.mc.neoforge1211.builder.HarmonyMediaItem;
+import willow.train.hexie.mc.neoforge1211.compat.CopycatPanels;
 import willow.train.hexie.mc.neoforge1211.custom.CustomClientHooks;
 import willow.train.hexie.mc.neoforge1211.custom.CustomNetworkHandlers;
 import willow.train.hexie.mc.neoforge1211.custom.CustomStickerItem;
@@ -107,7 +111,9 @@ import willow.train.hexie.mc.neoforge1211.signage.client.PassengerPanelModels;
 import willow.train.hexie.mc.neoforge1211.traincontrol.NeoForgeCabClientController;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.RenderSubmission;
+import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.bogey.BogeyTuning;
+import willow.train.hexie.running.bogey.WrenchSessionController;
 import willow.train.hexie.running.kinematics.VehicleConstraintSolver;
 import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 import willow.train.hexie.running.runtime.TrainSimulationWorld;
@@ -477,8 +483,8 @@ public final class NeoForgeConsistClientBridge {
             if (PERSISTENT_ATTACHMENTS.putIfAbsent(carId, msg) == null) {
                 PersistentCarriageBlockStore.sealInitialAttachmentsIfMissing(carId, msg);
             }
-            SESSION_ATTACHMENTS.put(carId, msg);
             synchronized (ORCHESTRATOR_LOCK) {
+                SESSION_ATTACHMENTS.put(carId, msg);
                 orchestrator().setAttachments(carId, msg.attachments());
                 markConsistSnapshotDirty();
             }
@@ -686,14 +692,18 @@ public final class NeoForgeConsistClientBridge {
     }
 
     private static void propagateAttachmentsToOrchestrator(UUID carriageId, long expectedGen) {
-        attachmentsFor(carriageId).ifPresent(att -> {
-            synchronized (ORCHESTRATOR_LOCK) {
-                if (expectedGen == SESSION_GENERATION.get()) {
-                    orchestrator().setAttachments(carriageId, att.attachments());
-                    markConsistSnapshotDirty();
-                }
-            }
-        });
+        synchronized (ORCHESTRATOR_LOCK) {
+            if (expectedGen != SESSION_GENERATION.get()) return;
+            if (restoreCachedAttachments(orchestrator(), carriageId)) markConsistSnapshotDirty();
+        }
+    }
+
+    // Read and apply under ORCHESTRATOR_LOCK so a disk seed cannot overwrite a newer session packet.
+    private static boolean restoreCachedAttachments(ConsistVisualOrchestrator orch, UUID carriageId) {
+        CarriageAttachmentsMsg cached = attachmentsFor(carriageId).orElse(null);
+        if (cached == null) return false;
+        orch.setAttachments(carriageId, cached.attachments());
+        return true;
     }
 
     private static boolean needsBake(CarriageBody<CarriageCollisionVolume> body) {
@@ -877,8 +887,13 @@ public final class NeoForgeConsistClientBridge {
     }
 
     public static CarriageRayScene.Hit pickCarriage(SurfaceRay ray, double reach, float partial, long tick) {
+        return pickCarriage(ray, reach, partial, tick, null);
+    }
+
+    public static CarriageRayScene.Hit pickCarriage(SurfaceRay ray, double reach, float partial, long tick,
+                                                    UUID wrenchCarriage) {
         synchronized (ORCHESTRATOR_LOCK) {
-            return pickScene.pick(ray, reach, partial, tick, orchestrator);
+            return pickScene.pick(ray, reach, partial, tick, orchestrator, wrenchCarriage);
         }
     }
 
@@ -954,6 +969,9 @@ public final class NeoForgeConsistClientBridge {
             for (ClientCarriagePose curr : CURR_POSES.values()) {
                 UUID carId = curr.carriageId();
                 ClientCarriagePose prev = PREV_POSES.get(carId);
+                // AOI exit drops the render car but may leave server tracking active.
+                // The first pose back can be the only update, with no new body or attachments.
+                if (prev == null) restoreCachedAttachments(orch, carId);
                 RenderPose currBodyPose = ActionGroupGraph.toRenderPose(curr.bodyPose());
                 Vec currPos = currBodyPose.translation();
                 Quat currRot = currBodyPose.rotation().normalize();
@@ -1319,6 +1337,42 @@ public final class NeoForgeConsistClientBridge {
                 rp.rotation().x(), rp.rotation().y(), rp.rotation().z(), rp.rotation().w()));
     }
 
+    /** The empty main-hand event precedes the off-hand event and can cancel both hands. */
+    public static boolean hasCarriageTool(Player player, InteractionHand hand) {
+        if (player == null) return false;
+        if (ITrainsItem.boardHand(player, hand) != null) return true;
+        ItemStack stack = player.getItemInHand(hand);
+        if (hand == InteractionHand.MAIN_HAND && stack.isEmpty()) stack = player.getOffhandItem();
+        return stack.getItem() instanceof HarmonyWrenchItem
+                || (stack.getItem() instanceof HarmonyMediaItem media && !media.isLoadedOrPrefab(stack));
+    }
+
+    static boolean isWrenchDecoration(UUID carriageId, Cell cell, BlockStateData state) {
+        return state != null && CopycatPanels.isCladding(state.blockId()) && !hasExternalInteraction(state)
+                && !isWrenchTarget(carriageId, cell, state);
+    }
+
+    private static boolean isWrenchTarget(UUID carriageId, Cell cell, BlockStateData state) {
+        if (state == null) return false;
+        if (CarriageDynamicVisualEmitter.isStandaloneBogeyBlock(state)
+                || BogeySupportResolver.isCrh2aHeadBogeyFloor(state)
+                || CarriageInteractionEngine.isWrenchPart(state)) return true;
+        var attachments = attachmentsFor(carriageId).orElse(null);
+        if (attachments != null) {
+            for (var entry : attachments.attachments()) {
+                if (cell.equals(entry.anchorCell()) && entry.data().payload() instanceof BogeyAttachmentPayload) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Use the held tool once, without also clicking a world block behind the train. */
+    private static void useCarriageTool(Minecraft mc, InteractionHand hand, InputEvent.InteractionKeyMappingTriggered event) {
+        if (mc.gameMode == null) return;
+        event.setSwingHand(mc.gameMode.useItem(mc.player, hand).shouldSwing());
+        event.setCanceled(true);
+    }
+
     /** Unified Z0 client raycast forwarding player right-clicks on running carriages to server. */
     private static void onUseItemInput(InputEvent.InteractionKeyMappingTriggered event) {
         if (!event.isUseItem() || CURR_POSES.isEmpty()) return;
@@ -1332,24 +1386,49 @@ public final class NeoForgeConsistClientBridge {
 
         InteractionHand hand = event.getHand();
         ItemStack held = mc.player.getItemInHand(hand);
-        if (held.getItem() instanceof HarmonyMediaItem || held.getItem() instanceof ITrainsItem) {
-            return;
-        }
+        if (held.getItem() instanceof HarmonyMediaItem) return;
 
-        var bestHit = ClientRayPicker.current(mc).carriageHit();
+        var picker = ClientRayPicker.current(mc);
+        var bestHit = picker.carriageHit();
         if (bestHit == null) return;
 
         var hitBody = BODY_CACHE.body(bestHit.carriageId()).orElse(null);
         BlockStateData hitCellData = hitBody != null ? hitBody.cells().get(bestHit.localCell()) : null;
+        InteractionHand board = ITrainsItem.boardHand(mc.player, hand);
+        if (board != null) {
+            // ITrainsItem.use performs the authoritative carriage pick and permission check on the server.
+            if (hitCellData != null && CopycatPanels.supports(hitCellData.blockId())) useCarriageTool(mc, board, event);
+            return;
+        }
         ItemStack offhandItem = mc.player.getOffhandItem();
         boolean sneaking = mc.player.isShiftKeyDown();
+        if (hand == InteractionHand.MAIN_HAND && held.isEmpty() && offhandItem.getItem() instanceof HarmonyWrenchItem
+                && hitCellData != null && CopycatPanels.isCladding(hitCellData.blockId())) {
+            hand = InteractionHand.OFF_HAND;
+            held = offhandItem;
+        }
+        if (held.getItem() instanceof HarmonyWrenchItem
+                && isWrenchDecoration(bestHit.carriageId(), bestHit.localCell(), hitCellData)) {
+            var target = sneaking ? null : picker.behindCopycat(bestHit.carriageId());
+            var targetState = target == null ? null : hitBody.cells().get(target.localCell());
+            if (target != null && isWrenchTarget(target.carriageId(), target.localCell(), targetState)) {
+                bestHit = target;
+                hitCellData = targetState;
+            } else if (sneaking || HarmonyWrenchItem.mode(held) != WrenchSessionController.Mode.HEIGHT) {
+                useCarriageTool(mc, hand, event);
+                return;
+            }
+            // Height applies to the whole carriage. The visible panel itself is a valid target.
+        }
         boolean emptyHandInteractive = isEmptyHandInteractiveTarget(bestHit, hitCellData, sneaking, offhandItem);
 
         // Do not let an empty MAIN_HAND swallow an OFF_HAND tool/brush/sticker on non-empty-hand-interactive cells.
         if (hand == InteractionHand.MAIN_HAND && held.isEmpty()
                 && !offhandItem.isEmpty()
                 && !emptyHandInteractive) {
-            return;
+            if (!(offhandItem.getItem() instanceof HarmonyWrenchItem)) return;
+            hand = InteractionHand.OFF_HAND;
+            held = offhandItem;
         }
 
         // Running-carriage CustomStickerItem placement (1:1 params + Ctrl 16x16 snap + deferred PNG upload)
@@ -1435,6 +1514,12 @@ public final class NeoForgeConsistClientBridge {
             }
         }
 
+        // This event is cancelled below. Give client-side editors the same hit before
+        // forwarding the single interaction to the server, without tracing the moving car again.
+        var localUse = externalClientInteraction;
+        if (localUse != null && hitCellData != null && !hitCellData.blockId().isHexie()) {
+            hand = localUse.interact(mc.player, hand, bestHit, hitCellData);
+        }
         InteractMsg msg = new InteractMsg(
                 bestHit.trainId(), bestHit.carriageId(), bestHit.localCell(),
                 bestHit.hitFace(), bestHit.localPoint(),
@@ -1449,11 +1534,29 @@ public final class NeoForgeConsistClientBridge {
         event.setCanceled(true);
     }
 
+    @FunctionalInterface
+    public interface ExternalClientInteraction {
+        /** Return the hand used locally so the server receives the same hand. */
+        InteractionHand interact(Player player, InteractionHand hand, ConsistPickTarget.HitPayload hit, BlockStateData state);
+    }
+
+    private static volatile ExternalClientInteraction externalClientInteraction;
+
+    public static void setExternalClientInteraction(ExternalClientInteraction interaction) {
+        externalClientInteraction = interaction;
+    }
+
     private static volatile java.util.function.Predicate<BlockStateData> externalInteractiveBlockPredicate;
 
     /** Registers an optional predicate marking non-HeXie carriage blocks interactive on empty-hand right-click. */
     public static void setExternalInteractiveBlockPredicate(java.util.function.Predicate<BlockStateData> predicate) {
         externalInteractiveBlockPredicate = predicate;
+    }
+
+    private static boolean hasExternalInteraction(BlockStateData state) {
+        if (willow.train.hexie.running.coupler.CouplerCatalog.instance().resolveExternal(state).isPresent()) return true;
+        var ext = externalInteractiveBlockPredicate;
+        return ext != null && ext.test(state);
     }
 
     private static boolean isEmptyHandInteractiveTarget(
@@ -1473,9 +1576,7 @@ public final class NeoForgeConsistClientBridge {
             return false;
         }
         if (!cellData.blockId().isHexie()) {
-            if (willow.train.hexie.running.coupler.CouplerCatalog.instance().resolveExternal(cellData).isPresent()) return true;
-            var ext = externalInteractiveBlockPredicate;
-            return (ext != null && ext.test(cellData)) || MovingBlockInteractions.supports(cellData);
+            return hasExternalInteraction(cellData) || MovingBlockInteractions.supports(cellData);
         }
         String path = cellData.blockId().path();
         if (path.contains("door")

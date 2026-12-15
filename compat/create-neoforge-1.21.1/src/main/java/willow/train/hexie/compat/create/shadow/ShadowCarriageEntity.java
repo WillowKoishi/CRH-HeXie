@@ -483,7 +483,7 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
                 // Create normally runs this on both sides before ticking movement behaviours.
                 c.tickStorage(this);
                 if (getCarriage() != null && !c.getActors().isEmpty()) {
-                    syncPantographSwitches(c);
+                    syncActorSettings(c);
                     tickActors();
                 }
             }
@@ -544,19 +544,26 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
         super.applyLocalTransforms(matrixStack, partialTicks);
     }
 
-    private long lastSwitchRevision = Long.MIN_VALUE;
+    private long lastActorRevision = Long.MIN_VALUE;
 
-    private void syncPantographSwitches(Contraption contraption) {
+    private void syncActorSettings(Contraption contraption) {
         var body = hexieCarriageId().flatMap(NeoForgeConsistClientBridge::clientBody).orElse(null);
-        if (body == null || lastSwitchRevision == body.contentRevision()) return;
+        if (body == null || lastActorRevision == body.contentRevision()) return;
         boolean ready = true;
+        boolean displaysChanged = false;
         for (var actor : contraption.getActors()) {
             var ctx = actor.getRight();
             if (ctx == null || ctx.blockEntityData == null
-                    || !ctx.blockEntityData.contains(PantographMounting.EXPANDABLE)) continue;
+                    || !(ctx.blockEntityData.contains(PantographMounting.EXPANDABLE)
+                    || ctx.blockEntityData.contains("DisplaySettings"))) continue;
             BlockPos pos = ctx.localPos;
             var data = body.cells().get(new Cell(pos.getX(), pos.getY(), pos.getZ()));
-            if (data == null || !PantographMounting.isPaw(data.blockId()) || data.payload().isEmpty()) continue;
+            if (data == null || data.payload().isEmpty()) continue;
+            if (NavigatorDisplay.isDisplay(data.blockId())) {
+                displaysChanged |= NavigatorDisplay.applySettings(actor, data);
+                continue;
+            }
+            if (!PantographMounting.isPaw(data.blockId())) continue;
             var be = contraption.getBlockEntityClientSide(pos);
             if (be == null) {
                 ready = false;
@@ -568,7 +575,8 @@ public final class ShadowCarriageEntity extends CarriageContraptionEntity
             ctx.blockEntityData.putBoolean(PantographMounting.EXPANDABLE, expanded);
             mount.hexie$setExpandable(expanded);
         }
-        if (ready) lastSwitchRevision = body.contentRevision();
+        if (displaysChanged) contraption.resetClientContraption();
+        if (ready) lastActorRevision = body.contentRevision();
     }
 
     private Quat rotationAt(float partialTicks) {

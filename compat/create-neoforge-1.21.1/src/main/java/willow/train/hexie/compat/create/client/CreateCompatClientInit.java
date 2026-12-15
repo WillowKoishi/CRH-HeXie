@@ -17,6 +17,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import willow.train.hexie.compat.create.blocks.CreateTrackRegistries;
 import willow.train.hexie.compat.create.blocks.SemaphoreEntityInit;
 import willow.train.hexie.compat.create.railx.RailxCompat;
+import willow.train.hexie.compat.create.shadow.NavigatorDisplay;
 import willow.train.hexie.compat.create.shadow.ShadowCarriageContraption;
 import willow.train.hexie.compat.create.shadow.ShadowCarriageEntity;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
@@ -66,6 +67,7 @@ public final class CreateCompatClientInit {
         NeoForgeModelMeshCompiler.setExternalDynamicBlockFilter(ShadowCarriageContraption::isCreateDynamicRenderedBlock);
         NeoForgeModelMeshCompiler.setExternalBlockStateTransform(ShadowCarriageContraption::transformStaticCarbodyState);
         NeoForgeConsistClientBridge.setExternalInteractiveBlockPredicate(ShadowCarriageContraption::isCreateInteractiveBlockData);
+        NeoForgeConsistClientBridge.setExternalClientInteraction(NavigatorDisplay::interact);
         // Yield console direct-click when holding a Create ScheduleItem or sneaking empty-hand so timetable
         // insertion/extraction always reaches the server even when aiming directly at a handle or button.
         NeoForgeCabClientController.setExternalDirectClickBypassPredicate((mc, hand, sneaking) -> {

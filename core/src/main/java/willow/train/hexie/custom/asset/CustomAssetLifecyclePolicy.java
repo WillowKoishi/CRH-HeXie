@@ -235,16 +235,15 @@ public final class CustomAssetLifecyclePolicy {
         this.uploadStaging = new UploadStagingPolicy(this.clockMs);
         Path root = store.rootDir().orElse(null);
         if (root != null) {
-            this.paintBlobStore = new ContentAddressedBlobStore(
-                    root.resolve(AssetKind.PAINT_PNG.subDir()),
-                    AssetKind.PAINT_PNG.extension(),
-                    MAX_PAINT_PNG_BYTES,
-                    bytes -> PaintImageCodec.decodeAndValidate(bytes) != null);
+            // CRH archives deduplicate by hash. The same PNG can be referenced by several
+            // consumers even when the archive stores it under just one of their kinds.
+            Path paints = root.resolve(AssetKind.PAINT_PNG.subDir());
+            Path stickers = root.resolve(AssetKind.STICKER_PNG.subDir());
+            Path workbench = root.resolve(AssetKind.WORKBENCH_PNG.subDir());
+            this.paintBlobStore = paintStore(paints, stickers, workbench);
             this.stickerBlobStore = new ContentAddressedBlobStore(
-                    root.resolve(AssetKind.STICKER_PNG.subDir()),
-                    AssetKind.STICKER_PNG.extension(),
-                    MAX_STICKER_PNG_BYTES,
-                    StickerImageValidation::isValid);
+                    stickers, AssetKind.STICKER_PNG.extension(), MAX_STICKER_PNG_BYTES,
+                    StickerImageValidation::isValid, paints, workbench);
         } else {
             this.paintBlobStore = null;
             this.stickerBlobStore = null;
@@ -337,6 +336,11 @@ public final class CustomAssetLifecyclePolicy {
 
     // ---- Content-Addressed Asset Storage (Verified & Self-Healing) ----
 
+    private static ContentAddressedBlobStore paintStore(Path directory, Path... alternateDirectories) {
+        return new ContentAddressedBlobStore(directory, AssetKind.PAINT_PNG.extension(), MAX_PAINT_PNG_BYTES,
+                bytes -> PaintImageCodec.decodeAndValidate(bytes) != null, alternateDirectories);
+    }
+
     /**
      * Validates a FreePaint 16x16 or 32x32 PNG (&lt;= 16 KiB), durably stores/repairs it in
      * {@link ContentAddressedBlobStore} and {@link ContentAssetStore}, and registers its SHA-256 hash
@@ -347,6 +351,11 @@ public final class CustomAssetLifecyclePolicy {
     }
 
     public synchronized Optional<SaveBlobResult> savePaintPng(String expectedHash, byte[] pngBytes) {
+        return savePaintPng(expectedHash, pngBytes, paintBlobStore);
+    }
+
+    private Optional<SaveBlobResult> savePaintPng(String expectedHash, byte[] pngBytes,
+                                                  ContentAddressedBlobStore destination) {
         if (pngBytes == null || pngBytes.length == 0 || pngBytes.length > MAX_PAINT_PNG_BYTES) {
             return Optional.empty();
         }
@@ -359,8 +368,8 @@ public final class CustomAssetLifecyclePolicy {
             return Optional.empty();
         }
         try {
-            if (paintBlobStore != null) {
-                String stored = paintBlobStore.put(actualHex, pngBytes);
+            if (destination != null) {
+                String stored = destination.put(actualHex, pngBytes);
                 if (!actualHex.equals(stored)) {
                     return Optional.empty();
                 }
@@ -611,6 +620,12 @@ public final class CustomAssetLifecyclePolicy {
         return AssetHash.isValidHex(hash) && activePaintHashes.contains(hash);
     }
 
+    /** A paint request can refer to a PNG indexed under another kind by a blueprint. */
+    public synchronized boolean isPaintRecoveryCandidate(String hash) {
+        return AssetHash.isValidHex(hash) && (activePaintHashes.contains(hash)
+                || store.indexedPngKind(new AssetHash(hash), MAX_PAINT_PNG_BYTES).isPresent());
+    }
+
     /**
      * Tracks registered-but-missing paint hashes awaiting peer restoration with bounded cooldown so only
      * registered hashes are requested from clients without spamming broadcasts.
@@ -626,7 +641,7 @@ public final class CustomAssetLifecyclePolicy {
             if (pendingPaintRecovery.size() >= MAX_PAINT_RECOVERY_REQUESTS) {
                 break;
             }
-            if (!isRegisteredPaintHash(hash) || hasVerifiedPaintPng(hash)) {
+            if (!isPaintRecoveryCandidate(hash) || hasVerifiedPaintPng(hash)) {
                 continue;
             }
             Long prev = pendingPaintRecovery.get(hash);
@@ -643,13 +658,13 @@ public final class CustomAssetLifecyclePolicy {
     public List<String> missingRegisteredPaints(Collection<String> hashes) {
         List<String> missing = new ArrayList<>();
         for (String hash : hashes) {
-            if (isRegisteredPaintHash(hash) && !hasVerifiedPaintPng(hash)) missing.add(hash);
+            if (isPaintRecoveryCandidate(hash) && !hasVerifiedPaintPng(hash)) missing.add(hash);
         }
         return List.copyOf(missing);
     }
 
     public synchronized boolean canAcceptPaintRestore(String hash) {
-        return isRegisteredPaintHash(hash) && !hasVerifiedPaintPng(hash);
+        return isPaintRecoveryCandidate(hash) && !hasVerifiedPaintPng(hash);
     }
 
     /** Repairs a registered-but-missing paint PNG from a verified client copy. */
@@ -657,10 +672,15 @@ public final class CustomAssetLifecyclePolicy {
         if (!canAcceptPaintRestore(expectedHash) || pngBytes == null) {
             return Optional.empty();
         }
-        if (!expectedHash.equals(ContentAddressedBlobStore.sha256(pngBytes))) {
-            return Optional.empty();
+        // Repair the file used by the content index so that subsequent CRH exports
+        // and restarts see the recovered bytes under the original persistent kind.
+        ContentAddressedBlobStore destination = paintBlobStore;
+        AssetKind kind = store.indexedPngKind(new AssetHash(expectedHash), MAX_PAINT_PNG_BYTES)
+                .orElse(AssetKind.PAINT_PNG);
+        if (paintBlobStore != null && kind != AssetKind.PAINT_PNG) {
+            destination = paintStore(store.rootDir().orElseThrow().resolve(kind.subDir()));
         }
-        return savePaintPng(expectedHash, pngBytes);
+        return savePaintPng(expectedHash, pngBytes, destination);
     }
 
     public Optional<byte[]> getAsset(String hash) {
@@ -669,23 +689,12 @@ public final class CustomAssetLifecyclePolicy {
         }
         AssetHash ah = new AssetHash(hash);
         AssetKind kind = store.isClosed() ? null : store.kindOf(ah).orElse(null);
-        if (paintBlobStore != null) {
-            if (kind == AssetKind.PAINT_PNG) {
-                return Optional.ofNullable(paintBlobStore.getVerified(hash));
-            }
-            byte[] paintHit = paintBlobStore.getVerified(hash);
-            if (paintHit != null) {
-                return Optional.of(paintHit);
-            }
+        if (kind == null) return Optional.empty();
+        if (paintBlobStore != null && kind == AssetKind.PAINT_PNG) {
+            return Optional.ofNullable(paintBlobStore.getVerified(hash));
         }
-        if (stickerBlobStore != null) {
-            if (kind == AssetKind.STICKER_PNG) {
-                return Optional.ofNullable(stickerBlobStore.getVerified(hash));
-            }
-            byte[] stickerHit = stickerBlobStore.getVerified(hash);
-            if (stickerHit != null) {
-                return Optional.of(stickerHit);
-            }
+        if (stickerBlobStore != null && kind == AssetKind.STICKER_PNG) {
+            return Optional.ofNullable(stickerBlobStore.getVerified(hash));
         }
         try {
             return store.get(ah);
@@ -700,17 +709,12 @@ public final class CustomAssetLifecyclePolicy {
         }
         AssetHash ah = new AssetHash(hash);
         AssetKind kind = store.isClosed() ? null : store.kindOf(ah).orElse(null);
+        if (kind == null) return false;
         if (paintBlobStore != null && kind == AssetKind.PAINT_PNG) {
             return paintBlobStore.hasVerified(hash);
         }
         if (stickerBlobStore != null && kind == AssetKind.STICKER_PNG) {
             return stickerBlobStore.hasVerified(hash);
-        }
-        if (paintBlobStore != null && paintBlobStore.hasVerified(hash)) {
-            return true;
-        }
-        if (stickerBlobStore != null && stickerBlobStore.hasVerified(hash)) {
-            return true;
         }
         return store.exists(ah);
     }

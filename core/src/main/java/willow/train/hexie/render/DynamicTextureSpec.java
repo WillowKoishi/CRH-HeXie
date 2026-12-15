@@ -56,6 +56,18 @@ public final class DynamicTextureSpec {
                 RowOrder.TOP_DOWN, Format.SRGB8_ALPHA8, rgba);
     }
 
+    /** Apply the alpha test to the private pixel copy before publishing it. A threshold of zero forces opacity. */
+    public static DynamicTextureSpec tightTopDownCutout(
+            String textureId, long revision, int width, int height, byte[] rgba, int alphaThreshold) {
+        if (alphaThreshold < 0 || alphaThreshold > 255) throw new IllegalArgumentException("Invalid alpha threshold");
+        DynamicTextureSpec spec = tightTopDown(textureId, revision, width, height, rgba);
+        byte[] pixels = spec.rgbaPixels;
+        for (int i = 3, end = width * height * 4; i < end; i += 4) {
+            pixels[i] = (byte) ((pixels[i] & 0xFF) < alphaThreshold ? 0 : 255);
+        }
+        return spec;
+    }
+
     public String textureId() { return textureId; }
     public long revision() { return revision; }
     public int width() { return width; }

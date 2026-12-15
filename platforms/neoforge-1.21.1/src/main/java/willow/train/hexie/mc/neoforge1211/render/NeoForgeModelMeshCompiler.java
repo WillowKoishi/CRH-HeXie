@@ -1348,22 +1348,22 @@ public final class NeoForgeModelMeshCompiler implements PartTriangleSource {
             for (int i = 0, n = specialCells.size(); i < n; i++) {
                 SpecialCarriageCell sc = specialCells.get(i);
                 if (sc.raw().blockId().isHexie() || !(sc.state().getBlock() instanceof EntityBlock eb)) continue;
-                boolean panel = CopycatPanels.supports(sc.raw().blockId());
-                // Even an unfilled panel needs its default material slots to emit geometry.
-                if (!panel && sc.raw().payload().isEmpty()) continue;
+                boolean copycat = CopycatPanels.supports(sc.raw().blockId());
+                // Even an unfilled Copycat needs its default material slots to emit geometry.
+                if (!copycat && sc.raw().payload().isEmpty()) continue;
                 try {
                     BlockEntity be = eb.newBlockEntity(sc.pos(), sc.state());
                     if (be == null) continue;
                     if (sc.raw().payload().isPresent()) {
                         CompoundTag tag = BlockEntityPayloadCodec.toCompoundTag(
                                 sc.raw().blockId(), sc.raw().payload().get(), sc.state(), sc.pos());
-                        if (panel) {
+                        if (copycat) {
                             // Create's disk-load path validates the consumed item and can clear a valid
                             // material from a visual snapshot. Read as client data while still detached.
                             try {
                                 be.handleUpdateTag(tag, level.registryAccess());
                             } catch (RuntimeException ex) {
-                                HexieNeoForgeMod.LOGGER.warn("Using default panel material for {} at {}",
+                                HexieNeoForgeMod.LOGGER.warn("Using default copycat material for {} at {}",
                                         sc.raw().blockId(), sc.pos(), ex);
                                 be = eb.newBlockEntity(sc.pos(), sc.state());
                                 if (be == null) continue;

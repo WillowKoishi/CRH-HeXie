@@ -540,8 +540,8 @@ public final class CustomClientAssetManager {
             if (needsPixels) {
                 int w = paint != null ? paint.width() : sticker.getWidth();
                 int h = paint != null ? paint.height() : sticker.getHeight();
-                int[] pixels = paint != null ? paint.argbPixels() : sticker.getRGB(0, 0, w, h, null, 0, w);
-                RgbaImage image = new RgbaImage(w, h, argbToRgba(pixels), generation() + 1);
+                byte[] rgba = paint != null ? argbToRgba(paint.argbPixels()) : readRgba(sticker);
+                RgbaImage image = new RgbaImage(w, h, rgba, generation() + 1);
                 synchronized (decodedImageLock) {
                     changed |= decodedImages.putIfAbsent(key, image) == null;
                 }
@@ -830,8 +830,7 @@ public final class CustomClientAssetManager {
                 negativeImageHashes.add(key);
                 return null;
             }
-            int[] argb = img.getRGB(0, 0, imgW, imgH, null, 0, imgW);
-            RgbaImage decoded = new RgbaImage(imgW, imgH, argbToRgba(argb), generation());
+            RgbaImage decoded = new RgbaImage(imgW, imgH, readRgba(img), generation());
             synchronized (decodedImageLock) {
                 RgbaImage existing = decodedImages.putIfAbsent(key, decoded);
                 if (existing != null) return existing;
@@ -1793,6 +1792,16 @@ public final class CustomClientAssetManager {
             return defaultOmniFaces.computeIfAbsent(safe, f ->
                     new RgbaImage(16, 16, argbToRgba(OmniConfig.generateDefaultPixels(f, 16)), 1L));
         }
+    }
+
+    private static byte[] readRgba(BufferedImage image) {
+        int width = image.getWidth(), height = image.getHeight();
+        // For straight-alpha sRGB PNGs the raster returns RGBA band order, even though storage is ABGR.
+        // Other color models still need getRGB's conversion (including unpremultiplication).
+        if (image.getType() == BufferedImage.TYPE_4BYTE_ABGR && image.getColorModel().getColorSpace().isCS_sRGB()) {
+            return (byte[]) image.getRaster().getDataElements(0, 0, width, height, null);
+        }
+        return argbToRgba(image.getRGB(0, 0, width, height, null, 0, width));
     }
 
     public static byte[] argbToRgba(int[] argb) {

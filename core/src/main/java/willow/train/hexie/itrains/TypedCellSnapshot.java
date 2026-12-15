@@ -312,12 +312,12 @@ public record TypedCellSnapshot(
     }
 
     /**
-     * Returns {@code true} iff this cell carries any non-sticker attachment (such as surface signage
-     * or third-party attachments) that {@link TypedCellPatch#clearNonStickerAttachments()} would remove.
+     * Whether {@link TypedCellPatch#clearNonStickerAttachments()} would remove anything.
+     * Panel cleanup preserves stickers and bogey mounts.
      */
     public boolean hasNonStickerAttachments() {
         for (AttachmentData att : attachments) {
-            if (!(att.payload() instanceof StickerAttachmentPayload)) {
+            if (TypedCellPatch.clearedByPanelEdit(att)) {
                 return true;
             }
         }
@@ -461,8 +461,7 @@ public record TypedCellSnapshot(
         if (patch.hasAttachmentMutations()) {
             Map<UUID, AttachmentData> byId = new LinkedHashMap<>(attachments.size() + patch.attachmentUpserts().size());
             for (AttachmentData att : attachments) {
-                if (patch.clearNonStickerAttachments()
-                        && !(att.payload() instanceof StickerAttachmentPayload)) {
+                if (patch.clearNonStickerAttachments() && TypedCellPatch.clearedByPanelEdit(att)) {
                     continue;
                 }
                 byId.put(att.attachmentId(), att);

@@ -230,6 +230,16 @@ public final class ContentAssetStore implements AutoCloseable {
         return m == null ? Optional.empty() : Optional.of(m.kind);
     }
 
+    /** Consult only the index when deciding whether to request a missing PNG from a peer. */
+    public synchronized Optional<AssetKind> indexedPngKind(AssetHash hash, int maxBytes) {
+        MutableMeta m = metadata.get(hash);
+        if (m == null || m.sizeBytes <= 0 || m.sizeBytes > maxBytes) return Optional.empty();
+        return switch (m.kind) {
+            case PAINT_PNG, STICKER_PNG, WORKBENCH_PNG -> Optional.of(m.kind);
+            default -> Optional.empty();
+        };
+    }
+
     public synchronized Optional<BlobMeta> meta(AssetHash hash) {
         requireOpen();
         if (hash == null) {

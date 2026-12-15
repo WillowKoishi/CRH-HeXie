@@ -21,6 +21,7 @@ import willow.train.hexie.base.math.Mat4;
 import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.spatial.model.Cell;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.consist.hunting.HuntingFrame;
@@ -382,6 +383,34 @@ public final class ConsistVisualOrchestrator {
         MovingPartRay ray = new MovingPartRay(localRay, reach, partial, triangles);
         dynamics.pickMovingParts(carriageId, cell, state, ray);
         return ray;
+    }
+
+    /** The anchor is a floor cell. Only the gear follows the interpolated rail support. */
+    public MovingPartRay.Hit pickBogey(UUID carriageId, Cell mount, BogeyCellData data, boolean xAxis,
+                                        BlockStateData top, SurfaceRay ray, double reach, float partial) {
+        Car car = cars.get(carriageId);
+        if (triangles == null || car == null || !car.playback.initialized()
+                || !MovingPartRay.nearBogey(mount, ray, reach)) return null;
+        var window = car.playback.window(partial);
+        Vec expected = new Vec(mount.x(), mount.y(), mount.z()).add(BogeyRenderEmitter.modelOrigin(data, xAxis));
+        int index = 0;
+        for (var entry : window.to().payload().bogeys().entrySet()) {
+            int slot = index++;
+            // Match the displaced mount, including half-block offsets at cell boundaries.
+            if (entry.getValue().bodyMount().translation().subtract(expected).lengthSquared() > 1e-6) continue;
+            var sample = sampleBogey(window, entry.getKey(), entry.getValue());
+            var support = CarriageDynamicVisualEmitter.applyHuntingToBogeyPose(
+                    sample.support(), sampleHunting(window), slot);
+            var cached = car.bogeyEvalCache.get(entry.getKey());
+            double speed = cached == null ? 0 : cached.signedSpeedBpt;
+            var parts = BogeyRenderEmitter.emitParts(sample.modelId(), sample.wheelDegrees(), sample.reversed(),
+                    relativeMount(support, sample.bodyMount()), true, speed,
+                    QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
+            var pick = new MovingPartRay(ray, reach, partial, triangles);
+            pick.testBogey(mount, data, xAxis, top, support, parts);
+            return pick.nearest();
+        }
+        return null;
     }
 
     /** Reads exact live rendered coupler animation state for unified client picking. */

@@ -1,6 +1,7 @@
 package willow.train.hexie.running.bogey;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -384,7 +385,11 @@ public final class BogeySupportResolver {
     /** Finds the first {@link BogeyAttachmentPayload} bound to {@code cell} in {@code space}, or {@code null}. */
     public static BogeyAttachmentPayload findBogeyAttachment(BlockSpace space, Cell cell) {
         if (space == null || cell == null || !space.inBounds(cell)) return null;
-        for (AttachmentData att : space.attachmentsAt(cell)) {
+        return findBogeyAttachment(space.attachmentsAt(cell));
+    }
+
+    public static BogeyAttachmentPayload findBogeyAttachment(Collection<AttachmentData> attachments) {
+        for (AttachmentData att : attachments) {
             if (att != null && att.payload() instanceof BogeyAttachmentPayload bp) {
                 return bp;
             }
@@ -652,7 +657,7 @@ public final class BogeySupportResolver {
         return state.payloadAs(BogeyCellData.class).isPresent();
     }
 
-    private static BogeyCellData defaultStandaloneBogeyData(BlockStateData state, BogeyRegistry registry) {
+    public static BogeyCellData defaultStandaloneBogeyData(BlockStateData state, BogeyRegistry registry) {
         BlockId id = state.blockId();
         String typeId = "";
         if (registry != null) {

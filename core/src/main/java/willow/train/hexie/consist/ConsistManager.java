@@ -14,7 +14,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import willow.train.hexie.base.math.Point3;
+import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.running.coupler.CouplerCatalog;
@@ -339,6 +341,8 @@ public final class ConsistManager {
         // Commit all state.
         for (int i = 0; i < orderedCarriages.size(); i++) {
             UUID cid = orderedCarriages.get(i);
+            // Older saves may have updated the carriage height but left the attached tops behind.
+            syncAttachedBogeyHeights(resolvedSpaces.get(i), resolvedDefs.get(i).floorHeight());
             definitions.put(cid, resolvedDefs.get(i));
             spaces.put(cid, resolvedSpaces.get(i));
             commandedByCarriage.put(cid, TrainCommand.NEUTRAL);
@@ -503,12 +507,24 @@ public final class ConsistManager {
         return topology;
     }
 
+    private static boolean syncAttachedBogeyHeights(CarriageBlockSpace space, int floorHeight) {
+        boolean changed = false;
+        for (var entry : space.anchoredAttachments()) {
+            if (entry.attachment().payload() instanceof BogeyAttachmentPayload bp
+                    && bp.bogey().floorHeight() != floorHeight) {
+                space.putAttachment(entry.anchorCell(),
+                        AttachmentData.bogey(bp.withBogey(bp.bogey().withFloorHeight(floorHeight))));
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     /**
      * Atomically updates a single carriage's canonical floor height ({@code 10..30}, {@code DEFAULT=20},
      * {@code ORIGINAL=24 -> 0.4074}) on BOTH its canonical unshifted {@link CarriageDefinition} via
      * {@link CarriageDefinition#withFloorHeight(int)} AND every typed {@link BogeyCellData} / enabled
-     * {@link HeadCellData.Crh2Head} cell in its {@link CarriageBlockSpace} — zero cumulative vertical
-     * drift and zero SNBT.
+     * {@link HeadCellData.Crh2Head} cell and floor-mounted {@link BogeyAttachmentPayload}.
      */
     public ConsistTopology setCarriageFloorHeight(UUID trainId, UUID carriageId, int floorHeight) {
         Objects.requireNonNull(trainId, "trainId");
@@ -553,6 +569,8 @@ public final class ConsistManager {
             }
         }
 
+        // The top compensates body lift using its stored height. Update the space revision as well.
+        anyCellChanged |= syncAttachedBogeyHeights(space, floorHeight);
         if (defChanged || anyCellChanged) {
             entry.revision++;
             entry.cachedSnapshot = null;

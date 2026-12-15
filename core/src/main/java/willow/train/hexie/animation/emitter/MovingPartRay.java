@@ -1,5 +1,9 @@
 package willow.train.hexie.animation.emitter;
 
+import willow.train.hexie.animation.bogey.BogeyRenderEmitter;
+import willow.train.hexie.animation.graph.CarriageRenderEmitter;
+import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.render.ModelPartRef;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
@@ -15,6 +19,17 @@ import willow.train.hexie.render.RenderPose;
 
 /** Intersect the actual part in its rendered pose. Distances stay in the incoming ray's units. */
 public final class MovingPartRay {
+    /** Broad phase around a floor mount, including the long wheelbase and offset of a QJ. */
+    public static final double BOGEY_PICK_MARGIN = 5;
+
+    static boolean nearBogey(Cell mount, SurfaceRay ray, double reach) {
+        Vec delta = new Vec(mount.x() + .5, mount.y() + .5, mount.z() + .5).subtract(ray.origin());
+        double lengthSquared = ray.direction().lengthSquared();
+        if (lengthSquared == 0) return false;
+        double t = Math.max(0, Math.min(reach, delta.dot(ray.direction()) / lengthSquared));
+        return delta.subtract(ray.direction().scale(t)).lengthSquared() <= BOGEY_PICK_MARGIN * BOGEY_PICK_MARGIN;
+    }
+
     public record Hit(Cell owner, String path, Vec point, Face face, double distance, PickSubPart part) {}
 
     private final SurfaceRay ray;
@@ -36,6 +51,22 @@ public final class MovingPartRay {
     }
 
     public Hit nearest() { return nearest; }
+
+    /** Gear rotates under the body. The mechanical top is independently placed in the floor cell. */
+    void testBogey(Cell mount, BogeyCellData data, boolean xAxis, BlockStateData top,
+                   RenderPose support, java.util.List<ModelPartRef> parts) {
+        for (ModelPartRef part : parts) {
+            test(mount, "bogey", support.compose(part.localPose()),
+                    meshes.surface(part.geometryId(), part.materialId()), PickSubPart.DEFAULT);
+        }
+        if (top == null) return;
+        var placement = BogeyRenderEmitter.computeTopPlacement(data, xAxis, true);
+        var pose = RenderPose.translated(mount.x(), mount.y(), mount.z())
+                .compose(CarriageDynamicVisualEmitter.buildBolsterLocalPose(placement, xAxis));
+        String geometry = CarriageRenderEmitter.blockStateGeometryId(top)
+                + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX;
+        test(mount, "bogey", pose, meshes.surface(geometry, "cutout"), PickSubPart.DEFAULT);
+    }
 
     void test(Cell owner, String path, ActionGroupFrame frame) {
         RenderPose pose = frame.currentPose();

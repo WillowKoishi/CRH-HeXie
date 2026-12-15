@@ -74,9 +74,6 @@ public final class HexieShadowTrain extends Train {
         strictSignals = enabled;
     }
 
-    /** External traction power availability (e.g. CEE catenary/pantograph when present; defaults to true). */
-    public boolean externalTractionPowered = true;
-
     /** Latest Create schedule throttle multiplier (1.0 = full line speed). */
     public double effectiveThrottle = 1.0;
 

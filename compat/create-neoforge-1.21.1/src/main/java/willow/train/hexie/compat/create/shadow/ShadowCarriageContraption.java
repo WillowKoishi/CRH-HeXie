@@ -22,6 +22,7 @@ import com.simibubi.create.content.kinetics.base.KineticBlockEntity;
 import com.simibubi.create.content.logistics.depot.MountedDepotInteractionBehaviour;
 import com.simibubi.create.content.processing.burner.BlazeBurnerBlock;
 import com.simibubi.create.content.trains.entity.CarriageContraption;
+import com.simibubi.create.foundation.blockEntity.SmartBlockEntity;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -103,7 +104,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                     || block instanceof BlazeBurnerBlock || block instanceof PortableStorageInterfaceBlock
                     || movement instanceof FluidTankMovementBehavior
                     || interaction instanceof ConductorBlockInteractionBehavior
-                    || PantographMounting.isPaw(id) || isNavigatorDisplay(id)
+                    || PantographMounting.isPaw(id) || NavigatorDisplay.isDisplay(id)
                     || (movement != null && (RailwaysCompat.isTrainEquipment(movement)
                             || CeeCompat.isMovingEquipment(state)));
 
@@ -124,12 +125,6 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                     && !isCreateDynamicRenderedBlock(state) && !AllBlocks.STEAM_WHISTLE_EXTENSION.has(state)
                     && !CeeCompat.isCeeManagedBlock(state)) return null;
             return new Projection(equipment && movement != null, interaction, cargo);
-        }
-
-        // CRN's display settings require a movement context even on a stationary train.
-        private static boolean isNavigatorDisplay(BlockId id) {
-            return "createrailwaysnavigator".equals(id.namespace())
-                    && ("advanced_display".equals(id.path()) || id.path().startsWith("advanced_display_"));
         }
     }
 
@@ -275,6 +270,16 @@ public final class ShadowCarriageContraption extends CarriageContraption {
         changedBlocks.add(pos.immutable());
     }
 
+    /** CRN edits the block map and actor NBT directly, bypassing the usual entity.setBlock callback. */
+    public void recordDisplayChanges(Set<BlockPos> positions) {
+        for (BlockPos pos : positions) {
+            var info = blocks.get(pos);
+            if (info == null) continue;
+            var id = BuiltInRegistries.BLOCK.getKey(info.state().getBlock());
+            if (NavigatorDisplay.isDisplay(new BlockId(id.getNamespace(), id.getPath()))) recordChange(pos, info);
+        }
+    }
+
     // Create normally writes Disabled on disassembly. A shadow may be saved or rebuilt while moving.
     void captureSwitches(BlockPos pos) {
         var info = blocks.get(pos);
@@ -325,7 +330,9 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                 }
                 String switchKey = controls ? DISABLED
                         : PantographMounting.isPaw(current.blockId()) ? PantographMounting.EXPANDABLE : null;
-                if (switchKey != null && info.nbt() != null && info.nbt().contains(switchKey)) {
+                if (NavigatorDisplay.isDisplay(current.blockId())) {
+                    next = NavigatorDisplay.saveSettings(next, info);
+                } else if (switchKey != null && info.nbt() != null && info.nbt().contains(switchKey)) {
                     CompoundTag tag = current.payload().map(payload -> BlockEntityPayloadCodec.toCompoundTag(
                             current.blockId(), payload, original, pos)).orElseGet(CompoundTag::new);
                     if (!tag.contains("id")) tag.putString("id", info.nbt().getString("id"));
@@ -390,6 +397,7 @@ public final class ShadowCarriageContraption extends CarriageContraption {
 
         TrainCargoManager freshCargo = new TrainCargoManager();
         List<StructureBlockInfo> cargoBlocks = new ArrayList<>();
+        List<SmartBlockEntity> displays = new ArrayList<>();
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
 
@@ -449,7 +457,9 @@ public final class ShadowCarriageContraption extends CarriageContraption {
                     : mcState;
             StructureBlockInfo info = new StructureBlockInfo(localPos, capturedState, beTag);
             this.blocks.put(localPos, info);
-            if (tempBe != null) {
+            if (tempBe instanceof SmartBlockEntity display && NavigatorDisplay.isDisplay(data.blockId())) {
+                displays.add(display);
+            } else if (tempBe != null) {
                 // The client applies this tag after clearing kinetic speed. Keep the saved cell intact.
                 if (!projection.actor() && tempBe instanceof KineticBlockEntity kinetic) kinetic.setSpeed(0);
                 // Even an empty update tag selects the normal client BE path instead of legacy full NBT.
@@ -478,6 +488,17 @@ public final class ShadowCarriageContraption extends CarriageContraption {
             if (projection.interaction() != null) interactors.put(localPos, projection.interaction());
             if (projection.cargo()) cargoBlocks.add(info);
             if (block instanceof SeatBlock) seats.add(localPos);
+        }
+        // CRN's saved controller can refer to a previous layout. Let all panels see their
+        // neighbours before taking the client snapshot, since controllers also update peers.
+        for (var display : displays) display.lazyTick();
+        for (var display : displays) {
+            var pos = display.getBlockPos();
+            var info = blocks.get(pos);
+            var update = display.getUpdateTag(level.registryAccess());
+            info.nbt().merge(update);
+            updateTags.put(pos, update);
+            captureMultiblock(pos, info, display);
         }
         indexConductorPositions();
 

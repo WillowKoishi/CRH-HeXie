@@ -457,12 +457,7 @@ public final class WorldVisualEmitter {
         Cell c = entry.cell();
         if (supports.isEmpty() && state.payload().orElse(null) instanceof BogeyCellData data) {
             boolean x = "x".equals(state.propertyOrDefault("axis", "z"));
-            var placement = BogeyRenderEmitter.computeTopPlacement(data, x, false);
-            var delta = placement.bolsterOffset();
-            double floorOffset = data.floorHeightOffset();
-            var pos = new Vec(c.x() + .5 + delta.x(),
-                    c.y() + .5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
-                    c.z() + .5 + delta.z());
+            var pos = new Vec(c.x(), c.y(), c.z()).add(BogeyRenderEmitter.modelOrigin(data, x));
             String facing = state.propertyOrDefault("facing", "north");
             supports = List.of(new WorldBogey(data.bogeyTypeId(), data.reversed(),
                     "south".equals(facing) || "east".equals(facing),
@@ -490,12 +485,7 @@ public final class WorldVisualEmitter {
         String bogeyId = data.bogeyTypeId().isBlank() ? "hexie:cw2" : data.bogeyTypeId();
         boolean xAxis = bp.xAxis();
         var placement = BogeyRenderEmitter.computeTopPlacement(data, xAxis, false);
-        var bo = placement.bolsterOffset();
-        double floorOffset = data.floorHeightOffset();
-        var bogeyPos = new Vec(
-                c.x() + 0.5 + bo.x(),
-                c.y() + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
-                c.z() + 0.5 + bo.z());
+        var bogeyPos = new Vec(c.x(), c.y(), c.z()).add(BogeyRenderEmitter.modelOrigin(data, xAxis));
         RenderPose bogeyPose = RenderPose.rigid(bogeyPos, xAxis ? Quat.rotationY(Math.PI / 2) : Quat.IDENTITY);
         var bogeyParts = BogeyRenderEmitter.emitParts(bogeyId, 0, data.reversed(), Mat4.IDENTITY,
                 false, 0, QjRunningGearKinematics.MAX_SPEED_BPT, null, false);
@@ -506,24 +496,28 @@ public final class WorldVisualEmitter {
 
         BlockStateData synthetic = BogeySupportResolver.effectiveAttachedBogeyState(data, xAxis, null);
         String baseGeom = CarriageRenderEmitter.blockStateGeometryId(synthetic);
-        RenderPose bolsterPose;
-        if (placement.mirrorAlongAxis()) {
-            if (xAxis) {
-                bolsterPose = RenderPose.mirrored(
-                        new Vec(1.0 + bo.x(), bo.y(), bo.z()), Quat.IDENTITY, true, false, false);
-            } else {
-                bolsterPose = RenderPose.mirrored(
-                        new Vec(bo.x(), bo.y(), 1.0 + bo.z()), Quat.IDENTITY, false, false, true);
-            }
-        } else {
-            bolsterPose = RenderPose.translated(bo.x(), bo.y(), bo.z());
-        }
+        RenderPose bolsterPose = CarriageDynamicVisualEmitter.buildBolsterLocalPose(placement, xAxis);
         long bolsterGid = ActionGroupId.forMovingPart(STATIC_ID, "attbolster:" + c);
         out.addGroup(new ActionGroupFrame(bolsterGid, ROOT, ActionGroupFrame.GroupKind.STATIC_WORLD,
                 Integer.toUnsignedLong(bp.hashCode() * 31 + 7),
                 RenderPose.translated(c.x(), c.y(), c.z()), Optional.empty(),
                 List.of(ModelPartRef.of(baseGeom + CarriageDynamicVisualEmitter.BOGEY_BOLSTER_SUFFIX, "cutout", bolsterPose)),
                 InstanceParams.DEFAULT));
+    }
+
+    public MovingPartRay.Hit pickBogey(Cell mount, BogeyCellData data, boolean xAxis, Face headFacing,
+                                       SurfaceRay ray, double reach) {
+        if (triangles == null || !MovingPartRay.nearBogey(mount, ray, reach)) return null;
+        Vec origin = new Vec(mount.x(), mount.y(), mount.z()).add(BogeyRenderEmitter.modelOrigin(data, xAxis));
+        var support = RenderPose.rigid(origin, xAxis ? Quat.rotationY(Math.PI / 2) : Quat.IDENTITY);
+        String model = data.bogeyTypeId();
+        if (model.isBlank()) model = headFacing == null ? "hexie:cw2" : "hexie:dt206";
+        var parts = BogeyRenderEmitter.emitParts(model, 0, data.reversed(), Mat4.IDENTITY,
+                false, 0, QjRunningGearKinematics.MAX_SPEED_BPT, null, headFacing == Face.SOUTH || headFacing == Face.EAST);
+        var pick = new MovingPartRay(ray, reach, 1, triangles);
+        var top = headFacing == null ? BogeySupportResolver.effectiveAttachedBogeyState(data, xAxis, null) : null;
+        pick.testBogey(mount, data, xAxis, top, support, parts);
+        return pick.nearest();
     }
 
     public float ss7dKnuckleProgress(Cell cell, boolean open, float partial) {

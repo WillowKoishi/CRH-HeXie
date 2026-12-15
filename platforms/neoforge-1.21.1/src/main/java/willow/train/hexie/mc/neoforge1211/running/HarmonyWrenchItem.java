@@ -1,7 +1,6 @@
 package willow.train.hexie.mc.neoforge1211.running;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -63,6 +62,7 @@ import willow.train.hexie.mc.neoforge1211.base.HexieWrenchable;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorBlock;
 import willow.train.hexie.mc.neoforge1211.carbody.CustomRenderedDoorEntity;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
+import willow.train.hexie.mc.neoforge1211.consist.NeoForgeCarriageInteractionAdapter;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistRuntimeBridge;
 import willow.train.hexie.mc.neoforge1211.network.NeoForgeNetworkChannel;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeHexieServerState;
@@ -245,6 +245,18 @@ public final class HarmonyWrenchItem extends Item {
     private static void beginAirUse(Player player, InteractionHand hand) {
         cancelPending(player);
         player.startUsingItem(hand);
+    }
+
+    /** The carriage interaction already bound the target. Vanilla use flags start the same hand on the client. */
+    public static void startCarriageHeightUse(ServerPlayer player, WrenchSessionController.PendingTarget target) {
+        InteractionHand hand = target.offhand() ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        OPEN_SLIDER_SENT.remove(player.getUUID());
+        if (!validateTargetAccess(player, target)) {
+            SERVER_SESSIONS.cancelPending(player.getUUID());
+            return;
+        }
+        player.startUsingItem(hand);
+        if (!player.isUsingItem()) SERVER_SESSIONS.cancelPending(player.getUUID());
     }
 
     private static void beginTargetSession(
@@ -474,8 +486,12 @@ public final class HarmonyWrenchItem extends Item {
                         playerCtx, msg, target -> validateTargetAccess(player, target));
 
                 switch (decision.kind()) {
-                    case OPENED -> SERVER_SESSIONS.peekTarget(player.getUUID())
-                            .ifPresent(target -> OPEN_SLIDER_SENT.put(player.getUUID(), target));
+                    case OPENED -> SERVER_SESSIONS.peekTarget(player.getUUID()).ifPresent(target -> {
+                        // At low server TPS the client may reach the hold threshold first.
+                        if (target.isCarriageTarget() && target.slider().mode() == WrenchSessionController.Mode.HEIGHT) {
+                            sendOpenSliderToPlayer(player, target);
+                        }
+                    });
                     case CANCELLED -> OPEN_SLIDER_SENT.remove(player.getUUID());
                     case APPLY_DOOR_DIRECTION -> {
                         OPEN_SLIDER_SENT.remove(player.getUUID());
@@ -571,6 +587,9 @@ public final class HarmonyWrenchItem extends Item {
             if (!player.canInteractWithBlock(approxWorldPos, WrenchSessionController.CARRIAGE_REACH_BLOCKS)) {
                 return false;
             }
+            if (target.slider().mode() == WrenchSessionController.Mode.HEIGHT) {
+                return !space.getBlock(target.targetCell()).isAir();
+            }
             return BogeySupportResolver.resolve(space, target.targetCell(), HexieCore.bogeys()).isPresent();
         }
 
@@ -651,37 +670,18 @@ public final class HarmonyWrenchItem extends Item {
         CarriageDefinition def = topology.definition(carriageId);
         if (space == null || def == null) return;
 
-        Optional<BogeySupportResolver.ResolvedSupport> supportOpt =
-                BogeySupportResolver.resolve(space, target.targetCell(), HexieCore.bogeys());
-        if (supportOpt.isEmpty()) return;
-        BogeySupportResolver.ResolvedSupport support = supportOpt.get();
         UUID trainId = topology.trainId();
 
         if (mode == WrenchSessionController.Mode.HEIGHT) {
-            if (!BogeyTuning.validHeight(value)) return;
-            long baseRev = space.revision();
-            List<BogeySupportResolver.ResolvedSupport> allSupports =
-                    BogeySupportResolver.enumerateSupports(space, HexieCore.bogeys());
-            boolean applied = sim.runtimeState(trainId).isPresent()
-                    ? sim.setCarriageFloorHeight(trainId, carriageId, value)
-                    : (sim.consists().setCarriageFloorHeight(trainId, carriageId, value) != null);
-            if (!applied) return;
-
-            if (space.revision() != baseRev) {
-                List<SyncMessage.CellChange> changes = new ArrayList<>(allSupports.size());
-                for (BogeySupportResolver.ResolvedSupport s : allSupports) {
-                    changes.add(new SyncMessage.CellChange(s.ownerCell(), Optional.of(space.getBlock(s.ownerCell()))));
-                }
-                NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(carriageId, baseRev, space.revision(), changes);
-                NeoForgeConsistRuntimeBridge.broadcastCarriageAttachments(space);
-            }
-            NeoForgeConsistRuntimeBridge.flushImmediateMotionSync();
-            player.displayClientMessage(toComponent(WrenchSessionController.appliedMessage(mode, value)), true);
+            if (!BogeyTuning.validHeight(value) || space.getBlock(target.targetCell()).isAir()) return;
+            NeoForgeCarriageInteractionAdapter.applyCarriageHeight(player, sim, trainId, space, value);
             return;
         }
 
         if (mode == WrenchSessionController.Mode.LONGITUDINAL) {
             if (!BogeyTuning.validLongitudinal(value)) return;
+            var support = BogeySupportResolver.resolve(space, target.targetCell(), HexieCore.bogeys()).orElse(null);
+            if (support == null) return;
             Optional<BogeySupportResolver.OwnedBogeyMount> mountOpt =
                     BogeySupportResolver.resolveCarriageMount(def, space, support.mountCell(), HexieCore.bogeys());
             if (mountOpt.isEmpty()) return;

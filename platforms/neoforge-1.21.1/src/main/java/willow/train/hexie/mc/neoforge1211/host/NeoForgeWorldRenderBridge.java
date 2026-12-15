@@ -51,7 +51,6 @@ import willow.train.hexie.animation.emitter.MovingPartRay;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldBogey;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter.WorldCell;
 import willow.train.hexie.animation.emitter.WorldVisualEmitter;
-import willow.train.hexie.base.math.Point3;
 import willow.train.hexie.base.math.Quat;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockId;
@@ -122,7 +121,6 @@ import willow.train.hexie.render.OpeningCutoutSubmission;
 import willow.train.hexie.render.ProceduralMeshSpec;
 import willow.train.hexie.render.RenderPose;
 import willow.train.hexie.render.RenderSubmission;
-import willow.train.hexie.running.bogey.BogeyTuning;
 import willow.train.hexie.traincontrol.cab.CabCaptureController;
 import willow.train.hexie.traincontrol.cab.CabServerSessionManager;
 import willow.train.hexie.traincontrol.cab.DrivingConsoleVisualEmitter.HandleState;
@@ -1573,6 +1571,13 @@ public final class NeoForgeWorldRenderBridge {
                 : bridge.worldEmitter.ss7dKnuckleProgress(cell, open, partial);
     }
 
+    static MovingPartRay.Hit pickBogey(Cell cell, BogeyCellData data, boolean xAxis, Face headFacing,
+                                       SurfaceRay ray, double reach) {
+        var bridge = activeInstance;
+        return bridge == null || bridge.worldEmitter == null ? null
+                : bridge.worldEmitter.pickBogey(cell, data, xAxis, headFacing, ray, reach);
+    }
+
     public static MovingPartRay.Hit pickDoor(Cell cell, SurfaceRay ray, double reach, float partial) {
         var bridge = activeInstance;
         return bridge == null || bridge.worldEmitter == null ? null : bridge.worldEmitter.pickDoor(cell, ray, reach, partial);
@@ -1889,12 +1894,8 @@ public final class NeoForgeWorldRenderBridge {
         boolean xAxis = (face == Face.EAST || face == Face.WEST);
         BogeyCellData bd = crh2.bogey();
         String bogeyId = bd.bogeyTypeId().isBlank() ? "hexie:dt206" : bd.bogeyTypeId();
-        Point3 shift = BogeyTuning.longitudinalDisplacement(xAxis, bd.longitudinal());
-        double floorOffset = bd.floorHeightOffset();
         RenderPose worldPose = RenderPose.rigid(
-                new Vec(bx + 0.5 + shift.x(),
-                        by + 0.5 + BogeyRenderEmitter.WORLD_BOGEY_MODEL_Y - floorOffset,
-                        bz + 0.5 + shift.z()),
+                new Vec(bx, by, bz).add(BogeyRenderEmitter.modelOrigin(bd, xAxis)),
                 xAxis ? Quat.rotationY(Math.PI * 0.5) : Quat.IDENTITY);
         return List.of(new WorldBogey(bogeyId, bd.reversed(),
                 face == Face.SOUTH || face == Face.EAST, worldPose));

@@ -108,7 +108,10 @@ public final class HarmonyWrenchClientHooks {
     private static void preventHeldPressRestart(InputEvent.InteractionKeyMappingTriggered event) {
         if (!HarmonyWrenchItem.clientSession().shouldSuppressUseRestart() || !event.isUseItem()) return;
         var player = Minecraft.getInstance().player;
-        if (player == null || !(player.getItemInHand(event.getHand()).getItem() instanceof HarmonyWrenchItem)) return;
+        if (player == null) return;
+        var stack = player.getItemInHand(event.getHand());
+        if (event.getHand() == InteractionHand.MAIN_HAND && stack.isEmpty()) stack = player.getOffhandItem();
+        if (!(stack.getItem() instanceof HarmonyWrenchItem)) return;
         event.setCanceled(true);
         event.setSwingHand(false);
     }

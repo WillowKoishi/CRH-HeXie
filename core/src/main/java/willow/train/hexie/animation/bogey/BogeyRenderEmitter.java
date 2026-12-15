@@ -228,6 +228,12 @@ public final class BogeyRenderEmitter {
 
     private BogeyRenderEmitter() {}
 
+    /** Model origin relative to the floor cell, shared by static rendering and tool picking. */
+    public static Vec modelOrigin(BogeyCellData data, boolean xAxis) {
+        Point3 shift = BogeyTuning.longitudinalDisplacement(xAxis, data.longitudinal());
+        return new Vec(0.5 + shift.x(), 0.5 + WORLD_BOGEY_MODEL_Y - data.floorHeightOffset(), 0.5 + shift.z());
+    }
+
     /** Every standalone bogey partial model path that platform model baking must register. */
     public static List<String> allRequiredModelPaths() {
         return ALL_REQUIRED_MODELS;

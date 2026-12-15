@@ -3597,7 +3597,7 @@ public final class CarriageDynamicVisualEmitter {
         return false;
     }
 
-    private static RenderPose buildBolsterLocalPose(BogeyRenderEmitter.BogeyTopPlacement tp, boolean xAxis) {
+    static RenderPose buildBolsterLocalPose(BogeyRenderEmitter.BogeyTopPlacement tp, boolean xAxis) {
         Vec bo = tp.bolsterOffset();
         if (tp.mirrorAlongAxis()) {
             if (xAxis) {

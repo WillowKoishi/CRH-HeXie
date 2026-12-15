@@ -212,28 +212,15 @@ final class CeeShadowTrainBridge {
         }
     }
 
-    static boolean hasTractionPower(Train train) {
-        if (!(train instanceof ICEETrainExtension electricTrain)) {
-            return true;
-        }
-        boolean anyElectricMotor = false;
-        for (Carriage carriage : train.carriages) {
-            if (carriage instanceof IPantographList equipment && equipment.electroEnergetics$hasElectricMotor()) {
-                anyElectricMotor = true;
-                break;
-            }
-        }
-        if (!anyElectricMotor) {
-            return true;
-        }
-        ElectricTrainData data = electricTrain.getElectricTrainData();
-        if (data == null) {
+    /** The catenary is shared by the train, but only a motor-equipped carriage gets the boost. */
+    static boolean hasLinePower(Carriage carriage) {
+        if (!(carriage instanceof IPantographList equipment)
+                || !equipment.electroEnergetics$hasElectricMotor()
+                || !(carriage.train instanceof ICEETrainExtension electricTrain)) {
             return false;
         }
-        if (data.hasCreativeSource || data.accumulatorCharge > 0.001) {
-            return true;
-        }
-        return data.trainNode != null
+        ElectricTrainData data = electricTrain.getElectricTrainData();
+        return data != null && data.trainNode != null
                 && data.lastVoltage > CEEConfigs.server().voltageValues.trainMinVoltage.get();
     }
 }

@@ -15,6 +15,7 @@
     "MixinCeePantographMount",
     "MixinCrnTrackedTrain",
     "MixinCrnJourneyParser",
+    "MixinCrnDisplayUpdate",
     "MixinBezieratorNormalize",
     "MixinTrackBallastData",
     "MixinRailxTrackValueBox",
@@ -43,6 +44,7 @@
     "MixinCurveRailRenderer",
     "MixinCurveRailVisual",
     "MixinShadowClientContraption",
+    "MixinShadowContraptionInteraction",
     "MixinShadowContraptionVisual",
     "MixinShadowContraptionRenderer"
   ],

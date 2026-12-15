@@ -15,6 +15,7 @@ import willow.train.hexie.base.space.AttachmentData;
 import willow.train.hexie.base.space.BlockSpace;
 import willow.train.hexie.base.space.BlockSpaceOps;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
 import willow.train.hexie.base.space.payload.CellPayload;
 import willow.train.hexie.base.space.payload.SignageAttachmentPayload;
 import willow.train.hexie.base.space.payload.StickerAttachmentPayload;
@@ -26,7 +27,7 @@ import willow.train.hexie.base.spatial.model.Cell;
  *
  * <p>Expresses all mutations exclusively via strong-typed Z0 {@link BlockStateData} property maps,
  * sealed {@link CellPayload}, and sealed {@link AttachmentData} ({@code StickerAttachmentPayload},
- * {@code SignageAttachmentPayload}, {@code OpaqueAttachmentPayload}).
+ * {@code SignageAttachmentPayload}, {@code BogeyAttachmentPayload}, {@code OpaqueAttachmentPayload}).
  */
 public record TypedCellPatch(
         Cell cell,
@@ -134,7 +135,7 @@ public record TypedCellPatch(
                 clearNonStickerAttachments, List.of(), Set.of());
     }
 
-    /** Creates a patch that removes all non-sticker attachments on {@code cell} while preserving stickers. */
+    /** Clears panel attachments on {@code cell}, preserving stickers and bogey mounts. */
     public static TypedCellPatch clearNonStickers(Cell cell) {
         return new TypedCellPatch(cell, Map.of(), Optional.empty(), true, List.of(), Set.of());
     }
@@ -178,6 +179,12 @@ public record TypedCellPatch(
     public <T extends CellPayload> Optional<T> updatedPayloadAs(Class<T> type) {
         Objects.requireNonNull(type, "type");
         return updatedPayload.filter(type::isInstance).map(type::cast);
+    }
+
+    /** Implicit panel cleanup must preserve mechanical mounts as well as stickers. */
+    static boolean clearedByPanelEdit(AttachmentData att) {
+        return !(att.payload() instanceof StickerAttachmentPayload)
+                && !(att.payload() instanceof BogeyAttachmentPayload);
     }
 
     public boolean hasAttachmentMutations() {
@@ -228,7 +235,7 @@ public record TypedCellPatch(
      * Applies this patch to {@code space} using {@link BlockSpace.WriteMode#NORMAL}.
      *
      * <p>Execution order on attachments is deterministic:
-     * {@code clearNonStickerAttachments} (preserving all {@link StickerAttachmentPayload}s),
+     * {@code clearNonStickerAttachments} (preserving stickers and bogey mounts),
      * then explicit {@code attachmentRemovals}, then {@code attachmentUpserts}.
      */
     public ApplyOutcome applyTo(BlockSpace space) {
@@ -271,7 +278,7 @@ public record TypedCellPatch(
 
             if (clearNonStickerAttachments) {
                 for (AttachmentData att : existing) {
-                    if (!(att.payload() instanceof StickerAttachmentPayload)) {
+                    if (clearedByPanelEdit(att)) {
                         UUID id = att.attachmentId();
                         if (attemptedRemovals.add(id) && space.removeAttachment(id)) {
                             actuallyRemovedIds.add(id);
@@ -334,7 +341,7 @@ public record TypedCellPatch(
 
             if (clearNonStickerAttachments) {
                 for (AttachmentData att : existing) {
-                    if (!(att.payload() instanceof StickerAttachmentPayload)) {
+                    if (clearedByPanelEdit(att)) {
                         UUID id = att.attachmentId();
                         if (attemptedRemovals.add(id) && tx.removeAttachment(cell, id)) {
                             actuallyRemovedIds.add(id);
@@ -437,8 +444,7 @@ public record TypedCellPatch(
 
         Map<UUID, AttachmentData> mergedUpserts = new LinkedHashMap<>();
         for (AttachmentData att : this.attachmentUpserts) {
-            if (later.clearNonStickerAttachments
-                    && !(att.payload() instanceof StickerAttachmentPayload)) {
+            if (later.clearNonStickerAttachments && clearedByPanelEdit(att)) {
                 continue;
             }
             if (later.attachmentRemovals.contains(att.attachmentId())) {

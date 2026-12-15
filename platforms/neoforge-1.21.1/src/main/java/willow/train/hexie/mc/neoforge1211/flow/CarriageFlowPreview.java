@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
@@ -63,7 +64,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
             BlockPos origin,
             AABB worldBounds,
             VoxelShape outline,
-            List<ProceduralMeshSpec.Tri> triangles
+            double[] vertices
     ) {}
 
     private final CarriageFlowAssets.Model model;
@@ -75,6 +76,10 @@ public final class CarriageFlowPreview implements AutoCloseable {
     private final CarriageFlowRenderLayer rails;
 
     public CarriageFlowPreview(CarriageFlowAssets.Model model) {
+        this(model, new PickGeometryPool());
+    }
+
+    CarriageFlowPreview(CarriageFlowAssets.Model model, PickGeometryPool geometry) {
         this.model = model;
         Minecraft mc = Minecraft.getInstance();
         world = new CarriagePreviewWorld(mc.level, model.height());
@@ -90,9 +95,11 @@ public final class CarriageFlowPreview implements AutoCloseable {
                 world.setBlockEntity(entity);
             }
         }
-        interior = bake(false);
+        BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> picks =
+                (cell, mesh) -> recordMeshPickTarget(cell, geometry.get(mesh.triangles()));
+        interior = bake(false, picks);
         CarriageFlowRenderLayer exterior;
-        try { exterior = bake(true); }
+        try { exterior = bake(true, picks); }
         catch (RuntimeException e) { if (interior != null) interior.close(); throw e; }
         shell = exterior;
         try { rails = bakeTrackLayer(model.track(), model.trackModel()); }
@@ -127,9 +134,9 @@ public final class CarriageFlowPreview implements AutoCloseable {
         });
     }
 
-    private CarriageFlowRenderLayer bake(boolean exterior) {
+    private CarriageFlowRenderLayer bake(boolean exterior, BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> picks) {
         return bakeBodyLayer(world, model.cells(), exterior ? List.of() : CrhBlueprintFlowAdapter.attachedBogeysFor(model.id()),
-                exterior, model.track(), meshPickTargets);
+                exterior, model.track(), picks);
     }
 
     /** The supplied cells and bogey anchors use the same coordinates as the populated preview world. */
@@ -142,7 +149,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
     private static CarriageFlowRenderLayer bakeBodyLayer(
             CarriagePreviewWorld world, List<CarriageFlowAssets.Cell> cells,
             List<BogeyAttachmentPayload> attachedBogeys, boolean exterior,
-            BlockState fallbackTrack, @Nullable List<MeshPickTarget> pickTargets) {
+            BlockState fallbackTrack, @Nullable BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> pickTargets) {
         Minecraft mc = Minecraft.getInstance();
         return CarriageFlowRenderLayer.capture(buffers -> {
             PoseStack pose = new PoseStack();
@@ -200,7 +207,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
 
     private static boolean renderCustomProceduralBlockEntity(
             CarriageFlowAssets.Cell cell, BlockEntity entity, PoseStack pose, MultiBufferSource buffers,
-            @Nullable List<MeshPickTarget> pickTargets) {
+            @Nullable BiConsumer<CarriageFlowAssets.Cell, ProceduralMeshSpec> pickTargets) {
         if (entity instanceof ModelWorkbenchBlockEntity wb) {
             CustomClientAssetManager assets = CustomClientAssetCache.manager();
             ProceduralMeshSpec mesh = CustomSceneEmitter.buildWorkbenchMesh(
@@ -212,7 +219,7 @@ public final class CarriageFlowPreview implements AutoCloseable {
                     h -> assets.rgbaForHash(h) != null);
             if (!mesh.isEmpty()) {
                 emitProceduralMesh(mesh, pose, buffers);
-                if (pickTargets != null) recordMeshPickTarget(pickTargets, cell, mesh);
+                if (pickTargets != null) pickTargets.accept(cell, mesh);
             }
             return true;
         }
@@ -267,11 +274,45 @@ public final class CarriageFlowPreview implements AutoCloseable {
         return false;
     }
 
-    private static void recordMeshPickTarget(
-            List<MeshPickTarget> meshPickTargets, CarriageFlowAssets.Cell cell, ProceduralMeshSpec mesh) {
+    /** Shared only during one batch of preview bakes. Targets retain the coordinates, never the render meshes. */
+    static final class PickGeometryPool {
+        private record Key(int count, double ax, double ay, double az, double cx, double cy, double cz) {}
+        private final Map<Key, PickGeometry> bySample = new HashMap<>();
+
+        PickGeometry get(List<ProceduralMeshSpec.Tri> triangles) {
+            var first = triangles.getFirst();
+            var last = triangles.getLast();
+            var key = new Key(triangles.size(), first.ax(), first.ay(), first.az(), last.cx(), last.cy(), last.cz());
+            PickGeometry candidate = bySample.get(key);
+            // A sample only selects a candidate. A different pose or a partially loaded mesh must never alias it.
+            if (candidate != null && candidate.matches(triangles)) return candidate;
+            PickGeometry geometry = packPickGeometry(triangles);
+            bySample.put(key, geometry);
+            return geometry;
+        }
+    }
+
+    private record PickGeometry(AABB bounds, double[] vertices) {
+        boolean matches(List<ProceduralMeshSpec.Tri> triangles) {
+            int i = 0;
+            for (var t : triangles) {
+                if (vertices[i++] != t.ax() || vertices[i++] != t.ay() || vertices[i++] != t.az()
+                        || vertices[i++] != t.bx() || vertices[i++] != t.by() || vertices[i++] != t.bz()
+                        || vertices[i++] != t.cx() || vertices[i++] != t.cy() || vertices[i++] != t.cz()) return false;
+            }
+            return true;
+        }
+    }
+
+    private static PickGeometry packPickGeometry(List<ProceduralMeshSpec.Tri> triangles) {
+        double[] vertices = new double[Math.multiplyExact(triangles.size(), 9)];
+        int i = 0;
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-        for (ProceduralMeshSpec.Tri tri : mesh.triangles()) {
+        for (var tri : triangles) {
+            vertices[i++] = tri.ax(); vertices[i++] = tri.ay(); vertices[i++] = tri.az();
+            vertices[i++] = tri.bx(); vertices[i++] = tri.by(); vertices[i++] = tri.bz();
+            vertices[i++] = tri.cx(); vertices[i++] = tri.cy(); vertices[i++] = tri.cz();
             minX = Math.min(minX, Math.min(tri.ax(), Math.min(tri.bx(), tri.cx())));
             minY = Math.min(minY, Math.min(tri.ay(), Math.min(tri.by(), tri.cy())));
             minZ = Math.min(minZ, Math.min(tri.az(), Math.min(tri.bz(), tri.cz())));
@@ -279,17 +320,16 @@ public final class CarriageFlowPreview implements AutoCloseable {
             maxY = Math.max(maxY, Math.max(tri.ay(), Math.max(tri.by(), tri.cy())));
             maxZ = Math.max(maxZ, Math.max(tri.az(), Math.max(tri.bz(), tri.cz())));
         }
-        if (!Double.isFinite(minX)) {
-            return;
-        }
+        return new PickGeometry(new AABB(minX, minY, minZ,
+                Math.max(maxX, minX + 1e-3), Math.max(maxY, minY + 1e-3), Math.max(maxZ, minZ + 1e-3)), vertices);
+    }
+
+    private void recordMeshPickTarget(CarriageFlowAssets.Cell cell, PickGeometry geometry) {
+        if (!Double.isFinite(geometry.bounds().minX)) return;
         BlockPos origin = cell.pos().immutable();
-        AABB worldBounds = new AABB(
-                origin.getX() + minX, origin.getY() + minY, origin.getZ() + minZ,
-                origin.getX() + Math.max(maxX, minX + 1e-3),
-                origin.getY() + Math.max(maxY, minY + 1e-3),
-                origin.getZ() + Math.max(maxZ, minZ + 1e-3));
+        AABB worldBounds = geometry.bounds().move(origin);
         meshPickTargets.add(new MeshPickTarget(
-                cell, origin, worldBounds, Shapes.create(worldBounds), mesh.triangles()));
+                cell, origin, worldBounds, Shapes.create(worldBounds), geometry.vertices()));
     }
 
     private static void emitProceduralMesh(ProceduralMeshSpec mesh, PoseStack pose, MultiBufferSource buffers) {
@@ -297,15 +337,19 @@ public final class CarriageFlowPreview implements AutoCloseable {
         // Emit opaque/cutout triangles first, translucent second, so glass renders over interior geometry.
         for (int pass = 0; pass < 2; pass++) {
             boolean translucentPass = pass == 1;
+            String material = null;
+            VertexConsumer vc = null;
             for (ProceduralMeshSpec.Tri tri : mesh.triangles()) {
                 if (tri.translucent() != translucentPass) {
                     continue;
                 }
-                ResourceLocation texLoc = resolveMaterialTexture(tri.materialId());
-                RenderType rt = translucentPass
-                        ? RenderType.entityTranslucent(texLoc)
-                        : RenderType.entityCutoutNoCull(texLoc);
-                VertexConsumer vc = buffers.getBuffer(rt);
+                if (!tri.materialId().equals(material)) {
+                    material = tri.materialId();
+                    ResourceLocation texLoc = resolveMaterialTexture(material);
+                    vc = buffers.getBuffer(translucentPass
+                            ? RenderType.entityTranslucent(texLoc)
+                            : RenderType.entityCutoutNoCull(texLoc));
+                }
                 int a = (tri.argb() >>> 24) & 0xFF;
                 int r = (tri.argb() >>> 16) & 0xFF;
                 int g = (tri.argb() >>> 8) & 0xFF;
@@ -409,15 +453,8 @@ public final class CarriageFlowPreview implements AutoCloseable {
             byte[] rgbaBytes = null;
             int width = 0;
             int height = 0;
-            if (ref.kind() == MaterialTextureRef.Kind.WORKBENCH_SMOOTH) {
-                CustomClientAssetManager.RgbaImage img = CustomClientAssetCache.manager().rgbaForHash(ref.key());
-                if (img != null && img.width() > 0 && img.height() > 0) {
-                    width = img.width();
-                    height = img.height();
-                    rgbaBytes = CustomSceneEmitter.normalizeWorkbenchSmoothRgba(
-                            img.rgba(), width, height, ref.translucent());
-                }
-            } else if (ref.kind() == MaterialTextureRef.Kind.PAINT_HASH) {
+            boolean smooth = ref.kind() == MaterialTextureRef.Kind.WORKBENCH_SMOOTH;
+            if (smooth || ref.kind() == MaterialTextureRef.Kind.PAINT_HASH) {
                 CustomClientAssetManager.RgbaImage img = CustomClientAssetCache.manager().rgbaForHash(ref.key());
                 if (img != null && img.width() > 0 && img.height() > 0) {
                     width = img.width();
@@ -435,7 +472,9 @@ public final class CarriageFlowPreview implements AutoCloseable {
             if (rgbaBytes == null || width <= 0 || height <= 0) {
                 return ensureWhiteTexture();
             }
-            ResourceLocation loc = registerRgbaTexture(cacheKey, width, height, rgbaBytes);
+            int threshold = smooth && !ref.translucent()
+                    ? CustomSceneEmitter.workbenchCutoutThreshold(rgbaBytes, width, height) : -1;
+            ResourceLocation loc = registerRgbaTexture(cacheKey, width, height, rgbaBytes, threshold);
             DYNAMIC_TEXTURES.put(cacheKey, loc);
             return loc;
         } catch (RuntimeException ex) {
@@ -463,6 +502,21 @@ public final class CarriageFlowPreview implements AutoCloseable {
 
     /** Registers a texture without caching it. The caller owns its lifetime. */
     public static ResourceLocation registerRgbaTexture(String cacheKey, int width, int height, byte[] rgbaTopDown) {
+        return registerRgbaTexture(cacheKey, width, height, rgbaTopDown, -1);
+    }
+
+    private static ResourceLocation registerRgbaTexture(
+            String cacheKey, int width, int height, byte[] rgbaTopDown, int alphaThreshold) {
+        NativeImage image = createNativeImage(width, height, rgbaTopDown, alphaThreshold);
+        String sanitized = cacheKey.replaceAll("[^a-z0-9/_.-]", "_");
+        ResourceLocation loc = ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "dynamic/flow_" + sanitized);
+        DynamicTexture tex = new DynamicTexture(image);
+        Minecraft.getInstance().getTextureManager().register(loc, tex);
+        return loc;
+    }
+
+    /** Apply cutout directly during upload. A negative threshold preserves the source alpha. */
+    private static NativeImage createNativeImage(int width, int height, byte[] rgbaTopDown, int alphaThreshold) {
         NativeImage image = new NativeImage(width, height, false);
         int idx = 0;
         for (int y = 0; y < height; y++) {
@@ -471,15 +525,12 @@ public final class CarriageFlowPreview implements AutoCloseable {
                 int g = rgbaTopDown[idx++] & 0xFF;
                 int b = rgbaTopDown[idx++] & 0xFF;
                 int a = rgbaTopDown[idx++] & 0xFF;
+                if (alphaThreshold >= 0) a = a < alphaThreshold ? 0 : 255;
                 int abgr = (a << 24) | (b << 16) | (g << 8) | r;
                 image.setPixelRGBA(x, y, abgr);
             }
         }
-        String sanitized = cacheKey.replaceAll("[^a-z0-9/_.-]", "_");
-        ResourceLocation loc = ResourceLocation.fromNamespaceAndPath(HexieCore.MOD_ID, "dynamic/flow_" + sanitized);
-        DynamicTexture tex = new DynamicTexture(image);
-        Minecraft.getInstance().getTextureManager().register(loc, tex);
-        return loc;
+        return image;
     }
 
     public static ResourceLocation ensureWhiteTexture() {
@@ -552,14 +603,18 @@ public final class CarriageFlowPreview implements AutoCloseable {
             if (resolvedCell.shell() && !showShell) continue;
             var shape = cell.state().getShape(world, cell.pos());
             if (shape.isEmpty()) continue;
-            // Pick individual boxes accurately, but highlight the whole block's union outline.
-            var outline = shape.optimize().move(cell.pos().getX(), cell.pos().getY(), cell.pos().getZ());
+            double closest = Double.POSITIVE_INFINITY;
             for (AABB local : shape.toAabbs()) {
                 AABB box = local.move(cell.pos());
                 var hit = box.clip(start, end);
                 if (hit.isEmpty()) continue;
                 double distance = hit.get().distanceToSqr(start);
-                if (best == null || distance < best.distance()) best = new Hit(resolvedCell, outline, distance);
+                if (distance < closest) closest = distance;
+            }
+            if (closest < (best == null ? Double.POSITIVE_INFINITY : best.distance())) {
+                // Only build the union outline for a block that actually improves the hit.
+                var outline = shape.optimize().move(cell.pos().getX(), cell.pos().getY(), cell.pos().getZ());
+                best = new Hit(resolvedCell, outline, closest);
             }
         }
         // Exact ray-triangle picking for imported ModelWorkbench ("忘了") meshes (including overhang beyond anchor cell).
@@ -570,12 +625,13 @@ public final class CarriageFlowPreview implements AutoCloseable {
             double oy = target.origin().getY();
             double oz = target.origin().getZ();
             double bestT = Double.POSITIVE_INFINITY;
-            for (ProceduralMeshSpec.Tri tri : target.triangles()) {
+            double[] v = target.vertices();
+            for (int i = 0; i < v.length; i += 9) {
                 double t = intersectRayTriangle(
                         start, rayDir,
-                        ox + tri.ax(), oy + tri.ay(), oz + tri.az(),
-                        ox + tri.bx(), oy + tri.by(), oz + tri.bz(),
-                        ox + tri.cx(), oy + tri.cy(), oz + tri.cz());
+                        ox + v[i], oy + v[i + 1], oz + v[i + 2],
+                        ox + v[i + 3], oy + v[i + 4], oz + v[i + 5],
+                        ox + v[i + 6], oy + v[i + 7], oz + v[i + 8]);
                 if (Double.isFinite(t) && t < bestT) {
                     bestT = t;
                 }

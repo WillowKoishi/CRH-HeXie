@@ -19,10 +19,12 @@ import willow.train.hexie.base.spatial.model.Pose;
 import willow.train.hexie.base.spatial.model.Quat;
 import willow.train.hexie.base.spatial.model.Vec;
 import willow.train.hexie.carbody.CouplerAdapterRules;
-import willow.train.hexie.consist.model.BogeyMount;
+import willow.train.hexie.consist.model.BogeyDefinition;
 import willow.train.hexie.consist.model.CarriageDefinition;
 import willow.train.hexie.consist.model.ConsistTopology;
 import willow.train.hexie.consist.sync.CarriageBlockSpace;
+import willow.train.hexie.running.bogey.BogeySupportResolver;
+import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
  * Z0 {@link PickableTarget} ({@link Category#CARRIAGE_BODY}) raycasting live carriages managed by
@@ -184,20 +186,26 @@ public final class ConsistPickTarget implements PickableTarget {
                 if (hasCells) {
                     boolean strictMaxT = hasAnyHit && (interactive == null || best == null);
                     CellHit cellHit = pickNearestCell(localOrigin, localDir, cellMap, reach, strictMaxT, interactive);
-                    BoxHit bogeyHit = null;
+                    MountHit bogeyHit = null;
                     if (interactive == null) {
                         double bogeyMaxT = cellHit != null ? cellHit.t() : reach;
                         bogeyHit = pickNearestBogeyMount(localOrigin, localDir, def, bogeyMaxT);
                     }
-                    if (bogeyHit != null && (cellHit == null || bogeyHit.t() < cellHit.t())) {
-                        hitT = bogeyHit.t();
-                        hitFace = bogeyHit.face();
+                    if (bogeyHit != null && (cellHit == null || bogeyHit.hit().t() < cellHit.t())) {
+                        hitT = bogeyHit.hit().t();
+                        hitFace = bogeyHit.hit().face();
                         Vec bogeyLocal = localOrigin.add(localDir.scale(hitT));
                         if (!isFiniteVec(bogeyLocal)) continue;
                         hitCell = new Cell(
                                 (int) Math.floor(bogeyLocal.x()),
                                 (int) Math.floor(bogeyLocal.y()),
                                 (int) Math.floor(bogeyLocal.z()));
+                        for (var support : BogeySupportResolver.enumerateSupports(space)) {
+                            if (BogeySupportResolver.matchBogeyIndex(def, support).orElse(-1) == bogeyHit.index()) {
+                                hitCell = support.mountCell();
+                                break;
+                            }
+                        }
                         hitState = null;
                     } else if (cellHit != null) {
                         hitT = cellHit.t();
@@ -698,46 +706,50 @@ public final class ConsistPickTarget implements PickableTarget {
         return new AABB(-1.6, 0.0, -front, 1.6, 3.8, rear);
     }
 
+    /** Server-side body picks have no meshes. Include the outer wheels in both ray tests. */
+    private static AABB bogeyBounds(BogeyDefinition bogey) {
+        var p = bogey.mount().bodyPoint();
+        var axles = bogey.geometry().axlePositions();
+        double radius = bogey.geometry().wheelRadius();
+        double length = Math.max(1.25, Math.max(-axles.get(0), axles.get(axles.size() - 1)) + radius);
+        double depth = Math.max(0.9, BogeyTuning.RAIL_SURFACE_HEIGHT + radius);
+        return new AABB(p.x() - 1.1, p.y() - depth, p.z() - length,
+                p.x() + 1.1, p.y() + 0.5, p.z() + length);
+    }
+
     private static AABB expandBoundsWithBogeyMounts(AABB base, CarriageDefinition def) {
-        List<BogeyMount> mounts = def.effectiveBogeyMounts();
-        if (mounts.isEmpty()) {
-            return base;
-        }
         double minX = base.minX(), minY = base.minY(), minZ = base.minZ();
         double maxX = base.maxX(), maxY = base.maxY(), maxZ = base.maxZ();
-        for (BogeyMount m : mounts) {
-            var p = m.bodyPoint();
-            if (!Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z())) continue;
-            minX = Math.min(minX, p.x() - 1.1);
-            minY = Math.min(minY, p.y() - 0.9);
-            minZ = Math.min(minZ, p.z() - 1.25);
-            maxX = Math.max(maxX, p.x() + 1.1);
-            maxY = Math.max(maxY, p.y() + 0.5);
-            maxZ = Math.max(maxZ, p.z() + 1.25);
+        for (var bogey : def.effectiveBogeys()) {
+            var box = bogeyBounds(bogey);
+            minX = Math.min(minX, box.minX());
+            minY = Math.min(minY, box.minY());
+            minZ = Math.min(minZ, box.minZ());
+            maxX = Math.max(maxX, box.maxX());
+            maxY = Math.max(maxY, box.maxY());
+            maxZ = Math.max(maxZ, box.maxZ());
         }
         return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
     }
 
-    private static BoxHit pickNearestBogeyMount(Vec localOrigin, Vec localDir, CarriageDefinition def, double maxT) {
-        List<BogeyMount> mounts = def.effectiveBogeyMounts();
-        if (mounts.isEmpty()) {
-            return null;
-        }
+    private record MountHit(int index, BoxHit hit) {}
+
+    private static MountHit pickNearestBogeyMount(Vec localOrigin, Vec localDir, CarriageDefinition def, double maxT) {
+        var bogeys = def.effectiveBogeys();
         double ox = localOrigin.x(), oy = localOrigin.y(), oz = localOrigin.z();
         double dx = localDir.x(), dy = localDir.y(), dz = localDir.z();
         double bestT = maxT;
-        BoxHit best = null;
-        for (BogeyMount m : mounts) {
-            var p = m.bodyPoint();
-            if (!Double.isFinite(p.x()) || !Double.isFinite(p.y()) || !Double.isFinite(p.z())) continue;
+        MountHit best = null;
+        for (int i = 0; i < bogeys.size(); i++) {
+            var box = bogeyBounds(bogeys.get(i));
             BoxHit ch = intersectRayAabbWithFace(
                     ox, oy, oz, dx, dy, dz,
-                    p.x() - 1.1, p.y() - 0.9, p.z() - 1.25,
-                    p.x() + 1.1, p.y() + 0.5, p.z() + 1.25,
+                    box.minX(), box.minY(), box.minZ(),
+                    box.maxX(), box.maxY(), box.maxZ(),
                     bestT);
             if (ch != null && ch.t() < bestT) {
                 bestT = ch.t();
-                best = ch;
+                best = new MountHit(i, ch);
             }
         }
         return best;

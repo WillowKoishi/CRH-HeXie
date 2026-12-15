@@ -27,9 +27,10 @@ import willow.train.hexie.base.asset.AssetHash;
  * using fsync + atomic temp-file replacement.
  */
 public final class ContentAddressedBlobStore {
-    private record Cached(byte[] bytes, BasicFileAttributes attributes) {}
+    private record Cached(Path file, byte[] bytes, BasicFileAttributes attributes) {}
 
     private final Path directory;
+    private final Path[] readOnlyDirectories;
     private final String extension;
     private final int maxBytes;
     private final Predicate<byte[]> validator;
@@ -40,12 +41,22 @@ public final class ContentAddressedBlobStore {
     }
 
     public ContentAddressedBlobStore(Path directory, String extension, int maxBytes, Predicate<byte[]> validator) {
+        this(directory, extension, maxBytes, validator, new Path[0]);
+    }
+
+    /** Other locations share the digest, but must pass this store's limits and validator. */
+    ContentAddressedBlobStore(Path directory, String extension, int maxBytes, Predicate<byte[]> validator,
+                              Path... readOnlyDirectories) {
         Objects.requireNonNull(directory, "directory");
         Objects.requireNonNull(validator, "validator");
         if (maxBytes <= 0) {
             throw new IllegalArgumentException("maxBytes must be > 0: " + maxBytes);
         }
         this.directory = directory.toAbsolutePath().normalize();
+        this.readOnlyDirectories = readOnlyDirectories.clone();
+        for (int i = 0; i < this.readOnlyDirectories.length; i++) {
+            this.readOnlyDirectories[i] = this.readOnlyDirectories[i].toAbsolutePath().normalize();
+        }
         this.extension = (extension == null || extension.isEmpty()) ? ".png" : extension;
         this.maxBytes = maxBytes;
         this.validator = validator;
@@ -101,19 +112,29 @@ public final class ContentAddressedBlobStore {
         if (!validHash(hash)) {
             return null;
         }
+        byte[] bytes = readVerified(directory, hash);
+        if (bytes != null) return bytes;
+        for (Path other : readOnlyDirectories) {
+            bytes = readVerified(other, hash);
+            if (bytes != null) return bytes;
+        }
+        memory.remove(hash);
+        return null;
+    }
+
+    private byte[] readVerified(Path source, String hash) {
         try {
-            Path file = directory.resolve(hash + extension).normalize();
-            if (!file.startsWith(directory) || !Files.isRegularFile(file)) {
-                memory.remove(hash);
+            Path file = source.resolve(hash + extension).normalize();
+            if (!file.startsWith(source) || !Files.isRegularFile(file)) {
                 return null;
             }
             BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
             if (!attrs.isRegularFile() || attrs.size() <= 0L || attrs.size() > maxBytes) {
-                memory.remove(hash);
                 return null;
             }
             Cached cached = memory.get(hash);
             if (cached != null
+                    && cached.file.equals(file)
                     && cached.attributes.size() == attrs.size()
                     && cached.attributes.lastModifiedTime().equals(attrs.lastModifiedTime())
                     && Objects.equals(cached.attributes.fileKey(), attrs.fileKey())) {
@@ -123,13 +144,11 @@ public final class ContentAddressedBlobStore {
             if (bytes.length == 0 || bytes.length > maxBytes
                     || !hash.equals(sha256(bytes))
                     || !validator.test(bytes)) {
-                memory.remove(hash);
                 return null;
             }
-            memory.put(hash, new Cached(bytes, attrs));
+            memory.put(hash, new Cached(file, bytes, attrs));
             return bytes;
         } catch (IOException | RuntimeException e) {
-            memory.remove(hash);
             return null;
         }
     }
@@ -148,7 +167,8 @@ public final class ContentAddressedBlobStore {
         if (expectedHash != null && !expectedHash.isEmpty() && !expectedHash.equals(hash)) {
             return null;
         }
-        if (getVerifiedInternal(hash) != null) {
+        // A copy in another category must not suppress a write or repair in this one.
+        if (readVerified(directory, hash) != null) {
             return hash;
         }
         Files.createDirectories(directory);
@@ -171,7 +191,7 @@ public final class ContentAddressedBlobStore {
                 Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
             }
             memory.remove(hash);
-            if (getVerifiedInternal(hash) == null) {
+            if (readVerified(directory, hash) == null) {
                 throw new IOException("Cannot verify stored blob " + hash);
             }
             return hash;

@@ -1250,8 +1250,9 @@ public final class EmbeddedCarriageFlowWidget implements AutoCloseable {
         acquiredCacheEpoch = CrhBlueprintFlowAdapter.cacheEpoch();
         acquiredResourceGen = CarriageFlowClient.resourceGeneration;
 
+        var geometry = new CarriageFlowPreview.PickGeometryPool();
         for (CarriageFlowAssets.Model model : sourceModels) {
-            CrhBlueprintFlowAdapter.PreviewLease lease = CrhBlueprintFlowAdapter.acquirePreview(model);
+            CrhBlueprintFlowAdapter.PreviewLease lease = CrhBlueprintFlowAdapter.acquirePreview(model, geometry);
             if (lease != null) {
                 activeModels.add(model);
                 activeMetrics.add(CrhBlueprintFlowAdapter.metricsFor(model));

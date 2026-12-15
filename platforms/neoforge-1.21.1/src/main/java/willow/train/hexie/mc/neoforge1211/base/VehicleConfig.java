@@ -20,7 +20,7 @@ public final class VehicleConfig {
                 .defineInRange("accelerationMultiplier", 1.0, .1, 10.0);
         BRAKING_MULTIPLIER = builder.comment("Braking motion multiplier. 2 doubles deceleration at the same speed and brake input. Coasting is unchanged.")
                 .defineInRange("brakingMultiplier", 1.0, .1, 10.0);
-        LINE_POWER_MULTIPLIER = builder.comment("Wheel power multiplier for carriages with external traction power.")
+        LINE_POWER_MULTIPLIER = builder.comment("Wheel power multiplier for motor-equipped carriages on live catenary. Off wire, wheel power remains at 1x. Starting tractive force is unchanged.")
                 .defineInRange("linePowerMultiplier", 1.5, 1.0, 4.0);
         HUNTING_ENABLED = builder.comment("Animate consist suspension, low-speed wandering, start/brake sway and coupling impacts without changing rail physics.")
                 .define("huntingEnabled", true);

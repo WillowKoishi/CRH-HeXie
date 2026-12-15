@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -27,6 +28,8 @@ public record WorkbenchMeshData(
     public static final int VERSION = 2;
     public static final int MAX_TRIANGLES = 120_000;
     public static final int MAX_BLOB_BYTES = 16 * 1024 * 1024;
+    private static final int TRIANGLE_BYTES = Short.BYTES + 3 * 8 * Float.BYTES;
+    private static final int MAX_TRIANGLES_PER_READ = 64;
 
     public static final WorkbenchMeshData EMPTY = new WorkbenchMeshData(List.of(), List.of(), VERSION);
 
@@ -150,34 +153,49 @@ public record WorkbenchMeshData(
 
     public static WorkbenchMeshData decodeGzip(byte[] bytes) throws IOException {
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_BLOB_BYTES) return EMPTY;
-        try (DataInputStream dis = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(bytes)))) {
+        // Leave room for the decoded record buffer on small meshes. Large inputs keep the usual 512 bytes.
+        int inputBuffer = Math.max(128, Math.min(512, bytes.length / 8));
+        try (DataInputStream dis = new DataInputStream(
+                new GZIPInputStream(new ByteArrayInputStream(bytes), inputBuffer))) {
             int magic = dis.readInt();
             if (magic != MAGIC) throw new IOException("Invalid HXMB magic: " + Integer.toHexString(magic));
             int ver = dis.readInt();
             if (ver != 1 && ver != VERSION) throw new IOException("Unsupported HXMB version: " + ver);
             int matCount = Math.max(0, Math.min(1024, dis.readInt()));
-            List<MaterialGroup> mats = new ArrayList<>(matCount);
+            MaterialGroup[] mats = new MaterialGroup[matCount];
             for (int i = 0; i < matCount; i++) {
-                mats.add(new MaterialGroup(dis.readUTF(), dis.readInt(), dis.readBoolean()));
+                mats[i] = new MaterialGroup(dis.readUTF(), dis.readInt(), dis.readBoolean());
             }
             int triCount = Math.max(0, Math.min(MAX_TRIANGLES, dis.readInt()));
-            List<Tri> tris = new ArrayList<>(triCount);
-            for (int i = 0; i < triCount; i++) {
-                int mi = dis.readUnsignedShort();
-                if (mi >= matCount && matCount > 0) mi = 0;
-                tris.add(new Tri(mi,
-                        dis.readFloat(), dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat(), dis.readFloat(),
-                        dis.readFloat(), dis.readFloat()));
+            if (triCount == 0) return new WorkbenchMeshData(List.of(mats), List.of(), ver);
+            Tri[] tris = new Tri[triCount];
+            // Keep scratch space small for individual block models (one 98-byte record per 32 faces).
+            int batch = Math.max(1, Math.min(MAX_TRIANGLES_PER_READ, triCount / 32));
+            ByteBuffer block = ByteBuffer.allocate(batch * TRIANGLE_BYTES);
+            for (int first = 0; first < triCount; first += batch) {
+                int count = Math.min(triCount - first, batch);
+                block.clear();
+                dis.readFully(block.array(), 0, count * TRIANGLE_BYTES);
+                for (int i = 0; i < count; i++) tris[first + i] = readTriangle(block, matCount);
             }
-            return new WorkbenchMeshData(mats, tris, ver);
+            return new WorkbenchMeshData(List.of(mats), List.of(tris), ver);
         }
+    }
+
+    // HXMB v1 and v2 use the same big-endian triangle records.
+    private static Tri readTriangle(ByteBuffer block, int matCount) {
+        int mi = Short.toUnsignedInt(block.getShort());
+        if (mi >= matCount && matCount > 0) mi = 0;
+        return new Tri(mi,
+                block.getFloat(), block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat(), block.getFloat(),
+                block.getFloat(), block.getFloat());
     }
 
     public static String sha256Hex(byte[] bytes) {

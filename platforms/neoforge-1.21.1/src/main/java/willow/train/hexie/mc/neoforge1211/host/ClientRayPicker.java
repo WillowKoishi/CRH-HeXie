@@ -5,6 +5,7 @@ import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -19,6 +20,9 @@ import willow.train.hexie.mc.neoforge1211.consist.CarriageRayScene;
 import willow.train.hexie.mc.neoforge1211.consist.ClientCarriagePhysicsController;
 import willow.train.hexie.mc.neoforge1211.consist.NeoForgeConsistClientBridge;
 import willow.train.hexie.mc.neoforge1211.host.StaticWorldGeometricPickTarget.StaticHitPayload;
+import willow.train.hexie.mc.neoforge1211.itrains.ITrainsItem;
+import willow.train.hexie.mc.neoforge1211.running.BogeyToolItem;
+import willow.train.hexie.mc.neoforge1211.running.HarmonyWrenchItem;
 
 /** One rendered ray shared by use, pointed controls and outline. Native selection remains a candidate. */
 public final class ClientRayPicker {
@@ -27,6 +31,7 @@ public final class ClientRayPicker {
     private final ClientLevel level;
     private final long tick;
     private final HitResult original;
+    private final Item heldItem;
     private final SurfaceRay ray;
     private final float partial;
     private final double nativeDistance;
@@ -38,6 +43,20 @@ public final class ClientRayPicker {
     private List<BlockPos> worldConsoles;
 
     public static void invalidate() { cached = null; }
+
+    private static Item heldItem(Minecraft mc) {
+        var player = mc.player;
+        if (player == null) return null;
+        var main = player.getMainHandItem();
+        return (main.isEmpty() ? player.getOffhandItem() : main).getItem();
+    }
+
+    /** Don't obstruct normal placement and unrelated interactions with running gear. */
+    public static boolean targetsBogey(boolean running) {
+        var item = heldItem(Minecraft.getInstance());
+        return item instanceof HarmonyWrenchItem
+                || (!running && (item instanceof BogeyToolItem || item instanceof ITrainsItem));
+    }
 
     public static float partialTick(Minecraft mc) {
         var camera = mc.gameRenderer.getMainCamera();
@@ -56,7 +75,8 @@ public final class ClientRayPicker {
 
     public static ClientRayPicker query(Minecraft mc, SurfaceRay ray, float partial) {
         if (cached == null || cached.level != mc.level || cached.tick != mc.level.getGameTime()
-                || cached.partial != partial || cached.original != mc.hitResult || !cached.ray.equals(ray)) {
+                || cached.partial != partial || cached.original != mc.hitResult || cached.heldItem != heldItem(mc)
+                || !cached.ray.equals(ray)) {
             cached = new ClientRayPicker(mc, ray, partial);
         }
         return cached;
@@ -66,6 +86,7 @@ public final class ClientRayPicker {
         level = mc.level;
         tick = level.getGameTime();
         original = mc.hitResult;
+        heldItem = heldItem(mc);
         this.ray = ray;
         this.partial = partial;
         var eye = NeoForgeRayPickBridge.toVec3(ray.origin());
@@ -91,6 +112,14 @@ public final class ClientRayPicker {
         resolveCarriage();
         return carriage != null && carriage.distance() < Math.min(nativeDistance, worldDistance)
                 ? carriage.payload() : null;
+    }
+
+    /** Only the wrench can look under decorative cladding. Other cars and world hits still occlude. */
+    public ConsistPickTarget.HitPayload behindCopycat(UUID carriageId) {
+        double limit = Math.min(nativeDistance, worldDistance);
+        var hit = NeoForgeConsistClientBridge.pickCarriage(ray, Math.min(REACH, limit), partial, tick, carriageId);
+        return hit != null && hit.distance() < limit && carriageId.equals(hit.payload().carriageId())
+                ? hit.payload() : null;
     }
 
     public StaticHitPayload worldHit() { return world != null && carriageHit() == null ? world : null; }

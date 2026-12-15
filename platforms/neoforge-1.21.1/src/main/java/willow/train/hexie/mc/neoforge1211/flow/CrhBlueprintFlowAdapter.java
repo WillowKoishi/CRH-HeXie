@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -63,6 +64,7 @@ import willow.train.hexie.custom.asset.CustomClientAssetManager;
 import willow.train.hexie.custom.paint.FreePaintConfigs.OmniConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.PanelConfig;
 import willow.train.hexie.custom.paint.FreePaintConfigs.RoofConfig;
+import willow.train.hexie.custom.workbench.WorkbenchModels;
 import willow.train.hexie.custom.workbench.WorkbenchModels.SceneConfig;
 import willow.train.hexie.mc.neoforge1211.HexieNeoForgeMod;
 import willow.train.hexie.mc.neoforge1211.codec.BlockEntityPayloadCodec;
@@ -357,6 +359,10 @@ public final class CrhBlueprintFlowAdapter {
      * @return a live {@link PreviewLease}, or {@code null} if no client level is loaded or baking fails.
      */
     public static @Nullable PreviewLease acquirePreview(CarriageFlowAssets.Model model) {
+        return acquirePreview(model, new CarriageFlowPreview.PickGeometryPool());
+    }
+
+    static @Nullable PreviewLease acquirePreview(CarriageFlowAssets.Model model, CarriageFlowPreview.PickGeometryPool geometry) {
         Objects.requireNonNull(model, "model");
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null) {
@@ -370,14 +376,14 @@ public final class CrhBlueprintFlowAdapter {
         }
 
         if (cacheKey != null) {
-            LruPreviewCache.Lease<CarriageFlowPreview> rawLease = PREVIEW_CACHE.acquire(cacheKey, () -> bakeSafely(model));
+            LruPreviewCache.Lease<CarriageFlowPreview> rawLease = PREVIEW_CACHE.acquire(cacheKey, () -> bakeSafely(model, geometry));
             if (rawLease == null) {
                 return null;
             }
             return new PreviewLease(model, rawLease.value(), rawLease::close);
         }
 
-        CarriageFlowPreview preview = bakeSafely(model);
+        CarriageFlowPreview preview = bakeSafely(model, geometry);
         if (preview == null) {
             return null;
         }
@@ -654,14 +660,17 @@ public final class CrhBlueprintFlowAdapter {
             CellPayload payload = stateData.payload().orElse(null);
 
             if (payload instanceof ModelWorkbenchCellData wbData) {
-                ProceduralMeshSpec mesh = CustomSceneEmitter.buildWorkbenchMesh(
-                        "flow_bounds_wb_" + nx + "_" + ny + "_" + nz,
-                        1L,
-                        wbData,
-                        0.0f,
-                        assets::meshForHash,
-                        h -> assets.rgbaForHash(h) != null);
-                if (!expandByMesh(aabb, nx, ny, nz, mesh)) {
+                // Placement uses the closed pose. Only the actual preview needs normals, UVs and textures.
+                SceneConfig scene = WorkbenchModels.fromCellData(wbData);
+                if (scene.roots().isEmpty()) {
+                    expandByMesh(aabb, nx, ny, nz, CustomSceneEmitter.buildEmptyWorkbenchAnchorMesh("flow_bounds_wb", 1L));
+                    continue;
+                }
+                var local = CustomSceneEmitter.computeWorkbenchSceneBounds(scene, assets::meshForHash).orElse(null);
+                if (local != null) {
+                    expandByBox(aabb, nx + local.minX(), ny + local.minY(), nz + local.minZ(),
+                            nx + local.maxX(), ny + local.maxY(), nz + local.maxZ());
+                } else {
                     expandByBox(aabb, nx, ny, nz, nx + 1.0, ny + 1.0, nz + 1.0);
                 }
             } else if (payload instanceof FreePaintPanelCellData fpData) {
@@ -1020,15 +1029,20 @@ public final class CrhBlueprintFlowAdapter {
 
         List<ResolvedBlock> resolved = new ArrayList<>(rawBlocks.size());
         List<Cell> resolvedCoords = new ArrayList<>(rawBlocks.size());
+        // The decoder shares palette entries. Resolve their properties once, keeping BE data per position.
+        Map<BlockStateData, BlockState> palette = new IdentityHashMap<>();
         for (Map.Entry<Cell, BlockStateData> entry : rawBlocks.entrySet()) {
             Cell origCell = entry.getKey();
             BlockStateData stateData = entry.getValue();
             if (origCell == null || stateData == null || stateData.isAir()) {
                 continue;
             }
-            BlockState state = resolveBlockState(stateData);
+            BlockState state = palette.get(stateData);
             if (state == null) {
-                continue;
+                if (palette.containsKey(stateData)) continue; // Missing or excluded palette entry.
+                state = resolveBlockState(stateData);
+                palette.put(stateData, state);
+                if (state == null) continue;
             }
             resolved.add(new ResolvedBlock(origCell, state, stateData));
             resolvedCoords.add(origCell);
@@ -1038,7 +1052,7 @@ public final class CrhBlueprintFlowAdapter {
         }
 
         NormalizedBounds bounds = normalizeAndClassify(resolvedCoords);
-        Set<Cell> includedCells = new LinkedHashSet<>(resolvedCoords);
+        Set<Cell> includedCells = resolved.size() == rawBlocks.size() ? null : new LinkedHashSet<>(resolvedCoords);
         List<CarriageFlowAssets.Cell> flowCells = new ArrayList<>(resolved.size());
         for (int i = 0; i < resolved.size(); i++) {
             ResolvedBlock item = resolved.get(i);
@@ -1141,9 +1155,10 @@ public final class CrhBlueprintFlowAdapter {
         }
     }
 
-    private static @Nullable CarriageFlowPreview bakeSafely(CarriageFlowAssets.Model model) {
+    private static @Nullable CarriageFlowPreview bakeSafely(
+            CarriageFlowAssets.Model model, CarriageFlowPreview.PickGeometryPool geometry) {
         try {
-            return new CarriageFlowPreview(model);
+            return new CarriageFlowPreview(model, geometry);
         } catch (RuntimeException ex) {
             HexieNeoForgeMod.LOGGER.warn("Could not bake .crh CarriageFlow preview {}", model.id(), ex);
             return null;

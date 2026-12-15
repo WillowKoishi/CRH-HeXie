@@ -188,6 +188,13 @@ public final class CarriageInteractionEngine {
     private static final BlockId BLOCK_FREE_PAINT_ROOF = BlockId.hexie("free_paint_roof");
     private static final BlockId BLOCK_FREE_PLACE = BlockId.hexie("free_place");
 
+    // Only parts with a wrench action can be targeted through cladding. Ordinary use (e.g. seating)
+    // still requires a direct hit. Bogeys, including attached ones, are resolved separately.
+    private static final Set<BlockId> WRENCH_PARTS = Set.of(
+            BLOCK_C25G_FOLDING_DOOR, BLOCK_C25G_ENDFACE, BLOCK_C25G_LADDER, BLOCK_C25G_CARPORT_MID,
+            BLOCK_C25G_CARPORT_SIDE, BLOCK_C25G_FLOOR, BLOCK_SS7D_CARPORT_MID, BLOCK_SS7D_FLOOR,
+            BLOCK_SS7D_DOOR, BLOCK_CRH1A_FLOOR, BLOCK_CRH2A_ENDFACE, BLOCK_CRH2A_ANTENNA, BLOCK_FREE_PAINT_ROOF);
+
     private static final List<String> SS7D_CENTER_CARPORT_APPEARANCES = List.of(
             "plain", "equipment_1", "equipment_2", "vent", "cables");
     private static final List<String> CRH2A_ENDFACE_VARIANTS = List.of(
@@ -470,7 +477,7 @@ public final class CarriageInteractionEngine {
             }
         }
 
-        /** Server registered a Harmony Wrench {@link WrenchSessionController.PendingTarget} for a moving bogey. */
+        /** The server bound the press to a running carriage cell or a specific bogey mount. */
         record BeginWrenchUse(
                 WrenchSessionController.PendingTarget pendingTarget,
                 WrenchProtocol.OpenSliderMsg openSliderMsg
@@ -567,6 +574,11 @@ public final class CarriageInteractionEngine {
 
     public WrenchSessionController wrenchSessions() {
         return wrenchSessions;
+    }
+
+    public static boolean isWrenchPart(BlockStateData state) {
+        return WRENCH_PARTS.contains(state.blockId()) || state.properties().containsKey("alternate")
+                || PanelConversionCatalog.displayLayout(state).hasNumber();
     }
 
     public Optional<CouplerSelection> activeCouplerSelection(UUID playerId) {
@@ -768,8 +780,23 @@ public final class CarriageInteractionEngine {
 
         // 13. Standard doors, windows, Series25/CR200J endfaces, ladders, pantograph, 25Z level window
         // With native block dispatch available, never infer a foreign block's behavior from its property names.
-        if (platformHandler != null && !blockId.isHexie()) return InteractOutcome.NoOp.PASS;
-        return handleStandardCarbodySwitches(req, space, localCell, state, activeItem);
+        InteractOutcome action = platformHandler != null && !blockId.isHexie()
+                ? InteractOutcome.NoOp.PASS : handleStandardCarbodySwitches(req, space, localCell, state, activeItem);
+        if (action != InteractOutcome.NoOp.PASS || wrenchHand.isEmpty() || msg.subPart() != PickSubPart.DEFAULT) {
+            return action;
+        }
+
+        // A plain body cell is a handle for this carriage's height. Keep the actual hit for
+        // reach checks, even if the nearest bogey is at the other end of the carriage.
+        if (!msg.sneaking() && req.wrenchMode() != WrenchSessionController.Mode.HEIGHT) return action;
+        if (!req.mayBuild()) return InteractOutcome.NoOp.rejected("no_build_permission");
+        if (!isFiniteVec(req.playerEyeWorld())
+                || distanceToCell(space.worldPose(), localCell, req.playerEyeWorld()) > MAX_INTERACT_REACH_M) {
+            return InteractOutcome.NoOp.rejected("out_of_reach");
+        }
+        if (msg.sneaking()) return new InteractOutcome.SwitchWrenchMode(wrenchHand.get());
+        return beginCarriageWrench(req, topology, localCell, wrenchHand.get(),
+                new WrenchSessionController.Slider(WrenchSessionController.Mode.HEIGHT, def.floorHeight()));
     }
 
     // =========================================================================
@@ -796,7 +823,10 @@ public final class CarriageInteractionEngine {
         List<BogeySupportResolver.ResolvedSupport> supports =
                 BogeySupportResolver.enumerateSupports(space, bogeyRegistry);
         if (simulationWorld != null && simulationWorld.runtimeState(trainId).isPresent()) {
-            simulationWorld.setCarriageFloorHeight(trainId, carriageId, floorHeight);
+            if (!simulationWorld.setCarriageFloorHeight(trainId, carriageId, floorHeight)) {
+                return new InteractOutcome.BogeyWrenchResult(false, carriageId, null, null,
+                        WrenchSessionController.Mode.HEIGHT, floorHeight, null, List.of());
+            }
         } else {
             consists.setCarriageFloorHeight(trainId, carriageId, floorHeight);
         }
@@ -1019,15 +1049,21 @@ public final class CarriageInteractionEngine {
         int initialValue = sliderMode == WrenchSessionController.Mode.HEIGHT
                 ? def.floorHeight()
                 : support.bogeyData().longitudinal();
+        return beginCarriageWrench(req, topology, support.mountCell(), wrenchOffhand,
+                new WrenchSessionController.Slider(sliderMode, initialValue));
+    }
+
+    private InteractOutcome beginCarriageWrench(InteractRequest req, ConsistTopology topology, Cell targetCell,
+                                                boolean wrenchOffhand, WrenchSessionController.Slider slider) {
         int slot = wrenchOffhand ? WrenchSessionController.SLOT_OFFHAND : req.selectedHotbarSlot();
         WrenchSessionController.PendingTarget target = new WrenchSessionController.PendingTarget(
                 wrenchOffhand,
                 slot,
                 req.heldToolIdentityHash(),
                 topology.dimensionId(),
-                carriageId,
-                support.mountCell(),
-                new WrenchSessionController.Slider(sliderMode, initialValue),
+                req.msg().carriageId(),
+                targetCell,
+                slider,
                 false);
         wrenchSessions.beginPending(req.playerId(), target);
         return new InteractOutcome.BeginWrenchUse(target, WrenchSessionController.createOpenSliderPacket(target));

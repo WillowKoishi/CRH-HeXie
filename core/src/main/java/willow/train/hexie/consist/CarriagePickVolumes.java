@@ -25,6 +25,7 @@ import willow.train.hexie.carbody.geometry.PackHeadGeometryCatalog;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog;
 import willow.train.hexie.carbody.geometry.PackShapeCatalog.BuiltinShape;
 import willow.train.hexie.consist.collision.CarriageCollisionBaker;
+import willow.train.hexie.running.bogey.BogeyTuning;
 
 /**
  * Pure-Java 17 builder producing unified carriage-local {@link CarriagePickVolume} ranges from a
@@ -456,12 +457,15 @@ public final class CarriagePickVolumes {
             // 7. Standalone & head-mounted bogeys (always emit a compact pick box for Harmony Wrench)
             if (isBogeyBlock(path)) {
                 BogeyCellData data = state.payloadAs(BogeyCellData.class).orElse(null);
-                double heightOffset = data != null ? data.floorHeightOffset() : 0.0;
+                boolean xAxis = "x".equals(state.propertyOrDefault("axis", "z"));
+                var shift = BogeyTuning.longitudinalDisplacement(xAxis, data == null ? 0 : data.longitudinal());
+                double x = cell.x() + shift.x();
+                double y = cell.y() - (data == null ? 0.0 : data.floorHeightOffset());
+                double z = cell.z() + shift.z();
                 out.add(new CarriagePickVolume(
                         cell,
                         PickSubPart.DEFAULT,
-                        new AABB(cell.x(), cell.y() + heightOffset, cell.z(),
-                                cell.x() + 1.0, cell.y() + 0.75 + heightOffset, cell.z() + 1.0),
+                        new AABB(x, y, z, x + 1.0, y + 0.75, z + 1.0),
                         true));
                 return;
             }

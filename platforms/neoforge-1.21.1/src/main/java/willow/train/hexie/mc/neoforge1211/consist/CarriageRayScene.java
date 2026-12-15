@@ -8,9 +8,12 @@ import java.util.UUID;
 import net.minecraft.world.level.EmptyBlockGetter;
 import willow.train.hexie.animation.emitter.CarriageDynamicVisualEmitter;
 import willow.train.hexie.animation.emitter.ConsistVisualOrchestrator;
+import willow.train.hexie.animation.emitter.MovingPartRay;
 import willow.train.hexie.base.picking.PickSubPart;
 import willow.train.hexie.base.picking.SurfaceRay;
 import willow.train.hexie.base.space.BlockStateData;
+import willow.train.hexie.base.space.payload.BogeyAttachmentPayload;
+import willow.train.hexie.base.space.payload.BogeyCellData;
 import willow.train.hexie.base.space.payload.CouplerCellData;
 import willow.train.hexie.base.space.payload.HeadCellData;
 import willow.train.hexie.base.spatial.RayIndex;
@@ -24,9 +27,11 @@ import willow.train.hexie.consist.CarriagePickVolumes;
 import willow.train.hexie.consist.ConsistPickTarget.HitPayload;
 import willow.train.hexie.consist.ConsistPickTarget;
 import willow.train.hexie.mc.neoforge1211.base.BlockEntityEditMenu;
+import willow.train.hexie.mc.neoforge1211.host.ClientRayPicker;
 import willow.train.hexie.mc.neoforge1211.host.NeoForgeRayPickBridge;
 import willow.train.hexie.mc.neoforge1211.signage.PanelAttachmentSurface;
 import willow.train.hexie.mc.neoforge1211.world.NeoForgeLevelBlockSpace;
+import willow.train.hexie.running.bogey.BogeySupportResolver;
 import willow.train.hexie.running.runtime.TrainSimulationWorld.ClientCarriagePose;
 import willow.train.hexie.signage.PanelConversionCatalog;
 
@@ -55,6 +60,8 @@ public final class CarriageRayScene {
                 String path = e.getValue().blockId().path();
                 // Broad-phase envelopes only. Exact surfaces are evaluated at render time.
                 double pad = path.equals("model_workbench") ? 24 : path.endsWith("_head") ? 9
+                        : CarriageDynamicVisualEmitter.isStandaloneBogeyBlock(e.getValue())
+                        || BogeySupportResolver.isCrh2aHeadBogeyFloor(e.getValue()) ? MovingPartRay.BOGEY_PICK_MARGIN
                         : path.contains("coupler") || path.contains("endface") || path.startsWith("end_face_")
                         || externalCoupler(e.getValue()) ? 4
                         : path.contains("panel") || e.getValue().properties().containsKey("displays") ? 3
@@ -67,7 +74,8 @@ public final class CarriageRayScene {
         double x = Math.max(Math.abs(b.minX()), Math.abs(b.maxX()));
         double y = Math.max(Math.abs(b.minY()), Math.abs(b.maxY()));
         double z = Math.max(Math.abs(b.minZ()), Math.abs(b.maxZ()));
-        double radius = Math.sqrt(x*x + y*y + z*z);
+        // Attached gear can extend beyond the indexed floor, particularly on steam bogeys.
+        double radius = Math.sqrt(x*x + y*y + z*z) + MovingPartRay.BOGEY_PICK_MARGIN;
         AABB sweep = new AABB(Math.min(previous.x(), current.x())-radius, Math.min(previous.y(), current.y())-radius,
                 Math.min(previous.z(), current.z())-radius, Math.max(previous.x(), current.x())+radius,
                 Math.max(previous.y(), current.y())+radius, Math.max(previous.z(), current.z())+radius);
@@ -101,6 +109,12 @@ public final class CarriageRayScene {
     }
 
     public Hit pick(SurfaceRay worldRay, double reach, float partial, long tick, ConsistVisualOrchestrator orch) {
+        return pick(worldRay, reach, partial, tick, orch, null);
+    }
+
+    Hit pick(SurfaceRay worldRay, double reach, float partial, long tick, ConsistVisualOrchestrator orch,
+             UUID wrenchCarriage) {
+        boolean wrench = orch != null && ClientRayPicker.targetsBogey(true);
         return cars.nearest(worldRay, reach, (id, limit) -> {
             var car = NeoForgeConsistClientBridge.latestCarriagePose(id).orElse(null);
             var body = NeoForgeConsistClientBridge.clientBody(id).orElse(null);
@@ -108,17 +122,61 @@ public final class CarriageRayScene {
             var pose = NeoForgeConsistClientBridge.interpolatedSpatialPose(id, partial)
                     .orElseGet(() -> NeoForgeConsistClientBridge.toSpatialPose(car.bodyPose()));
             var local = worldRay.local(pose);
-            return owners.get(id).nearest(local, limit, (cell, max) ->
-                    intersect(car, body.cells(), cell, local, max, partial, tick, orch), Hit::distance);
+            Hit best = owners.get(id).nearest(local, limit, (cell, max) -> {
+                if (id.equals(wrenchCarriage)
+                        && NeoForgeConsistClientBridge.isWrenchDecoration(id, cell, body.cells().get(cell))) return null;
+                return intersect(car, body.cells(), cell, local, max, partial, tick, orch, wrench);
+            }, Hit::distance);
+            if (!wrench) return best;
+            var attachments = NeoForgeConsistClientBridge.attachmentsFor(id).orElse(null);
+            if (attachments == null) return best;
+            for (var entry : attachments.attachments()) {
+                if (!(entry.data().payload() instanceof BogeyAttachmentPayload bp)) continue;
+                var top = BogeySupportResolver.effectiveAttachedBogeyState(bp.bogey(), bp.xAxis(), null);
+                var gear = orch.pickBogey(id, entry.anchorCell(), bp.bogey(), bp.xAxis(), top, local,
+                        best == null ? limit : best.distance(), partial);
+                if (gear != null) best = new Hit(new HitPayload(car.trainId(), id, entry.anchorCell(),
+                        gear.face(), gear.point()), gear.distance());
+            }
+            return best;
         }, Hit::distance);
     }
 
     private static Hit intersect(ClientCarriagePose car, Map<Cell, BlockStateData> cells, Cell at,
-                                 SurfaceRay ray, double max, float partial, long tick, ConsistVisualOrchestrator orch) {
+                                 SurfaceRay ray, double max, float partial, long tick, ConsistVisualOrchestrator orch,
+                                 boolean wrench) {
         var state = cells.get(at);
         if (state == null || state.isAir()) return null;
         String path = state.blockId().path();
         Hit surfaceHit = null;
+        if (wrench && (CarriageDynamicVisualEmitter.isStandaloneBogeyBlock(state)
+                || BogeySupportResolver.isCrh2aHeadBogeyFloor(state))) {
+            BogeyCellData data = null;
+            boolean xAxis = "x".equals(state.propertyOrDefault("axis", "z"));
+            BlockStateData top = state;
+            if (BogeySupportResolver.isCrh2aHeadBogeyFloor(state)) {
+                Face facing = BlockStateData.parseHorizontalFace(state.properties().get("facing"));
+                if (facing != null) {
+                    var root = cells.get(BogeySupportResolver.crh2aHeadRootFromMount(at, facing));
+                    if (root != null && root.payload().orElse(null) instanceof HeadCellData.Crh2Head h && h.bogeyEnabled()) {
+                        data = h.bogey();
+                        xAxis = facing.dx() != 0;
+                        top = null;
+                    }
+                }
+            } else {
+                data = state.payloadAs(BogeyCellData.class)
+                        .orElseGet(() -> BogeySupportResolver.defaultStandaloneBogeyData(state, null));
+            }
+            if (data != null) {
+                var gear = orch.pickBogey(car.carriageId(), at, data, xAxis, top, ray, max, partial);
+                if (gear != null) {
+                    max = gear.distance();
+                    surfaceHit = new Hit(new HitPayload(car.trainId(), car.carriageId(), at,
+                            gear.face(), gear.point()), max);
+                }
+            }
+        }
         boolean head = state.blockId().isHexie() && (path.equals("ss7d_head") || path.equals("crh1a_head"));
         boolean endFace25 = state.blockId().isHexie() && path.equals("carriage25g_endface_dc600");
         boolean animated = state.blockId().isHexie() ? (head || EndFaceDeformEmitter.isSupportedEndFace(path)

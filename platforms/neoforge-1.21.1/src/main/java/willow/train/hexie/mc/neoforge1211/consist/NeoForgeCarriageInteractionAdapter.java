@@ -72,6 +72,8 @@ public final class NeoForgeCarriageInteractionAdapter {
         ItemStack main = player.getMainHandItem(), off = player.getOffhandItem(), active = msg.offhand() ? off : main;
         ItemStack wrench = active.getItem() instanceof HarmonyWrenchItem ? active
                 : (!msg.offhand() && main.isEmpty() && off.getItem() instanceof HarmonyWrenchItem ? off : ItemStack.EMPTY);
+        // A repeated use packet can arrive before the client sees the server's active hand.
+        if (!wrench.isEmpty() && player.isUsingItem()) return;
         Vec3 eye = player.getEyePosition(), look = player.getLookAngle();
         boolean isYz = "seat_yz".equals(st.blockId().path()) || "yz_seat22".equals(st.blockId().path());
         boolean isFp = "free_place".equals(st.blockId().path()) || st.payloadAs(FreePlaceCellData.class).isPresent();
@@ -142,12 +144,15 @@ public final class NeoForgeCarriageInteractionAdapter {
             }
             case InteractOutcome.OpenEditor e -> { if (space != null) openMovingEditor(p, space, e); }
             case InteractOutcome.SwitchWrenchMode s -> HarmonyWrenchItem.switchMode(p, s.offhand() ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND);
-            case InteractOutcome.BeginWrenchUse b -> HexieCore.network().sendToPlayer(p.getUUID(), WrenchProtocol.OPEN_SLIDER_S2C, WrenchProtocol.OPEN_SLIDER_CODEC.encode(b.openSliderMsg()));
-            case InteractOutcome.BogeyWrenchResult r -> {
-                NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev, r.changedCells());
-                if (r.success()) { NeoForgeConsistRuntimeBridge.flushImmediateMotionSync(); NeoForgeHexieServerState.markSavedDirty(); }
-                if (r.actionBarMessage() != null) p.displayClientMessage(toComponent(r.actionBarMessage()), true);
+            case InteractOutcome.BeginWrenchUse b -> {
+                if (b.pendingTarget().slider().mode() == WrenchSessionController.Mode.HEIGHT) {
+                    HarmonyWrenchItem.startCarriageHeightUse(p, b.pendingTarget());
+                } else {
+                    HexieCore.network().sendToPlayer(p.getUUID(), WrenchProtocol.OPEN_SLIDER_S2C,
+                            WrenchProtocol.OPEN_SLIDER_CODEC.encode(b.openSliderMsg()));
+                }
             }
+            case InteractOutcome.BogeyWrenchResult r -> applyBogeyResult(p, space, baseRev, r);
             case InteractOutcome.StickerRemoved s -> {
                 NeoForgeConsistRuntimeBridge.broadcastCarriageAttachments(space);
                 playSound(p.serverLevel(), space, msg.localHitPoint(), s.soundEventId(), 1.0f, 1.0f);
@@ -155,6 +160,26 @@ public final class NeoForgeCarriageInteractionAdapter {
             }
         }
     }
+    public static void applyCarriageHeight(ServerPlayer player, TrainSimulationWorld sim, UUID trainId,
+                                           CarriageBlockSpace space, int height) {
+        long baseRev = space.revision();
+        var result = engineFor(sim).applyCarriageFloorHeight(trainId, space.spaceId(), height);
+        applyBogeyResult(player, space, baseRev, result);
+    }
+
+    private static void applyBogeyResult(ServerPlayer player, CarriageBlockSpace space, long baseRev,
+                                         InteractOutcome.BogeyWrenchResult result) {
+        if (result.success()) {
+            if (space.revision() > baseRev) {
+                NeoForgeConsistRuntimeBridge.broadcastSpaceCellPatch(space, baseRev, result.changedCells());
+                NeoForgeConsistRuntimeBridge.broadcastCarriageAttachments(space);
+            }
+            NeoForgeConsistRuntimeBridge.flushImmediateMotionSync();
+            NeoForgeHexieServerState.markSavedDirty();
+        }
+        if (result.actionBarMessage() != null) player.displayClientMessage(toComponent(result.actionBarMessage()), true);
+    }
+
     private static void mountSeat(ServerPlayer player, TrainSimulationWorld sim, CarriageBlockSpace space, InteractOutcome.MountSeat m) {
         if (space == null) return;
         var anchor = BlockEntityEditMenu.toBlockPos(m.localCell());

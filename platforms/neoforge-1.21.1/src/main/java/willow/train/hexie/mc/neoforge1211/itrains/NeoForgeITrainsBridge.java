@@ -1032,7 +1032,8 @@ public final class NeoForgeITrainsBridge {
             CarriageBlockSpace space, long baseRev, boolean attachmentsMutated) {
         if (space == null) return;
         List<SyncMessage.CellChange> changes = space.drainPendingCellChanges();
-        if (!changes.isEmpty() && space.revision() > baseRev) {
+        // An attached bogey can change the space revision without changing its host floor.
+        if ((!changes.isEmpty() || attachmentsMutated) && space.revision() > baseRev) {
             NeoForgeConsistRuntimeBridge.broadcastCarriageCellPatch(
                     space.spaceId(), baseRev, space.revision(), changes);
         }
