@@ -100,3 +100,14 @@ The upstream MIT copyright and permission notice is preserved in
 META-INF/licenses/willowtracker/MIT.txt (in this repository at
 resources/core-main/META-INF/licenses/willowtracker/MIT.txt) and inside the
 bundled runtime JAR at META-INF/LICENSE.txt.
+
+
+PrismriverEngine (train audio runtime)
+Upstream: https://github.com/WillowKoishi/PrismriverEngine
+License: MIT License
+Copyright (c) 2026 willowkoishi and PrismriverEngine contributors
+
+The upstream notice is preserved in META-INF/licenses/prismriver/LICENSE.txt
+(in this repository at resources/core-main/META-INF/licenses/prismriver/LICENSE.txt).
+When bundled with HeXie, the Prismriver runtime JAR also carries the
+full MIT license at META-INF/LICENSE.txt.

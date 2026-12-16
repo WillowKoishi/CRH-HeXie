@@ -3,28 +3,34 @@
 // =============================================================================
 
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
+
+def prismriverNotice = 'META-INF/licenses/prismriver/LICENSE.txt'
+def prismriverLicense = rootProject.file("resources/core-main/${prismriverNotice}")
 
 def hexieArtNoticeFiles = ['LICENSE.txt', 'README.md', 'ASSET_MAP.md', 'MANIFEST.json']
 ext.hexieArtNoticeFiles = hexieArtNoticeFiles
 
 ext.hexieConfigureComplianceJars = { Project platformProject ->
     platformProject.tasks.withType(Jar).configureEach {
-        if (name != 'willowTrackerRuntimeJar') {
-            archiveVersion = rootProject.ext.hexieArtifactArchiveVersion
-        }
-        if (name == 'willowTrackerRuntimeJar') {
-            def wtLicense = rootProject.file('resources/core-main/META-INF/licenses/willowtracker/MIT.txt')
-            if (wtLicense.isFile()) {
-                from(wtLicense) {
-                    rename { 'LICENSE.txt' }
-                    into 'META-INF'
-                }
+        def runtimeLicenses = [
+                willowTrackerRuntimeJar: rootProject.file('resources/core-main/META-INF/licenses/willowtracker/MIT.txt'),
+                prismriverRuntimeJar: prismriverLicense
+        ]
+        def runtimeLicense = runtimeLicenses[name]
+        if (runtimeLicense != null) {
+            from(runtimeLicense) {
+                rename { 'LICENSE.txt' }
+                into 'META-INF'
             }
-        }
-        if (name != 'fontsJar' && name != 'willowTrackerRuntimeJar') {
-            if (rootProject.file('LICENSE.txt').isFile()) {
+        } else {
+            archiveVersion = rootProject.ext.hexieArtifactArchiveVersion
+            if (name != 'fontsJar' && rootProject.file('LICENSE.txt').isFile()) {
                 from(rootProject.file('LICENSE.txt')) { into 'META-INF' }
             }
+        }
+        if (name == 'sourcesJar') {
+            from(prismriverLicense) { into 'META-INF/licenses/prismriver' }
         }
         if (name == 'jar' || name == 'sourcesJar' || name == 'createCompatJar') {
             if (rootProject.file('THIRD_PARTY_NOTICES.txt').isFile()) {
@@ -95,6 +101,7 @@ def verifyCompliance = tasks.register('verifyCompliance') {
     group = 'verification'
     description = 'Verifies mod license metadata, THIRD_PARTY_NOTICES/LICENSE paths, and art_assets/MANIFEST.json coverage.'
 
+    inputs.file(prismriverLicense)
     inputs.file(file('gradle.properties'))
     inputs.file(file('LICENSE.txt'))
     inputs.file(file('THIRD_PARTY_NOTICES.txt'))
@@ -109,6 +116,16 @@ def verifyCompliance = tasks.register('verifyCompliance') {
 
     doLast {
         def errors = []
+
+        def notice = file('THIRD_PARTY_NOTICES.txt').getText('UTF-8')
+        if (!notice.contains("resources/core-main/${prismriverNotice}") || !notice.contains('PrismriverEngine')) {
+            errors << "THIRD_PARTY_NOTICES.txt must document PrismriverEngine and its license path."
+        }
+        def license = prismriverLicense.getText('UTF-8')
+        if (!license.startsWith('MIT License') || !license.contains('PrismriverEngine contributors') ||
+                !license.contains('Permission is hereby granted') || !license.contains('THE SOFTWARE IS PROVIDED')) {
+            errors << "Invalid PrismriverEngine MIT license: ${prismriverLicense}"
+        }
 
         // 1. Check mod_main_license and main platform descriptors
         def mainLicense = rootProject.findProperty('mod_main_license')?.toString() ?: ''
@@ -322,6 +339,38 @@ ext.hexieVerifyPlatformArtifacts = { Map cfg ->
             errors << "${mainJar.name} must not bundle separated font resources (found ${leakedFonts.size()}, e.g. ${leakedFonts.first()})."
         }
         if (isNeoForge) {
+            def expected = prismriverLicense.getText('UTF-8')
+            if (readZipText(mainJar, prismriverNotice) != expected) {
+                errors << "${mainJar.name} missing or incorrect ${prismriverNotice}"
+            }
+            if (!(readZipText(mainJar, 'META-INF/THIRD_PARTY_NOTICES.txt') ?: '').contains(prismriverNotice)) {
+                errors << "${mainJar.name} missing PrismriverEngine attribution"
+            }
+            // Before integration the notice ships alone. Once the task exists,
+            // a missing runtime must fail even if the JAR was omitted entirely.
+            def runtimes = entries.findAll {
+                it.startsWith('META-INF/jarjar/prismriver-runtime') && it.endsWith('.jar')
+            }
+            def neo = rootProject.project(':platforms:neoforge-1.21.1')
+            if (runtimes.isEmpty() && neo.tasks.names.contains('prismriverRuntimeJar')) {
+                errors << "${mainJar.name} missing bundled prismriver-runtime Jar-in-Jar"
+            }
+            new ZipFile(mainJar).withCloseable { outer ->
+                runtimes.each { path ->
+                    new ZipInputStream(outer.getInputStream(outer.getEntry(path))).withCloseable { nested ->
+                        def licenses = []
+                        for (def entry = nested.nextEntry; entry != null; entry = nested.nextEntry) {
+                            if (entry.name == 'META-INF/LICENSE.txt') {
+                                licenses << new String(nested.readAllBytes(), 'UTF-8')
+                            }
+                        }
+                        if (licenses != [expected]) {
+                            errors << "${path} must contain exactly one matching META-INF/LICENSE.txt"
+                        }
+                    }
+                }
+            }
+
             if (!entries.contains('META-INF/licenses/willowtracker/MIT.txt')) {
                 errors << "${mainJar.name} missing META-INF/licenses/willowtracker/MIT.txt"
             }
@@ -387,6 +436,7 @@ ext.hexieVerifyPlatformArtifacts = { Map cfg ->
                 'META-INF/licenses/hexie-art/LICENSE.txt',
                 'META-INF/licenses/hexie-art/ASSET_MAP.md',
                 'META-INF/licenses/hexie-art/MANIFEST.json',
+                prismriverNotice,
                 'META-INF/licenses/sign-fonts/THIRD_PARTY_NOTICES.txt'
         ].each { req ->
             if (!entries.contains(req)) {
